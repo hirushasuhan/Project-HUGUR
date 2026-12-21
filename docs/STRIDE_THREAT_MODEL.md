@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T110`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -404,9 +404,20 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Denial of service:** A strict Rust-required mode rejects the installed beta.5 core; default mode silently falls back to Python. Packaging all five files restores the handshake input set.
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
-Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+Residual: beta.5 remains published with this limitation. The beta.6 signed release passed the packaged Rust verifier and installed-slot handshake smoke test.
 
-### T109 — Late cancellation tampering and duplicate turn persistence on terminal chat jobs (B1 / B7)
+### T109 — Ollama publisher check inherits an untrusted PowerShell module path (B5)
+
+- **Spoofing:** A process parent can prepend a non-system `Microsoft.PowerShell.Security` module to `PSModulePath`; the verifier must resolve the built-in module by its System32 path rather than the inherited search path.
+- **Tampering:** The Ollama executable's `Valid` Authenticode status, pinned subject, and pinned thumbprint remain required. An injected module path is discarded before launching the OS verifier; `test_09b_authenticode_ignores_injected_module_path` is the negative control.
+- **Repudiation:** A module initialization failure now has a separate error from a certificate mismatch, so local diagnostics identify which check failed.
+- **Information disclosure:** The verifier passes only the target path and expected certificate fields to a local PowerShell process; this change adds no network transmission.
+- **Denial of service:** In a contaminated environment, PowerShell 5.1 can fail to load its Security module and prevent Ollama startup, leaving the desktop bridge online but local inference degraded. Restricting `PSModulePath` to the System32 module directory restores the signature check in the reproduced environment.
+- **Elevation of privilege:** The verifier uses the System32 `powershell.exe` and its built-in Security module, and fails closed if either is absent. It does not run an unverified Ollama binary.
+
+Residual: the published beta.6 desktop slot remains immutable and can still report this failure when launched from a contaminated parent environment. A later signed release is needed to deliver the verifier fix to installed users. Ollama may also remain offline for independent reasons, including user consent or daemon startup failure.
+
+### T110 — Late cancellation tampering and duplicate turn persistence on terminal chat jobs (B1 / B7)
 
 - **Spoofing:** A late or racing `POST /api/chat/stop` or `POST /api/chat/abort` request with a `task_id` previously always returned `aborted: true` even when the job was unknown, completed, or failed. The handler now returns `aborted: bool(cancelled)` for task-scoped requests while preserving `aborted: true` for legacy anonymous synchronous aborts without `task_id`.
 - **Tampering:** Previously, `ChatJobManager.cancel_job()` set `_abort_events[task_id]` unconditionally and guarded only `status == "aborted"`, allowing a late stop to overwrite `completed`/`error` status, erase original error messages, append a spurious `aborted` SSE event, and persist a duplicate turn via `save_turn_to_session_disk()`. `cancel_job()` now checks job existence, `status in ("completed", "error")`, and `turn_persisted` under `self.lock` before setting `_abort_events[task_id]` or mutating state, while `_handle_chat_submit` claims persistence ownership atomically via `claim_turn_persistence(task_id)` before `_persist_chat_turn_and_enrich()`.
