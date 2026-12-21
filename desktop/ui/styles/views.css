@@ -883,7 +883,7 @@
   .params-schema-textarea {
     min-height: 148px;
     max-height: 260px;
-    font-size: 11px;
+    font-size: var(--text-xs);
     line-height: 1.45;
     font-family: var(--font-mono);
     white-space: pre;
@@ -891,7 +891,7 @@
     tab-size: 2;
   }
   .params-schema-textarea.invalid {
-    border-color: #ef4444;
+    border-color: var(--status-danger);
   }
   .params-schema-status {
     display: flex;
@@ -903,10 +903,10 @@
     word-break: break-word;
   }
   .params-schema-status.valid {
-    color: #34d399;
+    color: var(--status-success-fg);
   }
   .params-schema-status.invalid {
-    color: #f87171;
+    color: var(--status-danger-fg);
   }
   .params-schema-status-dot {
     width: 6px;
@@ -1528,14 +1528,14 @@
     white-space: nowrap;
   }
   .structured-json-badge.valid {
-    background: rgba(16, 185, 129, 0.12);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    color: #34d399;
+    background: var(--status-success-bg);
+    border: 1px solid var(--status-success-border);
+    color: var(--status-success-fg);
   }
   .structured-json-badge.invalid {
-    background: rgba(239, 68, 68, 0.12);
-    border: 1px solid rgba(239, 68, 68, 0.35);
-    color: #f87171;
+    background: var(--status-danger-bg);
+    border: 1px solid var(--status-danger-border);
+    color: var(--status-danger-fg);
   }
   .structured-json-dot {
     width: 6px;
