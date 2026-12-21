@@ -2642,11 +2642,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
             patch.object(
                 memory_optimizer.local_sidecars,
-                "_detect_nvidia_vram_stats",
-                return_value=None,
-            ),
-            patch.object(
-                memory_optimizer.local_sidecars,
                 "_detect_nvidia_vram_mb",
                 side_effect=_slow_vram,
             ),
@@ -2688,11 +2683,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
             patch.object(
                 memory_optimizer.local_sidecars,
-                "_detect_nvidia_vram_stats",
-                return_value=None,
-            ),
-            patch.object(
-                memory_optimizer.local_sidecars,
                 "_detect_nvidia_vram_mb",
                 side_effect=_slow_vram,
             ),
@@ -2724,11 +2714,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         # 3. Negative control: exceptions in every probe degrade cleanly to fail-safe defaults
         with (
             patch.object(memory_optimizer, "get_host_ram_stats", return_value=fake_ram),
-            patch.object(
-                memory_optimizer.local_sidecars,
-                "_detect_nvidia_vram_stats",
-                return_value=None,
-            ),
             patch.object(
                 memory_optimizer.local_sidecars,
                 "_detect_nvidia_vram_mb",

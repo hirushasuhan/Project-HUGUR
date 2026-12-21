@@ -498,9 +498,6 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
                 ],
             ) as mock_ram2,
             patch.object(
-                local_sidecars, "_detect_nvidia_vram_stats", return_value=None
-            ),
-            patch.object(
                 local_sidecars, "_detect_nvidia_vram_mb", return_value=8192
             ) as mock_vram2,
             patch.object(gc, "collect") as mock_gc2,

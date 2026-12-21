@@ -685,299 +685,36 @@ def find_sd_cpp_binary() -> Optional[Path]:
 
 
 def detect_nvidia_vram_metrics() -> Dict[str, Any]:
-    """Queries nvidia-smi cleanly with short timeout for total, used, and free VRAM (MB)."""
-    empty: Dict[str, Any] = {
+    """Queries NVML or cached/hardened nvidia-smi via hardware_deep_probe for total, used, and free VRAM (MB)."""
+    metrics = hardware_deep_probe.probe_nvidia_vram_metrics()
+    if metrics is not None:
+        return dict(metrics)
+    return {
         "vram_total_mb": None,
         "vram_used_mb": None,
         "vram_free_mb": None,
         "vram_used_pct": 0.0,
     }
-    smi: Optional[Path] = None
-    if sys.platform == "win32":
-        smi_candidates = [
-            Path(os.environ.get("SystemRoot", r"C:\Windows"))
-            / "System32"
-            / "nvidia-smi.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-            / "NVIDIA Corporation"
-            / "NVSMI"
-            / "nvidia-smi.exe",
-        ]
-        smi = next((p for p in smi_candidates if p.is_file()), None)
-    elif sys.platform.startswith("linux"):
-        for cand in hardware_deep_probe._LINUX_NVIDIA_SMI_CANDIDATES:
-            resolved = hardware_deep_probe._resolve_trusted_linux_path(cand)
-            if resolved is not None:
-                smi = resolved
-                break
-    else:
-        return empty
-
-    if smi is None:
-        return empty
-    try:
-        proc = subprocess.run(
-            [
-                str(smi),
-                "--query-gpu=memory.total,memory.used,memory.free",
-                "--format=csv,noheader,nounits",
-            ],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            **no_window_kwargs(),
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            best: Optional[Tuple[int, Optional[int], Optional[int]]] = None
-            for line in proc.stdout.strip().splitlines():
-                parts = [p.strip() for p in line.split(",")]
-                if not parts or not parts[0]:
-                    continue
-                try:
-                    tot_f = float(parts[0])
-                except ValueError:
-                    continue
-                if not (math.isfinite(tot_f) and tot_f > 0):
-                    continue
-                tot = int(tot_f)
-                used: Optional[int] = None
-                free: Optional[int] = None
-                if len(parts) >= 3:
-                    try:
-                        used_f = float(parts[1])
-                        free_f = float(parts[2])
-                        if math.isfinite(used_f) and math.isfinite(free_f):
-                            used = max(0, int(round(used_f)))
-                            free = max(0, int(round(free_f)))
-                    except ValueError:
-                        pass
-                if best is None or tot > best[0]:
-                    best = (tot, used, free)
-            if best is not None:
-                tot, used, free = best
-                pct = (
-                    round(min(100.0, max(0.0, (used / float(tot)) * 100.0)), 1)
-                    if used is not None
-                    else 0.0
-                )
-                return {
-                    "vram_total_mb": tot,
-                    "vram_used_mb": used,
-                    "vram_free_mb": free,
-                    "vram_used_pct": pct,
-                }
-    except Exception:
-        pass
-    return empty
-
-
-def _extract_max_nvidia_vram_stats(
-    probe_res: Optional[Dict[str, Any]],
-) -> Optional[Dict[str, Optional[int]]]:
-    """Extracts live used/free/total VRAM (MB) for the largest NVIDIA GPU from hardware_deep_probe output."""
-    if not isinstance(probe_res, dict):
-        return None
-    gpus = probe_res.get("gpus")
-    if not isinstance(gpus, list):
-        return None
-
-    def _opt_mb(raw: Any) -> Optional[int]:
-        if raw is None or isinstance(raw, bool):
-            return None
-        try:
-            parsed = float(raw)
-        except (TypeError, ValueError):
-            return None
-        if math.isfinite(parsed) and parsed >= 0:
-            return int(round(parsed))
-        return None
-
-    best: Optional[Dict[str, Optional[int]]] = None
-    for gpu in gpus:
-        if not isinstance(gpu, dict):
-            continue
-        vendor = str(gpu.get("vendor") or "").strip().lower()
-        if vendor and vendor != "nvidia":
-            continue
-        total_mb = _opt_mb(gpu.get("vram_total_mb"))
-        if total_mb is None or total_mb <= 0:
-            continue
-        used_mb = _opt_mb(gpu.get("vram_used_mb"))
-        free_mb = _opt_mb(gpu.get("vram_free_mb"))
-        if used_mb is not None and free_mb is None:
-            free_mb = max(0, total_mb - used_mb)
-        elif free_mb is not None and used_mb is None:
-            used_mb = max(0, total_mb - free_mb)
-        cand: Dict[str, Optional[int]] = {
-            "vram_used_mb": used_mb,
-            "vram_free_mb": free_mb,
-            "vram_total_mb": total_mb,
-        }
-        if best is None or int(cand["vram_total_mb"] or 0) > int(
-            best["vram_total_mb"] or 0
-        ):
-            best = cand
-    return best
-
-
-def _extract_max_nvidia_vram_mb(probe_res: Optional[Dict[str, Any]]) -> Optional[int]:
-    """Extracts the maximum finite positive integer vram_total_mb across NVIDIA GPUs."""
-    if not isinstance(probe_res, dict):
-        return None
-    gpus = probe_res.get("gpus")
-    if not isinstance(gpus, list):
-        return None
-    vals: List[int] = []
-    for gpu in gpus:
-        if not isinstance(gpu, dict):
-            continue
-        vendor = str(gpu.get("vendor") or "").strip().lower()
-        if vendor and vendor != "nvidia":
-            continue
-        raw = gpu.get("vram_total_mb")
-        if raw is None or isinstance(raw, bool):
-            continue
-        try:
-            parsed = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(parsed) and parsed > 0:
-            vals.append(int(parsed))
-    return max(vals) if vals else None
-
-
-def _find_nvidia_smi_binary() -> Optional[Path]:
-    """Locates nvidia-smi strictly via pinned OS paths (never PATH lookup)."""
-    if sys.platform == "win32":
-        smi_candidates = [
-            Path(os.environ.get("SystemRoot", r"C:\Windows"))
-            / "System32"
-            / "nvidia-smi.exe",
-            Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
-            / "NVIDIA Corporation"
-            / "NVSMI"
-            / "nvidia-smi.exe",
-        ]
-        for p in smi_candidates:
-            try:
-                if p.is_file() and not ingest._is_symlink_or_reparse(str(p)):
-                    return p
-            except Exception:
-                continue
-        return None
-    if sys.platform.startswith("linux"):
-        for cand in getattr(
-            hardware_deep_probe,
-            "_LINUX_NVIDIA_SMI_CANDIDATES",
-            ("/usr/bin/nvidia-smi", "/usr/local/nvidia/bin/nvidia-smi"),
-        ):
-            try:
-                resolved = hardware_deep_probe._resolve_trusted_linux_path(
-                    cand,
-                    trusted_roots=hardware_deep_probe._LINUX_TRUSTED_BIN_ROOTS,
-                    require_executable=True,
-                )
-                if resolved is not None:
-                    return resolved
-            except Exception:
-                continue
-    return None
 
 
 def _detect_nvidia_vram_stats() -> Optional[Dict[str, Optional[int]]]:
-    """Queries NVML or pinned nvidia-smi for live used, free, and total VRAM in MB (never shell=True)."""
-    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+    """Queries NVML or cached/hardened nvidia-smi via hardware_deep_probe for live used, free, and total VRAM (MB)."""
+    metrics = hardware_deep_probe.probe_nvidia_vram_metrics()
+    if metrics is None:
         return None
-
-    try:
-        nvml_res = hardware_deep_probe._query_gpus_via_nvml()
-    except Exception:
-        nvml_res = None
-    nvml_stats = _extract_max_nvidia_vram_stats(nvml_res)
-    if nvml_stats is not None:
-        return nvml_stats
-
-    smi = _find_nvidia_smi_binary()
-    if smi is None:
-        return None
-
-    def _parse_mb(raw: str) -> Optional[int]:
-        s = raw.strip()
-        if not s:
-            return None
-        try:
-            val = int(round(float(s)))
-            return val if val >= 0 else None
-        except ValueError:
-            return None
-
-    try:
-        proc = subprocess.run(
-            [
-                str(smi),
-                "--query-gpu=memory.used,memory.free,memory.total",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-            **no_window_kwargs(),
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            best: Optional[Dict[str, Optional[int]]] = None
-            for line in proc.stdout.strip().splitlines():
-                parts = [p.strip() for p in line.split(",")]
-                if len(parts) < 3:
-                    continue
-                used_mb = _parse_mb(parts[0])
-                free_mb = _parse_mb(parts[1])
-                total_mb = _parse_mb(parts[2])
-                if total_mb is None or total_mb <= 0:
-                    continue
-                if used_mb is not None and free_mb is None:
-                    free_mb = max(0, total_mb - used_mb)
-                elif free_mb is not None and used_mb is None:
-                    used_mb = max(0, total_mb - free_mb)
-                cand = {
-                    "vram_used_mb": used_mb,
-                    "vram_free_mb": free_mb,
-                    "vram_total_mb": total_mb,
-                }
-                if best is None or int(cand["vram_total_mb"] or 0) > int(
-                    best["vram_total_mb"] or 0
-                ):
-                    best = cand
-            if best is not None:
-                return best
-    except Exception:
-        pass
-    return None
+    return {
+        "vram_used_mb": metrics["vram_used_mb"],
+        "vram_free_mb": metrics["vram_free_mb"],
+        "vram_total_mb": metrics["vram_total_mb"],
+    }
 
 
 def _detect_nvidia_vram_mb() -> Optional[int]:
-    """Detects max NVIDIA total VRAM (MB) via in-process NVML, falling back to cached/live nvidia-smi."""
-    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+    """Detects max NVIDIA total VRAM (MB) via hardware_deep_probe (NVML first, then cached/hardened nvidia-smi)."""
+    metrics = hardware_deep_probe.probe_nvidia_vram_metrics()
+    if metrics is None or metrics.get("vram_total_mb") is None:
         return None
-    try:
-        nvml_res = hardware_deep_probe._query_gpus_via_nvml()
-    except Exception:
-        nvml_res = None
-    vram_mb = _extract_max_nvidia_vram_mb(nvml_res)
-    if vram_mb is not None:
-        return vram_mb
-    try:
-        smi_res = hardware_deep_probe._query_gpus_via_nvidia_smi()
-    except Exception:
-        smi_res = None
-    vram_mb = _extract_max_nvidia_vram_mb(smi_res)
-    if vram_mb is not None:
-        return vram_mb
-    stats = _detect_nvidia_vram_stats()
-    if stats and stats.get("vram_total_mb") is not None:
-        return int(stats["vram_total_mb"])
-    return None
+    return int(metrics["vram_total_mb"])
 
 
 @dataclass

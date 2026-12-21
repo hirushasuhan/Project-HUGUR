@@ -257,29 +257,8 @@ def _probe_vram_metrics() -> Dict[str, Any]:
         metrics = local_sidecars.detect_nvidia_vram_metrics()
         return _format_vram_stats_dict(metrics) if isinstance(metrics, dict) else empty
 
-    vram_stats = local_sidecars._detect_nvidia_vram_stats()
-    if isinstance(vram_stats, dict) and vram_stats.get("vram_total_mb") is not None:
-        return _format_vram_stats_dict(vram_stats)
-
     metrics = local_sidecars.detect_nvidia_vram_metrics()
-    if isinstance(metrics, dict) and metrics.get("vram_total_mb") is not None:
-        return _format_vram_stats_dict(metrics)
-
-    vram_total = local_sidecars._detect_nvidia_vram_mb()
-    if vram_total is not None:
-        return {
-            "vram_total_mb": vram_total,
-            "vram_used_mb": metrics.get("vram_used_mb")
-            if isinstance(metrics, dict)
-            else None,
-            "vram_free_mb": metrics.get("vram_free_mb")
-            if isinstance(metrics, dict)
-            else None,
-            "vram_used_pct": float(metrics.get("vram_used_pct") or 0.0)
-            if isinstance(metrics, dict)
-            else 0.0,
-        }
-    return metrics if isinstance(metrics, dict) else empty
+    return _format_vram_stats_dict(metrics) if isinstance(metrics, dict) else empty
 
 
 def _probe_ollama_loaded_details(timeout: float = 0.5) -> List[Dict[str, Any]]:
@@ -605,18 +584,10 @@ def prepare_memory_for_engine(
     if include_post_telemetry:
         after = get_host_ram_stats()
         freed_mb = round(max(0.0, after["avail_ram_mb"] - before["avail_ram_mb"]), 1)
-        vram_stats = local_sidecars._detect_nvidia_vram_stats()
-        vram_total_mb = (
-            vram_stats["vram_total_mb"]
-            if isinstance(vram_stats, dict)
-            else local_sidecars._detect_nvidia_vram_mb()
-        )
-        vram_used_mb = (
-            vram_stats.get("vram_used_mb") if isinstance(vram_stats, dict) else None
-        )
-        vram_free_mb = (
-            vram_stats.get("vram_free_mb") if isinstance(vram_stats, dict) else None
-        )
+        vram_metrics = _probe_vram_metrics()
+        vram_total_mb = vram_metrics["vram_total_mb"]
+        vram_used_mb = vram_metrics["vram_used_mb"]
+        vram_free_mb = vram_metrics["vram_free_mb"]
     else:
         after = before
         freed_mb = 0.0

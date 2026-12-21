@@ -45,26 +45,19 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
     def test_detect_nvidia_vram_stats_parses_used_free_total_and_picks_largest_gpu(
         self,
     ) -> None:
+        hdp = local_sidecars.hardware_deep_probe
         fake_smi = Path("/usr/bin/nvidia-smi")
-        csv_out = "1024, 3072, 4096\n4915, 3277, 8192\n"
+        csv_out = (
+            "0, NVIDIA GPU 0, 4096, 1024, 3072\n1, NVIDIA GPU 1, 8192, 4915, 3277\n"
+        )
         fake_proc = SimpleNamespace(returncode=0, stdout=csv_out, stderr="")
         with (
-            patch.object(
-                local_sidecars.hardware_deep_probe,
-                "_query_gpus_via_nvml",
-                return_value=None,
-            ),
-            patch.object(
-                local_sidecars.hardware_deep_probe,
-                "_query_gpus_via_nvidia_smi",
-                return_value=None,
-            ),
-            patch.object(
-                local_sidecars, "_find_nvidia_smi_binary", return_value=fake_smi
-            ),
-            patch.object(
-                local_sidecars.subprocess, "run", return_value=fake_proc
-            ) as mock_run,
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None),
+            patch.object(hdp, "_SMI_CACHE", None),
+            patch.object(hdp, "_SMI_CACHE_TS", 0.0),
+            patch.object(hdp, "_resolve_trusted_linux_path", return_value=fake_smi),
+            patch.object(hdp.subprocess, "run", return_value=fake_proc) as mock_run,
         ):
             stats = local_sidecars._detect_nvidia_vram_stats()
             self.assertEqual(
@@ -75,45 +68,43 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
                     "vram_total_mb": 8192,
                 },
             )
-            # Backward-compatible wrapper returns total MB
+            # Backward-compatible wrapper returns total MB and reuses _SMI_CACHE
             self.assertEqual(local_sidecars._detect_nvidia_vram_mb(), 8192)
-            # Verify shell=False and explicit memory.used,memory.free,memory.total query
+            self.assertEqual(mock_run.call_count, 1)
+            # Verify shell=False, stdin=DEVNULL, and hardware_deep_probe CSV query
             cmd = mock_run.call_args.args[0]
-            self.assertIn("--query-gpu=memory.used,memory.free,memory.total", cmd)
-            self.assertFalse(mock_run.call_args.kwargs.get("shell", False))
+            self.assertIn("memory.total,memory.used,memory.free", cmd[1])
+            self.assertIs(mock_run.call_args.kwargs.get("shell"), False)
+            self.assertEqual(
+                mock_run.call_args.kwargs.get("stdin"), hdp.subprocess.DEVNULL
+            )
 
     def test_detect_nvidia_vram_stats_handles_na_and_missing_binary(self) -> None:
+        hdp = local_sidecars.hardware_deep_probe
         with (
-            patch.object(
-                local_sidecars.hardware_deep_probe,
-                "_query_gpus_via_nvml",
-                return_value=None,
-            ),
-            patch.object(
-                local_sidecars.hardware_deep_probe,
-                "_query_gpus_via_nvidia_smi",
-                return_value=None,
-            ),
-            patch.object(local_sidecars, "_find_nvidia_smi_binary", return_value=None),
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None),
+            patch.object(hdp, "_SMI_CACHE", None),
+            patch.object(hdp, "_SMI_CACHE_TS", 0.0),
+            patch.object(hdp, "_resolve_trusted_linux_path", return_value=None),
         ):
             self.assertIsNone(local_sidecars._detect_nvidia_vram_stats())
             self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
 
         fake_proc = SimpleNamespace(
-            returncode=0, stdout="[N/A], [N/A], 6144\n", stderr=""
+            returncode=0, stdout="0, NVIDIA GPU, 6144, [N/A], [N/A]\n", stderr=""
         )
         with (
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None),
+            patch.object(hdp, "_SMI_CACHE", None),
+            patch.object(hdp, "_SMI_CACHE_TS", 0.0),
             patch.object(
-                local_sidecars.hardware_deep_probe,
-                "_query_gpus_via_nvml",
-                return_value=None,
-            ),
-            patch.object(
-                local_sidecars,
-                "_find_nvidia_smi_binary",
+                hdp,
+                "_resolve_trusted_linux_path",
                 return_value=Path("/usr/bin/nvidia-smi"),
             ),
-            patch.object(local_sidecars.subprocess, "run", return_value=fake_proc),
+            patch.object(hdp.subprocess, "run", return_value=fake_proc),
         ):
             stats = local_sidecars._detect_nvidia_vram_stats()
             self.assertEqual(

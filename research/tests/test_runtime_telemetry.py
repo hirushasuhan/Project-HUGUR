@@ -37,38 +37,70 @@ from research import local_sidecars, memory_optimizer  # noqa: E402
 
 class TestNvidiaVramMetrics(unittest.TestCase):
     def test_detect_nvidia_vram_metrics_parses_largest_gpu(self):
+        hdp = local_sidecars.hardware_deep_probe
         fake_proc = MagicMock(
-            returncode=0, stdout="4096, 1024, 3072\n8192, 4915, 3277\n"
+            returncode=0,
+            stdout=(
+                "0, NVIDIA GPU 0, 4096, 1024, 3072\n1, NVIDIA GPU 1, 8192, 4915, 3277\n"
+            ),
         )
         with (
-            patch.object(Path, "is_file", return_value=True),
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None),
+            patch.object(hdp, "_SMI_CACHE", None),
+            patch.object(hdp, "_SMI_CACHE_TS", 0.0),
             patch.object(
-                local_sidecars.hardware_deep_probe,
+                hdp,
                 "_resolve_trusted_linux_path",
                 return_value=Path("/usr/bin/nvidia-smi"),
             ),
-            patch.object(local_sidecars.subprocess, "run", return_value=fake_proc),
+            patch.object(hdp.subprocess, "run", return_value=fake_proc) as mock_run,
         ):
             m = local_sidecars.detect_nvidia_vram_metrics()
         self.assertEqual(m["vram_total_mb"], 8192)
         self.assertEqual(m["vram_used_mb"], 4915)
         self.assertEqual(m["vram_free_mb"], 3277)
         self.assertAlmostEqual(m["vram_used_pct"], 60.0, places=1)
+        mock_run.assert_called_once()
+        self.assertIs(mock_run.call_args.kwargs.get("shell"), False)
+        self.assertEqual(mock_run.call_args.kwargs.get("stdin"), hdp.subprocess.DEVNULL)
 
     def test_detect_nvidia_vram_metrics_missing_smi_returns_empty(self):
+        hdp = local_sidecars.hardware_deep_probe
         with (
-            patch.object(Path, "is_file", return_value=False),
-            patch.object(
-                local_sidecars.hardware_deep_probe,
-                "_resolve_trusted_linux_path",
-                return_value=None,
-            ),
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None),
+            patch.object(hdp, "_SMI_CACHE", None),
+            patch.object(hdp, "_SMI_CACHE_TS", 0.0),
+            patch.object(hdp, "_resolve_trusted_linux_path", return_value=None),
         ):
             m = local_sidecars.detect_nvidia_vram_metrics()
         self.assertIsNone(m["vram_total_mb"])
         self.assertIsNone(m["vram_used_mb"])
         self.assertIsNone(m["vram_free_mb"])
         self.assertEqual(m["vram_used_pct"], 0.0)
+
+    def test_probe_vram_metrics_unmocked_gpu_less_host_probes_once(self):
+        hdp = memory_optimizer.local_sidecars.hardware_deep_probe
+        with (
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpus_via_nvml", return_value=None) as mock_nvml,
+            patch.object(
+                hdp, "_query_gpus_via_nvidia_smi", return_value=None
+            ) as mock_smi,
+        ):
+            m = memory_optimizer._probe_vram_metrics()
+        self.assertEqual(
+            m,
+            {
+                "vram_total_mb": None,
+                "vram_used_mb": None,
+                "vram_free_mb": None,
+                "vram_used_pct": 0.0,
+            },
+        )
+        mock_nvml.assert_called_once()
+        mock_smi.assert_called_once()
 
 
 class TestRuntimeLifecycleManager(unittest.TestCase):
