@@ -78,6 +78,8 @@ class _MockStudioHandler(http.server.SimpleHTTPRequestHandler):
                     "skills": [],
                     "servers": [],
                     "roles": [],
+                    "roster": [],
+                    "available_models": [],
                 }
             )
             return
@@ -155,6 +157,25 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
         js = (UI_DIR / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("initLiveEnvironmentTelemetry", js)
         self.assertIn('cmd: "/weather"', js)
+
+    def test_theme_toggle_tooltip_and_sync_modal_guard_symbols(self) -> None:
+        html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn(
+            'id="btn-theme-mode-toggle" class="theme-toggle-btn" title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+D)"',
+            html,
+        )
+        self.assertNotIn(
+            'title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+L)"',
+            html,
+        )
+        js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        for symbol in (
+            "function getTopModal(",
+            "function hasOpenModal(",
+            "function closeModal(",
+            "function shouldBlockGlobalShortcutForModal(",
+        ):
+            self.assertIn(symbol, js)
 
 
 @unittest.skipUnless(
@@ -498,6 +519,201 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         self.assertFalse("hidden" in (popup.get_attribute("class") or ""))
         self.assertIn("/weather", popup.inner_text())
         page.keyboard.press("Escape")
+        self.assertEqual(self.page_errors, [])
+
+    def test_command_palette_focus_retention_and_fallback_restoration(self) -> None:
+        page = self.page
+        settle_js = (
+            "() => new Promise(resolve => requestAnimationFrame(() => "
+            "requestAnimationFrame(() => resolve({"
+            "activeId: document.activeElement ? document.activeElement.id : null, "
+            "appInert: Boolean(document.querySelector('.app-container')?.inert)"
+            "}))))"
+        )
+
+        # 1. Selecting a Slash Command item leaves focus in #chat-input
+        page.locator("#btn-theme-mode-toggle").focus()
+        page.keyboard.press("Control+k")
+        page.fill("#command-palette-input", "/doctor")
+        page.keyboard.press("Enter")
+        state = page.evaluate(settle_js)
+        self.assertEqual(state["activeId"], "chat-input")
+        self.assertFalse(state["appInert"])
+        self.assertEqual(page.input_value("#chat-input"), "/doctor")
+
+        # 2. Selecting a Saved Chat item leaves focus in #chat-input
+        page.evaluate("""() => {
+            if (typeof chatSessions !== 'undefined' && chatSessions.length > 0) {
+                chatSessions[0].title = 'Saved Focus Target Chat';
+            }
+            createNewChatSession();
+        }""")
+        page.locator("#btn-theme-mode-toggle").focus()
+        page.keyboard.press("Control+k")
+        page.fill("#command-palette-input", "Saved Focus Target Chat")
+        page.keyboard.press("Enter")
+        state = page.evaluate(settle_js)
+        self.assertEqual(state["activeId"], "chat-input")
+        self.assertFalse(state["appInert"])
+
+        # 3. Selecting a non-focusing item restores focus to the prior control
+        page.locator("#btn-theme-mode-toggle").focus()
+        is_light_before = page.locator("html").get_attribute("data-theme") == "light"
+        page.keyboard.press("Control+k")
+        page.fill("#command-palette-input", "Toggle Dark / Light Theme")
+        page.keyboard.press("Enter")
+        state = page.evaluate(settle_js)
+        is_light_after = page.locator("html").get_attribute("data-theme") == "light"
+        self.assertNotEqual(is_light_before, is_light_after)
+        self.assertEqual(state["activeId"], "btn-theme-mode-toggle")
+        self.assertFalse(state["appInert"])
+        self.assertEqual(self.page_errors, [])
+
+    def test_modal_shortcut_isolation_and_topmost_toggle_close(self) -> None:
+        page = self.page
+        confirmation_modal_ids = [
+            "online-consent-modal",
+            "pai-dialog-modal",
+            "model-delete-confirm-modal",
+            "api-key-remove-modal",
+        ]
+
+        for modal_id in confirmation_modal_ids:
+            page.evaluate(
+                """(id) => {
+                    const m = document.getElementById(id);
+                    if (m) m.classList.remove('hidden');
+                }""",
+                modal_id,
+            )
+            page.wait_for_timeout(30)
+
+            before_sessions = page.evaluate("() => chatSessions.length")
+            before_theme = page.locator("html").get_attribute("data-theme")
+            before_sidebar = page.locator("#app-sidebar").get_attribute("class") or ""
+            before_drawer = (
+                page.locator("#developer-log-drawer").get_attribute("class") or ""
+            )
+
+            for chord in (
+                "Control+n",
+                "Control+b",
+                "Control+Shift+D",
+                "Control+Shift+L",
+                "Control+2",
+                "Meta+2",
+                "Control+k",
+                "Control+/",
+                "?",
+            ):
+                page.keyboard.press(chord)
+
+            self.assertIn(
+                "active",
+                page.locator("#view-chat").get_attribute("class") or "",
+                f"Tab changed while {modal_id} was open",
+            )
+            self.assertEqual(
+                page.evaluate("() => chatSessions.length"),
+                before_sessions,
+                f"New chat created while {modal_id} was open",
+            )
+            self.assertEqual(
+                page.locator("html").get_attribute("data-theme"),
+                before_theme,
+                f"Theme toggled while {modal_id} was open",
+            )
+            self.assertEqual(
+                "collapsed"
+                in (page.locator("#app-sidebar").get_attribute("class") or ""),
+                "collapsed" in before_sidebar,
+                f"Sidebar toggled while {modal_id} was open",
+            )
+            self.assertEqual(
+                "hidden"
+                in (page.locator("#developer-log-drawer").get_attribute("class") or ""),
+                "hidden" in before_drawer,
+                f"Developer Logs drawer toggled while {modal_id} was open",
+            )
+            self.assertIn(
+                "hidden",
+                page.locator("#command-palette-modal").get_attribute("class") or "",
+                f"Command Palette opened while {modal_id} was open",
+            )
+            self.assertIn(
+                "hidden",
+                page.locator("#shortcuts-help-modal").get_attribute("class") or "",
+                f"Shortcuts Help modal opened while {modal_id} was open",
+            )
+
+            page.evaluate(
+                """(id) => {
+                    const m = document.getElementById(id);
+                    if (m) m.classList.add('hidden');
+                }""",
+                modal_id,
+            )
+            page.wait_for_timeout(30)
+
+        # Ctrl+K closes #command-palette-modal when it is topmost
+        palette = page.locator("#command-palette-modal")
+        page.keyboard.press("Control+k")
+        self.assertFalse("hidden" in (palette.get_attribute("class") or ""))
+        page.keyboard.press("Control+k")
+        self.assertIn("hidden", palette.get_attribute("class") or "")
+
+        # Ctrl+/ closes #shortcuts-help-modal when it is topmost
+        shortcuts_modal = page.locator("#shortcuts-help-modal")
+        page.keyboard.press("Control+/")
+        self.assertFalse("hidden" in (shortcuts_modal.get_attribute("class") or ""))
+        page.keyboard.press("Control+/")
+        self.assertIn("hidden", shortcuts_modal.get_attribute("class") or "")
+        self.assertEqual(self.page_errors, [])
+
+    def test_cmd_tab_shortcuts_editable_targets_and_theme_tooltip(self) -> None:
+        page = self.page
+
+        # Tooltip matches Ctrl+Shift+D
+        self.assertEqual(
+            page.locator("#btn-theme-mode-toggle").get_attribute("title"),
+            "Toggle Light / Dark Workstation Mode (Ctrl+Shift+D)",
+        )
+
+        # Cmd+2 (metaKey: true) outside editable targets switches to Cowork tab
+        page.evaluate("() => document.activeElement?.blur()")
+        page.keyboard.press("Meta+2")
+        self.assertIn(
+            "active", page.locator("#view-cowork").get_attribute("class") or ""
+        )
+
+        # Cmd+1 switches back to Chat tab
+        page.keyboard.press("Meta+1")
+        self.assertIn("active", page.locator("#view-chat").get_attribute("class") or "")
+
+        # Ctrl+2 and Cmd+2 inside a SELECT element must NOT switch tabs
+        page.locator("#header-model-select").focus()
+        page.keyboard.press("Control+2")
+        self.assertIn("active", page.locator("#view-chat").get_attribute("class") or "")
+        page.keyboard.press("Meta+2")
+        self.assertIn("active", page.locator("#view-chat").get_attribute("class") or "")
+
+        # Ctrl+2 and Cmd+2 inside a contenteditable element must NOT switch tabs
+        page.evaluate("""() => {
+            const el = document.createElement('div');
+            el.id = 'test-contenteditable-target';
+            el.setAttribute('contenteditable', 'true');
+            el.setAttribute('tabindex', '0');
+            el.textContent = 'Editable note';
+            document.querySelector('.app-container').appendChild(el);
+            el.focus();
+        }""")
+        page.keyboard.press("Control+2")
+        self.assertIn("active", page.locator("#view-chat").get_attribute("class") or "")
+        page.keyboard.press("Meta+2")
+        self.assertIn("active", page.locator("#view-chat").get_attribute("class") or "")
+        page.evaluate(
+            "() => document.getElementById('test-contenteditable-target')?.remove()"
+        )
         self.assertEqual(self.page_errors, [])
 
 
