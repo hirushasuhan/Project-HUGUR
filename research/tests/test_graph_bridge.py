@@ -880,6 +880,16 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 gb_inc.edges, gb_cold.edges, msg=f"edges mismatch at {step}"
             )
             self.assertEqual(
+                gb_inc._file_edge_spans,
+                gb_cold._file_edge_spans,
+                msg=f"_file_edge_spans mismatch at {step}",
+            )
+            self.assertEqual(
+                gb_inc._ordered_files,
+                gb_cold._ordered_files,
+                msg=f"_ordered_files mismatch at {step}",
+            )
+            self.assertEqual(
                 dict(gb_inc.adj_out),
                 dict(gb_cold.adj_out),
                 msg=f"adj_out mismatch at {step}",
@@ -986,6 +996,120 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             )
             self.assertEqual(pack_inc.seed_node_ids, pack_cold.seed_node_ids)
             self.assertEqual(pack_inc.text, pack_cold.text)
+
+    def test_incremental_delta_zero_edge_file_spans_parity(self) -> None:
+        def _assert_span_parity(
+            ws: Path, gb_inc: graph_bridge.WorkspaceGraphBridge, step: str
+        ) -> None:
+            gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
+            gb_cold.ensure_index(incremental=False)
+            self.assertEqual(
+                gb_inc._ordered_files,
+                gb_cold._ordered_files,
+                msg=f"_ordered_files mismatch at {step}",
+            )
+            self.assertEqual(
+                gb_inc._file_edge_spans,
+                gb_cold._file_edge_spans,
+                msg=f"_file_edge_spans mismatch at {step}",
+            )
+            self.assertEqual(
+                gb_inc.edges, gb_cold.edges, msg=f"edges mismatch at {step}"
+            )
+            self.assertEqual(
+                dict(gb_inc.adj_out),
+                dict(gb_cold.adj_out),
+                msg=f"adj_out mismatch at {step}",
+            )
+            self.assertEqual(
+                dict(gb_inc.adj_in),
+                dict(gb_cold.adj_in),
+                msg=f"adj_in mismatch at {step}",
+            )
+            expected_topo = graph_bridge._topology_hash(
+                gb_cold.nodes.keys(),
+                ((e["source"], e["target"], e["relation"]) for e in gb_cold.edges),
+            )
+            self.assertEqual(
+                f"{gb_inc._topo_acc:032x}",
+                expected_topo,
+                msg=f"topo mismatch at {step}",
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "a.py").write_text(
+                "def helper_a():\n    return 1\n\n"
+                "def caller_a():\n    return helper_a()\n",
+                encoding="utf-8",
+            )
+            (ws / "c.py").write_text(
+                "from a import helper_a\n\ndef caller_c():\n    return helper_a()\n",
+                encoding="utf-8",
+            )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            _assert_span_parity(ws, gb, "initial")
+
+            # 1. Add a zero-edge file b.py between a.py and c.py
+            (ws / "b.py").write_text("VALUE = 42\n", encoding="utf-8")
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "add_zero_edge_middle")
+
+            # 2. Modify c.py (following b.py in walk order)
+            (ws / "c.py").write_text(
+                "from a import helper_a, caller_a\n\n"
+                "def caller_c():\n    return helper_a() + caller_a()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "modify_after_zero_edge")
+
+            # 3. Delete c.py (following b.py in walk order)
+            (ws / "c.py").unlink()
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "delete_after_zero_edge")
+
+            # 4. Add multiple zero-edge files in one batch (start, middle, end)
+            (ws / "0_start.py").write_text("START = 0\n", encoding="utf-8")
+            (ws / "b2.py").write_text("MID = 2\n", encoding="utf-8")
+            (ws / "z_end.py").write_text("END = 9\n", encoding="utf-8")
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "batch_zero_edge_start_mid_end")
+
+            # 5. Add edge-bearing d.py, drop its edges to zero, then restore edges
+            (ws / "d.py").write_text(
+                "from a import helper_a\n\ndef caller_d():\n    return helper_a()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "add_d_with_edges")
+
+            (ws / "d.py").write_text("CONSTANT_D = 1\n", encoding="utf-8")
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "drop_d_to_zero_edges")
+
+            (ws / "d.py").write_text(
+                "from a import caller_a\n\ndef caller_d():\n    return caller_a()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "restore_d_edges")
+
+            # 6. Delete a zero-edge file in a later update
+            (ws / "b.py").unlink()
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "delete_zero_edge_file")
+
+            # 7. Defensive fallback: missing predecessor span rebuilds contiguous spans from 0
+            gb._file_edge_spans.pop("b2.py", None)
+            (ws / "d.py").write_text(
+                "from a import helper_a\n\ndef caller_d_v2():\n    return helper_a()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "missing_predecessor_span_fallback")
 
     def test_delta_journal_replay_crash_recovery_and_symlink_negative_control(
         self,

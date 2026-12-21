@@ -1510,7 +1510,11 @@ class WorkspaceGraphBridge:
                 )
                 self._file_resolved_edges[rel] = new_edges
 
-            if old_edges == new_edges and not is_deleted:
+            if (
+                old_edges == new_edges
+                and not is_deleted
+                and rel in self._file_edge_spans
+            ):
                 continue
 
             for ed in old_edges:
@@ -1580,7 +1584,11 @@ class WorkspaceGraphBridge:
                     prev_span = self._file_edge_spans.get(
                         self._ordered_files[earliest_idx - 1]
                     )
-                    cursor = prev_span[1] if prev_span is not None else 0
+                    if prev_span is None:
+                        earliest_idx = 0
+                        cursor = 0
+                    else:
+                        cursor = prev_span[1]
                 for idx in range(earliest_idx, len(self._ordered_files)):
                     f = self._ordered_files[idx]
                     elen = len(self._file_resolved_edges.get(f, ()))
