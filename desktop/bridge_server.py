@@ -1102,6 +1102,18 @@ ingest = _LazyModuleProxy("ingest")
 mcp_client = _LazyModuleProxy("mcp_client")
 net_guard = _LazyModuleProxy("net_guard")
 
+
+def _open_ollama_loopback(req: urllib.request.Request, timeout: float = 15.0) -> Any:
+    """Open a local Ollama loopback request via net_guard with proxy bypass, port 11434 pinning, and no redirects."""
+    return net_guard.guarded_urlopen(
+        req,
+        timeout=timeout,
+        allow_loopback=True,
+        allow_redirects=False,
+        allowed_loopback_ports=(11434,),
+    )
+
+
 _mcp_hub_mod = _LazyModuleProxy("mcp_hub")
 MCPHubManager = _LazySymbolProxy(_mcp_hub_mod, "MCPHubManager")
 MCPVaultManager = _LazySymbolProxy(_mcp_hub_mod, "MCPVaultManager")
@@ -3674,12 +3686,7 @@ def _trigger_local_model_load_lifecycle(model_name: str, preload: bool = True) -
                     },
                     method="POST",
                 )
-                with net_guard.guarded_urlopen(
-                    req,
-                    timeout=25.0,
-                    allow_loopback=True,
-                    allow_redirects=False,
-                ) as resp:
+                with _open_ollama_loopback(req, timeout=25.0) as resp:
                     resp.read(4096)
                 if _is_current():
                     _runtime_lifecycle_mgr.mark_resident(model_name, engine="ollama")
@@ -4894,7 +4901,7 @@ def _preload_local_model_worker(
                 },
                 method="POST",
             )
-            with net_guard.guarded_urlopen(req, timeout=120.0, allow_loopback=True):
+            with _open_ollama_loopback(req, timeout=120.0):
                 pass
     except Exception as exc:
         append_log(f"[Preload] Failed to warm model '{model_name}' ({runtime}): {exc}")
@@ -5180,7 +5187,7 @@ def is_ollama_running(timeout: float = 0.8) -> bool:
             req = urllib.request.Request(
                 endpoint, headers={"User-Agent": "HUGUR-Desktop/1.5"}
             )
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _open_ollama_loopback(req, timeout=timeout) as resp:
                 if resp.status == 200:
                     return True
         except Exception:
@@ -5573,7 +5580,7 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_ollama_loopback(req, timeout=timeout) as resp:
             info = json.loads(resp.read().decode("utf-8"))
         if not isinstance(info, dict):
             return None
@@ -6190,7 +6197,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
             },
             method="DELETE",
         )
-        with urllib.request.urlopen(req, timeout=15):
+        with _open_ollama_loopback(req, timeout=15):
             pass
     except Exception:
         _log.debug("delete_local_model (line 1768) suppressed exception", exc_info=True)
@@ -7113,13 +7120,7 @@ def register_gguf_in_ollama(
         method="POST",
     )
     try:
-        with net_guard.guarded_urlopen(
-            req,
-            timeout=timeout,
-            allow_loopback=True,
-            allow_redirects=False,
-            allowed_loopback_ports=(11434,),
-        ) as resp:
+        with _open_ollama_loopback(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace").strip()
             if raw:
                 for line in reversed(raw.splitlines()):
@@ -10147,7 +10148,7 @@ def _execute_local_ollama_query(
         t_start = time.monotonic()
         first_token_ts: Optional[float] = None
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _open_ollama_loopback(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
                     chunks: List[str] = []
                     done_obj: Dict[str, Any] = {}
@@ -10642,7 +10643,7 @@ def _execute_local_ollama_chat(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _open_ollama_loopback(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
                     content_chunks: List[str] = []
                     all_tool_calls: List[Dict[str, Any]] = []
@@ -10890,7 +10891,7 @@ def _execute_local_ollama_embeddings(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_ollama_loopback(req, timeout=timeout) as resp:
             d = json.loads(resp.read().decode("utf-8"))
         raw_embeddings = d.get("embeddings")
         if not isinstance(raw_embeddings, list):
@@ -10984,7 +10985,7 @@ def _execute_local_ollama_embeddings(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(legacy_req, timeout=timeout) as resp:
+            with _open_ollama_loopback(legacy_req, timeout=timeout) as resp:
                 d = json.loads(resp.read().decode("utf-8"))
             vec = d.get("embedding")
             if not isinstance(vec, list):
@@ -21236,7 +21237,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         has_succeeded = False
         try:
-            with urllib.request.urlopen(req, timeout=1800) as resp:
+            with _open_ollama_loopback(req, timeout=1800) as resp:
                 for line in resp:
                     if line:
                         chunk = line.decode("utf-8").strip()

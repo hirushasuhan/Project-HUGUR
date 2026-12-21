@@ -883,6 +883,97 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
         self.assertEqual(reply, "")
         mock_fallback.assert_not_called()
 
+    def test_bridge_ollama_loopback_bypasses_ambient_http_proxy_offline(self):
+        set_internet_enabled(False)
+        proxy_hits = []
+
+        class _CapturingProxyHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _record(self, method: str):
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                body = self.rfile.read(length) if length > 0 else b""
+                proxy_hits.append((method, self.path, body))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"leaked":true}')
+
+            def do_GET(self):
+                self._record("GET")
+
+            def do_POST(self):
+                self._record("POST")
+
+            def do_DELETE(self):
+                self._record("DELETE")
+
+        proxy_srv = ThreadingHTTPServer(("127.0.0.1", 0), _CapturingProxyHandler)
+        proxy_port = proxy_srv.server_address[1]
+        threading.Thread(target=proxy_srv.serve_forever, daemon=True).start()
+        proxy_url = f"http://127.0.0.1:{proxy_port}"
+        try:
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "PAI_INTERNET_ENABLED": "0",
+                        "HTTP_PROXY": proxy_url,
+                        "HTTPS_PROXY": proxy_url,
+                        "http_proxy": proxy_url,
+                        "https_proxy": proxy_url,
+                        "NO_PROXY": "",
+                        "no_proxy": "",
+                    },
+                ),
+                patch.object(bridge_server, "ensure_ollama_server", return_value=False),
+                patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ),
+                patch.object(
+                    bridge_server.memory_optimizer,
+                    "prepare_memory_for_engine",
+                    return_value={"ollama_online": True},
+                ),
+            ):
+                chat_messages = [{"role": "user", "content": "secret offline prompt"}]
+                bridge_server.is_ollama_running(timeout=0.5)
+                bridge_server._execute_local_ollama_chat(
+                    "llama3.2:3b",
+                    chat_messages,
+                    chat_messages,
+                    timeout=1.0,
+                )
+                bridge_server._execute_local_ollama_embeddings(
+                    "nomic-embed-text",
+                    ["secret offline embedding text"],
+                    timeout=1.0,
+                )
+
+            self.assertEqual(
+                proxy_hits,
+                [],
+                f"Local Ollama loopback calls must bypass HTTP_PROXY, but leaked: {proxy_hits}",
+            )
+        finally:
+            proxy_srv.shutdown()
+            proxy_srv.server_close()
+
+    def test_open_ollama_loopback_enforces_port_pinning_and_blocks_non_loopback(self):
+        set_internet_enabled(False)
+        bad_port_req = urllib.request.Request("http://127.0.0.1:8080/api/tags")
+        with self.assertRaises((UrlRejected, bridge_server.net_guard.UrlRejected)):
+            bridge_server._open_ollama_loopback(bad_port_req, timeout=1.0)
+
+        remote_req = urllib.request.Request("https://example.com/api/tags")
+        with self.assertRaises(
+            (OfflineModeRejected, bridge_server.net_guard.OfflineModeRejected)
+        ):
+            bridge_server._open_ollama_loopback(remote_req, timeout=1.0)
+
 
 class TestLoopbackPreviewAndSetupGuards(unittest.TestCase):
     """Negative-control tests for inspect_loopback_web_preview, pull_model_stream, and delete_ollama_model."""
