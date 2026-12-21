@@ -942,23 +942,17 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
     def test_chat_interactive_dock_focus_trap_inert_isolation_and_escape_restoration(
         self,
     ):
-        # #chat-interactive-dock (role="dialog") hosts HITL permission prompts and agent
-        # clarification questions; it must be managed by setupModalAccessibilityController().
+        # #chat-interactive-dock (role="dialog") hosts agent clarification questions;
+        # it must be managed by setupModalAccessibilityController().
         res = self.page.evaluate(
             """async () => {
                 const trigger = document.getElementById('chat-input');
                 trigger.focus();
 
-                showChatPermissionDock(
-                    {
-                        action_id: 'act-a11y-1',
-                        title: 'Run shell command',
-                        command: 'echo hello',
-                        safety: 'Verify command before approving.',
-                        options: ['Approve once', 'Deny'],
-                    },
-                    async () => {}
-                );
+                showChatQuestionDock({
+                    question: 'Which workspace target should be audited?',
+                    options: ['Current workspace', 'Cancel'],
+                });
                 await new Promise(r => setTimeout(r, 30));
 
                 const dock = document.getElementById('chat-interactive-dock');

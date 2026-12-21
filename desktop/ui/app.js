@@ -785,7 +785,6 @@ const headerProjectSelect = document.getElementById("header-project-select");
 const btnHeaderBrowseFolder = document.getElementById("btn-header-browse-folder");
 const toggleInternet = document.getElementById("toggle-internet");
 const toggleFactcheck = document.getElementById("toggle-factcheck");
-const btnOpenSettings = document.getElementById("btn-open-settings");
 
 // Chat DOM
 const messagesList = document.getElementById("messages-list");
@@ -1068,9 +1067,6 @@ const cfgModelName = document.getElementById("cfg-model-name");
 const cfgProviderUrl = document.getElementById("cfg-provider-url");
 const cfgApiKey = document.getElementById("cfg-api-key");
 const btnToggleKeyVis = document.getElementById("btn-toggle-key-visibility");
-const saveStatusNotice = document.getElementById("save-model-status");
-const configuredModelsList = document.getElementById("configured-models-list");
-const configuredCountSpan = document.getElementById("configured-count");
 
 // Antigravity Supervisor Log & Toggle (inside Unified Run Composer)
 const antigravityLog = document.getElementById("antigravity-log");
@@ -1078,8 +1074,6 @@ const toggleAgTeamMode = document.getElementById("toggle-ag-team-mode");
 
 // Toast Container & Modals
 const toastContainer = document.getElementById("toast-container");
-const settingsModal = document.getElementById("settings-modal");
-const btnCloseSettings = document.getElementById("btn-close-settings");
 const btnSaveSettings = document.getElementById("btn-save-settings");
 const btnResetSettings = document.getElementById("btn-reset-settings");
 const settingFontFamily = document.getElementById("setting-font-family");
@@ -12087,87 +12081,6 @@ function wireDevServerStopButtons(containerEl) {
   });
 }
 
-function showChatPermissionDock(pending, onSubmitDecision) {
-  if (!pending || !pending.action_id) return;
-  initChatInteractiveDock();
-  const dock = document.getElementById("chat-interactive-dock");
-  const badge = document.getElementById("cid-badge");
-  const title = document.getElementById("cid-title");
-  const sub = document.getElementById("cid-subtitle");
-  const safetyBanner = document.getElementById("cid-safety");
-  const cmdPre = document.getElementById("cid-command-preview");
-  const optList = document.getElementById("cid-options-list");
-  const input = document.getElementById("cid-custom-input");
-  const submitBtn = document.getElementById("cid-custom-submit");
-  if (!dock || !optList) return;
-
-  const spec = pending.spec || {};
-  const cmd = spec.command || pending.step_description || "";
-  const cwd = spec.cwd || activeProjectPath || "Current Workspace";
-  const prefix = typeof spec.prefix === "string" ? spec.prefix.trim() : "";
-  const safetyWarning =
-    pending.safety ||
-    pending.safetyNote ||
-    spec.safety ||
-    spec.safety_warning ||
-    (spec.is_dev_server
-      ? "Safety Warning: Starting a local dev server executes workspace scripts with your user privileges."
-      : "Safety Warning: Executing a terminal command runs with your OS user privileges and can modify workspace files.");
-
-  dock.classList.add("permission-mode");
-  if (badge) badge.textContent = spec.is_dev_server ? "Dev Server Permission" : "Terminal Permission";
-  if (title) title.textContent = `Run ${spec.shell ? spec.shell.toUpperCase() : "PowerShell"} command in ${cwd}?`;
-  if (sub) {
-    sub.textContent = spec.is_dev_server
-      ? "Starts dev server in background and captures its local URL without blocking chat."
-      : (prefix
-          ? "Review the command below, allow once or for this project session, or enter a custom command."
-          : "Review the command below, allow once, or enter a custom command to re-stage for review.");
-    sub.classList.remove("hidden");
-  }
-  if (safetyBanner) {
-    safetyBanner.textContent = safetyWarning;
-    safetyBanner.classList.remove("hidden");
-  }
-  if (cmdPre) {
-    cmdPre.textContent = cmd;
-    cmdPre.classList.remove("hidden");
-  }
-  if (input) {
-    input.value = "";
-    input.placeholder = "Custom command to stage instead (e.g. npm run dev -- --port 4000)...";
-  }
-  if (submitBtn) submitBtn.textContent = "Stage Custom";
-
-  _interactiveDockSubmitFn = async (customCmd) => {
-    hideChatInteractiveDock();
-    await onSubmitDecision(true, { custom_command: customCmd });
-  };
-
-  optList.innerHTML = "";
-  const actions = [
-    { label: "Allow Once (Run)", tone: "tone-allow", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, {}); } },
-  ];
-  if (prefix) {
-    actions.push({
-      label: `Allow "${prefix}" for Project`,
-      tone: "tone-session",
-      handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, { session_allow: true }); },
-    });
-  }
-  actions.push({ label: "Decline", tone: "tone-decline", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(false, {}); } });
-  actions.forEach((act, idx) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `cid-option-btn ${act.tone}`;
-    btn.innerHTML = `<span class="cid-option-num">${idx + 1}.</span><span>${escapeHtml(act.label)}</span>`;
-    btn.addEventListener("click", act.handler);
-    optList.appendChild(btn);
-  });
-
-  dock.classList.remove("hidden");
-}
-
 function isResponseWorkflowWorthy(text, userPrompt = "", extra = {}) {
   if (extra && typeof extra.workflow_worthy === "boolean") {
     return extra.workflow_worthy;
@@ -15787,7 +15700,6 @@ function bindOfficeControlPlaneEvents() {
 // Virtual Software Development Office Controller (Live Desks, Batons & Thoughts)
 // ============================================================================
 let _activeOfficeRunId = "";
-let _officePollTimer = null;
 let _lastOfficeState = null;
 let _selectedOfficeRole = "project_manager";
 let _officeAutoFollow = true;
@@ -16409,10 +16321,6 @@ function renderVirtualOfficeStage(state, opts = {}) {
 function stopOfficePolling() {
   _activeOfficeSubscription = null;
   _officeFallbackPoller.stop();
-  if (_officePollTimer && typeof _officePollTimer.stop === "function") {
-    _officePollTimer.stop();
-  }
-  _officePollTimer = null;
 }
 
 function triggerOfficeResync(runId = "") {
