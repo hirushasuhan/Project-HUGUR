@@ -1822,14 +1822,55 @@ class LocalGGUFIndexer:
 # ---------------------------------------------------------------------------
 
 
+ALLOWED_DOWNLOAD_EXTENSIONS: Tuple[str, ...] = (".gguf",)
+
+
+def _validate_download_path_syntax(path_str: str) -> Optional[str]:
+    """Validate download destination path syntax; return an error string or None."""
+    if not path_str or not path_str.strip():
+        return "Download target directory cannot be empty."
+    if any(ord(c) < 32 for c in path_str):
+        return "Control characters rejected in download target directory."
+    if ingest.has_ads_colon(path_str):
+        return "Alternate data stream path rejected in download target directory."
+    norm_parts = [
+        pt for pt in path_str.replace("\\", "/").split("/") if pt not in ("", ".")
+    ]
+    for pt in norm_parts:
+        if len(pt) == 2 and pt[1] == ":" and pt[0].isalpha():
+            continue
+        if pt == "..":
+            return "Path traversal component rejected in download target directory."
+        if ingest.is_reserved_device_name(pt):
+            return "Reserved device name rejected in download target directory."
+    return None
+
+
 def _sanitize_download_filename(filename: str) -> str:
-    base = Path(filename or "").name.strip()
-    if not base or base in (".", "..") or "/" in base or "\\" in base or ":" in base:
+    raw = str(filename or "").strip()
+    if (
+        not raw
+        or any(ord(c) < 32 for c in raw)
+        or "/" in raw
+        or "\\" in raw
+        or ":" in raw
+    ):
         raise ValueError(f"Invalid download filename: {filename!r}")
+    base = Path(raw).name.strip()
+    if not base or base in (".", "..") or base.startswith("."):
+        raise ValueError(f"Invalid or hidden download filename rejected: {filename!r}")
     if ingest.is_reserved_device_name(base) or ingest.has_ads_colon(base):
         raise ValueError(f"Reserved filename rejected: {filename!r}")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", base):
         base = re.sub(r"[^A-Za-z0-9._-]+", "_", base)
+    if not base or base.startswith("."):
+        raise ValueError(f"Invalid or hidden download filename rejected: {filename!r}")
+    ext = Path(base).suffix.lower()
+    if ext not in ALLOWED_DOWNLOAD_EXTENSIONS or base.lower() == ext:
+        raise ValueError(
+            f"Unsupported download file extension for {filename!r}; "
+            f"allowed: {', '.join(ALLOWED_DOWNLOAD_EXTENSIONS)}"
+        )
     return base
 
 
@@ -1866,14 +1907,218 @@ class HubDownloadManager:
             else get_download_queue_path()
         )
 
-    def _get_default_target_dir(self) -> Path:
+    def _get_storage_root(self) -> Path:
         if callable(self._storage_root_fn):
-            base = Path(self._storage_root_fn())
-        else:
-            base = _get_pai_home() / "models"
-        target = base / "gguf"
+            return Path(self._storage_root_fn())
+        return _get_pai_home() / "models"
+
+    def _get_default_target_dir_path(self) -> Path:
+        return self._get_storage_root() / "gguf"
+
+    def _get_default_target_dir(self) -> Path:
+        target = self._get_default_target_dir_path()
         target.mkdir(parents=True, exist_ok=True)
         return target
+
+    def _get_allowed_target_roots(self) -> List[Tuple[Path, Path]]:
+        """Return deduplicated (raw_root, resolved_root) pairs for approved model roots."""
+        candidates: List[Path] = [self._get_storage_root()]
+        if self._indexer is not None:
+            try:
+                for wf in self._indexer.list_watch_folders() or []:
+                    wf_str = str(wf.get("path") or "").strip()
+                    if not wf_str:
+                        continue
+                    ok, _err, wf_res = _validate_watch_folder_path(wf_str)
+                    if ok and wf_res is not None:
+                        candidates.append(Path(wf_str))
+            except Exception:
+                pass
+
+        roots: List[Tuple[Path, Path]] = []
+        seen: set[str] = set()
+        for cand in candidates:
+            try:
+                raw_expanded = Path(os.path.expanduser(str(cand)))
+                if os.path.lexists(str(raw_expanded)) and ingest._is_symlink_or_reparse(
+                    str(raw_expanded)
+                ):
+                    continue
+                resolved = raw_expanded.resolve()
+                if os.path.lexists(str(resolved)) and ingest._is_symlink_or_reparse(
+                    str(resolved)
+                ):
+                    continue
+                key = os.path.normcase(os.path.normpath(str(resolved)))
+                if key not in seen:
+                    seen.add(key)
+                    roots.append((raw_expanded, resolved))
+            except OSError:
+                continue
+        return roots
+
+    @staticmethod
+    def _has_symlink_ancestor_between(
+        root_raw: Path,
+        root_res: Path,
+        raw_target: Path,
+        resolved_target: Path,
+    ) -> bool:
+        """Return True if raw_target or any component from matched root down to target is a symlink/reparse."""
+        try:
+            if os.path.lexists(str(raw_target)) and ingest._is_symlink_or_reparse(
+                str(raw_target)
+            ):
+                return True
+        except OSError:
+            return True
+
+        raw_norm = Path(os.path.abspath(str(raw_target)))
+        root_raw_norm = Path(os.path.abspath(str(root_raw)))
+        root_res_norm = Path(os.path.abspath(str(root_res)))
+
+        matched_base: Optional[Path] = None
+        rel_parts: Tuple[str, ...] = ()
+        for base_cand in (root_res_norm, root_raw_norm):
+            try:
+                rel_parts = raw_norm.relative_to(base_cand).parts
+                matched_base = base_cand
+                break
+            except ValueError:
+                continue
+
+        if matched_base is not None:
+            cur = matched_base
+            for part in rel_parts:
+                cur = cur / part
+                try:
+                    if os.path.lexists(str(cur)) and ingest._is_symlink_or_reparse(
+                        str(cur)
+                    ):
+                        return True
+                except OSError:
+                    return True
+        else:
+            # raw_norm may differ lexically from root_res_norm/root_raw_norm either
+            # because it traverses an external symlink/reparse point (must reject)
+            # or because of a non-symlink OS path alias such as a Windows 8.3 short
+            # name (e.g. RUNNER~1 vs runneradmin). Walk every existing ancestor of
+            # raw_norm outside the approved root's own ancestor chain and reject if
+            # any component is a symlink or reparse point.
+            root_ancestors = {
+                os.path.normcase(str(anc))
+                for base in (root_raw_norm, root_res_norm)
+                for anc in (base, *base.parents)
+            }
+            for anc in (raw_norm, *raw_norm.parents):
+                if os.path.normcase(str(anc)) in root_ancestors:
+                    break
+                try:
+                    if os.path.lexists(str(anc)) and ingest._is_symlink_or_reparse(
+                        str(anc)
+                    ):
+                        return True
+                except OSError:
+                    return True
+
+        try:
+            res_parts = resolved_target.relative_to(root_res).parts
+        except ValueError:
+            return True
+        cur_res = root_res
+        for part in res_parts:
+            cur_res = cur_res / part
+            try:
+                if os.path.lexists(str(cur_res)) and ingest._is_symlink_or_reparse(
+                    str(cur_res)
+                ):
+                    return True
+            except OSError:
+                return True
+
+        return False
+
+    def validate_target_dir(
+        self, target_dir: Optional[str]
+    ) -> Tuple[bool, str, Optional[Path]]:
+        """Validate target_dir against approved model storage roots and watch folders without creating directories."""
+        if target_dir is None:
+            raw_storage = self._get_storage_root()
+            raw_default = self._get_default_target_dir_path()
+            try:
+                storage_res = raw_storage.resolve()
+                default_res = raw_default.resolve()
+            except OSError as exc:
+                return False, f"Invalid default download directory: {exc}", None
+            if os.path.lexists(str(raw_storage)) and ingest._is_symlink_or_reparse(
+                str(raw_storage)
+            ):
+                return (
+                    False,
+                    "Symlink or reparse point model storage root rejected.",
+                    None,
+                )
+            if self._has_symlink_ancestor_between(
+                raw_storage, storage_res, raw_default, default_res
+            ):
+                return (
+                    False,
+                    "Symlink or reparse point rejected in default download directory.",
+                    None,
+                )
+            return True, "", default_res
+
+        if not isinstance(target_dir, str):
+            return False, "Download target directory must be a string.", None
+
+        raw = target_dir.strip()
+        if not raw:
+            return self.validate_target_dir(None)
+
+        syntax_err = _validate_download_path_syntax(raw)
+        if syntax_err is not None:
+            return False, syntax_err, None
+
+        raw_path = Path(os.path.expanduser(raw))
+        if not raw_path.is_absolute():
+            return False, "Download target directory must be an absolute path.", None
+
+        if os.path.lexists(str(raw_path)) and ingest._is_symlink_or_reparse(
+            str(raw_path)
+        ):
+            return False, "Symlinked target download directory rejected.", None
+
+        try:
+            resolved = raw_path.resolve()
+        except OSError as exc:
+            return False, f"Invalid download target directory: {exc}", None
+
+        allowed_roots = self._get_allowed_target_roots()
+        matched_pair: Optional[Tuple[Path, Path]] = None
+        for root_raw, root_res in allowed_roots:
+            try:
+                if resolved.is_relative_to(root_res):
+                    matched_pair = (root_raw, root_res)
+                    break
+            except (ValueError, OSError):
+                continue
+
+        if matched_pair is None:
+            return (
+                False,
+                "Access denied: target_dir is outside approved model storage roots and watch folders.",
+                None,
+            )
+
+        root_raw, root_res = matched_pair
+        if self._has_symlink_ancestor_between(root_raw, root_res, raw_path, resolved):
+            return (
+                False,
+                "Symlink or reparse point ancestor rejected in target download directory.",
+                None,
+            )
+
+        return True, "", resolved
 
     def _load_queue(self) -> None:
         p = self._get_queue_path()
@@ -1972,14 +2217,12 @@ class HubDownloadManager:
                 "error": "model_id and at least one file are required.",
             }
 
-        dest_dir = Path(target_dir) if target_dir else self._get_default_target_dir()
-        if ingest._is_symlink_or_reparse(str(dest_dir)):
+        ok_dir, dir_err, dest_res = self.validate_target_dir(target_dir)
+        if not ok_dir or dest_res is None:
             return {
                 "success": False,
-                "error": "Symlinked target download directory rejected.",
+                "error": dir_err or "Invalid target download directory.",
             }
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_res = dest_dir.resolve()
 
         prepared_files: List[Dict[str, Any]] = []
         total_bytes = 0
@@ -1998,13 +2241,28 @@ class HubDownloadManager:
                 )
             except ValueError as exc:
                 return {"success": False, "error": str(exc)}
-            final_path = (dest_res / safe_name).resolve()
+            raw_final = dest_res / safe_name
+            if os.path.lexists(str(raw_final)) and ingest._is_symlink_or_reparse(
+                str(raw_final)
+            ):
+                return {
+                    "success": False,
+                    "error": "Symlink or reparse point rejected at download destination.",
+                }
+            final_path = raw_final.resolve()
             if not final_path.is_relative_to(dest_res):
                 return {
                     "success": False,
                     "error": "Path traversal rejected in download destination.",
                 }
             part_path = final_path.with_name(final_path.name + ".part")
+            if os.path.lexists(str(part_path)) and ingest._is_symlink_or_reparse(
+                str(part_path)
+            ):
+                return {
+                    "success": False,
+                    "error": "Symlink or reparse point rejected at partial download path.",
+                }
             sz = max(0, int(f.get("size_bytes") or 0))
             total_bytes += sz
             prepared_files.append(
@@ -2031,6 +2289,8 @@ class HubDownloadManager:
                     "error": "",
                 }
             )
+
+        dest_res.mkdir(parents=True, exist_ok=True)
 
         job_id = f"dl-{uuid.uuid4().hex[:10]}"
         now = time.time()
@@ -2294,11 +2554,14 @@ class HubDownloadManager:
                 self._emit_event("verifying", job, {"filename": f["filename"]})
 
                 hasher = hashlib.sha256()
+                magic_prefix = b""
                 with part_path.open("rb") as verify_fp:
                     while True:
                         buf = verify_fp.read(1024 * 1024)
                         if not buf:
                             break
+                        if len(magic_prefix) < 4:
+                            magic_prefix += buf[: 4 - len(magic_prefix)]
                         hasher.update(buf)
                 actual_sha = hasher.hexdigest().lower()
                 f["sha256_actual"] = actual_sha
@@ -2314,7 +2577,28 @@ class HubDownloadManager:
                         f"(expected {expected_sha[:12]}..., got {actual_sha[:12]}...)."
                     )
 
-                f["sha256_verified"] = True
+                if final_path.suffix.lower() == ".gguf" and magic_prefix != b"GGUF":
+                    try:
+                        part_path.unlink()
+                    except OSError:
+                        pass
+                    raise ValueError(
+                        f"Invalid GGUF magic header for {f['filename']} "
+                        "(expected b'GGUF')."
+                    )
+
+                if (
+                    os.path.lexists(str(part_path))
+                    and ingest._is_symlink_or_reparse(str(part_path))
+                ) or (
+                    os.path.lexists(str(final_path))
+                    and ingest._is_symlink_or_reparse(str(final_path))
+                ):
+                    raise ValueError(
+                        f"Symlink or reparse point rejected at download destination for {f['filename']}."
+                    )
+
+                f["sha256_verified"] = bool(expected_sha)
                 os.replace(part_path, final_path)
                 f["status"] = "completed"
                 f["size_bytes"] = final_path.stat().st_size
