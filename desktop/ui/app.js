@@ -10430,6 +10430,7 @@ function renderChatHistorySidebar(options = {}) {
     footerEl.setAttribute("aria-live", "polite");
     footerEl.textContent = `${filtered.length} ${filtered.length === 1 ? "match" : "matches"} across ${chatSessions.length} saved ${chatSessions.length === 1 ? "chat" : "chats"}`;
     chatHistoryList.appendChild(footerEl);
+  }
   if (announceSearch) {
     if (trimmedQuery) {
       announceChatHistorySearchStatus(
