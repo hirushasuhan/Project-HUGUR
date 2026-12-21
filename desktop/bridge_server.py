@@ -19,6 +19,7 @@ import base64
 import collections
 import copy
 import errno
+import gzip
 import hmac
 import io
 import json
@@ -13029,6 +13030,104 @@ def _looks_like_image_generation_request(prompt_text: str) -> bool:
     return True
 
 
+_STATIC_COMPRESSIBLE_MEDIA_TYPES = frozenset(
+    {
+        "text/html",
+        "text/css",
+        "application/javascript",
+        "application/manifest+json",
+        "image/svg+xml",
+    }
+)
+_STATIC_GZIP_CACHE_LOCK = threading.Lock()
+_STATIC_GZIP_CACHE: OrderedDict[Tuple[str, int, int], bytes] = OrderedDict()
+_STATIC_GZIP_CACHE_MAX_ENTRIES = 64
+_STATIC_GZIP_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_STATIC_GZIP_CACHE_MAX_ENTRY_BYTES = 4 * 1024 * 1024
+_STATIC_IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+
+
+def _accepts_gzip(accept_encoding: str) -> bool:
+    """Return True if Accept-Encoding allows gzip with a positive quality value."""
+    if not accept_encoding:
+        return False
+    for raw_part in accept_encoding.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        segments = [seg.strip() for seg in part.split(";")]
+        encoding = segments[0].lower()
+        if encoding not in ("gzip", "x-gzip"):
+            continue
+        q_val = 1.0
+        for param in segments[1:]:
+            if "=" not in param:
+                continue
+            k, v = param.split("=", 1)
+            if k.strip().lower() == "q":
+                try:
+                    q_val = float(v.strip())
+                except ValueError:
+                    q_val = 0.0
+                if math.isnan(q_val) or q_val < 0.0:
+                    q_val = 0.0
+                break
+        return q_val > 0.0
+    return False
+
+
+def _etag_matches(if_none_match: str, etag: str) -> bool:
+    """Return True if If-None-Match matches etag per RFC 9110 weak comparison."""
+    if not if_none_match:
+        return False
+    for raw_tag in if_none_match.split(","):
+        tag = raw_tag.strip()
+        if not tag:
+            continue
+        if tag == "*":
+            return True
+        if tag.startswith(("W/", "w/")):
+            tag = tag[2:].strip()
+        if tag == etag:
+            return True
+    return False
+
+
+def _get_cached_gzip_bytes(
+    resolved_path: Path, st_mtime_ns: int, st_size: int
+) -> bytes:
+    """Return gzip-compressed bytes for resolved_path using a bounded mtime-keyed cache."""
+    path_key = str(resolved_path)
+    cache_key = (path_key, st_mtime_ns, st_size)
+    with _STATIC_GZIP_CACHE_LOCK:
+        cached = _STATIC_GZIP_CACHE.get(cache_key)
+        if cached is not None:
+            _STATIC_GZIP_CACHE.move_to_end(cache_key)
+            return cached
+
+    raw_bytes = resolved_path.read_bytes()
+    compressed = gzip.compress(raw_bytes, compresslevel=6, mtime=0)
+
+    with _STATIC_GZIP_CACHE_LOCK:
+        stale_keys = [
+            k for k in _STATIC_GZIP_CACHE if k[0] == path_key and k != cache_key
+        ]
+        for stale in stale_keys:
+            _STATIC_GZIP_CACHE.pop(stale, None)
+        if len(compressed) <= _STATIC_GZIP_CACHE_MAX_ENTRY_BYTES:
+            _STATIC_GZIP_CACHE[cache_key] = compressed
+            _STATIC_GZIP_CACHE.move_to_end(cache_key)
+            while (
+                len(_STATIC_GZIP_CACHE) > _STATIC_GZIP_CACHE_MAX_ENTRIES
+                or sum(len(v) for v in _STATIC_GZIP_CACHE.values())
+                > _STATIC_GZIP_CACHE_MAX_BYTES
+            ):
+                if len(_STATIC_GZIP_CACHE) <= 1:
+                    break
+                _STATIC_GZIP_CACHE.popitem(last=False)
+    return compressed
+
+
 class PAIBridgeHandler(BaseHTTPRequestHandler):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
 
@@ -13062,7 +13161,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     exc_info=True,
                 )
 
-    def _send_cors_headers(self) -> None:
+    def _send_cors_headers(self, extra_vary: Tuple[str, ...] = ()) -> None:
         """FINDING-01: Echo validated Origin (never wildcard) with Vary: Origin."""
         origin = self.headers.get("Origin", "")
         bound_port = self.server.server_address[1]
@@ -13078,7 +13177,82 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "Access-Control-Allow-Headers",
             "Content-Type, Authorization, X-PAI-Token, X-HUGUR-Token",
         )
-        self.send_header("Vary", "Origin")
+        vary_tokens = ["Origin"]
+        for tok in extra_vary:
+            if tok and tok not in vary_tokens:
+                vary_tokens.append(tok)
+        self.send_header("Vary", ", ".join(vary_tokens))
+
+    def _serve_static_file(
+        self,
+        file_path: Path,
+        content_type: str,
+        query_params: Dict[str, List[str]],
+        *,
+        include_csp: bool = False,
+        allow_immutable: bool = True,
+    ) -> bool:
+        """Serve a static UI asset with ETag revalidation, Cache-Control, and mtime-keyed gzip."""
+        try:
+            resolved = file_path.resolve()
+            st = os.stat(resolved)
+        except OSError:
+            _log.debug(
+                "Static asset stat failed for %s",
+                file_path,
+                exc_info=True,
+            )
+            return False
+
+        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        has_version_token = allow_immutable and any(
+            v.strip() for v in query_params.get("v", [])
+        )
+        cache_control = (
+            _STATIC_IMMUTABLE_CACHE_CONTROL if has_version_token else "no-cache"
+        )
+
+        if_none_match = self.headers.get("If-None-Match", "")
+        if _etag_matches(if_none_match, etag):
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            if include_csp:
+                self.send_header("Content-Security-Policy", self.BROWSER_UI_CSP)
+            self._send_cors_headers(extra_vary=("Accept-Encoding",))
+            self.end_headers()
+            return True
+
+        media_type = content_type.split(";", 1)[0].strip().lower()
+        use_gzip = media_type in _STATIC_COMPRESSIBLE_MEDIA_TYPES and _accepts_gzip(
+            self.headers.get("Accept-Encoding", "")
+        )
+        try:
+            if use_gzip:
+                payload = _get_cached_gzip_bytes(resolved, st.st_mtime_ns, st.st_size)
+            else:
+                payload = resolved.read_bytes()
+        except OSError:
+            _log.debug(
+                "Static asset read failed for %s",
+                resolved,
+                exc_info=True,
+            )
+            return False
+
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache_control)
+        if include_csp:
+            self.send_header("Content-Security-Policy", self.BROWSER_UI_CSP)
+        self._send_cors_headers(extra_vary=("Accept-Encoding",))
+        self.end_headers()
+        self.wfile.write(payload)
+        return True
 
     def _validate_request(self) -> bool:
         """FINDING-01: Validate Host, Origin, and X-HUGUR-Token/X-PAI-Token. Returns False and sends 403 on failure."""
@@ -13318,32 +13492,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html", "/splash.html"):
             html_name = "index.html" if path in ("/", "/index.html") else "splash.html"
             index_file = ui_dir / html_name
-            if index_file.is_file():
-                content = index_file.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(content)))
-                self.send_header("Content-Security-Policy", self.BROWSER_UI_CSP)
-                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Expires", "0")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(content)
+            if index_file.is_file() and self._serve_static_file(
+                index_file,
+                "text/html; charset=utf-8",
+                query_params,
+                include_csp=True,
+                allow_immutable=False,
+            ):
                 return
         elif path in ("/style.css", "/openui_theme.css"):
             css_file = ui_dir / path.lstrip("/")
-            if css_file.is_file():
-                content = css_file.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/css; charset=utf-8")
-                self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Expires", "0")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(content)
+            if css_file.is_file() and self._serve_static_file(
+                css_file,
+                "text/css; charset=utf-8",
+                query_params,
+            ):
                 return
         elif path.startswith("/styles/"):
             rel_style = path[len("/styles/") :].strip("/")
@@ -13360,17 +13523,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not cand.is_relative_to(styles_root) or cand.suffix.lower() != ".css":
                 self._send_error_response(403, "Forbidden style path")
                 return
-            if cand.is_file():
-                content = cand.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/css; charset=utf-8")
-                self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Expires", "0")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(content)
+            if cand.is_file() and self._serve_static_file(
+                cand,
+                "text/css; charset=utf-8",
+                query_params,
+            ):
                 return
         elif path in (
             "/a11y_live.js",
@@ -13385,32 +13542,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/theme_init.js",
         ):
             js_file = ui_dir / path.lstrip("/")
-            if js_file.is_file():
-                content = js_file.read_bytes()
-                self.send_response(200)
-                self.send_header(
-                    "Content-Type", "application/javascript; charset=utf-8"
-                )
-                self.send_header("Content-Length", str(len(content)))
-                self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Expires", "0")
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(content)
+            if js_file.is_file() and self._serve_static_file(
+                js_file,
+                "application/javascript; charset=utf-8",
+                query_params,
+            ):
                 return
         elif path == "/manifest.json":
             manifest_file = ui_dir / "manifest.json"
-            if manifest_file.is_file():
-                content = manifest_file.read_bytes()
-                self.send_response(200)
-                self.send_header(
-                    "Content-Type", "application/manifest+json; charset=utf-8"
-                )
-                self.send_header("Content-Length", str(len(content)))
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(content)
+            if manifest_file.is_file() and self._serve_static_file(
+                manifest_file,
+                "application/manifest+json; charset=utf-8",
+                query_params,
+            ):
                 return
         elif path == "/favicon.ico":
             ico_file = None
@@ -13423,14 +13567,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if cand.is_file():
                     ico_file = cand
                     break
-            if ico_file is not None:
-                content = ico_file.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "image/x-icon")
-                self.send_header("Content-Length", str(len(content)))
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(content)
+            if ico_file is not None and self._serve_static_file(
+                ico_file,
+                "image/x-icon",
+                query_params,
+            ):
                 return
         elif path.startswith("/assets/"):
             rel_asset = path[len("/assets/") :].strip("/")
@@ -13449,7 +13590,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 except Exception:
                     continue
             if asset_file is not None:
-                content = asset_file.read_bytes()
                 low_name = asset_file.name.lower()
                 if low_name.endswith(".js"):
                     ctype = "application/javascript; charset=utf-8"
@@ -13461,13 +13601,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     ctype = "image/svg+xml"
                 else:
                     ctype = "image/x-icon"
-                self.send_response(200)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(content)))
-                self._send_cors_headers()
-                self.end_headers()
-                self.wfile.write(content)
-                return
+                if self._serve_static_file(
+                    asset_file,
+                    ctype,
+                    query_params,
+                ):
+                    return
         elif path.startswith("/generated_images/"):
             fname = Path(path[len("/generated_images/") :]).name
             img_file = Path.home() / ".pai" / "generated_images" / fname
