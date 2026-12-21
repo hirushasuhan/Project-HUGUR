@@ -1494,7 +1494,9 @@ class SidecarRuntimeManager:
                 from . import model_hub
             else:
                 import model_hub  # type: ignore[no-redef]
-            for im in model_hub.LocalGGUFIndexer().list_indexed_models():
+            for im in model_hub.LocalGGUFIndexer().list_indexed_models(
+                include_fit=False
+            ):
                 iname = str(im.get("name") or "").strip()
                 ipath = str(im.get("path") or "").strip()
                 if not iname or not ipath or not Path(ipath).is_file():

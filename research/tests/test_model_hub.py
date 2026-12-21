@@ -394,6 +394,71 @@ class TestLocalGGUFIndexer(unittest.TestCase):
                 names = [m["name"] for m in indexer.list_indexed_models()]
                 self.assertEqual(names, ["valid-model-Q4_K_M"])
 
+    def test_list_indexed_models_include_fit_false_and_state_cache(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            wf = Path(td) / "watch_models"
+            wf.mkdir()
+            (wf / "zeta-model-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="ZetaModel")
+            )
+            (wf / "alpha-model-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="AlphaModel")
+            )
+
+            indexer = model_hub.LocalGGUFIndexer()
+            add_res = indexer.add_watch_folder(str(wf), scan_now=True)
+            self.assertTrue(add_res["success"])
+            indexer.set_model_runtime("alpha-model-Q4_K_M", "ollama")
+
+            # 1. include_fit=False must not invoke build_model_fit_matrix and must return sorted models
+            with patch.object(
+                model_hub.model_resource_manager,
+                "build_model_fit_matrix",
+                side_effect=AssertionError("Must not call build_model_fit_matrix"),
+            ):
+                fast_models = indexer.list_indexed_models(include_fit=False)
+
+            self.assertEqual(
+                [m["name"] for m in fast_models],
+                ["alpha-model-Q4_K_M", "zeta-model-Q4_K_M"],
+            )
+            self.assertEqual(fast_models[0]["runtime"], "ollama")
+            self.assertEqual(fast_models[1]["runtime"], "llama.cpp")
+            for m in fast_models:
+                self.assertTrue(m["external"])
+                self.assertNotIn("fit", m)
+
+            # 2. Warm _load_state() calls must hit stat-keyed cache without re-reading JSON from disk
+            index_path = indexer._get_index_path()
+            orig_read_text = Path.read_text
+            read_calls = 0
+
+            def _counting_read_text(self_path, *args, **kwargs):
+                nonlocal read_calls
+                if self_path.resolve() == index_path.resolve():
+                    read_calls += 1
+                return orig_read_text(self_path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", _counting_read_text):
+                self.assertEqual(
+                    indexer.get_model_runtime("alpha-model-Q4_K_M"), "ollama"
+                )
+                self.assertEqual(len(indexer.list_indexed_models(include_fit=False)), 2)
+            self.assertEqual(read_calls, 0)
+
+            # 3. External edit to gguf_index.json with bumped mtime_ns invalidates state cache
+            raw = json.loads(index_path.read_text(encoding="utf-8"))
+            raw.setdefault("runtime_prefs", {})["zeta-model-q4_k_m"] = "ollama"
+            old_stat = index_path.stat()
+            index_path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+            bumped_ns = old_stat.st_mtime_ns + 1_000_000_000
+            os.utime(index_path, ns=(bumped_ns, bumped_ns))
+
+            self.assertEqual(indexer.get_model_runtime("zeta-model-Q4_K_M"), "ollama")
+
 
 class TestResumableDownloadManager(unittest.TestCase):
     def test_http_range_resume_multi_file_and_sha256_verification(self) -> None:

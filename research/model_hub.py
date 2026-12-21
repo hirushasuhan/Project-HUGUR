@@ -33,6 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -1341,6 +1342,34 @@ def _validate_watch_folder_path(folder_path: str) -> Tuple[bool, str, Optional[P
     return True, "", resolved
 
 
+_INDEX_STATE_CACHE_MAX = 32
+_INDEX_STATE_CACHE_LOCK = threading.Lock()
+_INDEX_STATE_CACHE: OrderedDict[Tuple[str, int, int], Dict[str, Any]] = OrderedDict()
+
+
+def _clone_index_state(state: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(state)
+    wfs = state.get("watch_folders")
+    if isinstance(wfs, list):
+        out["watch_folders"] = [dict(w) if isinstance(w, dict) else w for w in wfs]
+    models = state.get("models")
+    if isinstance(models, dict):
+        cloned_models: Dict[str, Any] = {}
+        for k, m in models.items():
+            if isinstance(m, dict):
+                mc = dict(m)
+                if isinstance(mc.get("shard_paths"), list):
+                    mc["shard_paths"] = list(mc["shard_paths"])
+                cloned_models[k] = mc
+            else:
+                cloned_models[k] = m
+        out["models"] = cloned_models
+    prefs = state.get("runtime_prefs")
+    if isinstance(prefs, dict):
+        out["runtime_prefs"] = dict(prefs)
+    return out
+
+
 class LocalGGUFIndexer:
     """Incremental, symlink-safe persistent GGUF indexer stored at ~/.pai/gguf_index.json."""
 
@@ -1360,28 +1389,77 @@ class LocalGGUFIndexer:
         return self.index_path if self.index_path is not None else get_gguf_index_path()
 
     def _load_state(self) -> Dict[str, Any]:
-        p = self._get_index_path()
-        if p.is_file():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    data.setdefault("version", 1)
-                    data.setdefault("watch_folders", [])
-                    data.setdefault("models", {})
-                    data.setdefault("runtime_prefs", {})
-                    return data
-            except Exception:
-                pass
-        return {
-            "version": 1,
-            "watch_folders": [],
-            "models": {},
-            "runtime_prefs": {},
-            "last_scan_ts": 0.0,
-        }
+        with self._lock:
+            p = self._get_index_path()
+            if p.is_file():
+                try:
+                    st = p.stat()
+                    try:
+                        resolved_key = str(p.resolve())
+                    except OSError:
+                        resolved_key = str(p)
+                    mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                    cache_key = (resolved_key, mtime_ns, st.st_size)
+                    with _INDEX_STATE_CACHE_LOCK:
+                        cached = _INDEX_STATE_CACHE.get(cache_key)
+                        if cached is not None:
+                            _INDEX_STATE_CACHE.move_to_end(cache_key)
+                            return _clone_index_state(cached)
+
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        data.setdefault("version", 1)
+                        data.setdefault("watch_folders", [])
+                        data.setdefault("models", {})
+                        data.setdefault("runtime_prefs", {})
+                        with _INDEX_STATE_CACHE_LOCK:
+                            for old_key in [
+                                k for k in _INDEX_STATE_CACHE if k[0] == resolved_key
+                            ]:
+                                _INDEX_STATE_CACHE.pop(old_key, None)
+                            _INDEX_STATE_CACHE[cache_key] = _clone_index_state(data)
+                            _INDEX_STATE_CACHE.move_to_end(cache_key)
+                            while len(_INDEX_STATE_CACHE) > _INDEX_STATE_CACHE_MAX:
+                                _INDEX_STATE_CACHE.popitem(last=False)
+                        return data
+                except Exception:
+                    pass
+            return {
+                "version": 1,
+                "watch_folders": [],
+                "models": {},
+                "runtime_prefs": {},
+                "last_scan_ts": 0.0,
+            }
 
     def _save_state(self, state: Dict[str, Any]) -> None:
-        _atomic_write_json(self._get_index_path(), state)
+        with self._lock:
+            p = self._get_index_path()
+            _atomic_write_json(p, state)
+            try:
+                st = p.stat()
+                try:
+                    resolved_key = str(p.resolve())
+                except OSError:
+                    resolved_key = str(p)
+                mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                cache_key = (resolved_key, mtime_ns, st.st_size)
+                cached_copy = _clone_index_state(state)
+                cached_copy.setdefault("version", 1)
+                cached_copy.setdefault("watch_folders", [])
+                cached_copy.setdefault("models", {})
+                cached_copy.setdefault("runtime_prefs", {})
+                with _INDEX_STATE_CACHE_LOCK:
+                    for old_key in [
+                        k for k in _INDEX_STATE_CACHE if k[0] == resolved_key
+                    ]:
+                        _INDEX_STATE_CACHE.pop(old_key, None)
+                    _INDEX_STATE_CACHE[cache_key] = cached_copy
+                    _INDEX_STATE_CACHE.move_to_end(cache_key)
+                    while len(_INDEX_STATE_CACHE) > _INDEX_STATE_CACHE_MAX:
+                        _INDEX_STATE_CACHE.popitem(last=False)
+            except OSError:
+                pass
 
     def list_watch_folders(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -1754,9 +1832,12 @@ class LocalGGUFIndexer:
         }
 
     def list_indexed_models(
-        self, *, hw_snapshot: Optional[Dict[str, Any]] = None
+        self,
+        *,
+        hw_snapshot: Optional[Dict[str, Any]] = None,
+        include_fit: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Returns all indexed GGUF models enriched with live hardware fit matrix via build_model_fit_matrix."""
+        """Returns all indexed GGUF models, optionally enriched with live hardware fit matrix."""
         with self._lock:
             state = self._load_state()
             raw_models = [
@@ -1765,6 +1846,15 @@ class LocalGGUFIndexer:
 
         if not raw_models:
             return []
+
+        if not include_fit:
+            out: List[Dict[str, Any]] = []
+            for m in raw_models:
+                m["runtime"] = m.get("preferred_runtime") or "llama.cpp"
+                m["external"] = True
+                out.append(m)
+            out.sort(key=lambda x: str(x.get("name", "")).lower())
+            return out
 
         fit_rows = model_resource_manager.build_model_fit_matrix(
             raw_models, hw_snapshot=hw_snapshot

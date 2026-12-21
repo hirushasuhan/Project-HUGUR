@@ -1550,6 +1550,90 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             },
         )
 
+    def test_gguf_metadata_cache_hit_invalidation_defensive_copy_and_symlink_fail_closed(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            model_file = Path(td) / "cached-model.gguf"
+            _build_minimal_gguf(
+                model_file, arch="qwen3", layers=36, kv_heads=8, key_len=128, ctx=32768
+            )
+
+            # 1. Cold parse populates cache
+            first = model_resource_manager.inspect_gguf_metadata(model_file)
+            self.assertTrue(first["valid"])
+            self.assertEqual(first["arch"], "qwen3")
+            self.assertEqual(first["num_layers"], 36)
+            self.assertEqual(first["native_ctx"], 32768)
+
+            # 2. Mutating caller's dict and raw_keys must not pollute cached entry
+            first["arch"] = "mutated"
+            first["raw_keys"]["general.architecture"] = "mutated"
+            first["raw_keys"]["injected"] = 123
+
+            # 3. Warm call hits cache with 0 binary file opens and clean metadata
+            orig_open = Path.open
+            open_calls = 0
+
+            def _counting_open(self_path, *args, **kwargs):
+                nonlocal open_calls
+                if self_path.resolve() == model_file.resolve():
+                    open_calls += 1
+                return orig_open(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "open", _counting_open):
+                second = model_resource_manager.inspect_gguf_metadata(model_file)
+
+            self.assertEqual(open_calls, 0)
+            self.assertTrue(second["valid"])
+            self.assertEqual(second["arch"], "qwen3")
+            self.assertEqual(second["raw_keys"].get("general.architecture"), "qwen3")
+            self.assertNotIn("injected", second["raw_keys"])
+
+            # 4. Overwriting file with new metadata and bumped mtime_ns/size invalidates cache
+            old_stat = model_file.stat()
+            _build_minimal_gguf(
+                model_file, arch="llama", layers=64, kv_heads=4, key_len=128, ctx=131072
+            )
+            new_mtime_ns = old_stat.st_mtime_ns + 1_000_000_000
+            os.utime(model_file, ns=(new_mtime_ns, new_mtime_ns))
+
+            updated = model_resource_manager.inspect_gguf_metadata(model_file)
+            self.assertTrue(updated["valid"])
+            self.assertEqual(updated["arch"], "llama")
+            self.assertEqual(updated["num_layers"], 64)
+            self.assertEqual(updated["num_kv_heads"], 4)
+            self.assertEqual(updated["native_ctx"], 131072)
+
+            # 5. Replacing cached file with a symlink fails closed and returns valid: False
+            target_file = Path(td) / "real-target.gguf"
+            _build_minimal_gguf(
+                target_file,
+                arch="mistral",
+                layers=32,
+                kv_heads=8,
+                key_len=128,
+                ctx=16384,
+            )
+            model_file.unlink()
+            try:
+                os.symlink(target_file, model_file)
+            except OSError:
+                # Fallback negative control when OS lacks symlink creation privileges
+                _build_minimal_gguf(model_file, arch="llama", layers=64)
+                with mock.patch.object(
+                    model_resource_manager.ingest,
+                    "_is_symlink_or_reparse",
+                    return_value=True,
+                ):
+                    sym_meta = model_resource_manager.inspect_gguf_metadata(model_file)
+                self.assertFalse(sym_meta["valid"])
+                self.assertIn("symlink", sym_meta["error"].lower())
+            else:
+                sym_meta = model_resource_manager.inspect_gguf_metadata(model_file)
+                self.assertFalse(sym_meta["valid"])
+                self.assertIn("symlink", sym_meta["error"].lower())
+
 
 class TestOvermindTraceChassisReplayAndEvals(unittest.TestCase):
     def test_t51_trace_redaction_and_otel_attributes(self):
