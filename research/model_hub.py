@@ -1987,20 +1987,39 @@ class HubDownloadManager:
             except ValueError:
                 continue
 
-        if matched_base is None:
-            # raw_target only resolved inside root_res by traversing an external symlink/reparse
-            return True
-
-        cur = matched_base
-        for part in rel_parts:
-            cur = cur / part
-            try:
-                if os.path.lexists(str(cur)) and ingest._is_symlink_or_reparse(
-                    str(cur)
-                ):
+        if matched_base is not None:
+            cur = matched_base
+            for part in rel_parts:
+                cur = cur / part
+                try:
+                    if os.path.lexists(str(cur)) and ingest._is_symlink_or_reparse(
+                        str(cur)
+                    ):
+                        return True
+                except OSError:
                     return True
-            except OSError:
-                return True
+        else:
+            # raw_norm may differ lexically from root_res_norm/root_raw_norm either
+            # because it traverses an external symlink/reparse point (must reject)
+            # or because of a non-symlink OS path alias such as a Windows 8.3 short
+            # name (e.g. RUNNER~1 vs runneradmin). Walk every existing ancestor of
+            # raw_norm outside the approved root's own ancestor chain and reject if
+            # any component is a symlink or reparse point.
+            root_ancestors = {
+                os.path.normcase(str(anc))
+                for base in (root_raw_norm, root_res_norm)
+                for anc in (base, *base.parents)
+            }
+            for anc in (raw_norm, *raw_norm.parents):
+                if os.path.normcase(str(anc)) in root_ancestors:
+                    break
+                try:
+                    if os.path.lexists(str(anc)) and ingest._is_symlink_or_reparse(
+                        str(anc)
+                    ):
+                        return True
+                except OSError:
+                    return True
 
         try:
             res_parts = resolved_target.relative_to(root_res).parts

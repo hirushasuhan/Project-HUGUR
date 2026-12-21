@@ -681,9 +681,13 @@ class TestResumableDownloadManager(unittest.TestCase):
                 symlink_inside = storage_root / "sym_subdir"
                 symlinks_ok = False
                 try:
-                    os.symlink(outside_target, symlink_outside)
-                    os.symlink(storage_root, symlink_to_storage)
-                    os.symlink(outside_target, symlink_inside)
+                    os.symlink(
+                        outside_target, symlink_outside, target_is_directory=True
+                    )
+                    os.symlink(
+                        storage_root, symlink_to_storage, target_is_directory=True
+                    )
+                    os.symlink(outside_target, symlink_inside, target_is_directory=True)
                     symlinks_ok = True
                 except OSError:
                     symlinks_ok = False
@@ -790,6 +794,72 @@ class TestResumableDownloadManager(unittest.TestCase):
                 )
         finally:
             srv.close()
+
+    def test_validate_target_dir_allows_short_path_alias_and_blocks_symlink_parent(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            root = Path(td)
+            long_home = root / "runneradmin"
+            long_home.mkdir()
+            storage_root = long_home / "models_storage"
+            storage_root.mkdir()
+            watch_long = long_home / "registered_watch"
+            watch_long.mkdir()
+
+            indexer = model_hub.LocalGGUFIndexer()
+            wf_res = indexer.add_watch_folder(
+                str(watch_long), label="Watch", scan_now=False
+            )
+            self.assertTrue(wf_res["success"])
+
+            mgr = model_hub.HubDownloadManager(
+                storage_root_fn=lambda: storage_root,
+                internet_enabled_fn=lambda: True,
+                indexer=indexer,
+                allow_private_for_tests=True,
+            )
+
+            # Simulate a non-symlink OS path alias (e.g. Windows 8.3 short name RUNNER~1 -> runneradmin)
+            short_watch = root / "RUNNER~1" / "registered_watch"
+            orig_resolve = Path.resolve
+
+            def _fake_short_resolve(path_obj: Path, strict: bool = False) -> Path:
+                s = str(path_obj)
+                if "RUNNER~1" in s:
+                    return orig_resolve(
+                        Path(s.replace("RUNNER~1", "runneradmin")), strict=strict
+                    )
+                return orig_resolve(path_obj, strict=strict)
+
+            with patch.object(Path, "resolve", _fake_short_resolve):
+                ok_alias, err_alias, res_alias = mgr.validate_target_dir(
+                    str(short_watch)
+                )
+            self.assertTrue(
+                ok_alias,
+                f"Non-symlink OS path alias (e.g. Windows 8.3 short path) should be accepted, got: {err_alias}",
+            )
+            self.assertEqual(res_alias, watch_long.resolve())
+
+            # Negative control: symlinked parent pointing to long_home MUST still be rejected
+            sym_parent = root / "sym_home"
+            try:
+                os.symlink(long_home, sym_parent, target_is_directory=True)
+                sym_ok = True
+            except OSError:
+                sym_ok = False
+            if sym_ok:
+                ok_sym, _err_sym, _res_sym = mgr.validate_target_dir(
+                    str(sym_parent / "registered_watch" / "sub")
+                )
+                self.assertFalse(
+                    ok_sym,
+                    "Symlinked ancestor above approved root must be rejected",
+                )
 
 
 class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
@@ -1032,7 +1102,7 @@ class TestBridgeHubEndpoints(unittest.TestCase):
 
                 symlink_parent = Path(td) / "symlink_parent"
                 try:
-                    os.symlink(outside_target, symlink_parent)
+                    os.symlink(outside_target, symlink_parent, target_is_directory=True)
                     sym_created = True
                 except OSError:
                     sym_created = False
