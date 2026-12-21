@@ -325,16 +325,17 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         ]
         for key in expected_keys:
             self.assertIn(key, modal_keys)
+        self.assertNotIn(
+            "? outside inputs", page.locator("#shortcuts-help-list").inner_text()
+        )
 
         # Escape closes shortcuts modal
         page.keyboard.press("Escape")
         self.assertIn("hidden", shortcuts_modal.get_attribute("class") or "")
 
-        # '?' outside inputs opens shortcuts modal
+        # Bare '?' outside inputs must NOT open shortcuts modal (WCAG 2.2 SC 2.1.4)
         page.evaluate("() => document.activeElement?.blur()")
         page.keyboard.press("?")
-        self.assertFalse("hidden" in (shortcuts_modal.get_attribute("class") or ""))
-        page.keyboard.press("Escape")
         self.assertIn("hidden", shortcuts_modal.get_attribute("class") or "")
 
         # Run /help in chat and verify every shortcut key appears in rendered output
@@ -342,6 +343,7 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         page.locator("#chat-input").press("Enter")
         help_text = page.locator("#messages-list").inner_text()
         self.assertIn("Keyboard Shortcuts", help_text)
+        self.assertNotIn("? outside inputs", help_text)
         for key in expected_keys:
             self.assertIn(key, help_text)
         self.assertEqual(self.page_errors, [])

@@ -3351,7 +3351,7 @@ let _scanExternalWorkspaceSkills = false;
 const KEYBOARD_SHORTCUTS = [
   { keys: "Ctrl+K", desc: "Open or close Command Palette (search chats, models, tabs, commands)", category: "Navigation & Workspace" },
   { keys: "Ctrl+N", desc: "Start a new chat conversation", category: "Navigation & Workspace" },
-  { keys: "Ctrl+/", desc: "Open or close Keyboard Shortcuts help (? outside inputs)", category: "Navigation & Workspace" },
+  { keys: "Ctrl+/", desc: "Open or close Keyboard Shortcuts help", category: "Navigation & Workspace" },
   { keys: "Ctrl+B", desc: "Toggle collapsible left sidebar rail", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+D", desc: "Toggle Dark / Light monochrome theme", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+L", desc: "Toggle Developer Logs drawer", category: "Navigation & Workspace" },
@@ -30974,7 +30974,6 @@ function setupDesktopContextMenu() {
   window.addEventListener("keydown", (e) => {
     if (shouldBlockGlobalShortcutForModal(e)) return;
     const modKey = e.ctrlKey || e.metaKey;
-    const isEditableTarget = isEditableKeyboardTarget(e.target);
 
     // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
     if (modKey && e.shiftKey && !e.altKey && (e.key === "D" || e.key === "d")) {
@@ -31009,11 +31008,8 @@ function setupDesktopContextMenu() {
       return;
     }
 
-    // 2c. Keyboard Shortcuts Help: Ctrl + / (or Cmd + /) or ? outside inputs
-    if (
-      (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) ||
-      (!modKey && !e.altKey && e.key === "?" && !isEditableTarget)
-    ) {
+    // 2c. Keyboard Shortcuts Help: Ctrl + / (or Cmd + /)
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) {
       e.preventDefault();
       toggleShortcutsHelpModal();
       return;
@@ -34689,7 +34685,7 @@ function shouldBlockGlobalShortcutForModal(e) {
 }
 
 // ==========================================================================
-// Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/ or ?)
+// Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/)
 // ==========================================================================
 
 let _paletteFlatItems = [];
