@@ -227,6 +227,8 @@ At B1, all desktop right-side drawers (`#security-verification-drawer`, `#branch
 
 ## 3. Trust Boundary Inventory
 
+At B1/B5/B7, inline multi-model comparison starts bounded sibling runs, reports per-model telemetry, and records the selected result through the existing ConversationDAG and Council path. Task-scoped cancellation and turn persistence guards remain authoritative; selected merge requests cannot bypass the existing bridge token or local model admission checks (T127).
+
 At B1, the Office specialist picker keeps listbox options, disclosure state, live status, and keyboard focus synchronized while maintaining 320px reflow; `/api/team/hire` remains the authenticated enforcement point (T126).
 
 At B1, one right-side drawer coordinator keeps the Security, Branches, Documents, VRAM, and MCP App drawers mutually exclusive, synchronizes focus and ARIA state, and directs MCP policy edits through the confirmed MCP Studio control (T125). The vault badge uses the runtime storage summary instead of assuming DPAPI on every platform.

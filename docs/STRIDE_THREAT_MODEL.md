@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T126`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T127`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -615,7 +615,7 @@ Residual: `confirm: true` on `POST /api/mcp/toggle` remains a caller-supplied UI
 
 Verified by `tests/test_office_catalog_picker_a11y.py`, including negative controls for listbox semantics, focus, and reflow. Residual: assistive-technology behavior outside the tested browser combination varies by platform.
 
-### T109 — Inline Multi-Model Compare, VRAM Queueing & Council Merge (B1 / B5 / B7)
+### T127 — Inline Multi-Model Compare, VRAM Queueing & Council Merge (B1 / B5 / B7)
 
 - **Spoofing:** Untrusted model names or forged `compare_group_id` values could mislabel columns or attach replies to another turn; `desktop/ui/app.js` escapes model labels and telemetry, and `desktop/bridge_server.py` generates server-side `compare_group_id` and validates session-scoped `user_turn_id` ownership inside `ConversationDAG`.
 - **Tampering:** All shared user turns, sibling assistant turns, and merged Council turns persisted to `ConversationDAG` pass through `_sanitize_text_for_dag` secret screening and envelope defanging (`T48`). Unselected compare columns are excluded from `effectiveHistory` once a branch is selected via `/api/sessions/<id>/branches/switch`.
