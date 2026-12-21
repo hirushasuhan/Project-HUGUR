@@ -398,7 +398,7 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 ### T108 — Signed desktop Rust handshake vector completeness (B8 / B2)
 
 - **Spoofing:** The signed manifest identifies shipped files but a valid release can still omit runtime inputs; the installed bridge must verify the Rust binary's compiled vector hash against the same signed vector files.
-- **Tampering:** The release inventory requires all five conformance JSON files, and the signed manifest records their bytes. `test_missing_conformance_vector_blocks_release` removes one file and expects packaging to fail.
+- **Tampering:** The release inventory requires all five conformance JSON files, and the signed manifest records their bytes. The local installed-desktop sync accepts contained nested JSON paths and rejects traversal/drive paths. `test_missing_conformance_vector_blocks_release` removes one file and expects packaging to fail.
 - **Repudiation:** Record the installed-slot `compute_repo_vectors_hash()` and Rust handshake result; CI success in the source checkout does not establish installed-slot parity.
 - **Information disclosure:** This omission does not grant a new data egress path; it changes which policy implementation handles local requests.
 - **Denial of service:** A strict Rust-required mode rejects the installed beta.5 core; default mode silently falls back to Python. Packaging all five files restores the handshake input set.

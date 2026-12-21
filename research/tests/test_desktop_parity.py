@@ -676,8 +676,8 @@ class TestAssetManifestParity(unittest.TestCase):
         )
 
         self.assertIsInstance(asset_manifest.RESEARCH_DATA_FILES, tuple)
-        self.assertEqual(len(asset_manifest.RESEARCH_DATA_FILES), 7)
-        self.assertEqual(len(set(asset_manifest.RESEARCH_DATA_FILES)), 7)
+        self.assertEqual(len(asset_manifest.RESEARCH_DATA_FILES), 12)
+        self.assertEqual(len(set(asset_manifest.RESEARCH_DATA_FILES)), 12)
         self.assertIn("openui_spec.json", asset_manifest.RESEARCH_DATA_FILES)
         # Negative control: non-runtime benchmark/sandbox output must stay excluded
         self.assertNotIn("sandbox_results.json", asset_manifest.RESEARCH_DATA_FILES)
@@ -808,6 +808,9 @@ class TestAssetManifestParity(unittest.TestCase):
                 REPO_ROOT / "research" / "hugur.py", fake_repo / "research" / "hugur.py"
             )
             for fname in RESEARCH_DATA_FILES:
+                (fake_repo / "research" / fname).parent.mkdir(
+                    parents=True, exist_ok=True
+                )
                 shutil.copy2(
                     REPO_ROOT / "research" / fname, fake_repo / "research" / fname
                 )

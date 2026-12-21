@@ -665,14 +665,25 @@ class TestUpdaterManifestLoading(unittest.TestCase):
                 json.dumps(
                     {
                         "format": 1,
-                        "research_data_files": ["openui_spec.json", "new_catalog.json"],
+                        "research_data_files": [
+                            "openui_spec.json",
+                            "new_catalog.json",
+                            "conformance/tier_policy_vectors.json",
+                            "../outside.json",
+                            "conformance/../outside.json",
+                            "C:/outside.json",
+                        ],
                     }
                 ),
                 encoding="utf-8",
             )
             self.assertEqual(
                 upd_mod._load_research_data_files(repo_dir),
-                ("openui_spec.json", "new_catalog.json"),
+                (
+                    "openui_spec.json",
+                    "new_catalog.json",
+                    "conformance/tier_policy_vectors.json",
+                ),
             )
 
             empty_repo = Path(td) / "empty_repo"
