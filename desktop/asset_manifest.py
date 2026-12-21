@@ -23,7 +23,6 @@ UI_FILES: tuple[str, ...] = (
     "markdown_worker.js",
     "mcp_app_host.js",
     "openui_host.js",
-    "artifact_preview_host.js",
     "openui_theme.css",
     "VERSION",
 )

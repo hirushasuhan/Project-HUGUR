@@ -406,7 +406,7 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
 
-### 3.x Sandboxed HTML/SVG Side Preview Drawer (`desktop/ui/artifact_preview_host.js`, `desktop/ui/markdown_core.js`, `desktop/ui/index.html`, `desktop/ui/app.js`, `T109`)
+### 3.x Sandboxed HTML/SVG Side Preview Drawer (`desktop/ui/assets/artifact_preview_host.js`, `desktop/ui/markdown_core.js`, `desktop/ui/index.html`, `desktop/ui/app.js`, `T109`)
 
 - **Spoofing:** Model-generated HTML/SVG previews are visually separated inside `#artifact-preview-drawer` with a `Sandboxed · Local-only` footer and cannot navigate or impersonate the top-level Studio window (`allow-top-navigation` is omitted).
 - **Tampering:** Every `srcdoc` payload passes through `_injectCspMeta` (DOMParser + tokenizer fallback) which strips untrusted `meta[http-equiv*="content-security-policy"]` tags and prepends the strict local-only CSP policy. Source view renders via `textContent` and delegated click handlers avoid inline event attributes under `script-src 'self'`.

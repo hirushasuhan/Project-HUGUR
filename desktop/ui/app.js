@@ -28592,13 +28592,6 @@ function _splitTableCells(line) {
   return inner.split("|").map((c) => c.trim());
 }
 
-function _isPreviewableCodeBlock(lang, code) {
-  const norm = String(lang || "").trim().toLowerCase();
-  if (norm === "html" || norm === "htm" || norm === "svg") return true;
-  if (norm === "xml" && /<svg(?:\s|>|\/)/i.test(String(code || ""))) return true;
-  return false;
-}
-
 function _buildCodeBlockHeaderInnerHtml(language, previewLang) {
   const previewBtn = previewLang
     ? `<button type="button" class="btn-preview-code" data-action="preview-code-block" data-preview-lang="${escapeHtml(previewLang)}" title="Open live sandboxed preview" aria-label="Preview ${escapeHtml(previewLang.toUpperCase())} code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Preview</span></button>`
@@ -28611,7 +28604,12 @@ function _buildCodeBlockHtml(lang, code, isComplete = true) {
   const rawLang = (lang || "").trim();
   const language = escapeHtml(rawLang || "code");
   const normLang = rawLang.toLowerCase();
-  const canPreview = isComplete && _isPreviewableCodeBlock(rawLang, code);
+  const canPreview =
+    isComplete &&
+    (normLang === "html" ||
+      normLang === "htm" ||
+      normLang === "svg" ||
+      (normLang === "xml" && /<svg(?:\s|>|\/)/i.test(String(code || ""))));
   const previewLang = canPreview
     ? (normLang === "svg" || normLang === "xml" ? "svg" : "html")
     : "";
