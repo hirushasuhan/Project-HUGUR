@@ -390,10 +390,10 @@ Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIA
 - **Tampering:** A packaging omission can produce an internally consistent signed ZIP. `packaging/release_artifacts.json` now requires `attachment_vault.py` before signing.
 - **Repudiation:** Record exact installed-slot startup and release-archive results; a successful updater state file alone is insufficient evidence that the bridge started.
 - **Information disclosure:** No new data egress from this omission; attachment data remains under the existing B7 rules.
-- **Denial of service:** Missing module or a shadowed old updater helper crashes the bridge before readiness, making internet and other API controls unavailable. `test_missing_attachment_vault_blocks_release` is the failing packaging negative control; an installed-slot startup smoke test checks runtime import resolution.
+- **Denial of service:** Missing module or a shadowed old updater helper crashes the bridge before readiness; unlisted bytecode cache files cause later signed-slot verification rejection. `test_missing_attachment_vault_blocks_release` is the failing packaging negative control; an installed-slot startup smoke test checks runtime import resolution.
 - **Elevation of privilege:** No new privilege grant; preserve signed manifest verification and do not patch an installed signed slot in place.
 
-Residual: the published beta.4 archive remains affected. The corrected package needs a new tag, signed manifest, and installed-slot startup verification before publication.
+Residual: the published beta.4 archive remains affected. The corrected package needs a new tag, signed manifest, installed-slot startup, and post-launch signature verification before publication.
 
 ## 4. Feature-Change Sync Protocol
 

@@ -54,6 +54,10 @@ from http.server import (
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
+# Imported bridge modules live inside signed release slots. Bytecode caches
+# would create unlisted files there and make later release verification fail.
+sys.dont_write_bytecode = True
+
 _log = logging.getLogger(__name__)
 if _log.level == logging.NOTSET:
     _log.setLevel(logging.INFO)
