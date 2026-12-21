@@ -26695,7 +26695,7 @@ async function refreshRuntimeDiagnosticsSummary() {
 
   const [sidecarRes, traceRes] = await Promise.allSettled([
     fetch(`${API_BASE}/api/system/sidecars`).then((r) => (r.ok ? r.json() : null)),
-    fetch(`${API_BASE}/api/traces/recent`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${API_BASE}/api/traces/recent?summary=1`).then((r) => (r.ok ? r.json() : null)),
   ]);
 
   if (sidecarRes.status === "fulfilled" && sidecarRes.value) {
@@ -26708,15 +26708,29 @@ async function refreshRuntimeDiagnosticsSummary() {
   }
 
   if (docTracesEl) {
-    if (traceRes.status === "fulfilled" && traceRes.value && Array.isArray(traceRes.value.spans)) {
-      const spans = traceRes.value.spans;
-      if (spans.length === 0) {
-        docTracesEl.textContent = "0 recent spans";
+    if (traceRes.status === "fulfilled" && traceRes.value) {
+      const tv = traceRes.value;
+      const summary = tv.summary && typeof tv.summary === "object" ? tv.summary : tv;
+      if (typeof summary.count === "number") {
+        if (summary.count === 0) {
+          docTracesEl.textContent = "0 recent spans";
+        } else {
+          const cap = summary.latest_capability_id || summary.latest_name || "span";
+          const errCount = typeof summary.error_count === "number" ? summary.error_count : 0;
+          docTracesEl.textContent = `${summary.count} spans (${errCount} err · last: ${cap})`;
+        }
+      } else if (Array.isArray(tv.spans)) {
+        const spans = tv.spans;
+        if (spans.length === 0) {
+          docTracesEl.textContent = "0 recent spans";
+        } else {
+          const latest = spans[0];
+          const cap = latest.capability_id || latest.name || "span";
+          const errCount = spans.filter((s) => s.status === "error" || s.ok === false).length;
+          docTracesEl.textContent = `${spans.length} spans (${errCount} err · last: ${cap})`;
+        }
       } else {
-        const latest = spans[0];
-        const cap = latest.capability_id || latest.name || "span";
-        const errCount = spans.filter((s) => s.status === "error" || s.ok === false).length;
-        docTracesEl.textContent = `${spans.length} spans (${errCount} err · last: ${cap})`;
+        docTracesEl.textContent = "Unavailable";
       }
     } else {
       docTracesEl.textContent = "Unavailable";
