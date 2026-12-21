@@ -1,6 +1,16 @@
 name: Ruleset Drift Audit
 
 on:
+  push:
+    branches: [ master, build-stage ]
+  pull_request:
+    branches: [ master, build-stage ]
+    paths:
+      - '.github/rulesets/**'
+      - 'tools/check_ruleset_drift.py'
+      - 'tools/test_check_ruleset_drift.py'
+      - 'tools/apply_ruleset.py'
+      - '.github/workflows/ruleset-drift-audit.yml'
   schedule:
     - cron: '0 6 * * *'
   workflow_dispatch:

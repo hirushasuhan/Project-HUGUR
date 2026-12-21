@@ -4,23 +4,28 @@
 from __future__ import annotations
 
 import copy
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import apply_ruleset  # noqa: E402
 import check_ruleset_drift as drift  # noqa: E402
 
 SPEC_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 SCRIPT_PATH = REPO_ROOT / "tools" / "check_ruleset_drift.py"
+APPLY_SCRIPT_PATH = REPO_ROOT / "tools" / "apply_ruleset.py"
 
 
 class TestCheckRulesetDrift(unittest.TestCase):
@@ -145,12 +150,20 @@ class TestCheckRulesetDrift(unittest.TestCase):
         self.assertIn("ref_name.exclude", proc.stdout)
 
     def test_negative_control_disabled_review_or_strict_policy_fails(self) -> None:
-        for field in ("require_code_owner_review", "dismiss_stale_reviews_on_push"):
+        spec_pr = next(
+            r["parameters"] for r in self.spec["rules"] if r["type"] == "pull_request"
+        )
+        for field in (
+            "require_code_owner_review",
+            "dismiss_stale_reviews_on_push",
+            "require_last_push_approval",
+            "required_review_thread_resolution",
+        ):
             with self.subTest(field=field):
                 live = self._make_matching_live_ruleset()
                 for rule in live["rules"]:
                     if rule["type"] == "pull_request":
-                        rule["parameters"][field] = False
+                        rule["parameters"][field] = not spec_pr[field]
                 proc, _ = self._run_cli([live])
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn(field, proc.stdout)
@@ -163,6 +176,74 @@ class TestCheckRulesetDrift(unittest.TestCase):
             proc, _ = self._run_cli([live])
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("strict_required_status_checks_policy", proc.stdout)
+
+    def test_negative_control_active_legacy_branch_protection_fails(self) -> None:
+        live = self._make_matching_live_ruleset()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            legacy_path = Path(tmpdir) / "legacy.json"
+            legacy_path.write_text(
+                json.dumps(
+                    {
+                        "enforce_admins": {"enabled": False},
+                        "required_status_checks": {"contexts": ["rust-core"]},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            proc, summary = self._run_cli(
+                [live],
+                extra_args=["--legacy-protection-file", str(legacy_path)],
+            )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("Legacy branch protection is still active", proc.stdout)
+        self.assertIn("**Status:** FAIL", summary)
+
+    def test_positive_control_absent_legacy_branch_protection_passes(self) -> None:
+        live = self._make_matching_live_ruleset()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            legacy_path = Path(tmpdir) / "legacy_absent.json"
+            legacy_path.write_text("null", encoding="utf-8")
+            proc, summary = self._run_cli(
+                [live],
+                extra_args=["--legacy-protection-file", str(legacy_path)],
+            )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected pass when legacy protection is absent, got stdout={proc.stdout!r} stderr={proc.stderr!r}",
+        )
+        self.assertIn("**Status:** PASS", summary)
+
+    def test_fetch_legacy_branch_protection_handles_404_200_and_error(self) -> None:
+        err_404 = urllib.error.HTTPError(
+            url="https://api.github.com/repos/o/r/branches/master/protection",
+            code=404,
+            msg="Not Found",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(b'{"message": "Branch not protected"}'),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=err_404):
+            self.assertIsNone(drift.fetch_legacy_branch_protection("o/r", token="tok"))
+
+        fake_resp = mock.MagicMock()
+        fake_resp.read.return_value = b'{"enforce_admins": {"enabled": false}}'
+        fake_resp.__enter__.return_value = fake_resp
+        with mock.patch("urllib.request.urlopen", return_value=fake_resp):
+            result = drift.fetch_legacy_branch_protection("o/r", token="tok")
+            self.assertIsInstance(result, dict)
+            assert result is not None
+            self.assertIn("enforce_admins", result)
+
+        err_500 = urllib.error.HTTPError(
+            url="https://api.github.com/repos/o/r/branches/master/protection",
+            code=500,
+            msg="Internal Server Error",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(b"boom"),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=err_500):
+            with self.assertRaises(RuntimeError):
+                drift.fetch_legacy_branch_protection("o/r", token="tok")
 
     def test_negative_control_missing_deletion_or_non_fast_forward_rule_fails(
         self,
@@ -193,6 +274,146 @@ class TestCheckRulesetDrift(unittest.TestCase):
             drift._validate_api_base("https://api.github.com/"),
             "https://api.github.com",
         )
+
+
+class TestApplyRuleset(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
+
+    def test_dry_run_default_never_issues_write_requests(self) -> None:
+        with (
+            mock.patch.object(drift, "fetch_live_rulesets", return_value=[]),
+            mock.patch.object(
+                drift,
+                "fetch_legacy_branch_protection",
+                return_value={"enforce_admins": {"enabled": False}},
+            ),
+            mock.patch.object(apply_ruleset, "_github_request_json") as mock_write,
+        ):
+            plan = apply_ruleset.apply_ruleset(
+                repo="hirushasuhan/Project-HUGUR",
+                spec=self.spec,
+                token="test-token",
+                apply=False,
+                remove_legacy_protection=True,
+            )
+
+        self.assertEqual(plan.ruleset_action, "create")
+        self.assertEqual(plan.legacy_action, "delete")
+        self.assertTrue(plan.legacy_protection_present)
+        self.assertFalse(plan.applied)
+        mock_write.assert_not_called()
+
+    def test_apply_creates_ruleset_and_deletes_legacy_protection(self) -> None:
+        with (
+            mock.patch.object(drift, "fetch_live_rulesets", return_value=[]),
+            mock.patch.object(
+                drift,
+                "fetch_legacy_branch_protection",
+                return_value={"enforce_admins": {"enabled": False}},
+            ),
+            mock.patch.object(
+                apply_ruleset, "_github_request_json", return_value=(201, {"id": 99})
+            ) as mock_write,
+        ):
+            plan = apply_ruleset.apply_ruleset(
+                repo="hirushasuhan/Project-HUGUR",
+                spec=self.spec,
+                token="test-token",
+                apply=True,
+                remove_legacy_protection=True,
+            )
+
+        self.assertEqual(plan.ruleset_action, "create")
+        self.assertEqual(plan.legacy_action, "delete")
+        self.assertTrue(plan.applied)
+        self.assertEqual(mock_write.call_count, 2)
+        first_call = mock_write.call_args_list[0]
+        self.assertEqual(first_call.args[0], "POST")
+        self.assertTrue(first_call.args[1].endswith("/rulesets"))
+        second_call = mock_write.call_args_list[1]
+        self.assertEqual(second_call.args[0], "DELETE")
+        self.assertTrue(second_call.args[1].endswith("/branches/master/protection"))
+
+    def test_apply_updates_drifted_ruleset_and_skips_absent_legacy(self) -> None:
+        drifted = copy.deepcopy(self.spec)
+        drifted["id"] = 777
+        for rule in drifted["rules"]:
+            if rule["type"] == "pull_request":
+                rule["parameters"]["required_review_thread_resolution"] = False
+
+        with (
+            mock.patch.object(drift, "fetch_live_rulesets", return_value=[drifted]),
+            mock.patch.object(
+                drift, "fetch_legacy_branch_protection", return_value=None
+            ),
+            mock.patch.object(
+                apply_ruleset, "_github_request_json", return_value=(200, {"id": 777})
+            ) as mock_write,
+        ):
+            plan = apply_ruleset.apply_ruleset(
+                repo="hirushasuhan/Project-HUGUR",
+                spec=self.spec,
+                token="test-token",
+                apply=True,
+                remove_legacy_protection=True,
+            )
+
+        self.assertEqual(plan.ruleset_action, "update")
+        self.assertEqual(plan.existing_ruleset_id, 777)
+        self.assertEqual(plan.legacy_action, "absent")
+        self.assertEqual(mock_write.call_count, 1)
+        self.assertEqual(mock_write.call_args.args[0], "PUT")
+        self.assertTrue(mock_write.call_args.args[1].endswith("/rulesets/777"))
+
+    def test_apply_is_idempotent_noop_when_ruleset_matches(self) -> None:
+        matching = copy.deepcopy(self.spec)
+        matching["id"] = 888
+        with (
+            mock.patch.object(drift, "fetch_live_rulesets", return_value=[matching]),
+            mock.patch.object(apply_ruleset, "_github_request_json") as mock_write,
+        ):
+            plan = apply_ruleset.apply_ruleset(
+                repo="hirushasuhan/Project-HUGUR",
+                spec=self.spec,
+                token="test-token",
+                apply=True,
+                remove_legacy_protection=False,
+            )
+
+        self.assertEqual(plan.ruleset_action, "noop")
+        self.assertEqual(plan.drifts, ())
+        mock_write.assert_not_called()
+
+    def test_apply_validates_api_base_and_missing_token_fails_closed(self) -> None:
+        with self.assertRaises(ValueError):
+            apply_ruleset._validate_api_base("http://api.github.com")
+        with self.assertRaises(ValueError):
+            apply_ruleset._validate_api_base("https://evil.example.com")
+        self.assertEqual(
+            apply_ruleset._validate_api_base("https://api.github.com/"),
+            "https://api.github.com",
+        )
+
+        env = dict(os.environ)
+        env.pop("GITHUB_TOKEN", None)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(APPLY_SCRIPT_PATH),
+                "--repo",
+                "hirushasuhan/Project-HUGUR",
+                "--spec",
+                str(SPEC_PATH),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("GITHUB_TOKEN", proc.stderr)
 
 
 if __name__ == "__main__":
