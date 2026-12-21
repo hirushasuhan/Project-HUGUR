@@ -803,6 +803,78 @@
                       </div>
                       <p class="params-helper-text">Clamped safely to local RAM/VRAM budget</p>
                     </div>
+
+                    <hr class="params-divider" />
+
+                    <section id="chat-param-structured-section" class="params-structured-section" aria-label="Structured Output">
+                      <div class="params-label-row">
+                        <label class="params-label params-label-strong" for="chat-param-structured-toggle">Structured Output</label>
+                        <button
+                          type="button"
+                          id="chat-param-structured-toggle"
+                          class="params-switch"
+                          role="switch"
+                          aria-label="Enable Structured Output"
+                          aria-checked="false"
+                          aria-controls="chat-param-structured-controls"
+                          title="Enable grammar-constrained JSON output for this chat"
+                        >
+                          <span class="params-switch-thumb" aria-hidden="true"></span>
+                        </button>
+                      </div>
+
+                      <div id="chat-param-structured-controls" class="params-structured-controls hidden">
+                        <div class="params-segmented" role="group" aria-label="Structured Output Mode">
+                          <button type="button" id="btn-structured-mode-schema" class="params-segmented-btn active" data-mode="json_schema" aria-pressed="true">JSON Schema</button>
+                          <button type="button" id="btn-structured-mode-object" class="params-segmented-btn" data-mode="json_object" aria-pressed="false">JSON Object</button>
+                        </div>
+
+                        <div id="chat-param-schema-fields" class="params-schema-fields">
+                          <div class="params-field-inline params-schema-name-row">
+                            <label class="params-label" for="chat-param-schema-name">Schema Name</label>
+                            <input
+                              type="text"
+                              id="chat-param-schema-name"
+                              class="params-text-input font-mono-target"
+                              maxlength="64"
+                              value="response_schema"
+                              placeholder="response_schema"
+                              spellcheck="false"
+                            />
+                          </div>
+
+                          <div class="params-schema-toolbar">
+                            <select id="chat-param-schema-template" class="params-select params-schema-template-select" aria-label="Starter JSON Schema template">
+                              <option value="empty_object">Empty Object</option>
+                              <option value="entity_extraction" selected>Entity Extraction</option>
+                              <option value="classification">Classification</option>
+                              <option value="list_of_items">List of Items</option>
+                              <option value="custom">Custom Schema</option>
+                            </select>
+                            <button type="button" id="btn-format-json-schema" class="btn-params-format" title="Format JSON Schema">Format</button>
+                          </div>
+
+                          <textarea
+                            id="chat-param-schema-editor"
+                            class="params-textarea params-schema-textarea font-mono-target"
+                            rows="9"
+                            maxlength="32768"
+                            spellcheck="false"
+                            aria-label="JSON Schema editor"
+                            placeholder='{"type": "object", "properties": {}}'
+                          ></textarea>
+
+                          <div id="chat-param-schema-status" class="params-schema-status valid" role="status" aria-live="polite">
+                            <span class="params-schema-status-dot" aria-hidden="true"></span>
+                            <span id="chat-param-schema-status-text" class="params-schema-status-text">Valid JSON Schema</span>
+                          </div>
+                        </div>
+
+                        <p id="chat-param-json-object-note" class="params-helper-text hidden">
+                          Model will return any valid JSON object without enforcing a specific schema.
+                        </p>
+                      </div>
+                    </section>
                   </div>
                 </aside>
               </div><!-- /.chat-body-split -->

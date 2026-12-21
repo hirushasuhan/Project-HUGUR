@@ -647,15 +647,284 @@ class TestFrontendInspectorContract(unittest.TestCase):
             'id="chat-params-inspector" class="chat-params-inspector collapsed"', html
         )
 
-        # Payload in dispatchChatRequest transmits all five inference parameters
+        # Payload in dispatchChatRequest transmits all five inference parameters + response_format
         for field in (
             "temperature: activeInfParams.temperature",
             "top_p: activeInfParams.top_p",
             "max_tokens: activeInfParams.max_tokens",
             "num_ctx: activeInfParams.num_ctx",
             "custom_system_prompt: activeInfParams.custom_system_prompt",
+            "response_format: activeInfParams.response_format",
         ):
             self.assertIn(field, js, f"Missing payload field '{field}' in app.js")
+
+        # Structured Output controls exist inside #chat-params-inspector
+        for dom_id in (
+            'id="chat-param-structured-section"',
+            'id="chat-param-structured-toggle"',
+            'id="btn-structured-mode-schema"',
+            'id="btn-structured-mode-object"',
+            'id="chat-param-schema-name"',
+            'id="chat-param-schema-template"',
+            'id="btn-format-json-schema"',
+            'id="chat-param-schema-editor"',
+            'id="chat-param-schema-status"',
+        ):
+            self.assertIn(
+                dom_id, html, f"Missing expected Structured Output element {dom_id}"
+            )
+
+        for js_symbol in (
+            "STRUCTURED_OUTPUT_TEMPLATES",
+            "validateStructuredOutputSchema",
+            "ensureStructuredOutputValidBeforeSend",
+            "extractStructuredJsonFromReply",
+            "btn-copy-json",
+        ):
+            self.assertIn(js_symbol, js, f"Missing JS symbol '{js_symbol}' in app.js")
+
+
+class TestStructuredOutputValidationAndForwarding(unittest.TestCase):
+    def test_parse_inference_params_normalizes_json_object_and_json_schema(self):
+        parsed_obj = bridge_server._parse_inference_params(
+            {"response_format": {"type": "json_object"}}
+        )
+        self.assertEqual(parsed_obj["response_format"], {"type": "json_object"})
+
+        schema = {
+            "type": "object",
+            "properties": {"summary": {"type": "string"}},
+            "required": ["summary"],
+        }
+        parsed_schema = bridge_server._parse_inference_params(
+            {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "bug report!!",
+                        "strict": True,
+                        "schema": schema,
+                    },
+                }
+            }
+        )
+        rf = parsed_schema["response_format"]
+        self.assertIsNotNone(rf)
+        self.assertEqual(rf["type"], "json_schema")
+        self.assertEqual(rf["json_schema"]["name"], "bug_report_")
+        self.assertTrue(rf["json_schema"]["strict"])
+        self.assertEqual(rf["json_schema"]["schema"], schema)
+
+    def test_parse_inference_params_negative_controls_reject_malformed_and_oversized_schemas(
+        self,
+    ):
+        for bad_rf in (
+            "json_object",
+            {"type": "xml"},
+            {"type": "json_schema", "json_schema": {"schema": ["not", "an", "object"]}},
+            {"type": "json_schema"},
+        ):
+            parsed = bridge_server._parse_inference_params({"response_format": bad_rf})
+            self.assertIsNone(parsed["response_format"])
+
+        # Oversized schema (>32 KiB) rejected
+        huge_schema = {"type": "object", "description": "x" * 40000}
+        parsed_huge = bridge_server._parse_inference_params(
+            {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "huge", "schema": huge_schema},
+                }
+            }
+        )
+        self.assertIsNone(parsed_huge["response_format"])
+
+        # Deeply nested schema (>16 levels) rejected
+        deep: dict = {"type": "string"}
+        for _ in range(20):
+            deep = {"type": "object", "properties": {"a": deep}}
+        parsed_deep = bridge_server._parse_inference_params(
+            {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "deep", "schema": deep},
+                }
+            }
+        )
+        self.assertIsNone(parsed_deep["response_format"])
+
+    def test_ollama_query_forwards_format_from_response_format(self):
+        captured_payloads = []
+
+        def _fake_urlopen(req, timeout=None):
+            captured_payloads.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"response": '{"summary":"ok"}'})
+
+        fake_sidecar = MagicMock()
+        fake_sidecar.list_installed_gguf_models.return_value = []
+        schema = {"type": "object", "properties": {"summary": {"type": "string"}}}
+        rf = {
+            "type": "json_schema",
+            "json_schema": {"name": "summary_schema", "strict": True, "schema": schema},
+        }
+
+        with (
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+            ),
+            patch.object(
+                bridge_server,
+                "check_runtime_admission",
+                return_value={
+                    "allowed": True,
+                    "recommended_ctx_size": 4096,
+                    "reason": "",
+                },
+            ),
+            patch.object(bridge_server, "ensure_ollama_server", return_value=True),
+            patch.object(bridge_server.memory_optimizer, "prepare_memory_for_engine"),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            ok, text = bridge_server._execute_local_ollama_query(
+                "llama3.2:3b",
+                "Summarize",
+                response_format=rf,
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(text, '{"summary":"ok"}')
+        self.assertEqual(captured_payloads[0]["format"], schema)
+
+    def test_llama_server_with_response_format_routes_through_local_chat(self):
+        fake_sidecar = MagicMock()
+        fake_sidecar.list_installed_gguf_models.return_value = [
+            {"name": "ternary-bonsai-2.5-27b-q2_0"}
+        ]
+        rf = {"type": "json_object"}
+
+        with (
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+            ),
+            patch.object(
+                bridge_server,
+                "check_runtime_admission",
+                return_value={
+                    "allowed": True,
+                    "recommended_ctx_size": 4096,
+                    "reason": "",
+                },
+            ),
+            patch.object(
+                bridge_server,
+                "_execute_local_ollama_chat",
+                return_value=(True, {"content": '{"ok":true}'}),
+            ) as mock_chat,
+        ):
+            ok, text = bridge_server._execute_local_ollama_query(
+                "ternary-bonsai-2.5-27b-q2_0",
+                "Return JSON",
+                temperature=0.1,
+                top_p=0.9,
+                max_tokens=256,
+                response_format=rf,
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(text, '{"ok":true}')
+        mock_chat.assert_called_once()
+        self.assertEqual(mock_chat.call_args.kwargs["response_format"], rf)
+        fake_sidecar.query_llama_cpp.assert_not_called()
+
+    def test_failover_forwards_response_format_to_primary_and_fallback(self):
+        calls = []
+        rf = {"type": "json_object"}
+
+        def _fake_local(model_name, prompt, **kwargs):
+            calls.append((model_name, kwargs))
+            if model_name == "heavy:32b":
+                return False, "insufficient memory"
+            return True, '{"ok":true}'
+
+        with patch.object(
+            bridge_server, "_execute_local_ollama_query", side_effect=_fake_local
+        ):
+            ok, text, _used = bridge_server._execute_local_with_failover(
+                "heavy:32b",
+                ["heavy:32b", "llama3.2:3b"],
+                "Return JSON",
+                response_format=rf,
+                virtual_route=False,
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(text, '{"ok":true}')
+        self.assertEqual(len(calls), 2)
+        for _m, kw in calls:
+            self.assertEqual(kw["response_format"], rf)
+
+    def test_cloud_ai_forwards_openai_response_format_and_maps_native_gemini(self):
+        captured = []
+
+        def _fake_urlopen(req, timeout=None):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse(
+                {"choices": [{"message": {"content": '{"priority":"high"}'}}]}
+            )
+
+        schema = {
+            "type": "object",
+            "properties": {"priority": {"type": "string"}},
+            "required": ["priority"],
+        }
+        rf = {
+            "type": "json_schema",
+            "json_schema": {"name": "triage", "strict": True, "schema": schema},
+        }
+
+        openai_cand = {
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "key": "test-placeholder-token",
+            "endpoint": "https://api.openai.com/v1",
+            "allow_private": False,
+        }
+        gemini_native_cand = {
+            "provider": "gemini",
+            "model": "gemini-2.0-flash",
+            "key": "test-placeholder-token",
+            "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+            "allow_private": False,
+        }
+
+        with (
+            patch.object(
+                cloud_ai,
+                "_validate_cloud_endpoint_url",
+                side_effect=lambda u, allow_private=False: u,
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            ok1, _, _ = cloud_ai._execute_single_cloud_request(
+                candidate=openai_cand,
+                prompt="Classify",
+                system_prompt="System",
+                response_format=rf,
+            )
+            ok2, _, _ = cloud_ai._execute_single_cloud_request(
+                candidate=gemini_native_cand,
+                prompt="Classify",
+                system_prompt="System",
+                response_format=rf,
+            )
+
+        self.assertTrue(ok1)
+        self.assertTrue(ok2)
+        self.assertEqual(captured[0]["response_format"], rf)
+        self.assertEqual(
+            captured[1]["generationConfig"]["responseMimeType"], "application/json"
+        )
+        self.assertEqual(captured[1]["generationConfig"]["responseSchema"], schema)
 
 
 if __name__ == "__main__":

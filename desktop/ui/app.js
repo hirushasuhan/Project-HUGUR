@@ -4898,13 +4898,224 @@ async function parseAndAddAttachment(file, options = {}) {
 // Per-Chat Inference Parameters Inspector (System Prompt, Temp, Top-P, Tokens, Ctx)
 // ==========================================================================
 
+const STRUCTURED_OUTPUT_TEMPLATES = Object.freeze({
+  empty_object: JSON.stringify(
+    {
+      type: "object",
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+    null,
+    2
+  ),
+  entity_extraction: JSON.stringify(
+    {
+      type: "object",
+      properties: {
+        summary: { type: "string" },
+        priority: {
+          type: "string",
+          enum: ["low", "medium", "high"],
+        },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+        },
+      },
+      required: ["summary", "priority", "tags"],
+      additionalProperties: false,
+    },
+    null,
+    2
+  ),
+  classification: JSON.stringify(
+    {
+      type: "object",
+      properties: {
+        label: {
+          type: "string",
+          enum: ["positive", "neutral", "negative"],
+        },
+        confidence: { type: "number" },
+        rationale: { type: "string" },
+      },
+      required: ["label", "confidence", "rationale"],
+      additionalProperties: false,
+    },
+    null,
+    2
+  ),
+  list_of_items: JSON.stringify(
+    {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              detail: { type: "string" },
+            },
+            required: ["title", "detail"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["items"],
+      additionalProperties: false,
+    },
+    null,
+    2
+  ),
+});
+
+const DEFAULT_STRUCTURED_OUTPUT_STATE = Object.freeze({
+  enabled: false,
+  mode: "json_schema",
+  name: "response_schema",
+  template: "entity_extraction",
+  schema_text: STRUCTURED_OUTPUT_TEMPLATES.entity_extraction,
+});
+
 const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
   temperature: 0.3,
   top_p: 0.9,
   max_tokens: null,
   num_ctx: null,
   custom_system_prompt: "",
+  response_format: null,
+  structured_output: DEFAULT_STRUCTURED_OUTPUT_STATE,
 });
+
+function _getJsonNestingDepth(value, current = 0) {
+  if (current > 16 || value === null || typeof value !== "object") {
+    return current;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return current + 1;
+    let maxD = current + 1;
+    for (const item of value) {
+      maxD = Math.max(maxD, _getJsonNestingDepth(item, current + 1));
+      if (maxD > 16) return maxD;
+    }
+    return maxD;
+  }
+  const vals = Object.values(value);
+  if (vals.length === 0) return current + 1;
+  let maxD = current + 1;
+  for (const v of vals) {
+    maxD = Math.max(maxD, _getJsonNestingDepth(v, current + 1));
+    if (maxD > 16) return maxD;
+  }
+  return maxD;
+}
+
+function validateStructuredOutputSchema(rawText) {
+  const text = typeof rawText === "string" ? rawText.trim() : "";
+  if (!text) {
+    return { valid: false, parsed: null, message: "JSON Schema cannot be empty." };
+  }
+  if (text.length > 32768) {
+    return { valid: false, parsed: null, message: "JSON Schema exceeds 32 KB limit." };
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return {
+      valid: false,
+      parsed: null,
+      message: err && err.message ? err.message : "Invalid JSON syntax.",
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      valid: false,
+      parsed: null,
+      message: "JSON Schema root must be a JSON object.",
+    };
+  }
+  if (_getJsonNestingDepth(parsed) > 16) {
+    return {
+      valid: false,
+      parsed: null,
+      message: "JSON Schema nesting depth exceeds maximum of 16.",
+    };
+  }
+  return { valid: true, parsed, message: "Valid JSON Schema" };
+}
+
+function sanitizeSchemaName(rawName) {
+  const cleaned = String(rawName || "")
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/g, "_")
+    .slice(0, 64);
+  return cleaned || "response_schema";
+}
+
+function buildResponseFormatFromStructuredState(so) {
+  if (!so || !so.enabled) return null;
+  if (so.mode === "json_object") {
+    return { type: "json_object" };
+  }
+  const check = validateStructuredOutputSchema(so.schema_text);
+  if (!check.valid || !check.parsed) return null;
+  return {
+    type: "json_schema",
+    json_schema: {
+      name: sanitizeSchemaName(so.name),
+      strict: true,
+      schema: check.parsed,
+    },
+  };
+}
+
+function normalizeStructuredOutputState(rawSo, rawRf) {
+  const src = rawSo && typeof rawSo === "object" ? rawSo : null;
+  if (src) {
+    const enabled = Boolean(src.enabled);
+    const mode = src.mode === "json_object" ? "json_object" : "json_schema";
+    const name = typeof src.name === "string" ? src.name.slice(0, 64) : "response_schema";
+    const allowedTemplates = new Set([
+      "empty_object",
+      "entity_extraction",
+      "classification",
+      "list_of_items",
+      "custom",
+    ]);
+    const template = allowedTemplates.has(src.template) ? src.template : "custom";
+    const schema_text = typeof src.schema_text === "string"
+      ? src.schema_text.slice(0, 32768)
+      : STRUCTURED_OUTPUT_TEMPLATES.entity_extraction;
+    return { enabled, mode, name, template, schema_text };
+  }
+  if (rawRf && typeof rawRf === "object") {
+    const rfType = String(rawRf.type || "").trim().toLowerCase();
+    if (rfType === "json_object") {
+      return {
+        ...DEFAULT_STRUCTURED_OUTPUT_STATE,
+        enabled: true,
+        mode: "json_object",
+      };
+    }
+    if (rfType === "json_schema") {
+      const js = rawRf.json_schema && typeof rawRf.json_schema === "object" ? rawRf.json_schema : rawRf;
+      const schemaObj = js && typeof js.schema === "object" && js.schema ? js.schema : null;
+      return {
+        enabled: true,
+        mode: "json_schema",
+        name: sanitizeSchemaName(js?.name),
+        template: "custom",
+        schema_text: schemaObj
+          ? JSON.stringify(schemaObj, null, 2)
+          : STRUCTURED_OUTPUT_TEMPLATES.entity_extraction,
+      };
+    }
+  }
+  return { ...DEFAULT_STRUCTURED_OUTPUT_STATE };
+}
 
 function normalizeChatInferenceParams(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -4944,7 +5155,21 @@ function normalizeChatInferenceParams(raw) {
     ? src.custom_system_prompt.slice(0, 8000)
     : "";
 
-  return { temperature, top_p, max_tokens, num_ctx, custom_system_prompt };
+  const structured_output = normalizeStructuredOutputState(
+    src.structured_output,
+    src.response_format
+  );
+  const response_format = buildResponseFormatFromStructuredState(structured_output);
+
+  return {
+    temperature,
+    top_p,
+    max_tokens,
+    num_ctx,
+    custom_system_prompt,
+    response_format,
+    structured_output,
+  };
 }
 
 function hasActiveInferenceOverrides(params) {
@@ -4954,8 +5179,72 @@ function hasActiveInferenceOverrides(params) {
     Math.abs(p.top_p - DEFAULT_CHAT_INFERENCE_PARAMS.top_p) > 1e-6 ||
     p.max_tokens !== null ||
     p.num_ctx !== null ||
-    p.custom_system_prompt.trim().length > 0
+    p.custom_system_prompt.trim().length > 0 ||
+    Boolean(p.structured_output && p.structured_output.enabled) ||
+    p.response_format !== null
   );
+}
+
+function extractStructuredJsonFromReply(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return { valid: false, jsonText: "", parsed: null };
+  let candidate = text;
+  const fenceMatch = text.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
+  if (fenceMatch && fenceMatch[1]) {
+    candidate = fenceMatch[1].trim();
+  }
+  try {
+    const parsed = JSON.parse(candidate);
+    if (parsed !== null && typeof parsed === "object") {
+      return {
+        valid: true,
+        jsonText: JSON.stringify(parsed, null, 2),
+        parsed,
+      };
+    }
+    return { valid: false, jsonText: candidate, parsed: null };
+  } catch (_) {
+    return { valid: false, jsonText: candidate, parsed: null };
+  }
+}
+
+function renderStructuredOutputValidationStatus(schemaText) {
+  const statusEl = document.getElementById("chat-param-schema-status");
+  const statusTextEl = document.getElementById("chat-param-schema-status-text");
+  const editorEl = document.getElementById("chat-param-schema-editor");
+  const result = validateStructuredOutputSchema(schemaText);
+  if (statusEl) {
+    statusEl.classList.toggle("valid", result.valid);
+    statusEl.classList.toggle("invalid", !result.valid);
+  }
+  if (statusTextEl) {
+    statusTextEl.textContent = result.message;
+  }
+  if (editorEl) {
+    editorEl.classList.toggle("invalid", !result.valid);
+    editorEl.setAttribute("aria-invalid", String(!result.valid));
+  }
+  return result;
+}
+
+function ensureStructuredOutputValidBeforeSend(params) {
+  const p = normalizeChatInferenceParams(params);
+  const so = p.structured_output;
+  if (!so || !so.enabled || so.mode !== "json_schema") {
+    return { ok: true, params: p };
+  }
+  const check = validateStructuredOutputSchema(so.schema_text);
+  if (check.valid) {
+    return { ok: true, params: p };
+  }
+  setParamsInspectorOpen(true);
+  renderStructuredOutputValidationStatus(so.schema_text);
+  const editorEl = document.getElementById("chat-param-schema-editor");
+  editorEl?.focus();
+  if (typeof showToast === "function") {
+    showToast("Invalid JSON Schema — fix syntax errors or disable Structured Output before sending.", "error");
+  }
+  return { ok: false, error: check.message, params: p };
 }
 
 function getActiveSessionObj() {
@@ -5007,6 +5296,38 @@ function syncParamsInspectorFromSession(session) {
     }
     ctxSelect.value = valStr;
   }
+
+  const so = p.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE;
+  const soToggle = document.getElementById("chat-param-structured-toggle");
+  const soControls = document.getElementById("chat-param-structured-controls");
+  const btnModeSchema = document.getElementById("btn-structured-mode-schema");
+  const btnModeObject = document.getElementById("btn-structured-mode-object");
+  const schemaFields = document.getElementById("chat-param-schema-fields");
+  const jsonObjNote = document.getElementById("chat-param-json-object-note");
+  const schemaNameInput = document.getElementById("chat-param-schema-name");
+  const templateSelect = document.getElementById("chat-param-schema-template");
+  const schemaEditor = document.getElementById("chat-param-schema-editor");
+
+  if (soToggle) soToggle.setAttribute("aria-checked", String(Boolean(so.enabled)));
+  if (soControls) soControls.classList.toggle("hidden", !so.enabled);
+  const isSchemaMode = so.mode !== "json_object";
+  if (btnModeSchema) {
+    btnModeSchema.classList.toggle("active", isSchemaMode);
+    btnModeSchema.setAttribute("aria-pressed", String(isSchemaMode));
+  }
+  if (btnModeObject) {
+    btnModeObject.classList.toggle("active", !isSchemaMode);
+    btnModeObject.setAttribute("aria-pressed", String(!isSchemaMode));
+  }
+  if (schemaFields) schemaFields.classList.toggle("hidden", !isSchemaMode);
+  if (jsonObjNote) jsonObjNote.classList.toggle("hidden", isSchemaMode);
+  if (schemaNameInput) schemaNameInput.value = so.name || "response_schema";
+  if (templateSelect) templateSelect.value = so.template || "custom";
+  if (schemaEditor) schemaEditor.value = so.schema_text || "";
+  if (isSchemaMode) {
+    renderStructuredOutputValidationStatus(so.schema_text || "");
+  }
+
   updateParamsToggleIndicator(p);
 }
 
@@ -5109,6 +5430,100 @@ function initChatParamsInspector() {
   ctxSelect?.addEventListener("change", () => {
     const raw = (ctxSelect.value || "").trim();
     persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
+  });
+
+  const soToggle = document.getElementById("chat-param-structured-toggle");
+  const btnModeSchema = document.getElementById("btn-structured-mode-schema");
+  const btnModeObject = document.getElementById("btn-structured-mode-object");
+  const schemaNameInput = document.getElementById("chat-param-schema-name");
+  const templateSelect = document.getElementById("chat-param-schema-template");
+  const btnFormatSchema = document.getElementById("btn-format-json-schema");
+  const schemaEditor = document.getElementById("chat-param-schema-editor");
+
+  const updateStructuredState = (partial) => {
+    const current = getActiveSessionInferenceParams();
+    const nextSo = {
+      ...(current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE),
+      ...partial,
+    };
+    const merged = persistActiveSessionInferenceParams({ structured_output: nextSo });
+    syncParamsInspectorFromSession(getActiveSessionObj() || { inferenceParams: merged });
+    return merged;
+  };
+
+  soToggle?.addEventListener("click", () => {
+    const current = getActiveSessionInferenceParams();
+    const curSo = current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE;
+    const nextEnabled = !curSo.enabled;
+    const nextSchemaText = (curSo.schema_text || "").trim()
+      ? curSo.schema_text
+      : STRUCTURED_OUTPUT_TEMPLATES.entity_extraction;
+    updateStructuredState({
+      enabled: nextEnabled,
+      schema_text: nextSchemaText,
+    });
+  });
+
+  btnModeSchema?.addEventListener("click", () => {
+    updateStructuredState({ mode: "json_schema" });
+  });
+
+  btnModeObject?.addEventListener("click", () => {
+    updateStructuredState({ mode: "json_object" });
+  });
+
+  schemaNameInput?.addEventListener("input", () => {
+    const current = getActiveSessionInferenceParams();
+    const nextSo = {
+      ...(current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE),
+      name: schemaNameInput.value.slice(0, 64),
+    };
+    persistActiveSessionInferenceParams({ structured_output: nextSo });
+  });
+
+  templateSelect?.addEventListener("change", () => {
+    const tplKey = templateSelect.value;
+    if (tplKey && STRUCTURED_OUTPUT_TEMPLATES[tplKey]) {
+      updateStructuredState({
+        template: tplKey,
+        schema_text: STRUCTURED_OUTPUT_TEMPLATES[tplKey],
+      });
+    } else {
+      updateStructuredState({ template: "custom" });
+    }
+  });
+
+  schemaEditor?.addEventListener("input", () => {
+    const rawVal = schemaEditor.value;
+    renderStructuredOutputValidationStatus(rawVal);
+    const current = getActiveSessionInferenceParams();
+    const nextSo = {
+      ...(current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE),
+      template: "custom",
+      schema_text: rawVal,
+    };
+    if (templateSelect && templateSelect.value !== "custom") {
+      templateSelect.value = "custom";
+    }
+    persistActiveSessionInferenceParams({ structured_output: nextSo });
+  });
+
+  btnFormatSchema?.addEventListener("click", () => {
+    if (!schemaEditor) return;
+    const check = renderStructuredOutputValidationStatus(schemaEditor.value);
+    if (!check.valid || !check.parsed) {
+      schemaEditor.focus();
+      return;
+    }
+    const formatted = JSON.stringify(check.parsed, null, 2);
+    schemaEditor.value = formatted;
+    const current = getActiveSessionInferenceParams();
+    const nextSo = {
+      ...(current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE),
+      schema_text: formatted,
+    };
+    persistActiveSessionInferenceParams({ structured_output: nextSo });
+    renderStructuredOutputValidationStatus(formatted);
   });
 
   resetBtn?.addEventListener("click", () => {
@@ -7041,6 +7456,8 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
               openui_state: localMeta.openui_state || null,
               inference_telemetry: localMeta.inference_telemetry || null,
               context_telemetry: localMeta.context_telemetry || null,
+              structured_output: !!localMeta.structured_output,
+              response_format: localMeta.response_format || null,
               sessionMsgRef: localMeta,
               sessionId,
               turnMeta,
@@ -7516,6 +7933,8 @@ function buildAssistantVersionSnapshot(src = {}, fallbackTimestamp = "") {
     rag_meta: src.rag_meta || null,
     inference_telemetry: src.inference_telemetry || null,
     context_telemetry: src.context_telemetry || null,
+    structured_output: !!src.structured_output,
+    response_format: src.response_format || null,
     timestamp: src.timestamp || fallbackTimestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   };
 }
@@ -7544,6 +7963,8 @@ function syncRecordTopLevelFromVersion(record, version) {
   record.rag_meta = version.rag_meta || null;
   record.inference_telemetry = version.inference_telemetry || null;
   record.context_telemetry = version.context_telemetry || null;
+  record.structured_output = !!version.structured_output;
+  record.response_format = version.response_format || null;
   record.timestamp = version.timestamp || record.timestamp;
 }
 
@@ -7698,6 +8119,8 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
       rag_meta: active.rag_meta || null,
       inference_telemetry: active.inference_telemetry || null,
       context_telemetry: active.context_telemetry || null,
+      structured_output: !!active.structured_output,
+      response_format: active.response_format || null,
       workflow_worthy: active.workflow_worthy,
       applied_skills: active.applied_skills,
       summoned_agents: active.summoned_agents,
@@ -9056,6 +9479,11 @@ function setupChat() {
     const prompt = chatInput.value.trim();
     if (!prompt && currentChatAttachments.length === 0 && activeRagCollectionIds.length === 0) return;
 
+    const structuredCheck = ensureStructuredOutputValidBeforeSend(getActiveSessionInferenceParams());
+    if (!structuredCheck.ok) {
+      return;
+    }
+
     // Intercept client-side interactive slash commands
     const lowerPrompt = prompt.toLowerCase();
     if (lowerPrompt === "/clear") {
@@ -9615,6 +10043,15 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     const uiModeSelect = document.getElementById("select-openui-mode");
     const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
     const activeInfParams = getActiveSessionInferenceParams();
+    const structuredGuard = ensureStructuredOutputValidBeforeSend(activeInfParams);
+    if (!structuredGuard.ok) {
+      activeChatJobs.delete(pendingKey);
+      syncSendButtonForActiveSession();
+      renderChatHistorySidebar();
+      return;
+    }
+    pendingJobInfo.structuredOutputActive = Boolean(activeInfParams.response_format);
+    pendingJobInfo.responseFormat = activeInfParams.response_format || null;
     const payload = {
       prompt: promptToSend,
       model: activeModel,
@@ -9633,6 +10070,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       max_tokens: activeInfParams.max_tokens,
       num_ctx: activeInfParams.num_ctx,
       custom_system_prompt: activeInfParams.custom_system_prompt,
+      response_format: activeInfParams.response_format,
       collection_ids: [...activeRagCollectionIds],
     };
     if (dagOptions.hasExplicitParent) {
@@ -9740,6 +10178,8 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         context_budget: data.context_budget || null,
         inference_telemetry: data.inference_telemetry || null,
         context_telemetry: data.context_telemetry || null,
+        structured_output: Boolean(data.structured_output || pendingJobInfo.structuredOutputActive),
+        response_format: data.response_format || pendingJobInfo.responseFormat || null,
         userPrompt: promptToSend,
         turn_id: data.assistant_turn_id || undefined,
         parent_turn_id: data.user_turn_id || undefined,
@@ -10965,6 +11405,8 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     task_id: taskId,
     inference_telemetry: res.inference_telemetry || null,
     context_telemetry: res.context_telemetry || null,
+    structured_output: Boolean(res.structured_output || jobInfo.structuredOutputActive),
+    response_format: res.response_format || jobInfo.responseFormat || null,
     turn_id: res.assistant_turn_id || undefined,
     parent_turn_id: res.user_turn_id || undefined,
     timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -12472,7 +12914,9 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   let html = "";
   const visualData = extra && extra.visual_data;
-  const usesHybridOpenUI = !visualData && !!(window.HugurOpenUIHost && window.HugurOpenUIHost.hasOpenUISegments(text));
+  const isStructuredOutput = Boolean(extra && (extra.structured_output || extra.response_format));
+  const structuredEval = isStructuredOutput ? extractStructuredJsonFromReply(text) : null;
+  const usesHybridOpenUI = !visualData && !isStructuredOutput && !!(window.HugurOpenUIHost && window.HugurOpenUIHost.hasOpenUISegments(text));
   if (visualData && typeof visualData === "object") {
     html = renderRichVisualCard(visualData);
     // Keep concise Markdown details collapsible below graphical dashboard so answers stay clean
@@ -12488,8 +12932,42 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     }
   } else if (usesHybridOpenUI) {
     html = `<div class="msg-hybrid-content"></div>`;
+  } else if (isStructuredOutput && structuredEval && structuredEval.valid) {
+    html = `<pre class="structured-json-pre font-mono-target"><code>${escapeHtml(structuredEval.jsonText)}</code></pre>`;
   } else {
     html = formatMarkdown(text);
+  }
+
+  const msgHeaderEl = msg.querySelector(".msg-header");
+  if (msgHeaderEl) {
+    const prevStructuredActions = msgHeaderEl.querySelector(".msg-structured-actions");
+    if (prevStructuredActions) prevStructuredActions.remove();
+    if (isStructuredOutput && structuredEval) {
+      const actionsWrap = document.createElement("div");
+      actionsWrap.className = "msg-structured-actions";
+      const badgeEl = document.createElement("span");
+      badgeEl.className = `structured-json-badge ${structuredEval.valid ? "valid" : "invalid"}`;
+      badgeEl.title = structuredEval.valid
+        ? "Response parsed as valid JSON"
+        : "Response could not be parsed as valid JSON";
+      const dotEl = document.createElement("span");
+      dotEl.className = "structured-json-dot";
+      dotEl.setAttribute("aria-hidden", "true");
+      badgeEl.appendChild(dotEl);
+      badgeEl.appendChild(document.createTextNode(structuredEval.valid ? "Valid JSON" : "Invalid JSON"));
+      actionsWrap.appendChild(badgeEl);
+
+      const copyJsonBtn = document.createElement("button");
+      copyJsonBtn.type = "button";
+      copyJsonBtn.className = "btn-msg-action btn-copy-json";
+      copyJsonBtn.title = "Copy JSON payload to clipboard";
+      copyJsonBtn.innerHTML = `<svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy JSON</span>`;
+      copyJsonBtn.addEventListener("click", () => {
+        copyToClipboard(structuredEval.jsonText || String(text || ""), copyJsonBtn);
+      });
+      actionsWrap.appendChild(copyJsonBtn);
+      msgHeaderEl.appendChild(actionsWrap);
+    }
   }
 
   if (extra && extra.tool_trace && Array.isArray(extra.tool_trace) && extra.tool_trace.length > 0) {
