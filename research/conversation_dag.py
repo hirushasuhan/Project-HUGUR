@@ -1178,7 +1178,7 @@ class ConversationDAG:
             )
         return cards
 
-    def serialize_tree_response(self, *, include_turns: bool = True) -> Dict[str, Any]:
+    def serialize_tree_response(self, *, include_turns: bool = False) -> Dict[str, Any]:
         """Serializes the active path with sibling metadata and branch cards for the UI."""
         cached_path = self.__dict__.get("_cached_serialized_path")
         active_tid = self.active_topic_id
@@ -1214,6 +1214,8 @@ class ConversationDAG:
             "active_topic_id": active_tid,
             "branches": self.list_branch_cards(),
             "active_path": serialized_path,
+            "turn_count": len(self.turns),
+            "has_turns": bool(self.turns),
         }
         if include_turns:
             out["turns"] = {tid: t.to_dict() for tid, t in self.turns.items()}

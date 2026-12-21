@@ -15636,7 +15636,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     )
             self._send_json({"success": True, "sessions": sess_list})
         elif path.startswith("/api/sessions/") and path.endswith("/dag"):
-            self._handle_session_dag_get(path)
+            self._handle_session_dag_get(path, query_params=query_params)
         # 16. Local OpenAI-Compatible Loopback Server Controls
         elif path == "/api/local-server/status":
             self._send_json(_openai_local_server.get_status())
@@ -15790,19 +15790,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return session_id, "turns", turn_id
         return None, None, None
 
-    def _handle_session_dag_get(self, path: str) -> None:
+    def _handle_session_dag_get(
+        self, path: str, query_params: Optional[Dict[str, List[str]]] = None
+    ) -> None:
         session_id, action, _ = self._parse_session_dag_path(path)
         if not session_id or action != "dag":
             self._send_json(
                 {"success": False, "error": "Invalid session DAG path."}, status=400
             )
             return
+        if query_params is None:
+            query_params = urllib.parse.parse_qs(
+                urllib.parse.urlparse(getattr(self, "path", "") or "").query
+            )
+        include_turns_raw = (
+            (query_params.get("include_turns", [""])[0] or "").strip().lower()
+        )
+        include_turns = include_turns_raw in ("1", "true", "yes")
         try:
             with _chat_job_manager.get_session_lock(session_id):
                 dag = _chat_job_manager.load_or_migrate_session_dag(
                     session_id, persist_if_migrated=False
                 )
-                resp = dag.serialize_tree_response()
+                resp = dag.serialize_tree_response(include_turns=include_turns)
             self._send_json(resp)
         except ValueError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=400)
