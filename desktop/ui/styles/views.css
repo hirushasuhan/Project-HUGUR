@@ -9591,6 +9591,11 @@
     font-weight: 600;
   }
 
+  .runtime-diag-tab:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
+  }
+
   .runtime-diag-toolbar {
     display: flex;
     flex-wrap: wrap;
@@ -9642,11 +9647,11 @@
   }
 
   .runtime-diag-panel {
-    display: none;
+    display: block;
   }
 
-  .runtime-diag-panel.active {
-    display: block;
+  .runtime-diag-panel.hidden {
+    display: none;
   }
 
   .runtime-diag-table-wrap {
@@ -9654,6 +9659,11 @@
     overflow-x: auto;
     max-height: 360px;
     overflow-y: auto;
+  }
+
+  .runtime-diag-table-wrap:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: -2px;
   }
 
   .runtime-diag-table {

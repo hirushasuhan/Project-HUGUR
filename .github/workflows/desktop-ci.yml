@@ -46,6 +46,7 @@ jobs:
               "desktop/openui_bundle/package-lock.json",
               "tests/test_desktop_modal_a11y.py",
               "tests/test_desktop_context_menu_a11y.py",
+              "tests/test_desktop_runtime_diagnostics_a11y.py",
           )
 
           def matches_desktop(path: str) -> bool:
@@ -204,6 +205,18 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
               sys.exit(f'FATAL: desktop context menu a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
+      - name: Run Desktop Runtime Diagnostics Accessibility Browser Tests (Zero Skips)
+        env:
+          HUGUR_REQUIRE_BROWSER_TESTS: "1"
+        run: |
+          python -c "
+          import sys, unittest
+          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_runtime_diagnostics_a11y')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: desktop runtime diagnostics a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
   desktop-ci-gate:
