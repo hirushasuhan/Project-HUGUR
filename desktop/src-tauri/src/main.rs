@@ -152,6 +152,106 @@ struct AppState {
 const EVENT_WINDOW_HIDDEN: &str = "hugur://window-hidden";
 const EVENT_WINDOW_SHOWN: &str = "hugur://window-shown";
 
+/// Returns true only for trusted local HUGUR Studio origins permitted to request microphone capture.
+fn is_allowed_local_media_origin(uri: &str) -> bool {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "tauri://localhost"
+        || lower.starts_with("tauri://localhost/")
+        || lower == "http://tauri.localhost"
+        || lower.starts_with("http://tauri.localhost/")
+        || lower == "https://tauri.localhost"
+        || lower.starts_with("https://tauri.localhost/")
+    {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("http://127.0.0.1") {
+        if rest.is_empty() || rest.starts_with('/') {
+            return true;
+        }
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            let port_part = after_colon.split('/').next().unwrap_or("");
+            return !port_part.is_empty()
+                && port_part.len() <= 5
+                && port_part.bytes().all(|b| b.is_ascii_digit())
+                && port_part.parse::<u16>().map(|p| p > 0).unwrap_or(false);
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn configure_webview_microphone_permissions(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+    };
+    use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
+
+    let _ = window.with_webview(|platform_webview| unsafe {
+        let Ok(core_webview) = platform_webview.controller().CoreWebView2() else {
+            return;
+        };
+        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            if args.PermissionKind(&mut kind).is_ok()
+                && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+            {
+                let mut uri_ptr = webview2_com::pwstr_from_str("");
+                let uri = if args.Uri(&mut uri_ptr).is_ok() {
+                    take_pwstr(uri_ptr)
+                } else {
+                    String::new()
+                };
+                let state = if is_allowed_local_media_origin(&uri) {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                };
+                let _ = args.SetState(state);
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        let _ = core_webview.add_PermissionRequested(&handler, &mut token);
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn configure_webview_microphone_permissions(window: &tauri::WebviewWindow) {
+    use webkit2gtk::glib::object::Cast;
+    use webkit2gtk::{
+        PermissionRequestExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt,
+    };
+
+    let _ = window.with_webview(|platform_webview| {
+        let webview = platform_webview.inner();
+        webview.connect_permission_request(|wv, request| {
+            if let Ok(media_req) = request.clone().downcast::<UserMediaPermissionRequest>() {
+                let is_audio_only =
+                    media_req.is_for_audio_device() && !media_req.is_for_video_device();
+                let uri = wv.uri().map(|u| u.to_string()).unwrap_or_default();
+                if is_audio_only && is_allowed_local_media_origin(&uri) {
+                    request.allow();
+                } else {
+                    request.deny();
+                }
+                return true;
+            }
+            false
+        });
+    });
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn configure_webview_microphone_permissions(_window: &tauri::WebviewWindow) {}
+
 #[cfg(test)]
 fn is_valid_tauri_event_name(name: &str) -> bool {
     !name.is_empty()
@@ -362,7 +462,7 @@ fn resolve_active_version() -> String {
             }
         }
     }
-    "1.5.4-beta.6".to_string()
+    "1.5.4-beta.7".to_string()
 }
 
 #[tauri::command]
@@ -577,6 +677,9 @@ fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
     None
 }
 
+const BRIDGE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const BRIDGE_STARTUP_MAX_LINES: usize = 30;
+
 fn parse_bridge_ready_port(line: &str) -> Option<u16> {
     let idx = line.find("PAI_BRIDGE_READY")?;
     let rest = &line[idx + "PAI_BRIDGE_READY".len()..];
@@ -587,6 +690,43 @@ fn parse_bridge_ready_port(line: &str) -> Option<u16> {
         return None;
     }
     Some(port_u16)
+}
+
+fn wait_for_bridge_ready_port<R: Read + Send + 'static>(
+    stdout: R,
+    timeout: Duration,
+) -> Option<u16> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let mut found_port = None;
+        for _ in 0..BRIDGE_STARTUP_MAX_LINES {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if let Some(port) = parse_bridge_ready_port(&line) {
+                        found_port = Some(port);
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        let _ = tx.send(found_port);
+
+        let mut buf = [0u8; 1024];
+        let mut r = reader.into_inner();
+        while let Ok(n) = r.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+        }
+    });
+
+    rx.recv_timeout(timeout).ok().flatten()
 }
 
 fn spawn_bridge_once(
@@ -638,42 +778,15 @@ fn spawn_bridge_once(
     };
 
     let job_guard = attach_child_to_kill_on_close_job(&child);
-    let mut actual_port = 8765u16;
-    let mut ready = false;
+    let ready_port = child
+        .stdout
+        .take()
+        .and_then(|stdout| wait_for_bridge_ready_port(stdout, BRIDGE_STARTUP_TIMEOUT));
 
-    if let Some(stdout) = child.stdout.take() {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        for _ in 0..30 {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if let Some(p) = parse_bridge_ready_port(&line) {
-                        actual_port = p;
-                        ready = true;
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 1024];
-            let mut r = reader.into_inner();
-            while let Ok(n) = r.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-            }
-        });
-    }
-
-    if !ready {
+    let Some(actual_port) = ready_port else {
         terminate_bridge_child(&mut child);
         return (None, None, 8765, token, false);
-    }
+    };
 
     (Some(child), job_guard, actual_port, token, true)
 }
@@ -782,6 +895,7 @@ fn main() {
             }
             if let Some(window) = app.get_webview_window("main") {
                 apply_native_titlebar_theme(&window, true);
+                configure_webview_microphone_permissions(&window);
             }
             // Fail-safe startup watchdog: reveal main window after 6s even if frontend resource gate stalls
             let watchdog_handle = app.handle().clone();
@@ -1047,6 +1161,31 @@ mod tests {
     }
 
     #[test]
+    fn test_allowed_local_media_origin_accepts_only_local_studio_origins() {
+        assert!(is_allowed_local_media_origin("tauri://localhost"));
+        assert!(is_allowed_local_media_origin(
+            "tauri://localhost/index.html"
+        ));
+        assert!(is_allowed_local_media_origin("http://tauri.localhost/"));
+        assert!(is_allowed_local_media_origin(
+            "https://tauri.localhost/index.html"
+        ));
+        assert!(is_allowed_local_media_origin("http://127.0.0.1:8765/"));
+        assert!(is_allowed_local_media_origin("http://127.0.0.1/index.html"));
+
+        // Negative controls: remote, evil-prefix, invalid port, or empty origins must be denied
+        assert!(!is_allowed_local_media_origin(""));
+        assert!(!is_allowed_local_media_origin("https://example.com"));
+        assert!(!is_allowed_local_media_origin("http://127.0.0.1.evil.com/"));
+        assert!(!is_allowed_local_media_origin("http://127.0.0.1:0/"));
+        assert!(!is_allowed_local_media_origin("http://127.0.0.1:70000/"));
+        assert!(!is_allowed_local_media_origin(
+            "https://tauri.localhost.evil.com/"
+        ));
+        assert!(!is_allowed_local_media_origin("file:///etc/passwd"));
+    }
+
+    #[test]
     fn normalize_script_path_resolves_existing_and_fallback_relative_paths() {
         let existing_rel = Path::new("src/main.rs");
         assert!(
@@ -1162,6 +1301,135 @@ mod tests {
             "reaped child pid {pid} must not remain in zombie state"
         );
         let _ = pid;
+    }
+
+    struct ChannelReader {
+        rx: std::sync::mpsc::Receiver<Vec<u8>>,
+        buf: std::io::Cursor<Vec<u8>>,
+        eof_tx: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl ChannelReader {
+        fn new() -> (
+            std::sync::mpsc::Sender<Vec<u8>>,
+            Self,
+            std::sync::mpsc::Receiver<()>,
+        ) {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (eof_tx, eof_rx) = std::sync::mpsc::channel();
+            (
+                tx,
+                Self {
+                    rx,
+                    buf: std::io::Cursor::new(Vec::new()),
+                    eof_tx: Some(eof_tx),
+                },
+                eof_rx,
+            )
+        }
+    }
+
+    impl Read for ChannelReader {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            loop {
+                let n = self.buf.read(out)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                match self.rx.recv() {
+                    Ok(chunk) => {
+                        self.buf = std::io::Cursor::new(chunk);
+                    }
+                    Err(_) => {
+                        if let Some(eof_tx) = self.eof_tx.take() {
+                            let _ = eof_tx.send(());
+                        }
+                        return Ok(0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wait_for_bridge_ready_port_returns_port_and_drains_stdout() {
+        let (tx, reader, eof_rx) = ChannelReader::new();
+        tx.send(b"[boot] starting bridge\nPAI_BRIDGE_READY {\"port\": 9876}\n".to_vec())
+            .expect("send ready line");
+
+        let port = wait_for_bridge_ready_port(reader, Duration::from_secs(2));
+        assert_eq!(port, Some(9876));
+
+        tx.send(b"[info] subsequent bridge output\n".to_vec())
+            .expect("send post-ready output");
+        drop(tx);
+
+        assert!(
+            eof_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "background reader thread must continue draining stdout until EOF"
+        );
+    }
+
+    #[test]
+    fn wait_for_bridge_ready_port_returns_none_on_early_eof() {
+        let (tx, reader, eof_rx) = ChannelReader::new();
+        tx.send(b"[boot] bridge crashed before ready\n".to_vec())
+            .expect("send non-ready line");
+        drop(tx);
+
+        let start = std::time::Instant::now();
+        let port = wait_for_bridge_ready_port(reader, Duration::from_secs(5));
+        assert_eq!(port, None);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "early EOF should return promptly without waiting for the startup timeout"
+        );
+        assert!(
+            eof_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "reader thread should observe EOF and exit"
+        );
+    }
+
+    #[test]
+    fn wait_for_bridge_ready_port_times_out_on_stalled_pipe() {
+        let (tx, reader, eof_rx) = ChannelReader::new();
+
+        let start = std::time::Instant::now();
+        let port = wait_for_bridge_ready_port(reader, Duration::from_millis(60));
+        assert_eq!(port, None);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "stalled stdout pipe must unblock after timeout"
+        );
+
+        // Simulate child termination closing the write end of stdout.
+        drop(tx);
+        assert!(
+            eof_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "closing the stalled pipe must allow the background reader thread to exit"
+        );
+    }
+
+    #[test]
+    fn wait_for_bridge_ready_port_times_out_on_mid_line_stall() {
+        let (tx, reader, eof_rx) = ChannelReader::new();
+        // Send a partial line without a trailing newline and keep the pipe open.
+        tx.send(b"PAI_BRIDGE_READY {\"port\": 9876}".to_vec())
+            .expect("send partial line");
+
+        let start = std::time::Instant::now();
+        let port = wait_for_bridge_ready_port(reader, Duration::from_millis(60));
+        assert_eq!(port, None);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "mid-line stall without newline must still unblock after timeout"
+        );
+
+        drop(tx);
+        assert!(
+            eof_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "closing the stalled pipe must allow the background reader thread to exit"
+        );
     }
 
     #[test]

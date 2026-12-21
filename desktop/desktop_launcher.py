@@ -16,7 +16,7 @@ import time
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 # Signed release slots reject unlisted bytecode files on later verification.
 sys.dont_write_bytecode = True
@@ -51,6 +51,7 @@ try:
     try:
         from desktop.apply_pending_update import (
             _read_legacy_version,
+            _semver_sort_key,
             check_and_apply_pending,
             get_pai_install_dir,
             prune_old_releases,
@@ -61,6 +62,7 @@ try:
         try:
             from apply_pending_update import (
                 _read_legacy_version,
+                _semver_sort_key,
                 check_and_apply_pending,
                 get_pai_install_dir,
                 prune_old_releases,
@@ -68,6 +70,7 @@ try:
                 rollback_release,
             )
         except ImportError:
+            _semver_sort_key = None  # type: ignore[assignment]
             from research.apply_pending_update import (
                 _read_legacy_version,
                 check_and_apply_pending,
@@ -79,12 +82,61 @@ try:
     check_and_apply_pending()
 except Exception:
     _read_legacy_version = None  # type: ignore[assignment]
+    _semver_sort_key = None  # type: ignore[assignment]
     get_pai_install_dir = None  # type: ignore[assignment]
     prune_old_releases = None  # type: ignore[assignment]
     resolve_active_release_dir = None  # type: ignore[assignment]
     rollback_release = None  # type: ignore[assignment]
 
 BRIDGE_URL = "http://127.0.0.1:8765"
+MIN_BRIDGE_VERSION = "1.3.0"
+
+
+def _fallback_semver_sort_key(
+    v: Any,
+) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+    """Local SemVer 2.0.0 sort key fallback when apply_pending_update is unavailable."""
+    if not isinstance(v, str):
+        return (0, 0, 0, 0, ())
+    cleaned = v.strip()
+    if not cleaned or "+" in cleaned:
+        return (0, 0, 0, 0, ())
+    core, sep, pre = cleaned.partition("-")
+    parts = core.split(".")
+    if len(parts) != 3 or any(
+        not (p.isascii() and p.isdigit()) or (len(p) > 1 and p.startswith("0"))
+        for p in parts
+    ):
+        return (0, 0, 0, 0, ())
+    maj, minr, pat = (int(p) for p in parts)
+    if sep and not pre:
+        return (0, 0, 0, 0, ())
+    pre_parts: List[Tuple[int, Any]] = []
+    if sep:
+        for tok in pre.split("."):
+            if not tok:
+                return (0, 0, 0, 0, ())
+            if tok.isascii() and tok.isdigit():
+                if len(tok) > 1 and tok.startswith("0"):
+                    return (0, 0, 0, 0, ())
+                pre_parts.append((0, int(tok)))
+            elif all(ch.isascii() and (ch.isalnum() or ch == "-") for ch in tok):
+                pre_parts.append((1, tok))
+            else:
+                return (0, 0, 0, 0, ())
+    is_stable = 0 if sep else 1
+    return (maj, minr, pat, is_stable, tuple(pre_parts))
+
+
+def _bridge_version_key(
+    version: Any,
+) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+    """Parse a bridge version string into a comparable SemVer 2.0.0 sort key."""
+    if not isinstance(version, str) or not version.strip():
+        return (0, 0, 0, 0, ())
+    if callable(_semver_sort_key):
+        return _semver_sort_key(version)
+    return _fallback_semver_sort_key(version)
 
 
 def _resolve_install_dir(pai_dir: Optional[Path] = None) -> Path:
@@ -237,7 +289,11 @@ def is_bridge_server_running(timeout: float = 0.8) -> bool:
             import json
 
             data = json.loads(resp.read().decode("utf-8"))
-            if data.get("version", "1.0.0") < "1.3.0":
+            if not isinstance(data, dict):
+                return False
+            if _bridge_version_key(data.get("version")) < _bridge_version_key(
+                MIN_BRIDGE_VERSION
+            ):
                 return False
 
         # Verify update endpoints are alive
@@ -334,65 +390,311 @@ def start_bridge_server(
     return False, None, 8765, ""
 
 
+def _safe_home_dir() -> Optional[Path]:
+    try:
+        return Path.home()
+    except (RuntimeError, OSError):
+        return None
+
+
+def _is_executable_posix_file(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0 and os.access(path, os.X_OK)
+    except OSError:
+        return False
+
+
+def _glob_sorted_files(directory: Path, pattern: str) -> List[Path]:
+    try:
+        if directory.is_dir():
+            return sorted(directory.glob(pattern))
+    except OSError:
+        return []
+    return []
+
+
 def find_native_desktop_executable() -> Optional[str]:
-    """Find native HUGUR Studio Tauri release binary (preferring hugur-desktop.exe, fallback pai-desktop.exe)."""
-    cand_paths = [
-        _CURR_DIR / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
+    """Find native HUGUR Studio Tauri release binary (preferring hugur-desktop, fallback pai-desktop)."""
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        cand_paths: List[Path] = [
+            _CURR_DIR / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
+            _INSTALL_ROOT
+            / "desktop"
+            / "src-tauri"
+            / "target"
+            / "release"
+            / "hugur-desktop.exe",
+            _CURR_DIR / "hugur-desktop.exe",
+            _INSTALL_ROOT / "hugur-desktop.exe",
+        ]
+        if local_app_data:
+            cand_paths.append(
+                Path(local_app_data) / "Programs" / "HUGUR" / "hugur-desktop.exe"
+            )
+        cand_paths.extend(
+            [
+                _CURR_DIR / "src-tauri" / "target" / "release" / "pai-desktop.exe",
+                _INSTALL_ROOT
+                / "desktop"
+                / "src-tauri"
+                / "target"
+                / "release"
+                / "pai-desktop.exe",
+                _CURR_DIR / "pai-desktop.exe",
+                _INSTALL_ROOT / "pai-desktop.exe",
+            ]
+        )
+        if local_app_data:
+            cand_paths.append(
+                Path(local_app_data) / "Programs" / "PAI" / "pai-desktop.exe"
+            )
+        for p in cand_paths:
+            if p.is_file() and p.stat().st_size > 0:
+                return str(p.resolve())
+        return None
+
+    home_dir = _safe_home_dir()
+    posix_candidates: List[Path] = [
+        _CURR_DIR / "src-tauri" / "target" / "release" / "hugur-desktop",
         _INSTALL_ROOT
         / "desktop"
         / "src-tauri"
         / "target"
         / "release"
-        / "hugur-desktop.exe",
-        _CURR_DIR / "hugur-desktop.exe",
-        _INSTALL_ROOT / "hugur-desktop.exe",
-        Path(os.environ.get("LOCALAPPDATA", ""))
-        / "Programs"
-        / "HUGUR"
-        / "hugur-desktop.exe",
-        _CURR_DIR / "src-tauri" / "target" / "release" / "pai-desktop.exe",
-        _INSTALL_ROOT
-        / "desktop"
-        / "src-tauri"
-        / "target"
-        / "release"
-        / "pai-desktop.exe",
-        _CURR_DIR / "pai-desktop.exe",
-        _INSTALL_ROOT / "pai-desktop.exe",
-        Path(os.environ.get("LOCALAPPDATA", ""))
-        / "Programs"
-        / "PAI"
-        / "pai-desktop.exe",
+        / "hugur-desktop",
+        _CURR_DIR / "hugur-desktop",
+        _INSTALL_ROOT / "hugur-desktop",
     ]
-    for p in cand_paths:
-        if p.is_file() and p.stat().st_size > 0:
+
+    if sys.platform == "darwin":
+        bundle_bases = [
+            _CURR_DIR / "src-tauri" / "target" / "release" / "bundle" / "macos",
+            _INSTALL_ROOT
+            / "desktop"
+            / "src-tauri"
+            / "target"
+            / "release"
+            / "bundle"
+            / "macos",
+            Path("/Applications"),
+        ]
+        if home_dir is not None:
+            bundle_bases.append(home_dir / "Applications")
+        for base in bundle_bases:
+            macos_dir = base / "HUGUR Studio.app" / "Contents" / "MacOS"
+            posix_candidates.extend(
+                [
+                    macos_dir / "hugur-desktop",
+                    macos_dir / "HUGUR Studio",
+                ]
+            )
+        if home_dir is not None:
+            posix_candidates.append(home_dir / ".local" / "bin" / "hugur-desktop")
+        posix_candidates.extend(
+            [
+                Path("/usr/local/bin/hugur-desktop"),
+                Path("/opt/homebrew/bin/hugur-desktop"),
+                Path("/usr/bin/hugur-desktop"),
+            ]
+        )
+        # Legacy pai-desktop fallback
+        posix_candidates.extend(
+            [
+                _CURR_DIR / "src-tauri" / "target" / "release" / "pai-desktop",
+                _INSTALL_ROOT
+                / "desktop"
+                / "src-tauri"
+                / "target"
+                / "release"
+                / "pai-desktop",
+                _CURR_DIR / "pai-desktop",
+                _INSTALL_ROOT / "pai-desktop",
+            ]
+        )
+        if home_dir is not None:
+            posix_candidates.append(home_dir / ".local" / "bin" / "pai-desktop")
+        posix_candidates.extend(
+            [
+                Path("/usr/local/bin/pai-desktop"),
+                Path("/opt/homebrew/bin/pai-desktop"),
+                Path("/usr/bin/pai-desktop"),
+            ]
+        )
+    else:
+        # Linux / other POSIX: extensionless binaries, AppImage bundles, user/system dirs
+        posix_candidates.extend(
+            _glob_sorted_files(
+                _CURR_DIR / "src-tauri" / "target" / "release" / "bundle" / "appimage",
+                "*.AppImage",
+            )
+        )
+        posix_candidates.extend(
+            _glob_sorted_files(
+                _INSTALL_ROOT
+                / "desktop"
+                / "src-tauri"
+                / "target"
+                / "release"
+                / "bundle"
+                / "appimage",
+                "*.AppImage",
+            )
+        )
+        posix_candidates.extend(
+            [
+                _CURR_DIR / "hugur-desktop.AppImage",
+                _INSTALL_ROOT / "hugur-desktop.AppImage",
+            ]
+        )
+        if home_dir is not None:
+            apps_dir = home_dir / "Applications"
+            posix_candidates.extend(
+                [
+                    apps_dir / "HUGUR Studio.AppImage",
+                    apps_dir / "hugur-desktop.AppImage",
+                ]
+            )
+            posix_candidates.extend(
+                _glob_sorted_files(apps_dir, "HUGUR*Studio*.AppImage")
+            )
+            posix_candidates.extend(
+                _glob_sorted_files(apps_dir, "hugur-desktop*.AppImage")
+            )
+            posix_candidates.extend(
+                [
+                    home_dir / ".local" / "bin" / "hugur-desktop",
+                    home_dir / ".local" / "bin" / "hugur-desktop.AppImage",
+                ]
+            )
+        posix_candidates.extend(
+            [
+                Path("/usr/local/bin/hugur-desktop"),
+                Path("/usr/bin/hugur-desktop"),
+                Path("/opt/hugur/hugur-desktop"),
+            ]
+        )
+        # Legacy pai-desktop fallback
+        posix_candidates.extend(
+            [
+                _CURR_DIR / "src-tauri" / "target" / "release" / "pai-desktop",
+                _INSTALL_ROOT
+                / "desktop"
+                / "src-tauri"
+                / "target"
+                / "release"
+                / "pai-desktop",
+                _CURR_DIR / "pai-desktop",
+                _INSTALL_ROOT / "pai-desktop",
+                _CURR_DIR / "pai-desktop.AppImage",
+                _INSTALL_ROOT / "pai-desktop.AppImage",
+            ]
+        )
+        if home_dir is not None:
+            posix_candidates.append(home_dir / ".local" / "bin" / "pai-desktop")
+        posix_candidates.extend(
+            [
+                Path("/usr/local/bin/pai-desktop"),
+                Path("/usr/bin/pai-desktop"),
+            ]
+        )
+
+    for p in posix_candidates:
+        if _is_executable_posix_file(p):
             return str(p.resolve())
+
+    for binary_name in ("hugur-desktop", "pai-desktop"):
+        found = shutil.which(binary_name)
+        if found:
+            return found
+
     return None
 
 
 def find_browser_app_executable() -> Optional[str]:
-    """Find Google Chrome, Microsoft Edge, or Brave executable for standalone App Mode."""
-    # Check standard Windows directories (Chrome preferred for standalone PWA isolation)
-    std_paths = [
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
-        r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe",
-    ]
-    for p in std_paths:
-        if os.path.isfile(p):
-            return p
+    """Find Google Chrome, Microsoft Edge, Brave, or Chromium executable for standalone App Mode."""
+    if sys.platform == "win32":
+        # Check standard Windows directories (Chrome preferred for standalone PWA isolation)
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        std_paths = [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        ]
+        if local_app_data:
+            std_paths.append(
+                str(
+                    Path(local_app_data)
+                    / "Google"
+                    / "Chrome"
+                    / "Application"
+                    / "chrome.exe"
+                )
+            )
+        std_paths.extend(
+            [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            ]
+        )
+        if local_app_data:
+            std_paths.append(
+                str(
+                    Path(local_app_data)
+                    / "Microsoft"
+                    / "Edge"
+                    / "Application"
+                    / "msedge.exe"
+                )
+            )
+        std_paths.append(
+            r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
+        )
+        for p in std_paths:
+            if os.path.isfile(p):
+                return p
+
+        for candidate in (
+            "chrome",
+            "chrome.exe",
+            "msedge",
+            "msedge.exe",
+            "brave",
+            "brave.exe",
+        ):
+            found = shutil.which(candidate)
+            if found:
+                return found
+
+        return None
+
+    if sys.platform == "darwin":
+        home_dir = _safe_home_dir()
+        app_bases = [Path("/Applications")]
+        if home_dir is not None:
+            app_bases.append(home_dir / "Applications")
+        mac_bundles = (
+            ("Google Chrome.app", "Google Chrome"),
+            ("Microsoft Edge.app", "Microsoft Edge"),
+            ("Brave Browser.app", "Brave Browser"),
+            ("Chromium.app", "Chromium"),
+        )
+        for app_name, bin_name in mac_bundles:
+            for base in app_bases:
+                cand = base / app_name / "Contents" / "MacOS" / bin_name
+                if _is_executable_posix_file(cand):
+                    return str(cand)
 
     for candidate in (
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "microsoft-edge-stable",
+        "brave-browser",
         "chrome",
-        "chrome.exe",
         "msedge",
-        "msedge.exe",
         "brave",
-        "brave.exe",
     ):
         found = shutil.which(candidate)
         if found:

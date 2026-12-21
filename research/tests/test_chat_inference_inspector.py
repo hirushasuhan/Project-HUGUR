@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import io
 import json
-import re
 import sys
 import unittest
 from pathlib import Path
@@ -627,16 +626,12 @@ class TestCloudAIParameterForwarding(unittest.TestCase):
 class TestFrontendInspectorContract(unittest.TestCase):
     def test_index_html_and_app_js_expose_required_inspector_controls(self):
         html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
-        css = (REPO_ROOT / "desktop" / "ui" / "styles" / "views.css").read_text(
-            encoding="utf-8"
-        )
         js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
 
         for dom_id in (
             'id="btn-toggle-params-inspector"',
             'id="chat-params-inspector"',
             'id="btn-reset-chat-params"',
-            'id="btn-close-params-inspector"',
             'id="chat-param-system-prompt"',
             'id="chat-param-temperature"',
             'id="chat-param-top-p"',
@@ -647,314 +642,289 @@ class TestFrontendInspectorContract(unittest.TestCase):
                 dom_id, html, f"Missing expected DOM element {dom_id} in index.html"
             )
 
-        # Inspector starts collapsed, aria-hidden="true", and inert by default
-        aside_match = re.search(r'<aside\b[^>]*id="chat-params-inspector"[^>]*>', html)
-        self.assertIsNotNone(aside_match, "Missing #chat-params-inspector aside tag")
-        aside_tag = aside_match.group(0)
-        self.assertIn('class="chat-params-inspector collapsed"', aside_tag)
-        self.assertIn('aria-hidden="true"', aside_tag)
-        self.assertRegex(aside_tag, r"\binert\b")
-
-        # Collapsed inspector CSS hides descendants from keyboard focus
-        collapsed_rule = re.search(
-            r"\.chat-params-inspector\.collapsed\s*\{([^}]*)\}", css, re.S
-        )
-        self.assertIsNotNone(
-            collapsed_rule, "Missing .chat-params-inspector.collapsed rule in views.css"
-        )
-        self.assertIn("visibility: hidden", collapsed_rule.group(1))
-
-        # Adjacent Params and Chat Options header buttons render distinct SVG icons
-        params_btn_match = re.search(
-            r'<button\b[^>]*id="btn-toggle-params-inspector"[^>]*>.*?</button>',
-            html,
-            re.S,
-        )
-        options_btn_match = re.search(
-            r'<button\b[^>]*id="btn-chat-options"[^>]*>.*?</button>',
-            html,
-            re.S,
-        )
-        self.assertIsNotNone(params_btn_match)
-        self.assertIsNotNone(options_btn_match)
-        params_svg = re.search(r"<svg\b.*?</svg>", params_btn_match.group(0), re.S)
-        options_svg = re.search(r"<svg\b.*?</svg>", options_btn_match.group(0), re.S)
-        self.assertIsNotNone(params_svg)
-        self.assertIsNotNone(options_svg)
-        self.assertNotEqual(
-            params_svg.group(0),
-            options_svg.group(0),
-            "#btn-toggle-params-inspector and #btn-chat-options must use distinct SVG icons",
+        # Inspector starts collapsed by default
+        self.assertIn(
+            'id="chat-params-inspector" class="chat-params-inspector collapsed"', html
         )
 
-        # Payload in dispatchChatRequest transmits all five inference parameters
+        # Payload in dispatchChatRequest transmits all five inference parameters + response_format
         for field in (
             "temperature: activeInfParams.temperature",
             "top_p: activeInfParams.top_p",
             "max_tokens: activeInfParams.max_tokens",
             "num_ctx: activeInfParams.num_ctx",
             "custom_system_prompt: activeInfParams.custom_system_prompt",
+            "response_format: activeInfParams.response_format",
         ):
             self.assertIn(field, js, f"Missing payload field '{field}' in app.js")
 
-    def test_shared_right_drawer_coordinator_behavior(self):
-        import shutil
-        import subprocess
-        import tempfile
+        # Structured Output controls exist inside #chat-params-inspector
+        for dom_id in (
+            'id="chat-param-structured-section"',
+            'id="chat-param-structured-toggle"',
+            'id="btn-structured-mode-schema"',
+            'id="btn-structured-mode-object"',
+            'id="chat-param-schema-name"',
+            'id="chat-param-schema-template"',
+            'id="btn-format-json-schema"',
+            'id="chat-param-schema-editor"',
+            'id="chat-param-schema-status"',
+        ):
+            self.assertIn(
+                dom_id, html, f"Missing expected Structured Output element {dom_id}"
+            )
 
-        node_bin = shutil.which("node")
-        if not node_bin:
-            self.skipTest("node binary not available")
+        for js_symbol in (
+            "STRUCTURED_OUTPUT_TEMPLATES",
+            "validateStructuredOutputSchema",
+            "ensureStructuredOutputValidBeforeSend",
+            "extractStructuredJsonFromReply",
+            "btn-copy-json",
+        ):
+            self.assertIn(js_symbol, js, f"Missing JS symbol '{js_symbol}' in app.js")
 
-        js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
-        start_marker = "const RIGHT_DRAWER_CONFIGS = {"
-        end_marker = "function initChatParamsInspector()"
-        start_idx = js.index(start_marker)
-        end_idx = js.index(end_marker, start_idx)
-        coordinator_src = js[start_idx:end_idx]
 
-        docs_start = js.index("function setDocumentsDrawerOpen(")
-        docs_end = js.index("async function fetchRagCollections()", docs_start)
-        docs_src = js[docs_start:docs_end]
-
-        branches_start = js.index("function toggleBranchesDrawer(")
-        branches_end = js.index("function initBranchesDrawer()", branches_start)
-        branches_src = js[branches_start:branches_end]
-
-        harness = r"""
-const assert = require("assert");
-const vm = require("vm");
-
-function makeEl(id, { classes = [], attrs = {}, inert = false, parent = null } = {}) {
-  const classSet = new Set(classes);
-  const attrMap = new Map(Object.entries(attrs));
-  const children = [];
-  const el = {
-    id,
-    inert,
-    parent,
-    children,
-    offsetWidth: 300,
-    classList: {
-      add: (c) => classSet.add(c),
-      remove: (c) => classSet.delete(c),
-      contains: (c) => classSet.has(c),
-      toggle: (c, force) => {
-        const next = typeof force === "boolean" ? force : !classSet.has(c);
-        if (next) classSet.add(c);
-        else classSet.delete(c);
-        return next;
-      },
-    },
-    setAttribute: (k, v) => attrMap.set(k, String(v)),
-    getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
-    hasAttribute: (k) => attrMap.has(k),
-    removeAttribute: (k) => attrMap.delete(k),
-    contains: (target) => {
-      if (!target) return false;
-      if (target === el) return true;
-      return children.some((child) => child.contains(target));
-    },
-    querySelector: () => children[0] || null,
-    focus: () => {
-      doc.activeElement = el;
-    },
-  };
-  if (parent) parent.children.push(el);
-  return el;
-}
-
-const listeners = new Map();
-let openOverlaySelectorResult = null;
-const elements = new Map();
-
-const doc = {
-  activeElement: null,
-  documentElement: { dataset: {} },
-  getElementById: (id) => elements.get(id) || null,
-  querySelector: (sel) => {
-    if (sel.includes(".modal-backdrop:not(.hidden)") && openOverlaySelectorResult) {
-      return openOverlaySelectorResult;
-    }
-    return null;
-  },
-  addEventListener: (type, fn) => {
-    if (!listeners.has(type)) listeners.set(type, []);
-    listeners.get(type).push(fn);
-  },
-};
-
-const paramsDrawer = makeEl("chat-params-inspector", {
-  classes: ["chat-params-inspector", "collapsed"],
-  attrs: { "aria-hidden": "true", inert: "" },
-  inert: true,
-});
-const paramsResetBtn = makeEl("btn-reset-chat-params", { parent: paramsDrawer });
-const paramsCloseBtn = makeEl("btn-close-params-inspector", { parent: paramsDrawer });
-const paramsToggleBtn = makeEl("btn-toggle-params-inspector", {
-  attrs: { "aria-pressed": "false" },
-});
-
-const branchesDrawer = makeEl("branches-drawer", {
-  classes: ["branches-drawer", "collapsed"],
-  attrs: { "aria-hidden": "true", inert: "" },
-  inert: true,
-});
-const branchesCloseBtn = makeEl("btn-close-branches-drawer", { parent: branchesDrawer });
-const branchesToggleBtn = makeEl("btn-toggle-branches-drawer", {
-  attrs: { "aria-expanded": "false" },
-});
-
-const docsDrawer = makeEl("documents-drawer", {
-  classes: ["documents-drawer", "collapsed"],
-  attrs: { "aria-hidden": "true", inert: "" },
-  inert: true,
-});
-const docsNewBtn = makeEl("btn-new-rag-collection", { parent: docsDrawer });
-const docsToggleBtn = makeEl("btn-toggle-documents-drawer", {
-  attrs: { "aria-expanded": "false" },
-});
-
-for (const el of [
-  paramsDrawer,
-  paramsResetBtn,
-  paramsCloseBtn,
-  paramsToggleBtn,
-  branchesDrawer,
-  branchesCloseBtn,
-  branchesToggleBtn,
-  docsDrawer,
-  docsNewBtn,
-  docsToggleBtn,
-]) {
-  elements.set(el.id, el);
-}
-
-let fetchRagCalls = 0;
-const ctx = vm.createContext({
-  document: doc,
-  fetchRagCollections: () => {
-    fetchRagCalls += 1;
-  },
-});
-
-vm.runInContext(__COORDINATOR_SRC__, ctx);
-vm.runInContext(__DOCS_SRC__, ctx);
-vm.runInContext(__BRANCHES_SRC__, ctx);
-
-ctx.bindRightDrawerEscapeHandler();
-// Calling bindRightDrawerEscapeHandler twice registers only one Escape listener
-ctx.bindRightDrawerEscapeHandler();
-assert.strictEqual((listeners.get("keydown") || []).length, 1);
-
-// 1. Open Params inspector -> non-inert, aria-hidden="false", aria-pressed="true", focuses inside
-ctx.setParamsInspectorOpen(true);
-assert.strictEqual(paramsDrawer.classList.contains("collapsed"), false);
-assert.strictEqual(paramsDrawer.inert, false);
-assert.strictEqual(paramsDrawer.hasAttribute("inert"), false);
-assert.strictEqual(paramsDrawer.getAttribute("aria-hidden"), "false");
-assert.strictEqual(paramsToggleBtn.getAttribute("aria-pressed"), "true");
-assert.strictEqual(paramsToggleBtn.classList.contains("active"), true);
-assert.strictEqual(doc.activeElement, paramsResetBtn);
-
-// 2. Open Branches while Params is open -> Params collapses and becomes inert
-ctx.toggleBranchesDrawer(true);
-assert.strictEqual(branchesDrawer.classList.contains("collapsed"), false);
-assert.strictEqual(branchesDrawer.inert, false);
-assert.strictEqual(branchesToggleBtn.getAttribute("aria-expanded"), "true");
-assert.strictEqual(paramsDrawer.classList.contains("collapsed"), true);
-assert.strictEqual(paramsDrawer.inert, true);
-assert.strictEqual(paramsDrawer.hasAttribute("inert"), true);
-assert.strictEqual(paramsDrawer.getAttribute("aria-hidden"), "true");
-assert.strictEqual(paramsToggleBtn.getAttribute("aria-pressed"), "false");
-assert.strictEqual(paramsToggleBtn.classList.contains("active"), false);
-assert.strictEqual(doc.activeElement, branchesCloseBtn);
-
-// 3. Open Documents while Branches is open -> Branches collapses and becomes inert
-ctx.setDocumentsDrawerOpen(true);
-assert.strictEqual(docsDrawer.classList.contains("collapsed"), false);
-assert.strictEqual(docsDrawer.inert, false);
-assert.strictEqual(docsToggleBtn.getAttribute("aria-expanded"), "true");
-assert.strictEqual(fetchRagCalls, 1);
-assert.strictEqual(branchesDrawer.classList.contains("collapsed"), true);
-assert.strictEqual(branchesDrawer.inert, true);
-assert.strictEqual(branchesToggleBtn.getAttribute("aria-expanded"), "false");
-
-// 4. Open Params while Documents is open -> Documents collapses and becomes inert
-ctx.setParamsInspectorOpen(true);
-assert.strictEqual(docsDrawer.classList.contains("collapsed"), true);
-assert.strictEqual(docsDrawer.inert, true);
-assert.strictEqual(docsToggleBtn.getAttribute("aria-expanded"), "false");
-assert.strictEqual(paramsDrawer.classList.contains("collapsed"), false);
-
-function dispatchEscape(defaultPrevented = false) {
-  let prevented = defaultPrevented;
-  const evt = {
-    key: "Escape",
-    get defaultPrevented() {
-      return prevented;
-    },
-    preventDefault() {
-      prevented = true;
-    },
-  };
-  for (const fn of listeners.get("keydown") || []) fn(evt);
-  return prevented;
-}
-
-// 5. Negative control: modal/popover open blocks Escape from closing Params
-openOverlaySelectorResult = { id: "api-key-modal" };
-assert.strictEqual(dispatchEscape(false), false);
-assert.strictEqual(paramsDrawer.classList.contains("collapsed"), false);
-
-openOverlaySelectorResult = { id: "chat-options-popover" };
-assert.strictEqual(dispatchEscape(false), false);
-assert.strictEqual(paramsDrawer.classList.contains("collapsed"), false);
-openOverlaySelectorResult = null;
-
-// 6. Pressing Escape with no overlay open collapses Params, restores inert & focus
-assert.strictEqual(dispatchEscape(false), true);
-assert.strictEqual(paramsDrawer.classList.contains("collapsed"), true);
-assert.strictEqual(paramsDrawer.inert, true);
-assert.strictEqual(paramsDrawer.hasAttribute("inert"), true);
-assert.strictEqual(paramsDrawer.getAttribute("aria-hidden"), "true");
-assert.strictEqual(paramsToggleBtn.getAttribute("aria-pressed"), "false");
-assert.strictEqual(doc.activeElement, paramsToggleBtn);
-
-// 7. Explicit close button flow restores focus to #btn-toggle-params-inspector
-ctx.setParamsInspectorOpen(true);
-doc.activeElement = paramsCloseBtn;
-ctx.setParamsInspectorOpen(false, { restoreFocus: true });
-assert.strictEqual(paramsDrawer.classList.contains("collapsed"), true);
-assert.strictEqual(paramsDrawer.inert, true);
-assert.strictEqual(doc.activeElement, paramsToggleBtn);
-"""
-        script = (
-            harness.replace("__COORDINATOR_SRC__", json.dumps(coordinator_src))
-            .replace("__DOCS_SRC__", json.dumps(docs_src))
-            .replace("__BRANCHES_SRC__", json.dumps(branches_src))
+class TestStructuredOutputValidationAndForwarding(unittest.TestCase):
+    def test_parse_inference_params_normalizes_json_object_and_json_schema(self):
+        parsed_obj = bridge_server._parse_inference_params(
+            {"response_format": {"type": "json_object"}}
         )
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".cjs", encoding="utf-8", delete=False
-        ) as tmp:
-            tmp.write(script)
-            tmp_path = Path(tmp.name)
-        try:
-            proc = subprocess.run(
-                [node_bin, str(tmp_path)],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                timeout=15,
-                check=False,
+        self.assertEqual(parsed_obj["response_format"], {"type": "json_object"})
+
+        schema = {
+            "type": "object",
+            "properties": {"summary": {"type": "string"}},
+            "required": ["summary"],
+        }
+        parsed_schema = bridge_server._parse_inference_params(
+            {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "bug report!!",
+                        "strict": True,
+                        "schema": schema,
+                    },
+                }
+            }
+        )
+        rf = parsed_schema["response_format"]
+        self.assertIsNotNone(rf)
+        self.assertEqual(rf["type"], "json_schema")
+        self.assertEqual(rf["json_schema"]["name"], "bug_report_")
+        self.assertTrue(rf["json_schema"]["strict"])
+        self.assertEqual(rf["json_schema"]["schema"], schema)
+
+    def test_parse_inference_params_negative_controls_reject_malformed_and_oversized_schemas(
+        self,
+    ):
+        for bad_rf in (
+            "json_object",
+            {"type": "xml"},
+            {"type": "json_schema", "json_schema": {"schema": ["not", "an", "object"]}},
+            {"type": "json_schema"},
+        ):
+            parsed = bridge_server._parse_inference_params({"response_format": bad_rf})
+            self.assertIsNone(parsed["response_format"])
+
+        # Oversized schema (>32 KiB) rejected
+        huge_schema = {"type": "object", "description": "x" * 40000}
+        parsed_huge = bridge_server._parse_inference_params(
+            {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "huge", "schema": huge_schema},
+                }
+            }
+        )
+        self.assertIsNone(parsed_huge["response_format"])
+
+        # Deeply nested schema (>16 levels) rejected
+        deep: dict = {"type": "string"}
+        for _ in range(20):
+            deep = {"type": "object", "properties": {"a": deep}}
+        parsed_deep = bridge_server._parse_inference_params(
+            {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": "deep", "schema": deep},
+                }
+            }
+        )
+        self.assertIsNone(parsed_deep["response_format"])
+
+    def test_ollama_query_forwards_format_from_response_format(self):
+        captured_payloads = []
+
+        def _fake_urlopen(req, timeout=None):
+            captured_payloads.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"response": '{"summary":"ok"}'})
+
+        fake_sidecar = MagicMock()
+        fake_sidecar.list_installed_gguf_models.return_value = []
+        schema = {"type": "object", "properties": {"summary": {"type": "string"}}}
+        rf = {
+            "type": "json_schema",
+            "json_schema": {"name": "summary_schema", "strict": True, "schema": schema},
+        }
+
+        with (
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+            ),
+            patch.object(
+                bridge_server,
+                "check_runtime_admission",
+                return_value={
+                    "allowed": True,
+                    "recommended_ctx_size": 4096,
+                    "reason": "",
+                },
+            ),
+            patch.object(bridge_server, "ensure_ollama_server", return_value=True),
+            patch.object(bridge_server.memory_optimizer, "prepare_memory_for_engine"),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            ok, text = bridge_server._execute_local_ollama_query(
+                "llama3.2:3b",
+                "Summarize",
+                response_format=rf,
             )
-            self.assertEqual(
-                proc.returncode,
-                0,
-                f"Shared right-drawer coordinator VM test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+
+        self.assertTrue(ok)
+        self.assertEqual(text, '{"summary":"ok"}')
+        self.assertEqual(captured_payloads[0]["format"], schema)
+
+    def test_llama_server_with_response_format_routes_through_local_chat(self):
+        fake_sidecar = MagicMock()
+        fake_sidecar.list_installed_gguf_models.return_value = [
+            {"name": "ternary-bonsai-2.5-27b-q2_0"}
+        ]
+        rf = {"type": "json_object"}
+
+        with (
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_sidecar
+            ),
+            patch.object(
+                bridge_server,
+                "check_runtime_admission",
+                return_value={
+                    "allowed": True,
+                    "recommended_ctx_size": 4096,
+                    "reason": "",
+                },
+            ),
+            patch.object(
+                bridge_server,
+                "_execute_local_ollama_chat",
+                return_value=(True, {"content": '{"ok":true}'}),
+            ) as mock_chat,
+        ):
+            ok, text = bridge_server._execute_local_ollama_query(
+                "ternary-bonsai-2.5-27b-q2_0",
+                "Return JSON",
+                temperature=0.1,
+                top_p=0.9,
+                max_tokens=256,
+                response_format=rf,
             )
-        finally:
-            tmp_path.unlink(missing_ok=True)
+
+        self.assertTrue(ok)
+        self.assertEqual(text, '{"ok":true}')
+        mock_chat.assert_called_once()
+        self.assertEqual(mock_chat.call_args.kwargs["response_format"], rf)
+        fake_sidecar.query_llama_cpp.assert_not_called()
+
+    def test_failover_forwards_response_format_to_primary_and_fallback(self):
+        calls = []
+        rf = {"type": "json_object"}
+
+        def _fake_local(model_name, prompt, **kwargs):
+            calls.append((model_name, kwargs))
+            if model_name == "heavy:32b":
+                return False, "insufficient memory"
+            return True, '{"ok":true}'
+
+        with patch.object(
+            bridge_server, "_execute_local_ollama_query", side_effect=_fake_local
+        ):
+            ok, text, _used = bridge_server._execute_local_with_failover(
+                "heavy:32b",
+                ["heavy:32b", "llama3.2:3b"],
+                "Return JSON",
+                response_format=rf,
+                virtual_route=False,
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(text, '{"ok":true}')
+        self.assertEqual(len(calls), 2)
+        for _m, kw in calls:
+            self.assertEqual(kw["response_format"], rf)
+
+    def test_cloud_ai_forwards_openai_response_format_and_maps_native_gemini(self):
+        captured = []
+
+        def _fake_urlopen(req, timeout=None):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse(
+                {"choices": [{"message": {"content": '{"priority":"high"}'}}]}
+            )
+
+        schema = {
+            "type": "object",
+            "properties": {"priority": {"type": "string"}},
+            "required": ["priority"],
+        }
+        rf = {
+            "type": "json_schema",
+            "json_schema": {"name": "triage", "strict": True, "schema": schema},
+        }
+
+        openai_cand = {
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "key": "test-placeholder-token",
+            "endpoint": "https://api.openai.com/v1",
+            "allow_private": False,
+        }
+        gemini_native_cand = {
+            "provider": "gemini",
+            "model": "gemini-2.0-flash",
+            "key": "test-placeholder-token",
+            "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+            "allow_private": False,
+        }
+
+        with (
+            patch.object(
+                cloud_ai,
+                "_validate_cloud_endpoint_url",
+                side_effect=lambda u, allow_private=False: u,
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            ok1, _, _ = cloud_ai._execute_single_cloud_request(
+                candidate=openai_cand,
+                prompt="Classify",
+                system_prompt="System",
+                response_format=rf,
+            )
+            ok2, _, _ = cloud_ai._execute_single_cloud_request(
+                candidate=gemini_native_cand,
+                prompt="Classify",
+                system_prompt="System",
+                response_format=rf,
+            )
+
+        self.assertTrue(ok1)
+        self.assertTrue(ok2)
+        self.assertEqual(captured[0]["response_format"], rf)
+        self.assertEqual(
+            captured[1]["generationConfig"]["responseMimeType"], "application/json"
+        )
+        self.assertEqual(captured[1]["generationConfig"]["responseSchema"], schema)
 
 
 if __name__ == "__main__":

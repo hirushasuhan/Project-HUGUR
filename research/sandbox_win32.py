@@ -27,7 +27,7 @@ import time
 import uuid
 from ctypes import wintypes
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -144,6 +144,7 @@ PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x20009
 PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 CREATE_SUSPENDED = 0x00000004
+CREATE_UNICODE_ENVIRONMENT = 0x00000400
 CREATE_NO_WINDOW = 0x08000000
 STARTF_USESTDHANDLES = 0x00000100
 
@@ -180,6 +181,53 @@ class SandboxResult:
 def _get_last_error() -> int:
     fn = getattr(ctypes, "get_last_error", None)
     return fn() if fn is not None else 0
+
+
+def _build_win32_unicode_env_block(
+    extra_env: Mapping[str, str],
+    base_env: Optional[Mapping[str, str]] = None,
+) -> ctypes.Array:
+    """Build a Win32 CreateProcessW UTF-16LE environment block without mutating os.environ.
+
+    Merges ``extra_env`` over a snapshot of ``base_env`` (defaults to ``os.environ``),
+    deduplicating keys case-insensitively, sorting entries by uppercase key as required
+    by Win32 ``CreateProcessW`` with ``CREATE_UNICODE_ENVIRONMENT``, and encoding a
+    double-NUL-terminated UTF-16LE ``ctypes`` byte buffer.
+    """
+    source_env = os.environ if base_env is None else base_env
+    merged: Dict[str, Tuple[str, str]] = {}
+
+    for raw_k, raw_v in source_env.items():
+        k = str(raw_k)
+        v = str(raw_v)
+        if "\x00" in k or "\x00" in v:
+            raise ValueError(
+                "Environment entries must not contain embedded NUL characters"
+            )
+        merged[k.upper()] = (k, v)
+
+    for k, raw_v in extra_env.items():
+        if not isinstance(k, str) or not k:
+            raise ValueError("extra_env keys must be non-empty strings")
+        if "=" in k:
+            raise ValueError(f"extra_env key must not contain '=': {k!r}")
+        if "\x00" in k:
+            raise ValueError("extra_env keys must not contain embedded NUL characters")
+        v = str(raw_v)
+        if "\x00" in v:
+            raise ValueError(
+                "extra_env values must not contain embedded NUL characters"
+            )
+        merged[k.upper()] = (k, v)
+
+    sorted_entries = sorted(merged.items(), key=lambda item: item[0])
+    if sorted_entries:
+        block_str = "".join(f"{k}={v}\x00" for _, (k, v) in sorted_entries) + "\x00"
+    else:
+        block_str = "\x00\x00"
+
+    raw = block_str.encode("utf-16-le")
+    return ctypes.create_string_buffer(raw, len(raw))
 
 
 def _get_k32():
@@ -655,6 +703,9 @@ class Win32Sandbox:
         else:
             target_script = script_path
 
+        # Build per-call UTF-16LE environment block up front (never mutating os.environ)
+        env_buf = _build_win32_unicode_env_block(extra_env) if extra_env else None
+
         # Setup anonymous pipe with SDDL granting full control to AppContainer
         pSD = ctypes.c_void_p()
         sd_allocated = False
@@ -778,35 +829,22 @@ class Win32Sandbox:
             if args:
                 cmd += " " + " ".join(f'"{a}"' for a in args)
             flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
-
-            # Inject extra environment variables into process environment block if provided
-            old_env_vals = {}
-            if extra_env:
-                for k, v in extra_env.items():
-                    old_env_vals[k] = os.environ.get(k)
-                    os.environ[k] = str(v)
+            if env_buf is not None:
+                flags |= CREATE_UNICODE_ENVIRONMENT
 
             t0 = time.time()
-            try:
-                created = self.k32.CreateProcessW(
-                    None,
-                    cmd,
-                    None,
-                    None,
-                    True,  # bInheritHandles = True so hWriteOut is inherited
-                    flags,
-                    None,
-                    self.scratch_dir,
-                    ctypes.byref(si),
-                    ctypes.byref(pi),
-                )
-            finally:
-                if extra_env:
-                    for k, v in extra_env.items():
-                        if old_env_vals[k] is None:
-                            os.environ.pop(k, None)
-                        else:
-                            os.environ[k] = old_env_vals[k]
+            created = self.k32.CreateProcessW(
+                None,
+                cmd,
+                None,
+                None,
+                True,  # bInheritHandles = True so hWriteOut is inherited
+                flags,
+                env_buf,
+                self.scratch_dir,
+                ctypes.byref(si),
+                ctypes.byref(pi),
+            )
 
             if not created:
                 err = _get_last_error()
