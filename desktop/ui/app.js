@@ -6855,7 +6855,11 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
   const ongoingJob = Array.from(activeChatJobs.values()).find((j) => j.targetSessionId === sessionId);
   if (ongoingJob) return;
 
-  const hasBackendTurns = activeDagState.activePath.length > 0 || Object.keys(dagData.turns || {}).length > 0;
+  const hasBackendTurns =
+    activeDagState.activePath.length > 0 ||
+    Boolean(dagData.has_turns) ||
+    Number(dagData.turn_count || 0) > 0 ||
+    Object.keys(dagData.turns || {}).length > 0;
   const session = chatSessions.find((s) => s.id === sessionId);
   if (!hasBackendTurns && session && Array.isArray(session.messages) && session.messages.length > 0 && !options.forceEmpty) {
     // Keep localStorage fallback if backend has no persisted turns yet

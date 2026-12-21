@@ -1177,6 +1177,138 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
             ["vs_a_1_v1", "vs_u_1_v1"],
         )
 
+    def test_apply_dag_tree_uses_has_turns_and_turn_count_without_turns_map(self):
+        """Verify applyDagTreeToUi honors has_turns/turn_count without turns and stays backward-compatible."""
+        sessions_seed = [
+            {
+                "id": "session_fb",
+                "title": "Fallback Session",
+                "messages": [
+                    {"role": "user", "text": "Local fallback prompt"},
+                    {"role": "assistant", "text": "Local fallback reply"},
+                ],
+                "updatedAt": "2026-12-21T00:00:00Z",
+            }
+        ]
+
+        def handle_api(route):
+            url = route.request.url
+            if "/api/sessions/session_fb/dag" in url:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "success": True,
+                            "session_id": "session_fb",
+                            "active_topic_id": None,
+                            "branches": [],
+                            "active_path": [],
+                            "turn_count": 0,
+                            "has_turns": False,
+                        }
+                    ),
+                )
+            else:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"success": True}),
+                )
+
+        def run_checks(page):
+            page.wait_for_function(
+                "() => typeof activeSessionId !== 'undefined' && activeSessionId === 'session_fb' && document.querySelectorAll('#messages-list .message:not(.welcome)').length === 2",
+                timeout=15000,
+            )
+            return page.evaluate(
+                """() => {
+                // 1. Empty active_path + has_turns: false + turn_count: 0 (no turns key) -> preserve localStorage fallback
+                applyDagTreeToUi('session_fb', {
+                    success: true,
+                    session_id: 'session_fb',
+                    active_topic_id: null,
+                    branches: [],
+                    active_path: [],
+                    turn_count: 0,
+                    has_turns: false,
+                });
+                const afterEmptyBackend = {
+                    msgCount: messagesList.querySelectorAll('.message:not(.welcome)').length,
+                    hasWelcome: !!messagesList.querySelector('.message.welcome'),
+                };
+
+                // 2. Empty active_path + has_turns: true (dormant turns exist, no turns key) -> skip fallback, render empty state
+                applyDagTreeToUi('session_fb', {
+                    success: true,
+                    session_id: 'session_fb',
+                    active_topic_id: 't_empty',
+                    branches: [{ topic_id: 't_dormant', label: 'Dormant', status: 'dormant', turn_count: 3 }],
+                    active_path: [],
+                    turn_count: 3,
+                    has_turns: true,
+                });
+                const afterDormantHasTurns = {
+                    msgCount: messagesList.querySelectorAll('.message:not(.welcome)').length,
+                    hasWelcome: !!messagesList.querySelector('.message.welcome'),
+                };
+
+                // 3. Re-seed localStorage fallback and test turn_count > 0 alone (without has_turns or turns)
+                const sess = chatSessions.find((s) => s.id === 'session_fb');
+                sess.messages = [
+                    { role: 'user', text: 'Local fallback prompt 2' },
+                    { role: 'assistant', text: 'Local fallback reply 2' },
+                ];
+                switchChatSession('session_fb');
+                applyDagTreeToUi('session_fb', {
+                    success: true,
+                    session_id: 'session_fb',
+                    active_topic_id: 't_empty',
+                    branches: [],
+                    active_path: [],
+                    turn_count: 2,
+                });
+                const afterTurnCountOnly = {
+                    msgCount: messagesList.querySelectorAll('.message:not(.welcome)').length,
+                    hasWelcome: !!messagesList.querySelector('.message.welcome'),
+                };
+
+                // 4. Backward compatibility: chat completion payload omitting has_turns, turn_count, and turns
+                applyDagTreeToUi('session_fb', {
+                    active_topic_id: 't_main',
+                    branches: [{ topic_id: 't_main', label: 'Main', status: 'active', turn_count: 2 }],
+                    active_path: [
+                        { turn_id: 'fb_u1', parent_turn_id: null, topic_id: 't_main', role: 'user', content: 'Completed prompt', sibling_index: 0, sibling_count: 1, sibling_ids: ['fb_u1'], edited: false },
+                        { turn_id: 'fb_a1', parent_turn_id: 'fb_u1', topic_id: 't_main', role: 'assistant', content: 'Completed reply', sibling_index: 0, sibling_count: 1, sibling_ids: ['fb_a1'], edited: false },
+                    ],
+                });
+                const afterCompatCallback = {
+                    msgCount: messagesList.querySelectorAll('.message:not(.welcome)').length,
+                    hasWelcome: !!messagesList.querySelector('.message.welcome'),
+                };
+
+                return {
+                    afterEmptyBackend,
+                    afterDormantHasTurns,
+                    afterTurnCountOnly,
+                    afterCompatCallback,
+                };
+                }"""
+            )
+
+        out = self._run_with_page(sessions_seed, handle_api, run_checks)
+        self.assertEqual(out["afterEmptyBackend"]["msgCount"], 2)
+        self.assertFalse(out["afterEmptyBackend"]["hasWelcome"])
+
+        self.assertEqual(out["afterDormantHasTurns"]["msgCount"], 0)
+        self.assertTrue(out["afterDormantHasTurns"]["hasWelcome"])
+
+        self.assertEqual(out["afterTurnCountOnly"]["msgCount"], 0)
+        self.assertTrue(out["afterTurnCountOnly"]["hasWelcome"])
+
+        self.assertEqual(out["afterCompatCallback"]["msgCount"], 2)
+        self.assertFalse(out["afterCompatCallback"]["hasWelcome"])
+
 
 if __name__ == "__main__":
     unittest.main()
