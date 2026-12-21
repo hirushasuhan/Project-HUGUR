@@ -28254,6 +28254,7 @@ const HUGUR_REPORT_ISSUE_URL = "https://github.com/hirushasuhan/Project-HUGUR/is
 
 let _diagConsoleInitialized = false;
 let _diagActiveSubTab = "logs";
+let _diagTabsController = null;
 let _diagSearchDebounce = null;
 let _diagRequestInFlight = false;
 
@@ -28477,15 +28478,20 @@ async function refreshRuntimeDiagnostics(options = {}) {
 
 function switchRuntimeDiagSubTab(subTab) {
   _diagActiveSubTab = subTab || "logs";
-  document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
-    const active = btn.getAttribute("data-diag-tab") === _diagActiveSubTab;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-selected", active ? "true" : "false");
-  });
-  ["logs", "sidecars", "traces"].forEach((key) => {
-    const panel = document.getElementById(`diag-panel-${key}`);
-    if (panel) panel.classList.toggle("active", key === _diagActiveSubTab);
-  });
+  if (_diagTabsController) {
+    _diagTabsController.sync(_diagActiveSubTab);
+  } else {
+    document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
+      const active = btn.getAttribute("data-diag-tab") === _diagActiveSubTab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.setAttribute("tabindex", active ? "0" : "-1");
+    });
+    ["logs", "sidecars", "traces"].forEach((key) => {
+      const panel = document.getElementById(`diag-panel-${key}`);
+      if (panel) panel.classList.toggle("hidden", key !== _diagActiveSubTab);
+    });
+  }
   refreshRuntimeDiagnostics({ includeCounts: false });
 }
 
@@ -28493,11 +28499,26 @@ function initRuntimeDiagnosticsConsole() {
   if (_diagConsoleInitialized) return;
   _diagConsoleInitialized = true;
 
-  document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "logs");
+  if (typeof AriaTabController !== "undefined" && AriaTabController && typeof AriaTabController.createTablist === "function") {
+    _diagTabsController = AriaTabController.createTablist({
+      container: ".runtime-diag-tabs",
+      tabSelector: ".runtime-diag-tab",
+      idPrefix: "diag-tab",
+      label: "Runtime Diagnostics Views",
+      getKey: (btn) => btn.getAttribute("data-diag-tab"),
+      getPanel: (key) => document.getElementById(`diag-panel-${key}`),
+      onSelect: (key) => {
+        _diagActiveSubTab = key || "logs";
+        refreshRuntimeDiagnostics({ includeCounts: false });
+      },
     });
-  });
+  } else {
+    document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "logs");
+      });
+    });
+  }
 
   const levelSel = document.getElementById("diag-log-level");
   if (levelSel) {

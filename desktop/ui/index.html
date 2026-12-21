@@ -2555,13 +2555,13 @@
 
             <div class="runtime-diag-header">
               <div class="runtime-diag-tabs" role="tablist" aria-label="Runtime Diagnostics Views">
-                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" data-diag-tab="logs" id="diag-tab-logs">
+                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" aria-controls="diag-panel-logs" tabindex="0" data-diag-tab="logs" id="diag-tab-logs">
                   Runtime Logs
                 </button>
-                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" data-diag-tab="sidecars" id="diag-tab-sidecars">
+                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" aria-controls="diag-panel-sidecars" tabindex="-1" data-diag-tab="sidecars" id="diag-tab-sidecars">
                   Sidecars (0)
                 </button>
-                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" data-diag-tab="traces" id="diag-tab-traces">
+                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" aria-controls="diag-panel-traces" tabindex="-1" data-diag-tab="traces" id="diag-tab-traces">
                   Recent Traces (0)
                 </button>
               </div>
@@ -2584,8 +2584,8 @@
             </div>
 
             <!-- Sub-tab Panel: Runtime Logs -->
-            <div class="runtime-diag-panel active" id="diag-panel-logs" role="tabpanel" aria-labelledby="diag-tab-logs">
-              <div class="runtime-diag-table-wrap">
+            <div class="runtime-diag-panel" id="diag-panel-logs" role="tabpanel" aria-labelledby="diag-tab-logs">
+              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Runtime logs table">
                 <table class="runtime-diag-table" aria-label="Runtime Logs">
                   <thead>
                     <tr>
@@ -2603,8 +2603,8 @@
             </div>
 
             <!-- Sub-tab Panel: Sidecars -->
-            <div class="runtime-diag-panel" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
-              <div class="runtime-diag-table-wrap">
+            <div class="runtime-diag-panel hidden" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
+              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Local sidecars table">
                 <table class="runtime-diag-table" aria-label="Local Sidecars Status">
                   <thead>
                     <tr>
@@ -2621,8 +2621,8 @@
             </div>
 
             <!-- Sub-tab Panel: Recent Traces -->
-            <div class="runtime-diag-panel" id="diag-panel-traces" role="tabpanel" aria-labelledby="diag-tab-traces">
-              <div class="runtime-diag-table-wrap">
+            <div class="runtime-diag-panel hidden" id="diag-panel-traces" role="tabpanel" aria-labelledby="diag-tab-traces">
+              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Recent execution traces table">
                 <table class="runtime-diag-table" aria-label="Recent Execution Traces">
                   <thead>
                     <tr>
