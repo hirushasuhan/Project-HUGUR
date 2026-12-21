@@ -26135,13 +26135,15 @@ function setupHumanizerTool() {
   document.getElementById("btn-humanizer-copy")?.addEventListener("click", async () => {
     const out = outputEl.value;
     if (!out) return;
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+      showToast("Could not copy humanized text to clipboard.", "error");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(out);
       showToast("Humanized text copied to clipboard.", "success", "Copied");
     } catch (_e) {
-      outputEl.select();
-      document.execCommand("copy");
-      showToast("Copied to clipboard.", "success", "Copied");
+      showToast("Could not copy humanized text to clipboard.", "error");
     }
   });
   document.getElementById("btn-humanizer-clear")?.addEventListener("click", () => {
@@ -28405,25 +28407,15 @@ function buildDiagnosticsPlainTextSummary(exportData) {
 }
 
 async function copyTextToClipboardSafe(text) {
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (_) {}
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+    return false;
   }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
   try {
-    ok = document.execCommand("copy");
-  } catch (_) {}
-  document.body.removeChild(ta);
-  return ok;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 async function copyDiagnosticsSummary() {
@@ -30105,30 +30097,16 @@ function formatMarkdown(text) {
 // Clipboard & Regenerate Utilities
 function copyToClipboard(content, btnEl) {
   if (!content) return;
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(content).then(() => {
-      onCopySuccess(btnEl);
-    }).catch(() => {
-      fallbackCopy(content, btnEl);
-    });
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(content))
+      .then(() => {
+        onCopySuccess(btnEl);
+      })
+      .catch(() => {
+        showToast("Could not copy to clipboard", "error");
+      });
   } else {
-    fallbackCopy(content, btnEl);
-  }
-}
-
-function fallbackCopy(content, btnEl) {
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = content;
-    ta.style.position = "fixed";
-    ta.style.left = "-9999px";
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    document.execCommand("copy");
-    document.body.removeChild(ta);
-    onCopySuccess(btnEl);
-  } catch (e) {
     showToast("Could not copy to clipboard", "error");
   }
 }
