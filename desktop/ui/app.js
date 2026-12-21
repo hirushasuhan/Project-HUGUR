@@ -9195,7 +9195,10 @@ function _resetDictationUi() {
 function _cleanupDictationResources(state) {
   if (!state) return;
   if (state.rafId) cancelAnimationFrame(state.rafId);
-  if (state.timerId) clearInterval(state.timerId);
+  if (state.timerId) {
+    clearTimeout(state.timerId);
+    state.timerId = null;
+  }
   try {
     if (state.stream) {
       state.stream.getTracks().forEach((track) => track.stop());
@@ -9448,13 +9451,22 @@ async function startLocalDictation() {
     // Web Audio meter is optional; recording continues cleanly without it
   }
 
-  // Elapsed timer
+  // Elapsed timer (uses chained setTimeout rather than raw setInterval per lifecycle policy)
   const statusEl = document.getElementById("recording-status-text");
-  state.timerId = setInterval(() => {
-    if (_dictationState !== state || state.confirming) return;
-    const elapsedSec = Math.floor((Date.now() - state.startMs) / 1000);
-    if (statusEl) statusEl.textContent = `Recording locally · ${_formatElapsedSeconds(elapsedSec)}`;
-  }, 500);
+  const scheduleElapsedTick = () => {
+    if (_dictationState !== state || state.cancelled || state.confirming) {
+      state.timerId = null;
+      return;
+    }
+    state.timerId = setTimeout(() => {
+      state.timerId = null;
+      if (_dictationState !== state || state.cancelled || state.confirming) return;
+      const elapsedSec = Math.floor((Date.now() - state.startMs) / 1000);
+      if (statusEl) statusEl.textContent = `Recording locally · ${_formatElapsedSeconds(elapsedSec)}`;
+      scheduleElapsedTick();
+    }, 500);
+  };
+  scheduleElapsedTick();
 
   // Switch composer into inline recording mode
   const form = document.getElementById("chat-form");
