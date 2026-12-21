@@ -182,6 +182,8 @@ Everything left of the Reasoner, Sandbox Gate, or Bridge Boundary is untrusted u
 
 | T130 | **XSS, CSP bypass, or streaming DoS via rich Markdown rendering (Highlight.js, KaTeX, Mermaid) (B1)** — untrusted model output in code fences, LaTeX math, or Mermaid diagrams could inject scripts/`javascript:` URIs, leak prompt text via external font/CDN requests, or stall streaming layout (`T`/`I`/`D`). | **Mitigated (defense in depth; residual main-thread SVG CPU on complex diagrams)** | All libraries and KaTeX `.woff2` fonts are vendored offline under `desktop/ui/assets/vendor/` via `desktop/rich_bundle/scripts/build.mjs` with zero external requests under `script-src 'self'; worker-src 'self'`. Highlight.js and KaTeX (`trust: false`) run in `markdown_worker.js` and `markdown_core.js` with currency-safe math delimiters; Mermaid runs only on the main thread in `desktop/ui/rich_render.js` after fence close with `securityLevel: "strict"`, `startOnLoad: false`, and escaped source fallback on errors. Verified by `research/tests/test_markdown_worker.mjs`, `research/tests/test_desktop_parity.py`, and Playwright offline CSP checks. |
 
+**T127/T129/T130 integration checks:** Responsive Compare controls preserve the active-model label at 1024px and 320px; Office pause UI uses plain-language copy; the modular CSS browser contract includes locally served KaTeX CSS. These checks cover UI availability and disclosure clarity, not additional bridge authority. Verified by `tests/test_topbar_vram_a11y.py`, `tests/test_office_plain_copy_and_bridge.py`, and `research/tests/test_modular_css_browser_regression.py`.
+
 ## 4. Out of Scope (for now)
 
 Physical access, a compromised OS or kernel, malicious hardware, side-channel attacks.

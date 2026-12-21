@@ -7664,6 +7664,7 @@
      Responsive & Compact Viewports
      ========================================================================== */
   @media (max-width: 1380px) {
+    .compare-mode-toggle #compare-mode-toggle-label { display: none; }
     .top-nav { padding: 6px 12px; gap: 10px; }
     .view-crumb { max-width: 185px; }
     .toggle-pill { padding: 2px 6px; font-size: var(--text-xs); gap: 4px; }

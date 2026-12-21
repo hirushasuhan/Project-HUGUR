@@ -671,6 +671,8 @@ Residual: initial row/card creation still builds escaped markup via `escapeHtml`
 
 Residual: complex or adversarial Mermaid graphs still consume main-thread SVG layout CPU after a fence closes, and vendored libraries must be updated via `desktop/rich_bundle/scripts/build.mjs` when upstream security patches release.
 
+**T127/T129/T130 integration regression:** At compact widths the Compare button hides only its visible text; its `title` remains available while the model label stays visible (D). The Office pause title describes the user action without internal lifecycle wording (I/R). The modular CSS browser test includes the local KaTeX stylesheet in load-order and theme checks (T/D). Verified by `tests/test_topbar_vram_a11y.py`, `tests/test_office_plain_copy_and_bridge.py`, and `research/tests/test_modular_css_browser_regression.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
