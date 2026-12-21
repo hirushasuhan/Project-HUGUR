@@ -1169,6 +1169,7 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
         finally:
             mock_srv.shutdown()
             mock_srv.server_close()
+
     def test_vault_storage_metadata_win32_and_posix(self):
         # Verify helper returns accurate plain-language copy for both Windows and POSIX
         win_meta = self.bs._get_vault_storage_metadata("win32")

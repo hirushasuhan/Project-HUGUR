@@ -155,11 +155,11 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
         self.assertIn("btn-toggle-key-visibility", self.all_id_set)
         self.assertIn("btn-toggle-modal-key-visibility", self.all_id_set)
 
-    def test_all_12_modals_have_required_dialog_aria_attributes(self):
+    def test_all_14_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
-            13,
-            f"Expected 13 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+            14,
+            f"Expected 14 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
         alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
         expected_describedby = {
@@ -1878,6 +1878,7 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(handoff_state["focusInShortcuts"])
         self.page.keyboard.press("Escape")
         self.assertTrue(self._is_hidden("shortcuts-help-modal"))
+
     def test_mcp_secret_modal_masking_dom_clearing_and_json_safe_insert(self):
         # 1. Verify #mcp-secret-modal opens on click, masks input, toggles visibility,
         #    and clears secret from DOM on Escape without mutating mcp.json.
