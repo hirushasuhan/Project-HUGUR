@@ -205,8 +205,23 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
 
         seen_reqs = []
 
-        def _fake_guarded_urlopen(req, timeout=None, allow_loopback=False):
-            seen_reqs.append((req.full_url, req.method, allow_loopback, req.data))
+        def _fake_guarded_urlopen(
+            req,
+            timeout=None,
+            allow_loopback=False,
+            allow_redirects=True,
+            allowed_loopback_ports=None,
+        ):
+            seen_reqs.append(
+                (
+                    req.full_url,
+                    req.method,
+                    allow_loopback,
+                    allow_redirects,
+                    allowed_loopback_ports,
+                    req.data,
+                )
+            )
             return _FakeHTTPResp()
 
         with patch.object(
@@ -217,10 +232,19 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
             bridge_server._preload_local_model_worker("qwen2.5:7b", "ollama", None)
 
         self.assertEqual(len(seen_reqs), 1)
-        url, method, allow_loopback, data = seen_reqs[0]
+        (
+            url,
+            method,
+            allow_loopback,
+            allow_redirects,
+            allowed_loopback_ports,
+            data,
+        ) = seen_reqs[0]
         self.assertEqual(url, "http://127.0.0.1:11434/api/generate")
         self.assertEqual(method, "POST")
         self.assertTrue(allow_loopback)
+        self.assertFalse(allow_redirects)
+        self.assertEqual(allowed_loopback_ports, (11434,))
         self.assertEqual(
             json.loads(data.decode("utf-8")),
             {"model": "qwen2.5:7b", "prompt": "", "stream": False},
