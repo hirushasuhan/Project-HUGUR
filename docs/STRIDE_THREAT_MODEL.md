@@ -538,6 +538,15 @@ Residual: any local non-privileged service listening on a standard allowlisted p
 
 Residual: an authenticated local process holding the bridge token can still hold up to 16 live chat SSE connections open simultaneously until they disconnect or complete.
 
+### T110 — Late cancellation tampering and duplicate turn persistence on terminal chat jobs (B1 / B7)
+
+- **Spoofing:** A late or racing `POST /api/chat/stop` or `POST /api/chat/abort` request with a `task_id` previously always returned `aborted: true` even when the job was unknown, completed, or failed. The handler now returns `aborted: bool(cancelled)` for task-scoped requests while preserving `aborted: true` for legacy anonymous synchronous aborts without `task_id`.
+- **Tampering:** Previously, `ChatJobManager.cancel_job()` set `_abort_events[task_id]` unconditionally and guarded only `status == "aborted"`, allowing a late stop to overwrite `completed`/`error` status, erase original error messages, append a spurious `aborted` SSE event, and persist a duplicate turn via `save_turn_to_session_disk()`. `cancel_job()` now checks job existence, `status in ("completed", "error")`, and `turn_persisted` under `self.lock` before setting `_abort_events[task_id]` or mutating state, while `_handle_chat_submit` claims persistence ownership atomically via `claim_turn_persistence(task_id)` before `_persist_chat_turn_and_enrich()`.
+- **Repudiation:** Overwriting `error` or `completed` job status with `"Task stopped by user"` hid actual execution outcomes and duplicated session history records. Terminal jobs now retain their original `status`, `phase`, `error`, and SSE event log, and bridge logs record the actual `cancelled=<bool>` result.
+- **Information disclosure:** No new data egress or cross-session exposure is introduced; `/api/chat/stop` and `/api/chat/abort` remain protected by `B1` loopback `X-PAI-Token` / `X-HUGUR-Token` and `Host`/`Origin` validation, and internal `turn_persisted` flags are stripped from `get_job()` and `list_jobs()`.
+- **Denial of service:** Duplicate turn writes on late cancellation inflated session JSON and DAG nodes (doubling persisted turns per raced stop). Guarding terminal states and serializing persistence claims bounds each job to at most one persisted turn; verified by unit, deterministic concurrency-race, and live HTTP negative controls in `research/tests/test_chat_job_isolation.py`.
+- **Elevation of privilege:** No new privilege grant is added. Residual: an authenticated `B1` token holder can still legitimately cancel any `running` job prior to `claim_turn_persistence()`, and in-memory `ChatJobManager.jobs` remain ephemeral across bridge server restarts.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

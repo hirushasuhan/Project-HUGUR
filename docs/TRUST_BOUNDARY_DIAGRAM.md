@@ -221,6 +221,8 @@ At B1/B7, `POST /api/models/storage` and `POST /api/models/pull` now use `BRIDGE
 
 At B1, the Attachment Inspector Dock (`desktop/ui/app.js`, `desktop/ui/index.html`, `desktop/ui/styles/views.css`) tracks in-flight attachment parses with `AbortController` cancellation, guards `chatForm` submission while parses are pending, and renders click-to-preview excerpts in `#attachment-preview-modal` via `textContent` and `isSafeImageDataUrl()` validation over existing authenticated loopback endpoints (`/api/chat/parse_file`, `/api/chat/attachments/<session_id>/<attachment_id>/preview`) with no new backend routes (`T109`).
 
+At B1/B7, `ChatJobManager.cancel_job()` and `POST /api/chat/{stop,abort}` guard terminal (`completed`, `error`) and finalizing (`turn_persisted`) jobs before setting per-task abort events or mutating job state, returning `aborted: false` for rejected task-scoped stops and serializing completion disk writes via `claim_turn_persistence()` so late or racing cancellation requests do not overwrite terminal status/errors or duplicate persisted session turns (`T110`).
+
 ## 3. Trust Boundary Inventory
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |

@@ -2749,6 +2749,7 @@ class ChatJobManager:
                 "result": None,
                 "error": None,
                 "terminal_published": False,
+                "turn_persisted": False,
                 "user_record": user_record
                 or {
                     "role": "user",
@@ -2847,22 +2848,47 @@ class ChatJobManager:
             events = out.pop("events", None) or []
             out["event_count"] = len(events)
             out.pop("terminal_published", None)
+            out.pop("turn_persisted", None)
             return out
+
+    def claim_turn_persistence(self, task_id: str) -> bool:
+        """Atomically claim disk-persistence ownership for a running chat job.
+
+        Returns True when the caller now owns persisting the turn to session disk,
+        or False if the job is missing, already terminal/aborted, or already claimed.
+        """
+        with self.lock:
+            job = self.jobs.get(task_id)
+            if not job:
+                return False
+            ev_abort = self._abort_events.get(task_id)
+            if job.get("status") in ("aborted", "completed", "error") or (
+                ev_abort is not None and ev_abort.is_set()
+            ):
+                return False
+            if job.get("turn_persisted"):
+                return False
+            job["turn_persisted"] = True
+            return True
 
     def cancel_job(self, task_id: str) -> bool:
         persist_payload: Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]] = None
         cancelled_payload: Optional[Dict[str, Any]] = None
         found = False
         with self.lock:
-            ev_abort = self._abort_events.get(task_id)
-            if ev_abort is not None:
-                ev_abort.set()
             job = self.jobs.get(task_id)
             if not job:
                 return False
-            found = True
-            if job.get("status") == "aborted":
+            status = job.get("status")
+            if status == "aborted":
                 return True
+            if status in ("completed", "error") or job.get("turn_persisted"):
+                return False
+            ev_abort = self._abort_events.get(task_id)
+            if ev_abort is not None:
+                ev_abort.set()
+            found = True
+            job["turn_persisted"] = True
             partial_text = str(job.get("partial_text") or "")
             partial_thinking = str(job.get("partial_thinking") or "")
             job["status"] = "aborted"
@@ -2932,6 +2958,7 @@ class ChatJobManager:
                 events = d.pop("events", None) or []
                 d["event_count"] = len(events)
                 d.pop("terminal_published", None)
+                d.pop("turn_persisted", None)
                 out.append(d)
             return out
 
@@ -15804,18 +15831,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/chat/submit":
             self._handle_chat_submit(body)
         elif path in ("/api/chat/abort", "/api/chat/stop"):
-            task_id = body.get("task_id", "").strip() if body else ""
+            task_id = (
+                str(body.get("task_id") or "").strip() if isinstance(body, dict) else ""
+            )
             if task_id:
                 cancelled = _chat_job_manager.cancel_job(task_id)
                 append_log(
                     f"[Chat] Client requested task-scoped cancellation of chat (task_id={task_id}, cancelled={cancelled})."
                 )
+                aborted = bool(cancelled)
             else:
                 _sync_chat_abort_event.set()
                 append_log(
                     "[Chat] Client requested legacy anonymous synchronous chat abort."
                 )
-            self._send_json({"success": True, "aborted": True, "task_id": task_id})
+                aborted = True
+            self._send_json({"success": True, "aborted": aborted, "task_id": task_id})
             return
         # 1b. Parse & Persist Uploaded Document/Image Attachment into Local Vault
         elif path == "/api/chat/parse_file":
@@ -25975,6 +26006,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if cur_job and cur_job.get("status") == "aborted":
                     return
                 if res.get("success"):
+                    if not _chat_job_manager.claim_turn_persistence(task_id):
+                        return
                     _persist_chat_turn_and_enrich(
                         session_id,
                         body,

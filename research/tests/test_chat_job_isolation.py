@@ -158,8 +158,228 @@ class TestChatJobManagerIsolation(unittest.TestCase):
         jobs = self.mgr.list_jobs()
         self.assertEqual(len(jobs), 1)
         self.assertNotIn("events", jobs[0])
+        self.assertNotIn("turn_persisted", jobs[0])
         self.assertEqual(jobs[0]["event_count"], 2)
         self.assertEqual(jobs[0]["partial_text"], "AB")
+
+    def test_cancel_job_rejects_completed_job_without_mutation_or_duplicate_persist(
+        self,
+    ):
+        user_rec = {
+            "role": "user",
+            "text": "Summarize architecture",
+            "timestamp": "10:05 AM",
+        }
+        self.mgr.register_job(
+            "task_done",
+            "sess_done",
+            "Summarize architecture",
+            "gemini-2.5-flash",
+            user_rec,
+        )
+        self.mgr.emit_event("task_done", "token", {"delta": "Final completed answer."})
+        self.mgr.save_turn_to_session_disk(
+            "sess_done",
+            user_rec,
+            {
+                "role": "assistant",
+                "text": "Final completed answer.",
+                "timestamp": "10:05 AM",
+            },
+        )
+        self.mgr.update_job(
+            "task_done",
+            status="completed",
+            phase="Done",
+            result={"success": True, "response": "Final completed answer."},
+        )
+        self.mgr.emit_event(
+            "task_done", "done", {"result": {"response": "Final completed answer."}}
+        )
+
+        ev_abort = self.mgr.get_abort_event("task_done")
+        self.assertIsNotNone(ev_abort)
+        self.assertFalse(self.mgr.cancel_job("task_done"))
+        self.assertFalse(ev_abort.is_set())
+        self.assertFalse(self.mgr.is_job_aborted("task_done"))
+
+        job = self.mgr.get_job("task_done")
+        self.assertEqual(job["status"], "completed")
+        self.assertEqual(job["phase"], "Done")
+        self.assertIsNone(job["error"])
+
+        with self.mgr.lock:
+            event_types = [e["type"] for e in self.mgr.jobs["task_done"]["events"]]
+        self.assertIn("done", event_types)
+        self.assertNotIn("aborted", event_types)
+
+        sess_file = self.mgr.sessions_dir / "sess_done.json"
+        self.assertTrue(sess_file.is_file())
+        saved = json.loads(sess_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved.get("messages", [])), 2)
+        dag = self.mgr.load_or_migrate_session_dag("sess_done")
+        self.assertEqual(len(dag.turns), 2)
+
+    def test_cancel_job_rejects_error_job_and_preserves_error_details(self):
+        self.mgr.register_job("task_err", "sess_err", "Run query", "auto")
+        self.mgr.emit_event("task_err", "token", {"delta": "Partial before failure"})
+        self.mgr.update_job(
+            "task_err",
+            status="error",
+            phase="Failed",
+            error="Upstream model timeout",
+        )
+        self.mgr.emit_event("task_err", "error", {"error": "Upstream model timeout"})
+
+        ev_abort = self.mgr.get_abort_event("task_err")
+        self.assertIsNotNone(ev_abort)
+        self.assertFalse(self.mgr.cancel_job("task_err"))
+        self.assertFalse(ev_abort.is_set())
+        self.assertFalse(self.mgr.is_job_aborted("task_err"))
+
+        job = self.mgr.get_job("task_err")
+        self.assertEqual(job["status"], "error")
+        self.assertEqual(job["phase"], "Failed")
+        self.assertEqual(job["error"], "Upstream model timeout")
+
+        with self.mgr.lock:
+            event_types = [e["type"] for e in self.mgr.jobs["task_err"]["events"]]
+        self.assertIn("error", event_types)
+        self.assertNotIn("aborted", event_types)
+
+        sess_file = self.mgr.sessions_dir / "sess_err.json"
+        self.assertFalse(sess_file.exists())
+
+    def test_cancel_job_during_completion_persistence_race_does_not_duplicate_turn(
+        self,
+    ):
+        orig_mgr = bridge_server._chat_job_manager
+        bridge_server._chat_job_manager = self.mgr
+        persist_started = threading.Event()
+        allow_persist_finish = threading.Event()
+        worker_done = threading.Event()
+        orig_persist = bridge_server._persist_chat_turn_and_enrich
+
+        def gated_persist(session_id, body, res, user_rec, fallback_model=""):
+            persist_started.set()
+            self.assertTrue(
+                allow_persist_finish.wait(timeout=5),
+                "timed out waiting to release completion persistence",
+            )
+            return orig_persist(
+                session_id, body, res, user_rec, fallback_model=fallback_model
+            )
+
+        def fake_pipeline(self_handler, body, task_id=None):
+            self.mgr.emit_event(task_id, "token", {"delta": "Completed reply"})
+            return {"success": True, "response": "Completed reply", "model": "auto"}
+
+        orig_emit = self.mgr.emit_event
+
+        def tracking_emit(task_id, ev_type, data):
+            orig_emit(task_id, ev_type, data)
+            if ev_type in ("done", "error"):
+                worker_done.set()
+
+        sent_payloads = []
+        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
+        handler._send_json = lambda payload, status=200: sent_payloads.append(payload)
+
+        try:
+            with (
+                patch.object(
+                    PAIBridgeHandler, "_execute_chat_pipeline_sync", fake_pipeline
+                ),
+                patch.object(
+                    bridge_server, "_persist_chat_turn_and_enrich", gated_persist
+                ),
+                patch.object(self.mgr, "emit_event", side_effect=tracking_emit),
+            ):
+                handler._handle_chat_submit(
+                    {
+                        "prompt": "Race check",
+                        "model": "auto",
+                        "session_id": "sess_race_done",
+                    }
+                )
+                task_id = sent_payloads[0]["task_id"]
+                self.assertTrue(persist_started.wait(timeout=5))
+
+                # Late cancel arrives mid-finalization (after claim, before status="completed")
+                self.assertFalse(self.mgr.cancel_job(task_id))
+                ev_abort = self.mgr.get_abort_event(task_id)
+                self.assertFalse(ev_abort.is_set())
+
+                allow_persist_finish.set()
+                self.assertTrue(worker_done.wait(timeout=5))
+        finally:
+            allow_persist_finish.set()
+            bridge_server._chat_job_manager = orig_mgr
+
+        job = self.mgr.get_job(task_id)
+        self.assertEqual(job["status"], "completed")
+        self.assertFalse(self.mgr.is_job_aborted(task_id))
+        with self.mgr.lock:
+            event_types = [e["type"] for e in self.mgr.jobs[task_id]["events"]]
+        self.assertIn("done", event_types)
+        self.assertNotIn("aborted", event_types)
+
+        sess_file = self.mgr.sessions_dir / "sess_race_done.json"
+        self.assertTrue(sess_file.is_file())
+        saved = json.loads(sess_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved.get("messages", [])), 2)
+
+    def test_cancel_before_claim_skips_worker_completion_persistence(self):
+        orig_mgr = bridge_server._chat_job_manager
+        bridge_server._chat_job_manager = self.mgr
+        pipeline_entered = threading.Event()
+        allow_pipeline_return = threading.Event()
+        persist_mock = MagicMock()
+
+        def fake_pipeline(self_handler, body, task_id=None):
+            self.mgr.emit_event(task_id, "token", {"delta": "Partial text"})
+            pipeline_entered.set()
+            self.assertTrue(allow_pipeline_return.wait(timeout=5))
+            return {"success": True, "response": "Full text", "model": "auto"}
+
+        sent_payloads = []
+        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
+        handler._send_json = lambda payload, status=200: sent_payloads.append(payload)
+
+        try:
+            with (
+                patch.object(
+                    PAIBridgeHandler, "_execute_chat_pipeline_sync", fake_pipeline
+                ),
+                patch.object(
+                    bridge_server, "_persist_chat_turn_and_enrich", persist_mock
+                ),
+            ):
+                handler._handle_chat_submit(
+                    {
+                        "prompt": "Cancel before claim",
+                        "model": "auto",
+                        "session_id": "sess_race_abort",
+                    }
+                )
+                task_id = sent_payloads[0]["task_id"]
+                self.assertTrue(pipeline_entered.wait(timeout=5))
+                self.assertTrue(self.mgr.cancel_job(task_id))
+                allow_pipeline_return.set()
+                # Wait for worker pool idle by submitting a no-op barrier
+                self.mgr.executor.submit(lambda: None).result(timeout=5)
+        finally:
+            allow_pipeline_return.set()
+            bridge_server._chat_job_manager = orig_mgr
+
+        persist_mock.assert_not_called()
+        job = self.mgr.get_job(task_id)
+        self.assertEqual(job["status"], "aborted")
+        sess_file = self.mgr.sessions_dir / "sess_race_abort.json"
+        self.assertTrue(sess_file.is_file())
+        saved = json.loads(sess_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved.get("messages", [])), 2)
+        self.assertTrue(saved["messages"][1]["aborted"])
 
 
 class TestCloudCancellationNoLocalFallback(unittest.TestCase):
@@ -491,6 +711,106 @@ class TestLiveBridgeChatJobEndpoints(unittest.TestCase):
         ):
             time.sleep(0.05)
         self.assertEqual(bridge_server._ACTIVE_CHAT_SSE_CLIENTS, 0)
+    def test_stop_and_abort_endpoints_reject_terminal_and_unknown_jobs(self):
+        bridge_server._sync_chat_abort_event.clear()
+
+        # 1. Completed job with persisted turn
+        user_rec = {"role": "user", "text": "Hello", "timestamp": "11:00 AM"}
+        self.mgr.register_job("live_done", "sess_live_done", "Hello", "auto", user_rec)
+        self.mgr.emit_event("live_done", "token", {"delta": "Completed output"})
+        self.mgr.save_turn_to_session_disk(
+            "sess_live_done",
+            user_rec,
+            {"role": "assistant", "text": "Completed output", "timestamp": "11:00 AM"},
+        )
+        self.mgr.update_job(
+            "live_done",
+            status="completed",
+            phase="Done",
+            result={"success": True, "response": "Completed output"},
+        )
+        self.mgr.emit_event(
+            "live_done", "done", {"result": {"response": "Completed output"}}
+        )
+
+        for endpoint in ("/api/chat/stop", "/api/chat/abort"):
+            st, raw = self._req(endpoint, method="POST", body={"task_id": "live_done"})
+            self.assertEqual(st, 200)
+            payload = json.loads(raw)
+            self.assertTrue(payload["success"])
+            self.assertFalse(payload["aborted"])
+            self.assertEqual(payload["task_id"], "live_done")
+
+        self.assertFalse(self.mgr.is_job_aborted("live_done"))
+        st, jobs_raw = self._req("/api/chat/jobs", method="GET")
+        self.assertEqual(st, 200)
+        jobs = {j["task_id"]: j for j in json.loads(jobs_raw)["jobs"]}
+        self.assertEqual(jobs["live_done"]["status"], "completed")
+        self.assertIsNone(jobs["live_done"]["error"])
+
+        st, sse_done = self._req(
+            "/api/chat/stream?task_id=live_done&offset=0", method="GET"
+        )
+        self.assertEqual(st, 200)
+        self.assertIn("event: done", sse_done)
+        self.assertNotIn("event: aborted", sse_done)
+
+        sess_done = self.mgr.sessions_dir / "sess_live_done.json"
+        self.assertEqual(
+            len(json.loads(sess_done.read_text(encoding="utf-8")).get("messages", [])),
+            2,
+        )
+
+        # 2. Failed (error) job
+        self.mgr.register_job("live_err", "sess_live_err", "Fail me", "auto")
+        self.mgr.emit_event("live_err", "token", {"delta": "Partial before error"})
+        self.mgr.update_job(
+            "live_err",
+            status="error",
+            phase="Failed",
+            error="Provider 503",
+        )
+        self.mgr.emit_event("live_err", "error", {"error": "Provider 503"})
+
+        st, raw = self._req(
+            "/api/chat/stop", method="POST", body={"task_id": "live_err"}
+        )
+        self.assertEqual(st, 200)
+        payload = json.loads(raw)
+        self.assertTrue(payload["success"])
+        self.assertFalse(payload["aborted"])
+        self.assertEqual(payload["task_id"], "live_err")
+        self.assertFalse(self.mgr.is_job_aborted("live_err"))
+
+        job_err = self.mgr.get_job("live_err")
+        self.assertEqual(job_err["status"], "error")
+        self.assertEqual(job_err["error"], "Provider 503")
+
+        st, sse_err = self._req(
+            "/api/chat/stream?task_id=live_err&offset=0", method="GET"
+        )
+        self.assertEqual(st, 200)
+        self.assertIn("event: error", sse_err)
+        self.assertNotIn("event: aborted", sse_err)
+        self.assertFalse((self.mgr.sessions_dir / "sess_live_err.json").exists())
+
+        # 3. Unknown task_id returns aborted: false
+        st, raw = self._req(
+            "/api/chat/stop", method="POST", body={"task_id": "unknown_task_id"}
+        )
+        self.assertEqual(st, 200)
+        payload = json.loads(raw)
+        self.assertTrue(payload["success"])
+        self.assertFalse(payload["aborted"])
+        self.assertEqual(payload["task_id"], "unknown_task_id")
+
+        # 4. Legacy anonymous abort without task_id preserves aborted: true
+        st, raw = self._req("/api/chat/abort", method="POST", body={})
+        self.assertEqual(st, 200)
+        payload = json.loads(raw)
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["aborted"])
+        self.assertEqual(payload["task_id"], "")
 
 
 class TestFrontendIsolationContract(unittest.TestCase):
