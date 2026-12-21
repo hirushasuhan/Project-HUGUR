@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -405,6 +405,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+
+### T109 — Windows MCP `Launch-Tool` & `Clipboard-Tool` ToolBroker Bypass & Risk Type Confusion (B6)
+
+- **Spoofing:** `Launch-Tool` previously built a manual `ToolRequest("Launch-Tool", 2, ...)` outside `ToolBroker`, passing a bare integer instead of a `Risk` enum member; routing through `DesktopController.launch_app` (`desktop_launch_app`, `Risk.DESTRUCTIVE`) and `DesktopController.copy_to_clipboard` (`desktop_clipboard_copy`, `Risk.WRITE`) standardizes tool identity and typed `Risk` metadata across all brokered desktop tools.
+- **Tampering:** `Clipboard-Tool` previously invoked `automation.copy_to_clipboard` directly without confirmation, allowing untrusted MCP callers to overwrite the OS clipboard even under `confirm=None` (`serve_stdio(allow_control=False)`). Routing through `ToolBroker.invoke(..., tainted=True)` enforces fail-closed confirmation and `abort_event` checks before mutating the clipboard or launching allowlisted apps.
+- **Repudiation:** Direct `_confirm` and `automation.copy_to_clipboard` calls produced zero `ToolBroker.audit` entries. Routing both tools through `ToolBroker.invoke` records hash-chained audit entries for every allowed and denied invocation (`ctrl.broker.verify_audit_chain()`).
+- **Information disclosure:** No new outbound egress path is added; clipboard writes remain local OS operations, and `ToolBroker._record` stores only truncated argument summaries (`<= 200` chars) in memory.
+- **Denial of service:** Uncaught callback exceptions (including `AttributeError` when callbacks inspected `req.risk.name` on bare integer `2`) previously escaped `WindowsMCPServer.handle_request`, and `Launch-Tool`/`Clipboard-Tool` bypassed `Grant.max_calls` budgets. `ToolBroker.invoke` now catches callback exceptions into `PermissionDenied` (`isError: True`), enforces `max_calls`/`expires` grant limits, and checks `abort_event`.
+- **Elevation of privilege:** Fail-closed `confirm=None` blocks both `Launch-Tool` and `Clipboard-Tool` by default; `Launch-Tool` remains restricted to `automation._APP_ALLOWLIST` with `shell=False`.
+
+Residual: confirmation callbacks that previously matched `req.tool == "Launch-Tool"` now receive `req.tool == "desktop_launch_app"` (consistent with all other `desktop_*` tools), and when `serve_stdio(allow_control=True)` is explicitly enabled, the permissive `lambda _req: True` callback approves brokered desktop actions within the active user's OS privileges.
 
 ## 4. Feature-Change Sync Protocol
 
