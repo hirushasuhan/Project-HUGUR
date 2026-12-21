@@ -779,7 +779,7 @@ function createMockEnv(mode) {{
           if (!node) return false;
           if (sel.startsWith(".")) {{
             const cls = sel.slice(1);
-            return (node.className || "").split(/\s+/).includes(cls) || node.classList.contains(cls);
+            return (node.className || "").split(/\\s+/).includes(cls) || node.classList.contains(cls);
           }}
           return node.tagName === sel.toUpperCase();
         }};
@@ -916,7 +916,7 @@ function makeSlot(connected = true) {{
         if (!node) return false;
         if (sel.startsWith(".")) {{
           const cls = sel.slice(1);
-          return (node.className || "").split(/\s+/).includes(cls) || (node.classList && node.classList.contains(cls));
+          return (node.className || "").split(/\\s+/).includes(cls) || (node.classList && node.classList.contains(cls));
         }}
         return node.tagName === sel.toUpperCase();
       }};
