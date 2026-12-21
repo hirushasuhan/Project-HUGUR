@@ -637,6 +637,17 @@ Verified by `research/tests/test_multi_model_compare.py`. Residual: VRAM headroo
 
 Verified by `tests/test_artifact_preview_drawer.py` (negative controls for `window.parent`, `window.__TAURI__`, outbound `fetch`, and CSP meta override injection).
 
+### T110 — Virtual Office & Agency Directory in-place DOM reconciliation and ARIA live-region semantics (B1)
+
+- **Spoofing:** No new identity or authentication boundary; Virtual Office and Agency Directory updates remain gated behind the existing `B1` loopback bridge token and `Origin`/`Host` checks.
+- **Tampering:** In-place patch helpers (`patchOfficeTicketRow`, `patchOfficeRoutineRow`, `patchAgencyDirectoryCard`, `_syncOfficeProgressBar`, `_syncOfficeStatusBanner`) update dynamic ticket, routine, agency, and status fields strictly via `textContent` and `setAttribute`, while `HugurA11y` writes announcements via `textContent`-only live regions; hostile HTML payloads are tested by negative controls in `tools/test_virtual_office_a11y_js.js`.
+- **Repudiation:** Sprint failure/cancellation (`#office-overall-status`) and budget hold (`#office-budget-status`) escalations switch to `role="alert"` / `aria-live="assertive"` and announce via `HugurA11y.announceAlert`, while baton handoffs announce via throttled `HugurA11y.announceStatus` without double-speaking.
+- **Information disclosure:** No new HTTP routes, storage channels, or outbound egress paths are introduced; announcements reflect only state already visible in the active Virtual Office view.
+- **Denial of service:** Keyed in-place reconciliation prevents live SSE ticks and hire actions from detaching focused controls or ejecting keyboard focus to `document.body`, and `HugurA11y.announceStatus` trailing-edge throttling prevents rapid baton bursts from flooding screen readers; failing negative controls in `tools/test_virtual_office_a11y_js.js` verify that `replaceWith` or `grid.innerHTML = ""` regressions are caught.
+- **Elevation of privilege:** No new Tauri commands, CSP relaxations, or inline event handlers are added; delegated listeners and `script-src 'self'` CSP remain enforced.
+
+Residual: initial row/card creation still builds escaped markup via `escapeHtml` under `script-src 'self'` CSP, and screen-reader utterance scheduling varies by OS/AT client.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
