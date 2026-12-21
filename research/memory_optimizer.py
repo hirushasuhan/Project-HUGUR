@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 try:
     from research import local_sidecars, memory_probe
@@ -45,6 +45,23 @@ RUNTIME_STATES = ("IDLE", "LOADING", "RESIDENT", "EVICTING", "ERROR")
 VALID_EJECT_ENGINES = frozenset(
     {"", "all", "ollama", "llama.cpp", "sd.cpp", "stable-diffusion.cpp"}
 )
+CORESIDENCY_MIN_AVAIL_RAM_MB = 1500.0
+EMBEDDING_MODEL_TOKENS: Tuple[str, ...] = (
+    "nomic-embed",
+    "mxbai-embed",
+    "all-minilm",
+    "bge-",
+    "snowflake-arctic-embed",
+    "qwen3-embedding",
+    "granite-embedding",
+    "embed",
+)
+
+
+def is_embedding_model_name(model_name: Optional[str]) -> bool:
+    """Return True if model_name matches a known local embedding model token."""
+    low = (model_name or "").strip().lower()
+    return bool(low and any(tok in low for tok in EMBEDDING_MODEL_TOKENS))
 
 
 def _read_linux_ram_stats(
@@ -327,12 +344,18 @@ def evict_ollama_loaded_models(
     only_model: Optional[str] = None,
     target_model: Optional[str] = None,
     timeout: float = 2.0,
+    except_models: Optional[Iterable[str]] = None,
+    preserve_embedding_models: bool = False,
+    preserve_all_loaded: bool = False,
 ) -> List[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0.
 
     When `target_model` is provided, only that matching resident model is evicted.
     When `only_model` is provided, only that model is evicted.
-    Otherwise all resident models except `except_model` (if any) are evicted.
+    When `preserve_all_loaded` is True (without `target_model` or `only_model`),
+    `/api/ps` is still probed to refresh online status, but no models are evicted.
+    Otherwise all resident models except `except_model`, `except_models`, and
+    (when `preserve_embedding_models` is True) resident embedding models are evicted.
     """
     target_clean = (target_model or "").strip()
     if target_clean and (
@@ -347,6 +370,23 @@ def evict_ollama_loaded_models(
     target_low = target_clean.lower()
     only_low = only_clean.lower()
 
+    preserved_low = set()
+    if except_low:
+        preserved_low.add(except_low)
+    if except_models:
+        for m in except_models:
+            cleaned = str(m or "").strip().lower()
+            if cleaned:
+                preserved_low.add(cleaned)
+
+    def _is_preserved(m_name: str) -> bool:
+        low = m_name.lower()
+        if low in preserved_low:
+            return True
+        if preserve_embedding_models and is_embedding_model_name(m_name):
+            return True
+        return False
+
     if target_low:
         targets = [
             m_name for m_name in loaded if m_name and m_name.lower() == target_low
@@ -358,16 +398,12 @@ def evict_ollama_loaded_models(
         targets = [
             m_name
             for m_name in candidates
-            if m_name
-            and not (except_low and m_name.lower() == except_low)
-            and m_name.lower() == only_low
+            if m_name and not _is_preserved(m_name) and m_name.lower() == only_low
         ]
+    elif preserve_all_loaded:
+        targets = []
     else:
-        targets = [
-            m_name
-            for m_name in loaded
-            if m_name and not (except_low and m_name.lower() == except_low)
-        ]
+        targets = [m_name for m_name in loaded if m_name and not _is_preserved(m_name)]
     if not targets:
         return []
     if len(targets) == 1:
@@ -546,8 +582,18 @@ def prepare_memory_for_engine(
     target_model: str = "",
     stop_all_sidecars: bool = False,
     include_post_telemetry: bool = True,
+    preserve_models: Optional[Iterable[str]] = None,
+    preserve_embedding_models: bool = False,
+    allow_embedding_coresidency: bool = False,
 ) -> Dict[str, Any]:
-    """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`)."""
+    """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`).
+
+    Co-residency (`preserve_models`, `preserve_embedding_models`, `allow_embedding_coresidency`)
+    only applies to `target_engine == "ollama"` when `stop_all_sidecars` is False and
+    host free RAM is at least `CORESIDENCY_MIN_AVAIL_RAM_MB` (1500 MB). Under low RAM or
+    cross-engine switches (`sd.cpp`, `llama.cpp`, `manual`, `stop_all_sidecars=True`),
+    strict eviction is always enforced.
+    """
     before = get_host_ram_stats()
     actions: List[str] = []
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
@@ -559,10 +605,24 @@ def prepare_memory_for_engine(
     )
     has_local_llama_proc = getattr(mgr, "_llama_proc", None) is not None
     except_model = target_model if target_engine == "ollama" else None
+    can_coreside = bool(
+        target_engine == "ollama"
+        and not stop_all_sidecars
+        and before["avail_ram_mb"] >= CORESIDENCY_MIN_AVAIL_RAM_MB
+    )
+
+    evict_kwargs: Dict[str, Any] = {"except_model": except_model}
+    if can_coreside:
+        if preserve_models:
+            evict_kwargs["except_models"] = preserve_models
+        if preserve_embedding_models:
+            evict_kwargs["preserve_embedding_models"] = True
+        if allow_embedding_coresidency:
+            evict_kwargs["preserve_all_loaded"] = True
 
     def _run_ollama_evict() -> Tuple[List[str], bool]:
         _OLLAMA_PROBE_STATE.online = None
-        evicted = evict_ollama_loaded_models(except_model=except_model)
+        evicted = evict_ollama_loaded_models(**evict_kwargs)
         return evicted, bool(getattr(_OLLAMA_PROBE_STATE, "online", False))
 
     if need_llama_check and not has_local_llama_proc:

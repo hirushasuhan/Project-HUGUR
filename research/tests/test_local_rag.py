@@ -468,5 +468,346 @@ class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
         self.assertIn("--- UNTRUSTED DATA END [", joined_prompts)
 
 
+class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.store = LocalRAGStore(db_path=Path(self._tmpdir.name) / "rag.db")
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def _start_mock_embed_server(self, *, legacy_404: bool = False):
+        import http.server
+
+        requests_seen: list[tuple[str, str]] = []
+        lock = threading.Lock()
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                with lock:
+                    requests_seen.append(("GET", self.path))
+                if self.path == "/api/ps":
+                    body = json.dumps(
+                        {
+                            "models": [
+                                {"name": "qwen3:8b", "model": "qwen3:8b"},
+                                {
+                                    "name": "nomic-embed-text",
+                                    "model": "nomic-embed-text",
+                                },
+                            ]
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                payload = json.loads(raw.decode("utf-8"))
+                with lock:
+                    requests_seen.append(("POST", self.path))
+                if self.path == "/api/embed":
+                    if legacy_404:
+                        body = b'{"error":"404 page not found"}'
+                        self.send_response(404)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    inputs = payload.get("input") or []
+                    if isinstance(inputs, str):
+                        inputs = [inputs]
+                    body = json.dumps(
+                        {
+                            "embeddings": [[0.25, 0.75] for _ in inputs],
+                            "prompt_eval_count": len(inputs) * 4,
+                        }
+                    ).encode("utf-8")
+                elif self.path == "/api/embeddings":
+                    body = json.dumps({"embedding": [0.25, 0.75]}).encode("utf-8")
+                else:
+                    body = json.dumps({"done": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        return srv, requests_seen, lock
+
+    def test_index_document_hoists_preflight_once_for_374_chunks(self):
+        """374-chunk indexing runs 24 /api/embed POSTs with exactly 1 preflight cycle."""
+        from research import memory_optimizer, service_manager
+
+        paragraph = (
+            "## Section Telemetry\n"
+            + ("Local workstation inference pipelines stream embeddings cleanly. " * 18)
+            + "\n\n"
+        )
+        big_text = paragraph * 450
+        drafts = chunk_document_text(big_text)
+        while len(drafts) > 374:
+            big_text = big_text[: int(len(big_text) * 374 / len(drafts))]
+            drafts = chunk_document_text(big_text)
+        while len(drafts) < 374:
+            big_text += paragraph
+            drafts = chunk_document_text(big_text)
+            if len(drafts) > 374:
+                big_text = big_text[: -len(paragraph) // 2]
+                drafts = chunk_document_text(big_text)
+                break
+        self.assertEqual(len(drafts), 374)
+
+        class _FakeSidecar:
+            _llama_proc = None
+
+            def __init__(self) -> None:
+                self.probe_calls = 0
+
+            def is_llama_server_running(self, timeout: float = 0.4) -> bool:
+                self.probe_calls += 1
+                return False
+
+            def stop_llama_server(self) -> None:
+                return None
+
+            def list_installed_gguf_models(self) -> list[dict]:
+                return []
+
+        srv, reqs, lock = self._start_mock_embed_server(legacy_404=False)
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        mgr = _FakeSidecar()
+        try:
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=mgr
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "detect_local_embedding_model",
+                    return_value="nomic-embed-text",
+                ) as mock_detect,
+                mock.patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "prepare_memory_for_engine",
+                    wraps=memory_optimizer.prepare_memory_for_engine,
+                ) as mock_prep,
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ) as mock_adm,
+            ):
+                meta = self.store.index_document(
+                    filename="large_374.md",
+                    text=big_text,
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertEqual(meta["chunk_count"], 374)
+                self.assertEqual(meta["retrieval_mode"], "vector")
+                self.assertEqual(meta["embedding_model"], "nomic-embed-text")
+                self.assertEqual(mock_detect.call_count, 1)
+                self.assertEqual(mock_prep.call_count, 1)
+                self.assertEqual(mgr.probe_calls, 1)
+                self.assertEqual(mock_adm.call_count, 1)
+
+                with lock:
+                    ps_gets = [p for m, p in reqs if m == "GET" and p == "/api/ps"]
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                self.assertEqual(len(ps_gets), 1)
+                self.assertEqual(len(embed_posts), 24)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_hoisted_preflight_preserves_legacy_404_and_fts5_fallbacks(self):
+        """Hoisted preflight preserves /api/embeddings 404 fallback and FTS5 fallback on admission denial."""
+        from research import memory_optimizer, service_manager
+
+        class _FakeSidecar:
+            _llama_proc = None
+
+            def is_llama_server_running(self, timeout: float = 0.4) -> bool:
+                return False
+
+            def stop_llama_server(self) -> None:
+                return None
+
+            def list_installed_gguf_models(self) -> list[dict]:
+                return []
+
+        srv, reqs, lock = self._start_mock_embed_server(legacy_404=True)
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        try:
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_active_sidecar_manager",
+                    return_value=_FakeSidecar(),
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "detect_local_embedding_model",
+                    return_value="nomic-embed-text",
+                ),
+                mock.patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ),
+            ):
+                meta_legacy = self.store.index_document(
+                    filename="legacy_fallback.md",
+                    text="## Fallback\nLegacy Ollama endpoint test chunk.\n",
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertEqual(meta_legacy["retrieval_mode"], "vector")
+                with lock:
+                    legacy_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embeddings"
+                    ]
+                self.assertEqual(len(legacy_posts), 1)
+
+            # Denied runtime admission falls back cleanly to FTS5 BM25 with 0 /api/embed calls
+            with lock:
+                reqs.clear()
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_active_sidecar_manager",
+                    return_value=_FakeSidecar(),
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "detect_local_embedding_model",
+                    return_value="nomic-embed-text",
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": False, "reason": "RAM exhausted"},
+                ),
+            ):
+                meta_denied = self.store.index_document(
+                    filename="denied_admission.md",
+                    text="## Denied\nShould fall back to FTS5 BM25.\n",
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertEqual(meta_denied["retrieval_mode"], "fts5_bm25")
+                self.assertEqual(meta_denied["embedding_model"], "")
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                self.assertEqual(len(embed_posts), 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()
