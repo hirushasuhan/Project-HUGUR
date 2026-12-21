@@ -47,8 +47,8 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import (  # noqa: E402
-    SAFE_THUMBNAIL_MIME_TYPES,
     MAX_PDF_TOTAL_DECOMP_BYTES,
+    SAFE_THUMBNAIL_MIME_TYPES,
     AttachmentVault,
     VaultSecurityError,
     _parse_pdf_structured,

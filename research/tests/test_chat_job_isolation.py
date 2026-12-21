@@ -711,6 +711,7 @@ class TestLiveBridgeChatJobEndpoints(unittest.TestCase):
         ):
             time.sleep(0.05)
         self.assertEqual(bridge_server._ACTIVE_CHAT_SSE_CLIENTS, 0)
+
     def test_stop_and_abort_endpoints_reject_terminal_and_unknown_jobs(self):
         bridge_server._sync_chat_abort_event.clear()
 

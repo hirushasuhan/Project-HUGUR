@@ -389,6 +389,7 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         self.assertTrue(exported["doctor"].get("ok"))
         for key in ("prompt", "prompts", "system_prompt", "user_prompt"):
             self.assertNotIn(key, exported["doctor"])
+
     def _read_sse_tail(self, query_string: str, timeout_s: float = 0.6):
         """Read initial SSE tail events from /api/logs/stream within a short window."""
         events = []

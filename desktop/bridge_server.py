@@ -1118,8 +1118,10 @@ try:
         IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
     )
     from desktop.attachment_vault import (
-        SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
         MAX_PDF_STREAM_COUNT as _VAULT_MAX_PDF_STREAM_COUNT,
+    )
+    from desktop.attachment_vault import (
+        SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
     )
     from desktop.attachment_vault import (
         VaultSecurityError,
@@ -1138,9 +1140,11 @@ except ImportError:
     from attachment_vault import (  # type: ignore
         IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
     )
+    from attachment_vault import (
+        MAX_PDF_STREAM_COUNT as _VAULT_MAX_PDF_STREAM_COUNT,
+    )
     from attachment_vault import (  # type: ignore
         SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
-        MAX_PDF_STREAM_COUNT as _VAULT_MAX_PDF_STREAM_COUNT,
     )
     from attachment_vault import (  # type: ignore
         VaultSecurityError,

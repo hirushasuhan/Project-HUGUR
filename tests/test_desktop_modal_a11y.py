@@ -242,6 +242,7 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
         tag = m.group(0)
         self.assertNotIn('role="tablist"', tag)
         self.assertNotIn('aria-label="Configured MCP Servers"', tag)
+
     def test_command_palette_combobox_and_listbox_aria_attributes(self):
         self.assertIn("command-palette-input", self.inspector.elements_by_id)
         self.assertIn("command-palette-list", self.inspector.elements_by_id)
@@ -1653,6 +1654,7 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertIsNone(res["afterReturnEmpty"]["stripRole"])
         self.assertIsNone(res["afterReturnEmpty"]["toolsRole"])
         self.assertIsNone(res["afterReturnEmpty"]["toolsLabelledBy"])
+
     def test_command_palette_combobox_aria_keyboard_live_region_and_focus_handoff(self):
         # 1. Open Command Palette from a known trigger (#btn-new-chat) and inspect
         #    combobox/listbox ARIA, groups, option IDs/tabindex, and live-region inert exemption.
