@@ -419,9 +419,14 @@
     text-overflow: ellipsis;
   }
   .status-reconnect-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     background: transparent;
     border: none;
-    padding: 0;
+    padding: 0 4px;
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
@@ -1096,6 +1101,8 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     background: transparent;
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
@@ -1253,6 +1260,8 @@
     color: var(--text-muted);
     cursor: pointer;
     padding: 2px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1405,6 +1414,11 @@
   }
 
   .vram-engine-unload-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     padding: 3px 8px;
     border-radius: var(--radius-sm);
     background: var(--bg-elevated);

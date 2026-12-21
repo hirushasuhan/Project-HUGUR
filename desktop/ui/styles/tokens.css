@@ -134,6 +134,9 @@
     --radius-pill: 4px;
     --radius-full: 9999px;
 
+    /* Interactive Target Size (WCAG 2.2 SC 2.5.8 / Technique C42) */
+    --target-min-size: 24px;
+
     /* Typographic Scale */
     --text-2xs: 10px;
     --text-xs: 12px;

@@ -1,5 +1,21 @@
 @layer components {
   /* ==========================================================================
+     Minimum Pointer Target Size (WCAG 2.2 SC 2.5.8 / Technique C42)
+     ========================================================================== */
+  .interactive-target-min,
+  :is(
+    button,
+    [role="button"],
+    [role="switch"],
+    select,
+    summary,
+    input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="color"])
+  ):not(.target-size-exempt) {
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+  }
+
+  /* ==========================================================================
      Slash Commands Floating Autocomplete Popup
      ========================================================================== */
   .slash-commands-popup {
@@ -615,6 +631,11 @@
     color: var(--text-muted);
   }
   .mem-pop-eject-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     flex-shrink: 0;
     padding: 3px 8px;
     border-radius: var(--radius-sm);
@@ -1536,6 +1557,8 @@
   #command-palette-modal .command-palette-input,
   #command-palette-modal .command-palette-input:focus {
     width: 100%;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     border: none;
     box-shadow: none;
     background: transparent;
@@ -1680,13 +1703,18 @@
     font-weight: 600;
   }
   .command-palette-footer-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     border: none;
     background: transparent;
     color: var(--text-dim);
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
     cursor: pointer;
-    padding: 0;
+    padding: 0 4px;
   }
   .command-palette-footer-link:hover,
   .command-palette-footer-link:hover strong {
