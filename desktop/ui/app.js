@@ -853,6 +853,7 @@ let chatSessions = [];
 let activeSessionId = null;
 let chatHistorySearchQuery = "";
 let editingSessionId = null;
+let editingSessionReturnSelector = null;
 let activeRowExportMenu = null;
 let activeRowExportRow = null;
 let lastSidebarClickId = null;
@@ -6244,7 +6245,7 @@ function initChatHistory() {
       if (typeof closeAllChatExportMenus === "function") {
         closeAllChatExportMenus();
       }
-      renderChatHistorySidebar();
+      renderChatHistorySidebar({ announceSearch: true });
     });
     chatHistorySearchInput.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && chatHistorySearchInput.value) {
@@ -7381,13 +7382,14 @@ function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
 }
 
 function clearChatHistorySearch(rerender = true) {
+  const hadActiveQuery = Boolean((chatHistorySearchQuery || "").trim());
   chatHistorySearchQuery = "";
   if (chatHistorySearchInput) {
     chatHistorySearchInput.value = "";
   }
   btnClearChatSearch?.classList.add("hidden");
   if (rerender) {
-    renderChatHistorySidebar();
+    renderChatHistorySidebar({ announceSearch: hadActiveQuery });
   }
 }
 
@@ -7874,6 +7876,7 @@ async function deleteChatSession(id, e) {
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
     editingSessionId = null;
+    editingSessionReturnSelector = null;
   }
   if (typeof clearChatDraft === "function") {
     clearChatDraft(id);
@@ -7917,6 +7920,7 @@ async function clearAllChatSessions() {
   }
   if (typeof editingSessionId !== "undefined") {
     editingSessionId = null;
+    editingSessionReturnSelector = null;
   }
   if (typeof clearChatHistorySearch === "function") {
     clearChatHistorySearch(false);
@@ -8364,10 +8368,63 @@ function renameChatSession(id, rawTitle) {
   return true;
 }
 
-function startSidebarRename(sessionId) {
+function getSidebarRenameReturnSelector(sessionId) {
+  const active = document.activeElement;
+  if (active && typeof active.closest === "function") {
+    const row = active.closest(".chat-history-item");
+    if (row && row.dataset?.sessionId === sessionId) {
+      if (active.matches(".btn-rename-session") || active.closest(".btn-rename-session")) {
+        return ".btn-rename-session";
+      }
+      if (active.matches(".chat-history-select-btn") || active.closest(".chat-history-select-btn")) {
+        return ".chat-history-select-btn";
+      }
+    }
+  }
+  return ".chat-history-select-btn";
+}
+
+function restoreSidebarRenameFocus(sessionId, preferredSelector = null) {
+  if (chatHistoryList) {
+    const rows = Array.from(chatHistoryList.querySelectorAll(".chat-history-item"));
+    const matchingRow = rows.find((el) => el.dataset?.sessionId === sessionId);
+    if (matchingRow) {
+      const target =
+        (preferredSelector && matchingRow.querySelector(preferredSelector)) ||
+        matchingRow.querySelector(".btn-rename-session") ||
+        matchingRow.querySelector(".chat-history-select-btn");
+      if (target && typeof target.focus === "function") {
+        target.focus();
+        return;
+      }
+    }
+  }
+  if (
+    typeof chatHistorySearchInput !== "undefined" &&
+    chatHistorySearchInput &&
+    chatHistorySearchInput.isConnected &&
+    !chatHistorySearchInput.disabled &&
+    typeof chatHistorySearchInput.focus === "function"
+  ) {
+    chatHistorySearchInput.focus();
+    return;
+  }
+  if (
+    typeof btnNewChat !== "undefined" &&
+    btnNewChat &&
+    btnNewChat.isConnected &&
+    !btnNewChat.disabled &&
+    typeof btnNewChat.focus === "function"
+  ) {
+    btnNewChat.focus();
+  }
+}
+
+function startSidebarRename(sessionId, returnSelector = null) {
   closeAllChatExportMenus();
   const session = chatSessions.find(s => s.id === sessionId);
   if (!session) return;
+  editingSessionReturnSelector = returnSelector || getSidebarRenameReturnSelector(sessionId);
   editingSessionId = sessionId;
   renderChatHistorySidebar();
   const input = chatHistoryList?.querySelector(".chat-history-rename-input");
@@ -8403,7 +8460,7 @@ function startHeaderTitleRename() {
     currentChatTitle.classList.remove("hidden");
     if (restoreFocus) currentChatTitle.focus();
   };
-  const commit = () => {
+  const commit = (restoreFocus = false) => {
     if (finished) return;
     finished = true;
     const next = input.value.trim();
@@ -8414,6 +8471,9 @@ function startHeaderTitleRename() {
     } else if (next) {
       session.titleEdited = true;
       saveChatSessions(session.id);
+    }
+    if (restoreFocus && currentChatTitle.isConnected) {
+      currentChatTitle.focus();
     }
   };
   const cancel = () => {
@@ -8426,14 +8486,14 @@ function startHeaderTitleRename() {
     if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      commit();
+      commit(true);
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       cancel();
     }
   });
-  input.addEventListener("blur", () => commit());
+  input.addEventListener("blur", () => commit(false));
 }
 
 function sanitizeExportFilename(rawName, fallback = "hugur-chat") {
@@ -8688,12 +8748,14 @@ function createChatHistoryItemElement(session) {
     input.maxLength = 120;
 
     let finished = false;
-    const commit = () => {
+    const commit = (restoreFocus = false) => {
       if (finished) return;
       finished = true;
       const next = input.value.trim();
       const prev = session.title || "New Conversation";
+      const returnSelector = editingSessionReturnSelector;
       editingSessionId = null;
+      editingSessionReturnSelector = null;
       if (next && next !== prev) {
         renameChatSession(session.id, next);
         showToast("Conversation renamed", "info");
@@ -8704,12 +8766,20 @@ function createChatHistoryItemElement(session) {
         }
         renderChatHistorySidebar();
       }
+      if (restoreFocus) {
+        restoreSidebarRenameFocus(session.id, returnSelector);
+      }
     };
-    const cancel = () => {
+    const cancel = (restoreFocus = true) => {
       if (finished) return;
       finished = true;
+      const returnSelector = editingSessionReturnSelector;
       editingSessionId = null;
+      editingSessionReturnSelector = null;
       renderChatHistorySidebar();
+      if (restoreFocus) {
+        restoreSidebarRenameFocus(session.id, returnSelector);
+      }
     };
 
     input.addEventListener("click", (e) => e.stopPropagation());
@@ -8717,14 +8787,14 @@ function createChatHistoryItemElement(session) {
       if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
-        commit();
+        commit(true);
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        cancel();
+        cancel(true);
       }
     });
-    input.addEventListener("blur", () => commit());
+    input.addEventListener("blur", () => commit(false));
     item.appendChild(input);
     return item;
   }
@@ -8778,7 +8848,7 @@ function createChatHistoryItemElement(session) {
     if (lastSidebarClickId === session.id && (now - lastSidebarClickAt) < 380) {
       lastSidebarClickId = null;
       lastSidebarClickAt = 0;
-      startSidebarRename(session.id);
+      startSidebarRename(session.id, ".chat-history-select-btn");
       return;
     }
     lastSidebarClickId = session.id;
@@ -8788,7 +8858,7 @@ function createChatHistoryItemElement(session) {
 
   btnSelect?.addEventListener("dblclick", (e) => {
     e.stopPropagation();
-    startSidebarRename(session.id);
+    startSidebarRename(session.id, ".chat-history-select-btn");
   });
 
   item.addEventListener("keydown", (e) => {
@@ -8804,7 +8874,7 @@ function createChatHistoryItemElement(session) {
   const btnRename = item.querySelector(".btn-rename-session");
   btnRename?.addEventListener("click", (e) => {
     e.stopPropagation();
-    startSidebarRename(session.id);
+    startSidebarRename(session.id, ".btn-rename-session");
   });
 
   const btnExport = item.querySelector(".btn-export-session");
@@ -8819,22 +8889,45 @@ function createChatHistoryItemElement(session) {
   return item;
 }
 
-function renderChatHistorySidebar() {
+function announceChatHistorySearchStatus(message) {
+  if (
+    typeof window !== "undefined" &&
+    window.HugurA11y &&
+    typeof window.HugurA11y.announceStatus === "function"
+  ) {
+    window.HugurA11y.announceStatus(message);
+  }
+}
+
+function renderChatHistorySidebar(options = {}) {
   if (!chatHistoryList) return;
+  const announceSearch = Boolean(options && options.announceSearch);
   if (typeof closeAllChatExportMenus === "function") closeAllChatExportMenus();
   chatHistoryList.innerHTML = "";
 
+  const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery : "";
+  const trimmedQuery = query.trim();
+
   if (!chatSessions || chatSessions.length === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No saved conversations</div>`;
+    if (announceSearch) {
+      announceChatHistorySearchStatus(
+        trimmedQuery
+          ? "No matching conversations"
+          : "Search cleared. Showing 0 saved conversations"
+      );
+    }
     return;
   }
 
-  const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery : "";
   const filtered = typeof matchesChatSearch === "function"
     ? chatSessions.filter(s => matchesChatSearch(s, query))
     : chatSessions.slice();
   if (filtered.length === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
+    if (announceSearch) {
+      announceChatHistorySearchStatus("No matching conversations");
+    }
     return;
   }
 
@@ -8899,6 +8992,23 @@ function renderChatHistorySidebar() {
     unpinnedSessions.forEach(session => {
       chatHistoryList.appendChild(renderRow(session));
     });
+  }
+
+  if (announceSearch) {
+    if (trimmedQuery) {
+      announceChatHistorySearchStatus(
+        filtered.length === 1
+          ? "1 matching conversation"
+          : `${filtered.length} matching conversations`
+      );
+    } else {
+      const total = filtered.length;
+      announceChatHistorySearchStatus(
+        total === 1
+          ? "Search cleared. Showing 1 saved conversation"
+          : `Search cleared. Showing ${total} saved conversations`
+      );
+    }
   }
 }
 
