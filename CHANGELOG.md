@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.4-beta.6] — 2026-12-21 — Desktop Rust Handshake Packaging Candidate
+
+- Ship the five conformance JSON files used by the installed Rust core handshake and require them in release verification. Beta.5's installed desktop fell back to Python because those files were omitted.
+- Validate nested research data paths in local install sync and update parity fixtures, tree pins, and T108 threat documentation.
+- Keep beta.5's published tag and signed archives immutable. Require a new offline `rel-1` signature and installed-slot Rust handshake smoke test before beta.6 publication.
+
 ## [1.5.4-beta.5] — 2026-12-21 — Desktop Bridge Packaging Recovery Candidate
 
 - Package `attachment_vault.py` as a required desktop bridge module. Beta.4's signed slot omitted it, causing bridge startup to fail and UI requests such as Internet settings to show `Failed to fetch`.

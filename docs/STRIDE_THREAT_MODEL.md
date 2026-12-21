@@ -404,7 +404,7 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Denial of service:** A strict Rust-required mode rejects the installed beta.5 core; default mode silently falls back to Python. Packaging all five files restores the handshake input set.
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
-Residual: beta.5 remains published with this limitation. Verify the next signed release in an extracted installed-like slot with the packaged Rust binary before publication.
+Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
 
 ## 4. Feature-Change Sync Protocol
 
