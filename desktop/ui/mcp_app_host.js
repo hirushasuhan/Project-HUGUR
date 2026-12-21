@@ -1039,8 +1039,11 @@
 
     _humanizeUriTitle(uri) {
       const known = {
-        "ui://hugur/desktop-autonomy-live": "Desktop Automation Status",
+        "ui://hugur/thinking-graph-explorer": "Thinking Tree & Graphify Explorer",
+        "ui://hugur/desktop-autonomy-live": "Autonomous PC & Browser Telemetry",
+        "ui://hugur/skill-eval-viewer": "Skill Eval Blind A/B Viewer",
         "ui://hugur/hardware-resource-inspector": "Hardware Resource Inspector",
+        "ui://hugur/eval-replay-matrix": "Trace, Replay & Paired Eval Matrix",
         "ui://hugur/tool-firewall": "Tool Safety Log",
         "ui://hugur/mcp-status": "Connected Tool Server Status",
       };
@@ -1085,12 +1088,869 @@
       return String(val);
     },
 
+    _sanitizeBase64Screenshot(rawValue) {
+      if (typeof rawValue !== "string") return null;
+      const trimmed = rawValue.trim();
+      if (!trimmed) return null;
+      let mime = "image/png";
+      let payload = trimmed;
+      const dataUrlMatch = /^data:(image\/(?:png|jpeg|webp));base64,([\s\S]+)$/i.exec(trimmed);
+      if (dataUrlMatch) {
+        mime = dataUrlMatch[1].toLowerCase();
+        payload = dataUrlMatch[2];
+      } else if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+        // Reject data:image/svg+xml, javascript:, http:, file:, etc.
+        return null;
+      }
+      const cleaned = payload.replace(/\s+/g, "");
+      if (!cleaned || cleaned.length > 20 * 1024 * 1024) return null;
+      if (!/^[A-Za-z0-9+/]+=*$/.test(cleaned)) return null;
+      return `data:${mime};base64,${cleaned}`;
+    },
+
+    _createRawJsonSection(summaryLabel) {
+      const details = _el("details", "aux-raw-json-details");
+      details.appendChild(_el("summary", "", summaryLabel || "Raw Payload JSON"));
+      const pre = _el("pre", "hw-fit-meta a11y-scroll-region", "{}");
+      pre.setAttribute("tabindex", "0");
+      pre.setAttribute("role", "region");
+      pre.setAttribute("aria-label", summaryLabel || "Raw Payload JSON");
+      details.appendChild(pre);
+      return { details, pre };
+    },
+
+    _createStatusBanner(initialText) {
+      const banner = _el("div", "hw-advisory-banner hidden", initialText || "");
+      banner.setAttribute("role", "status");
+      banner.setAttribute("aria-live", "polite");
+      banner.setAttribute("aria-atomic", "true");
+      const setState = (message, isError = false, shouldAnnounce = false) => {
+        const text = String(message || "").trim();
+        banner.classList.toggle("hidden", !text);
+        banner.classList.toggle("warn", Boolean(isError));
+        if (global.HugurA11y && typeof global.HugurA11y.setStatusBanner === "function") {
+          global.HugurA11y.setStatusBanner(banner, {
+            isError: Boolean(isError),
+            announce: Boolean(shouldAnnounce),
+            message: text,
+          });
+        } else {
+          banner.setAttribute("role", isError ? "alert" : "status");
+          banner.setAttribute("aria-live", isError ? "assertive" : "polite");
+          banner.setAttribute("aria-atomic", "true");
+        }
+        banner.textContent = text;
+      };
+      return { banner, setState };
+    },
+
     _buildRawJsonDisclosure(data, summaryLabel) {
       const details = _el("details", "aux-raw-json-details");
       details.appendChild(_el("summary", "", summaryLabel || "View raw JSON"));
       const pre = _el("pre", "hw-fit-meta", JSON.stringify(data, null, 2));
       details.appendChild(pre);
       return details;
+    },
+
+    _ensureThinkingGraphView(container) {
+      const uri = "ui://hugur/thinking-graph-explorer";
+      if (this._viewCache && this._viewCache.uri === uri && this._viewCache.container === container) {
+        return this._viewCache;
+      }
+      this._clearViewCache();
+
+      const summaryWrap = _el("div", "mcp-pane-header-meta");
+      const statsPill = _el("span", "mcp-pane-summary-pill", "0 code nodes · 0 thoughts");
+      summaryWrap.appendChild(statsPill);
+      container.appendChild(summaryWrap);
+
+      // Card 1: Code Architecture & Affected Clusters
+      const clusterCard = _el("section", "hw-panel-card");
+      clusterCard.appendChild(_el("strong", "hw-panel-label", "Code Architecture & Affected Clusters"));
+      const clusterEmptyEl = _el("div", "hw-fit-meta", "No graph nodes matched.");
+      clusterCard.appendChild(clusterEmptyEl);
+      const clusterList = _el("div", "mcp-cluster-list");
+      clusterCard.appendChild(clusterList);
+      container.appendChild(clusterCard);
+
+      // Card 2: Thinking Tree Frontier & Reflections
+      const thoughtCard = _el("section", "hw-panel-card");
+      thoughtCard.appendChild(_el("strong", "hw-panel-label", "Thinking Tree Frontier & Reflections"));
+      const thoughtEmptyEl = _el("div", "hw-fit-meta", "No active thinking tree nodes.");
+      thoughtCard.appendChild(thoughtEmptyEl);
+      const thoughtList = _el("div", "mcp-thought-list");
+      thoughtCard.appendChild(thoughtList);
+
+      const actionRow = _el("div", "mcp-action-row");
+      const btnAffected = _el("button", "btn btn-primary btn-sm", "Inspect Blast Radius");
+      btnAffected.type = "button";
+      const btnUseful = _el("button", "btn btn-secondary btn-sm", "Mark Useful");
+      btnUseful.type = "button";
+      actionRow.appendChild(btnAffected);
+      actionRow.appendChild(btnUseful);
+      thoughtCard.appendChild(actionRow);
+
+      const status = this._createStatusBanner("");
+      thoughtCard.appendChild(status.banner);
+      container.appendChild(thoughtCard);
+
+      // Collapsed Raw Payload JSON Disclosure
+      const rawSection = this._createRawJsonSection("Raw Payload JSON");
+      container.appendChild(rawSection.details);
+
+      const view = {
+        uri,
+        container,
+        statsPill,
+        clusterEmptyEl,
+        clusterList,
+        clusterRows: [],
+        thoughtEmptyEl,
+        thoughtList,
+        thoughtRows: [],
+        btnAffected,
+        btnUseful,
+        statusBanner: status.banner,
+        setStatus: status.setState,
+        rawDetails: rawSection.details,
+        rawPre: rawSection.pre,
+        latestData: {},
+        busyAffected: false,
+        busyUseful: false,
+      };
+
+      btnAffected.addEventListener("click", async () => {
+        if (view.busyAffected) return;
+        view.busyAffected = true;
+        btnAffected.setAttribute("aria-disabled", "true");
+        btnAffected.setAttribute("aria-busy", "true");
+        btnAffected.textContent = "Inspecting...";
+        try {
+          const files = Array.isArray(view.latestData.files_touched) ? view.latestData.files_touched : [];
+          const res = await this._callTool("graph_affected", { files }, false);
+          if (res && res.ok === false) {
+            throw new Error(res.error || "Blast radius inspection failed");
+          }
+          const sc = (res && res.structuredContent) || res || {};
+          if (Array.isArray(sc.god_nodes) || Array.isArray(sc.nodes) || Array.isArray(sc.thoughts)) {
+            const merged = Object.assign({}, view.latestData, sc);
+            this._latestPayload = merged;
+            this._renderThinkingGraphExplorer(container, merged);
+          }
+          const count = Array.isArray(sc.affected)
+            ? sc.affected.length
+            : Array.isArray(sc.nodes)
+              ? sc.nodes.length
+              : null;
+          const msg = count != null
+            ? `Blast radius inspection complete (${count} impacted node${count === 1 ? "" : "s"}).`
+            : "Blast radius inspection complete.";
+          view.setStatus(msg, false, true);
+        } catch (err) {
+          view.setStatus("Blast radius error: " + (err && err.message ? err.message : String(err)), true, true);
+        } finally {
+          view.busyAffected = false;
+          btnAffected.removeAttribute("aria-disabled");
+          btnAffected.removeAttribute("aria-busy");
+          btnAffected.textContent = "Inspect Blast Radius";
+        }
+      });
+
+      btnUseful.addEventListener("click", async () => {
+        if (view.busyUseful) return;
+        view.busyUseful = true;
+        btnUseful.setAttribute("aria-disabled", "true");
+        btnUseful.setAttribute("aria-busy", "true");
+        btnUseful.textContent = "Saving...";
+        try {
+          const codeNodeIds = Array.isArray(view.latestData.seed_node_ids) ? view.latestData.seed_node_ids : [];
+          const res = await this._callTool(
+            "graph_reflect_annotate",
+            { outcome: "useful", note: "Verified in Explorer", code_node_ids: codeNodeIds },
+            true
+          );
+          if (res && res.ok === false) {
+            throw new Error(res.error || "Reflection annotation failed");
+          }
+          view.setStatus("Marked reflection as useful.", false, true);
+        } catch (err) {
+          view.setStatus("Annotation error: " + (err && err.message ? err.message : String(err)), true, true);
+        } finally {
+          view.busyUseful = false;
+          btnUseful.removeAttribute("aria-disabled");
+          btnUseful.removeAttribute("aria-busy");
+          btnUseful.textContent = "Mark Useful";
+        }
+      });
+
+      this._viewCache = view;
+      return view;
+    },
+
+    _renderThinkingGraphExplorer(container, payload) {
+      const view = this._ensureThinkingGraphView(container);
+      const data = payload && typeof payload === "object" ? payload : {};
+      view.latestData = data;
+
+      const nodes = Array.isArray(data.god_nodes)
+        ? data.god_nodes
+        : Array.isArray(data.nodes)
+          ? data.nodes
+          : [];
+      const thoughts = Array.isArray(data.thoughts) ? data.thoughts : [];
+
+      view.statsPill.textContent = `${nodes.length} code node${nodes.length === 1 ? "" : "s"} · ${thoughts.length} thought${thoughts.length === 1 ? "" : "s"}`;
+
+      const visibleNodes = nodes.slice(0, 12);
+      view.clusterEmptyEl.classList.toggle("hidden", visibleNodes.length > 0);
+      while (view.clusterRows.length > visibleNodes.length) {
+        const removed = view.clusterRows.pop();
+        if (removed && removed.row.parentNode === view.clusterList) {
+          view.clusterList.removeChild(removed.row);
+        }
+      }
+      visibleNodes.forEach((n, idx) => {
+        const item = n && typeof n === "object" ? n : { label: String(n ?? "") };
+        let ref = view.clusterRows[idx];
+        if (!ref) {
+          const row = _el("div", "mcp-cluster-row");
+          const labelEl = _el("span", "mcp-cluster-title", "");
+          const locEl = _el("span", "mcp-cluster-loc", "");
+          row.appendChild(labelEl);
+          row.appendChild(locEl);
+          view.clusterList.appendChild(row);
+          ref = { row, labelEl, locEl };
+          view.clusterRows.push(ref);
+        }
+        ref.labelEl.textContent = String(item.label || item.name || item.id || "Unnamed node");
+        const src = item.source_file ? String(item.source_file) : "";
+        const line = item.line != null && item.line !== "" ? String(item.line) : "";
+        ref.locEl.textContent = src ? (line ? `${src}:${line}` : src) : (line ? `line ${line}` : "");
+        ref.locEl.classList.toggle("hidden", !ref.locEl.textContent);
+      });
+
+      const visibleThoughts = thoughts.slice(0, 12);
+      view.thoughtEmptyEl.classList.toggle("hidden", visibleThoughts.length > 0);
+      while (view.thoughtRows.length > visibleThoughts.length) {
+        const removed = view.thoughtRows.pop();
+        if (removed && removed.row.parentNode === view.thoughtList) {
+          view.thoughtList.removeChild(removed.row);
+        }
+      }
+      visibleThoughts.forEach((t, idx) => {
+        const item = t && typeof t === "object" ? t : { content: String(t ?? "") };
+        let ref = view.thoughtRows[idx];
+        if (!ref) {
+          const row = _el("div", "mcp-thought-row");
+          const top = _el("div", "mcp-thought-top");
+          const badgeEl = _el("span", "badge mcp-verdict-badge", "");
+          const metaEl = _el("span", "mcp-thought-meta", "");
+          top.appendChild(badgeEl);
+          top.appendChild(metaEl);
+          const contentEl = _el("p", "mcp-thought-content", "");
+          row.appendChild(top);
+          row.appendChild(contentEl);
+          view.thoughtList.appendChild(row);
+          ref = { row, badgeEl, metaEl, contentEl };
+          view.thoughtRows.push(ref);
+        }
+        const verdict = String(item.verdict || "OPEN").toUpperCase();
+        const isConfirmed = verdict === "CONFIRMED" || verdict === "VERIFIED";
+        const isRefuted = verdict === "REFUTED" || verdict === "DEAD" || verdict === "REJECTED";
+        ref.row.className =
+          "mcp-thought-row" + (isConfirmed ? " verdict-confirmed" : isRefuted ? " verdict-refuted" : "");
+        ref.badgeEl.className =
+          "badge mcp-verdict-badge " +
+          (isConfirmed ? "badge-verified" : isRefuted ? "badge-unverified" : "badge-info");
+        ref.badgeEl.textContent = verdict;
+        const metaParts = [];
+        if (item.node_type) metaParts.push(String(item.node_type));
+        if (item.depth != null && item.depth !== "") metaParts.push(`depth ${item.depth}`);
+        ref.metaEl.textContent = metaParts.join(" · ");
+        ref.contentEl.textContent = String(item.content || item.summary || "");
+      });
+
+      view.rawPre.textContent = JSON.stringify(data, null, 2);
+    },
+
+    _ensureDesktopAutonomyView(container) {
+      const uri = "ui://hugur/desktop-autonomy-live";
+      if (this._viewCache && this._viewCache.uri === uri && this._viewCache.container === container) {
+        return this._viewCache;
+      }
+      this._clearViewCache();
+
+      // Status Header Card
+      const headerCard = _el("section", "hw-panel-card");
+      const topRow = _el("div", "hw-panel-row");
+      topRow.appendChild(_el("strong", "hw-panel-label", "Autonomous Control Loop"));
+      const stateBadge = _el("span", "badge badge-info", "IDLE");
+      topRow.appendChild(stateBadge);
+      headerCard.appendChild(topRow);
+
+      const statusText = _el("div", "mcp-autonomy-status-text", "Idle");
+      headerCard.appendChild(statusText);
+
+      const actionRow = _el("div", "mcp-action-row");
+      const btnAbort = _el("button", "btn btn-danger btn-sm", "Abort & Take Over");
+      btnAbort.type = "button";
+      actionRow.appendChild(btnAbort);
+      headerCard.appendChild(actionRow);
+
+      const abortStatus = this._createStatusBanner("");
+      headerCard.appendChild(abortStatus.banner);
+      container.appendChild(headerCard);
+
+      // Screenshot Preview Card
+      const shotCard = _el("section", "hw-panel-card");
+      shotCard.appendChild(_el("strong", "hw-panel-label", "Live Capture Preview"));
+      const shotEmptyEl = _el("div", "hw-fit-meta", "No screen capture received yet.");
+      shotCard.appendChild(shotEmptyEl);
+      const shotWrap = _el("div", "mcp-screenshot-wrap hidden");
+      const shotImg = _el("img", "mcp-screenshot-img");
+      shotImg.alt = "Autonomous desktop screen capture";
+      shotWrap.appendChild(shotImg);
+      shotCard.appendChild(shotWrap);
+      container.appendChild(shotCard);
+
+      // Structured Action Steps Card
+      const stepsCard = _el("section", "hw-panel-card");
+      const stepsHdr = _el("div", "hw-panel-row");
+      stepsHdr.appendChild(_el("strong", "hw-panel-label", "Grounding & Action Delta Log"));
+      const stepsCountEl = _el("span", "hw-fit-meta", "0 steps");
+      stepsHdr.appendChild(stepsCountEl);
+      stepsCard.appendChild(stepsHdr);
+      const stepsEmptyEl = _el("div", "hw-fit-meta", "No desktop steps yet.");
+      stepsCard.appendChild(stepsEmptyEl);
+      const stepsList = _el("div", "mcp-step-list");
+      stepsCard.appendChild(stepsList);
+      container.appendChild(stepsCard);
+
+      // Collapsed Raw Payload JSON
+      const rawSection = this._createRawJsonSection("Raw Payload JSON");
+      container.appendChild(rawSection.details);
+
+      const view = {
+        uri,
+        container,
+        stateBadge,
+        statusText,
+        btnAbort,
+        setAbortStatus: abortStatus.setState,
+        shotEmptyEl,
+        shotWrap,
+        shotImg,
+        stepsCountEl,
+        stepsEmptyEl,
+        stepsList,
+        stepRows: [],
+        rawDetails: rawSection.details,
+        rawPre: rawSection.pre,
+        busyAbort: false,
+      };
+
+      btnAbort.addEventListener("click", async () => {
+        if (view.busyAbort) return;
+        view.busyAbort = true;
+        btnAbort.setAttribute("aria-disabled", "true");
+        btnAbort.setAttribute("aria-busy", "true");
+        btnAbort.textContent = "Aborting...";
+        try {
+          const res = await this._callTool("desktop_abort", {}, true);
+          if (res && res.ok === false) {
+            throw new Error(res.error || "Abort request failed");
+          }
+          view.stateBadge.className = "badge badge-contradicted";
+          view.stateBadge.textContent = "ABORTED";
+          view.setAbortStatus("Abort signal dispatched. Manual control active.", false, true);
+        } catch (err) {
+          view.setAbortStatus("Abort error: " + (err && err.message ? err.message : String(err)), true, true);
+        } finally {
+          view.busyAbort = false;
+          btnAbort.removeAttribute("aria-disabled");
+          btnAbort.removeAttribute("aria-busy");
+          btnAbort.textContent = "Abort & Take Over";
+        }
+      });
+
+      this._viewCache = view;
+      return view;
+    },
+
+    _renderDesktopAutonomyLive(container, payload) {
+      const view = this._ensureDesktopAutonomyView(container);
+      const data = payload && typeof payload === "object" ? payload : {};
+
+      const statusStr = String(data.status || data.summary || "Idle");
+      view.statusText.textContent = statusStr;
+      const upper = statusStr.toUpperCase();
+      if (upper.includes("ABORT") || upper.includes("FAIL") || upper.includes("ERROR") || upper.includes("HALT")) {
+        view.stateBadge.className = "badge badge-contradicted";
+        view.stateBadge.textContent = upper.includes("ABORT") ? "ABORTED" : "HALTED";
+      } else if (upper.includes("RUN") || upper.includes("ACT") || upper.includes("OBSERV") || upper.includes("VERIF")) {
+        view.stateBadge.className = "badge badge-verified";
+        view.stateBadge.textContent = "ACTIVE";
+      } else if (upper.includes("DONE") || upper.includes("COMPLET") || upper.includes("SUCCESS")) {
+        view.stateBadge.className = "badge badge-verified";
+        view.stateBadge.textContent = "COMPLETE";
+      } else {
+        view.stateBadge.className = "badge badge-info";
+        view.stateBadge.textContent = upper.length <= 16 ? upper : "UPDATED";
+      }
+
+      if (data.screenshot_b64) {
+        const safeSrc = this._sanitizeBase64Screenshot(data.screenshot_b64);
+        if (safeSrc) {
+          view.shotImg.src = safeSrc;
+          view.shotWrap.classList.remove("hidden");
+          view.shotEmptyEl.classList.add("hidden");
+        } else {
+          view.shotImg.removeAttribute("src");
+          view.shotWrap.classList.add("hidden");
+          view.shotEmptyEl.textContent = "Blocked invalid or unsafe screenshot payload.";
+          view.shotEmptyEl.classList.remove("hidden");
+        }
+      } else {
+        view.shotImg.removeAttribute("src");
+        view.shotWrap.classList.add("hidden");
+        view.shotEmptyEl.textContent = "No screen capture received yet.";
+        view.shotEmptyEl.classList.remove("hidden");
+      }
+
+      const steps = Array.isArray(data.steps) ? data.steps : [];
+      view.stepsCountEl.textContent = `${steps.length} step${steps.length === 1 ? "" : "s"}`;
+      view.stepsEmptyEl.classList.toggle("hidden", steps.length > 0);
+
+      const visibleSteps = steps.slice(-20);
+      while (view.stepRows.length > visibleSteps.length) {
+        const removed = view.stepRows.pop();
+        if (removed && removed.row.parentNode === view.stepsList) {
+          view.stepsList.removeChild(removed.row);
+        }
+      }
+      visibleSteps.forEach((step, idx) => {
+        const s = step && typeof step === "object" ? step : { description: String(step ?? "") };
+        let ref = view.stepRows[idx];
+        if (!ref) {
+          const row = _el("div", "mcp-step-row");
+          const top = _el("div", "mcp-step-top");
+          const titleEl = _el("strong", "mcp-step-title", "");
+          const badgeEl = _el("span", "badge badge-info", "");
+          top.appendChild(titleEl);
+          top.appendChild(badgeEl);
+          const detailEl = _el("div", "hw-fit-meta", "");
+          row.appendChild(top);
+          row.appendChild(detailEl);
+          view.stepsList.appendChild(row);
+          ref = { row, titleEl, badgeEl, detailEl };
+          view.stepRows.push(ref);
+        }
+        const stepNum = s.step != null ? s.step : idx + 1;
+        const actionName = s.action || s.tool || s.type || "Step";
+        ref.titleEl.textContent = `#${stepNum} · ${actionName}`;
+
+        const st = String(s.status || s.result || (s.delta_ok === true ? "DELTA OK" : s.delta_ok === false ? "STALLED" : "LOGGED")).toUpperCase();
+        ref.badgeEl.className =
+          "badge " +
+          (st.includes("OK") || st.includes("PASS") || st.includes("SUCCESS")
+            ? "badge-verified"
+            : st.includes("FAIL") || st.includes("ERR") || st.includes("STALL")
+              ? "badge-contradicted"
+              : "badge-info");
+        ref.badgeEl.textContent = st;
+
+        const details = [];
+        if (s.target) details.push(`target: ${s.target}`);
+        if (s.selector) details.push(`selector: ${s.selector}`);
+        if (s.coords) details.push(`coords: ${Array.isArray(s.coords) ? s.coords.join(",") : s.coords}`);
+        if (s.description || s.message || s.note) details.push(String(s.description || s.message || s.note));
+        if (s.delta != null) details.push(`delta: ${this._formatSummaryValue(s.delta)}`);
+        ref.detailEl.textContent = details.join(" · ");
+        ref.detailEl.classList.toggle("hidden", !ref.detailEl.textContent);
+      });
+
+      view.rawPre.textContent = JSON.stringify(data, null, 2);
+    },
+
+    _ensureSkillEvalView(container) {
+      const uri = "ui://hugur/skill-eval-viewer";
+      if (this._viewCache && this._viewCache.uri === uri && this._viewCache.container === container) {
+        return this._viewCache;
+      }
+      this._clearViewCache();
+
+      // Summary Card
+      const summaryCard = _el("section", "hw-panel-card");
+      const hdrRow = _el("div", "hw-panel-row");
+      hdrRow.appendChild(_el("strong", "hw-panel-label", "Blind A/B Expectation Benchmark"));
+      const skillBadge = _el("span", "badge badge-info", "unknown");
+      hdrRow.appendChild(skillBadge);
+      summaryCard.appendChild(hdrRow);
+
+      const summaryEmptyEl = _el("div", "hw-fit-meta", "Waiting for benchmark data...");
+      summaryCard.appendChild(summaryEmptyEl);
+      const summaryRowsWrap = _el("div", "hw-summary-rows");
+      summaryCard.appendChild(summaryRowsWrap);
+      container.appendChild(summaryCard);
+
+      // Blind A/B Breakdown Card
+      const abCard = _el("section", "hw-panel-card");
+      abCard.appendChild(_el("strong", "hw-panel-label", "Blind A/B Comparison Breakdown"));
+      const abEmptyEl = _el("div", "hw-fit-meta", "No blind A/B comparison arms reported yet.");
+      abCard.appendChild(abEmptyEl);
+      const abList = _el("div", "mcp-matrix-list");
+      abCard.appendChild(abList);
+      container.appendChild(abCard);
+
+      // Qualitative Review Card
+      const reviewCard = _el("section", "hw-panel-card");
+      const noteId = _nextAccessibleId("mcp-skill-eval-note");
+      const noteLabel = _el("label", "hw-panel-label", "Qualitative Review Note");
+      noteLabel.htmlFor = noteId;
+      reviewCard.appendChild(noteLabel);
+
+      const noteArea = _el("textarea", "mcp-eval-textarea");
+      noteArea.id = noteId;
+      noteArea.rows = 3;
+      noteArea.placeholder = "Enter qualitative critique for next iteration...";
+      reviewCard.appendChild(noteArea);
+
+      const actionRow = _el("div", "mcp-action-row");
+      const btnSave = _el("button", "btn btn-primary btn-sm", "Save Review Note");
+      btnSave.type = "button";
+      actionRow.appendChild(btnSave);
+      reviewCard.appendChild(actionRow);
+
+      const saveStatus = this._createStatusBanner("");
+      reviewCard.appendChild(saveStatus.banner);
+      container.appendChild(reviewCard);
+
+      // Collapsed Raw Payload JSON
+      const rawSection = this._createRawJsonSection("Raw Payload JSON");
+      container.appendChild(rawSection.details);
+
+      const view = {
+        uri,
+        container,
+        skillId: "unknown",
+        skillBadge,
+        summaryEmptyEl,
+        summaryRowsWrap,
+        abEmptyEl,
+        abList,
+        noteArea,
+        btnSave,
+        saveBanner: saveStatus.banner,
+        setSaveStatus: saveStatus.setState,
+        rawDetails: rawSection.details,
+        rawPre: rawSection.pre,
+        saving: false,
+        lastSavedNote: null,
+        lastSavedSkillId: null,
+      };
+
+      const dispatchSave = async (trigger) => {
+        const trimmed = String(view.noteArea.value || "").trim();
+        if (!trimmed) {
+          if (trigger === "click") {
+            view.setSaveStatus("Enter a review note before saving.", true, true);
+          }
+          return;
+        }
+        if (trigger === "blur" && trimmed === view.lastSavedNote && view.skillId === view.lastSavedSkillId) {
+          return;
+        }
+        if (view.saving) return;
+        view.saving = true;
+        btnSave.setAttribute("aria-disabled", "true");
+        btnSave.setAttribute("aria-busy", "true");
+        btnSave.textContent = "Saving...";
+        try {
+          const res = await this._callTool(
+            "save_eval_feedback",
+            { skill_id: view.skillId, note: trimmed },
+            true
+          );
+          if (res && res.ok === false) {
+            throw new Error(res.error || "Failed to save evaluation feedback");
+          }
+          view.lastSavedNote = trimmed;
+          view.lastSavedSkillId = view.skillId;
+          view.setSaveStatus(`Saved qualitative feedback for ${view.skillId}.`, false, true);
+        } catch (err) {
+          view.setSaveStatus("Save failed: " + (err && err.message ? err.message : String(err)), true, true);
+        } finally {
+          view.saving = false;
+          btnSave.removeAttribute("aria-disabled");
+          btnSave.removeAttribute("aria-busy");
+          btnSave.textContent = "Save Review Note";
+        }
+      };
+
+      noteArea.addEventListener("blur", () => dispatchSave("blur"));
+      btnSave.addEventListener("click", () => dispatchSave("click"));
+
+      this._viewCache = view;
+      return view;
+    },
+
+    _renderSkillEvalViewer(container, payload) {
+      const view = this._ensureSkillEvalView(container);
+      const data = payload && typeof payload === "object" ? payload : {};
+
+      if (data.skill_id) {
+        view.skillId = String(data.skill_id);
+      }
+      view.skillBadge.textContent = view.skillId;
+
+      // Render summary metrics in place (never touches noteArea focus or value)
+      view.summaryRowsWrap.replaceChildren();
+      const summary = data.summary && typeof data.summary === "object" ? data.summary : null;
+      const summaryEntries = summary
+        ? Object.entries(summary)
+        : Object.entries(data).filter(([k]) => k !== "skill_id" && k !== "blind_ab");
+
+      if (summaryEntries.length > 0) {
+        view.summaryEmptyEl.classList.add("hidden");
+        summaryEntries.slice(0, 10).forEach(([k, v]) => {
+          view.summaryRowsWrap.appendChild(_row(this._humanizeKey(k), this._formatSummaryValue(v)).row);
+        });
+      } else {
+        view.summaryEmptyEl.classList.remove("hidden");
+      }
+
+      // Render blind_ab breakdown rows in place
+      view.abList.replaceChildren();
+      const blindAb = data.blind_ab;
+      if (Array.isArray(blindAb) && blindAb.length > 0) {
+        view.abEmptyEl.classList.add("hidden");
+        blindAb.slice(0, 12).forEach((entry, idx) => {
+          const item = entry && typeof entry === "object" ? entry : { result: String(entry ?? "") };
+          const row = _el("div", "mcp-matrix-row");
+          const top = _el("div", "mcp-step-top");
+          const title = String(item.case || item.prompt || item.name || item.id || `Case ${idx + 1}`);
+          top.appendChild(_el("strong", "mcp-step-title", title));
+          const verdict = String(item.winner || item.verdict || item.status || "EVALUATED").toUpperCase();
+          const badgeCls = verdict.includes("WIN") || verdict.includes("PASS") || verdict === "A" || verdict === "B"
+            ? "badge-verified"
+            : verdict.includes("FAIL") || verdict.includes("LOSS")
+              ? "badge-contradicted"
+              : "badge-info";
+          top.appendChild(_el("span", "badge " + badgeCls, verdict));
+          row.appendChild(top);
+          const metaParts = Object.entries(item)
+            .filter(([k]) => !["case", "prompt", "name", "id", "winner", "verdict", "status"].includes(k))
+            .slice(0, 4)
+            .map(([k, v]) => `${this._humanizeKey(k)}: ${this._formatSummaryValue(v)}`);
+          if (metaParts.length > 0) {
+            row.appendChild(_el("div", "hw-fit-meta", metaParts.join(" · ")));
+          }
+          view.abList.appendChild(row);
+        });
+      } else if (blindAb && typeof blindAb === "object" && Object.keys(blindAb).length > 0) {
+        view.abEmptyEl.classList.add("hidden");
+        Object.entries(blindAb).slice(0, 12).forEach(([k, v]) => {
+          view.abList.appendChild(_row(this._humanizeKey(k), this._formatSummaryValue(v)).row);
+        });
+      } else {
+        view.abEmptyEl.classList.remove("hidden");
+      }
+
+      view.rawPre.textContent = JSON.stringify(data, null, 2);
+    },
+
+    _ensureEvalReplayView(container) {
+      const uri = "ui://hugur/eval-replay-matrix";
+      if (this._viewCache && this._viewCache.uri === uri && this._viewCache.container === container) {
+        return this._viewCache;
+      }
+      this._clearViewCache();
+
+      // Summary Card
+      const summaryCard = _el("section", "hw-panel-card");
+      const hdrRow = _el("div", "hw-panel-row");
+      hdrRow.appendChild(_el("strong", "hw-panel-label", "Overmind Replay & Trajectory Summary"));
+      const summaryBadge = _el("span", "badge badge-info", "READY");
+      hdrRow.appendChild(summaryBadge);
+      summaryCard.appendChild(hdrRow);
+      const summaryRowsWrap = _el("div", "hw-summary-rows");
+      summaryCard.appendChild(summaryRowsWrap);
+      const summaryEmptyEl = _el("div", "hw-fit-meta", "Awaiting trace or replay summary...");
+      summaryCard.appendChild(summaryEmptyEl);
+      container.appendChild(summaryCard);
+
+      // Trajectories Card
+      const trajCard = _el("section", "hw-panel-card");
+      const trajHdr = _el("div", "hw-panel-row");
+      trajHdr.appendChild(_el("strong", "hw-panel-label", "Trajectories & Replay Runs"));
+      const trajCountEl = _el("span", "hw-fit-meta", "0 runs");
+      trajHdr.appendChild(trajCountEl);
+      trajCard.appendChild(trajHdr);
+      const trajEmptyEl = _el("div", "hw-fit-meta", "No trajectory traces loaded yet.");
+      trajCard.appendChild(trajEmptyEl);
+      const trajList = _el("div", "mcp-matrix-list");
+      trajCard.appendChild(trajList);
+      container.appendChild(trajCard);
+
+      // Paired Eval Comparisons Card
+      const pairCard = _el("section", "hw-panel-card");
+      const pairHdr = _el("div", "hw-panel-row");
+      pairHdr.appendChild(_el("strong", "hw-panel-label", "Paired Eval Comparison Matrix"));
+      const pairCountEl = _el("span", "hw-fit-meta", "0 pairs");
+      pairHdr.appendChild(pairCountEl);
+      pairCard.appendChild(pairHdr);
+      const pairEmptyEl = _el("div", "hw-fit-meta", "No paired evaluation rows loaded yet.");
+      pairCard.appendChild(pairEmptyEl);
+      const pairList = _el("div", "mcp-matrix-list");
+      pairCard.appendChild(pairList);
+      container.appendChild(pairCard);
+
+      // Collapsed Raw Payload JSON
+      const rawSection = this._createRawJsonSection("Raw Payload JSON");
+      container.appendChild(rawSection.details);
+
+      const view = {
+        uri,
+        container,
+        summaryBadge,
+        summaryRowsWrap,
+        summaryEmptyEl,
+        trajCountEl,
+        trajEmptyEl,
+        trajList,
+        pairCountEl,
+        pairEmptyEl,
+        pairList,
+        rawDetails: rawSection.details,
+        rawPre: rawSection.pre,
+      };
+      this._viewCache = view;
+      return view;
+    },
+
+    _renderEvalReplayMatrix(container, payload) {
+      const view = this._ensureEvalReplayView(container);
+      const data = payload && typeof payload === "object" ? payload : {};
+
+      const trajectories = Array.isArray(data.trajectories)
+        ? data.trajectories
+        : Array.isArray(data.traces)
+          ? data.traces
+          : Array.isArray(data.runs)
+            ? data.runs
+            : [];
+      const comparisons = Array.isArray(data.comparisons)
+        ? data.comparisons
+        : Array.isArray(data.paired_evals)
+          ? data.paired_evals
+          : Array.isArray(data.matrix)
+            ? data.matrix
+            : Array.isArray(data.results)
+              ? data.results
+              : [];
+
+      const overallStatus = String(data.status || (data.summary && data.summary.status) || (trajectories.length || comparisons.length ? "LOADED" : "READY")).toUpperCase();
+      view.summaryBadge.className =
+        "badge " +
+        (overallStatus.includes("PASS") || overallStatus.includes("OK") || overallStatus.includes("WIN")
+          ? "badge-verified"
+          : overallStatus.includes("FAIL") || overallStatus.includes("REGRESS")
+            ? "badge-contradicted"
+            : "badge-info");
+      view.summaryBadge.textContent = overallStatus;
+
+      view.summaryRowsWrap.replaceChildren();
+      const skipKeys = new Set(["trajectories", "traces", "runs", "comparisons", "paired_evals", "matrix", "results", "status"]);
+      const summarySource = data.summary && typeof data.summary === "object"
+        ? Object.entries(data.summary)
+        : Object.entries(data).filter(([k]) => !skipKeys.has(k));
+      if (summarySource.length > 0) {
+        view.summaryEmptyEl.classList.add("hidden");
+        summarySource.slice(0, 8).forEach(([k, v]) => {
+          view.summaryRowsWrap.appendChild(_row(this._humanizeKey(k), this._formatSummaryValue(v)).row);
+        });
+      } else {
+        view.summaryEmptyEl.classList.remove("hidden");
+      }
+
+      // Render trajectories
+      view.trajCountEl.textContent = `${trajectories.length} run${trajectories.length === 1 ? "" : "s"}`;
+      view.trajEmptyEl.classList.toggle("hidden", trajectories.length > 0);
+      view.trajList.replaceChildren();
+      trajectories.slice(0, 15).forEach((tr, idx) => {
+        const item = tr && typeof tr === "object" ? tr : { name: String(tr ?? "") };
+        const row = _el("div", "mcp-matrix-row");
+        const top = _el("div", "mcp-step-top");
+        const label = String(item.trace_id || item.run_id || item.name || item.task || `Trajectory ${idx + 1}`);
+        top.appendChild(_el("strong", "mcp-step-title", label));
+        const st = String(item.verdict || item.status || (item.passed === true ? "PASS" : item.passed === false ? "FAIL" : "TRACE")).toUpperCase();
+        const badgeCls = st.includes("PASS") || st.includes("OK") || st.includes("SUCCESS")
+          ? "badge-verified"
+          : st.includes("FAIL") || st.includes("ERR")
+            ? "badge-contradicted"
+            : "badge-info";
+        top.appendChild(_el("span", "badge " + badgeCls, st));
+        row.appendChild(top);
+
+        const meta = [];
+        if (item.score != null) meta.push(`score: ${item.score}`);
+        if (item.steps != null) meta.push(`steps: ${Array.isArray(item.steps) ? item.steps.length : item.steps}`);
+        if (item.latency_ms != null) meta.push(`${item.latency_ms} ms`);
+        if (item.tokens != null) meta.push(`${item.tokens} tok`);
+        if (item.summary || item.note) meta.push(String(item.summary || item.note));
+        if (meta.length > 0) {
+          row.appendChild(_el("div", "hw-fit-meta", meta.join(" · ")));
+        }
+        view.trajList.appendChild(row);
+      });
+
+      // Render paired eval comparisons
+      view.pairCountEl.textContent = `${comparisons.length} pair${comparisons.length === 1 ? "" : "s"}`;
+      view.pairEmptyEl.classList.toggle("hidden", comparisons.length > 0);
+      view.pairList.replaceChildren();
+      comparisons.slice(0, 15).forEach((cp, idx) => {
+        const item = cp && typeof cp === "object" ? cp : { case: String(cp ?? "") };
+        const row = _el("div", "mcp-matrix-row");
+        const top = _el("div", "mcp-step-top");
+        const label = String(item.case || item.task || item.name || item.id || `Comparison ${idx + 1}`);
+        top.appendChild(_el("strong", "mcp-step-title", label));
+        const verdict = String(item.winner || item.verdict || item.status || "TIE").toUpperCase();
+        const badgeCls = verdict.includes("WIN") || verdict.includes("IMPROV") || verdict.includes("PASS") || verdict === "CANDIDATE"
+          ? "badge-verified"
+          : verdict.includes("REGRESS") || verdict.includes("FAIL") || verdict.includes("LOSS")
+            ? "badge-contradicted"
+            : "badge-unverified";
+        top.appendChild(_el("span", "badge " + badgeCls, verdict));
+        row.appendChild(top);
+
+        const meta = [];
+        if (item.baseline != null) meta.push(`baseline: ${this._formatSummaryValue(item.baseline)}`);
+        if (item.candidate != null) meta.push(`candidate: ${this._formatSummaryValue(item.candidate)}`);
+        if (item.delta != null) meta.push(`delta: ${this._formatSummaryValue(item.delta)}`);
+        if (item.reason || item.note) meta.push(String(item.reason || item.note));
+        if (meta.length > 0) {
+          row.appendChild(_el("div", "hw-fit-meta", meta.join(" · ")));
+        }
+        view.pairList.appendChild(row);
+      });
+
+      view.rawPre.textContent = JSON.stringify(data, null, 2);
+    },
+
+    _renderBuiltinPane(container, uri, payload) {
+      if (uri === "ui://hugur/hardware-resource-inspector") {
+        this._renderHardwareInspector(container, payload);
+      } else if (uri === "ui://hugur/thinking-graph-explorer") {
+        this._renderThinkingGraphExplorer(container, payload);
+      } else if (uri === "ui://hugur/desktop-autonomy-live") {
+        this._renderDesktopAutonomyLive(container, payload);
+      } else if (uri === "ui://hugur/skill-eval-viewer") {
+        this._renderSkillEvalViewer(container, payload);
+      } else if (uri === "ui://hugur/eval-replay-matrix") {
+        this._renderEvalReplayMatrix(container, payload);
+      } else {
+        this._renderBuiltinJsonPane(container, uri, payload);
+      }
     },
 
     _renderBuiltinJsonPane(container, uri, payload) {
@@ -1184,11 +2044,7 @@
       if (String(uri).startsWith("ui://hugur/")) {
         this._iframeEl.classList.add("hidden");
         this._nativeEl.classList.remove("hidden");
-        if (uri === "ui://hugur/hardware-resource-inspector") {
-          this._renderHardwareInspector(this._nativeEl, initialPayload || {});
-        } else {
-          this._renderBuiltinJsonPane(this._nativeEl, uri, initialPayload || {});
-        }
+        this._renderBuiltinPane(this._nativeEl, uri, initialPayload || {});
       } else {
         this._clearViewCache();
         this._nativeEl.classList.add("hidden");
@@ -1210,11 +2066,7 @@
     pushToolResult(structuredContent) {
       this._latestPayload = structuredContent || {};
       if (this._activeUri && String(this._activeUri).startsWith("ui://hugur/") && this._nativeEl && !this._nativeEl.classList.contains("hidden")) {
-        if (this._activeUri === "ui://hugur/hardware-resource-inspector") {
-          this._renderHardwareInspector(this._nativeEl, this._latestPayload);
-        } else {
-          this._renderBuiltinJsonPane(this._nativeEl, this._activeUri, this._latestPayload);
-        }
+        this._renderBuiltinPane(this._nativeEl, this._activeUri, this._latestPayload);
         return;
       }
       if (!this._iframeEl || !this._iframeEl.contentWindow) return;
