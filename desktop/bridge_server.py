@@ -7091,6 +7091,14 @@ def _build_default_recommended_models() -> List[Dict[str, Any]]:
             "desc": "Meta Llama 3.2 1B - Ultra-compact, low latency conversational model",
             "category": "Chat & Fast Reasoning",
         },
+        {
+            "name": "nomic-embed-text",
+            "tag": "nomic-embed-text",
+            "size": "274 MB",
+            "desc": "Nomic Embed Text - Local semantic embeddings for document search",
+            "category": "Embeddings",
+            "model_type": "embedding",
+        },
         *[
             {k: v for k, v in item.items() if k != "download_url"}
             for item in BONSAI_MODEL_CATALOG
@@ -9987,6 +9995,7 @@ _EXCLUDED_FIRST_MODEL_CATEGORIES = {
     "vision understanding",
     "image generation",
     "free cloud image generation",
+    "embeddings",
 }
 
 
