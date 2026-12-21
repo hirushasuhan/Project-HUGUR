@@ -2349,7 +2349,9 @@ _MAX_STATUS_SSE_CLIENTS = 16
 _SSE_WAIT_SLICE_SEC = 0.5
 _SSE_FG_KEEPALIVE_SEC = 15.0
 _SSE_BG_KEEPALIVE_SEC = 25.0
-_SSE_PERIODIC_REFRESH_SEC = 20.0
+# Refresh before the Ollama probe's 15 s stale ceiling. At 20 s the SSE
+# snapshot always saw an expired cache, briefly reporting a live engine offline.
+_SSE_PERIODIC_REFRESH_SEC = 10.0
 
 
 def _is_socket_closed(sock: Any) -> bool:

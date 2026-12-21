@@ -415,7 +415,18 @@ Residual: beta.5 remains published with this limitation. The beta.6 signed relea
 - **Denial of service:** In a contaminated environment, PowerShell 5.1 can fail to load its Security module and prevent Ollama startup, leaving the desktop bridge online but local inference degraded. Restricting `PSModulePath` to the System32 module directory restores the signature check in the reproduced environment.
 - **Elevation of privilege:** The verifier uses the System32 `powershell.exe` and its built-in Security module, and fails closed if either is absent. It does not run an unverified Ollama binary.
 
-Residual: the published beta.6 desktop slot remains immutable and can still report this failure when launched from a contaminated parent environment. A later signed release is needed to deliver the verifier fix to installed users. Ollama may also remain offline for independent reasons, including user consent or daemon startup failure.
+Residual: the published beta.6 desktop slot remains immutable and can still report this failure when launched from a contaminated parent environment. The published beta.7 signed slot passed the local Ollama publisher check in that environment. Ollama may still remain offline for independent reasons, including user consent or daemon startup failure.
+
+### T110 — SSE health cadence expires a live Ollama cache (B1/B5)
+
+- **Spoofing:** The health badge is advisory UI state, not proof of which process owns the loopback port. The existing loopback-only probe and direct `/api/status` route remain the source of liveness data.
+- **Tampering:** A remote response cannot change the local 10-second SSE interval or 15-second cache bound; authenticated B1 event delivery remains unchanged.
+- **Repudiation:** `ollama_probe_state` distinguishes fresh, stale, and expired results. `test_sse_refresh_does_not_expire_live_ollama_between_ticks` covers the old 20-second negative control and the corrected cadence.
+- **Information disclosure:** The refresh reads the local Ollama `/api/tags` endpoint and emits only status metadata through the existing authenticated SSE channel; it sends no prompts or model data externally.
+- **Denial of service:** The former 20-second refresh always reached the 15-second expiry and sent a false `Degraded` event while Ollama was live. Refreshing every 10 seconds schedules a nonblocking single-flight probe before expiry; genuinely expired or failed probes still report offline.
+- **Elevation of privilege:** Changing the health refresh interval grants no new permission and does not bypass Ollama startup consent or the signed executable check.
+
+Residual: the published beta.7 desktop slot retains the old interval until a later signed release. A slow or failed background probe can still cause an honest temporary `Degraded` state; direct status and preflight remain separate checks.
 
 ## 4. Feature-Change Sync Protocol
 
