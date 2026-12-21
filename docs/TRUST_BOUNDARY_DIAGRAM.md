@@ -207,6 +207,8 @@ At B8, a signed release must include the desktop bridge's runtime imports as wel
 
 At B8/B2, the signed beta.5 desktop archive included the Rust core binary but omitted the five `research/conformance/*.json` inputs that its bridge handshake hashes. In an installed slot this produced the empty SHA-256 hash and silently selected Python reference mode (T108). The release inventory now requires and copies those five vector files into `research/conformance/`; installed-slot Rust handshake verification remains a release smoke test for the beta.6 candidate. Beta.5 is immutable and retains this limitation.
 
+At B1, local-first offline voice dictation (`POST /api/audio/transcriptions`), per-message TTS Read Aloud (`POST /api/audio/speech`), and runtime probing (`GET /api/audio/status`) enforce loopback `127.0.0.1` binding, `Host`/`Origin` validation, `X-HUGUR-Token`/`X-PAI-Token` (`hmac.compare_digest`), `_MAX_REQUEST_BODY` / `12 MiB` decoded audio and `10,000`-char TTS caps, Markdown/code-block stripping, `shell=False` local subprocess execution (`local_files_only=True` for `faster-whisper`, OS-native offline TTS fallback), strict CSP `media-src 'self' blob: http://127.0.0.1:*` without relaxing `script-src 'self'`, and origin-gated Windows WebView2 / Linux WebKitGTK microphone permissions (`is_allowed_local_media_origin`, T109).
+
 ## 3. Trust Boundary Inventory
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |

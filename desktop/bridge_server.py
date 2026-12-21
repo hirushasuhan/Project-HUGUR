@@ -3974,6 +3974,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ),
     # --- GET routes: workspace-free ---
     ("GET", "/api/health"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/audio/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/security/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/events/stream"): _WORKSPACE_FREE_POLICY,
@@ -4131,6 +4132,8 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/audio/transcriptions"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/audio/speech"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/pull"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/recommended/refresh"): _WORKSPACE_FREE_POLICY,
@@ -13029,6 +13032,483 @@ def _looks_like_image_generation_request(prompt_text: str) -> bool:
     return True
 
 
+# ==============================================================================
+# Local-First Offline Audio (STT Dictation & TTS Read Aloud)
+# ==============================================================================
+
+_MAX_AUDIO_DECODED_BYTES = 12 * 1024 * 1024  # 12 MiB decoded audio upload cap
+_MAX_TTS_TEXT_CHARS = 10000
+_VALID_STT_MODEL_SIZES = ("tiny", "base", "small", "medium")
+_AUDIO_MIME_TO_EXT = {
+    "audio/webm": ".webm",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/mpeg": ".mp3",
+    "audio/flac": ".flac",
+}
+_FASTER_WHISPER_MODELS: Dict[str, Any] = {}
+_FASTER_WHISPER_LOCK = threading.Lock()
+
+
+def _strip_markdown_for_speech(text: str) -> str:
+    """Strip Markdown syntax and fenced code blocks so TTS reads natural prose."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    # Remove <think>...</think> reasoning blocks if present
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", " ", cleaned, flags=re.IGNORECASE)
+    # Remove fenced code blocks (```...``` and ~~~...~~~)
+    cleaned = re.sub(r"```[\s\S]*?```", " code block omitted. ", cleaned)
+    cleaned = re.sub(r"~~~[\s\S]*?~~~", " code block omitted. ", cleaned)
+    # Remove HTML tags
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    # Convert Markdown images ![alt](url) -> alt
+    cleaned = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", cleaned)
+    # Convert Markdown links [label](url) -> label
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
+    # Remove bare URLs
+    cleaned = re.sub(r"https?://\S+", "", cleaned)
+    # Strip inline code backticks while keeping the identifier
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    # Strip Markdown table separator rows
+    cleaned = re.sub(r"(?m)^\s*\|?[\s:-]+\|[\s|:-]*$", " ", cleaned)
+    # Replace table pipes with commas for natural pauses
+    cleaned = cleaned.replace("|", ", ")
+    # Strip headings, blockquotes, list bullets, and horizontal rules
+    cleaned = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*>\s?", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*([-*_]){3,}\s*$", " ", cleaned)
+    cleaned = re.sub(r"(?m)^\s*[-*+]\s+", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*\d+\.\s+", "", cleaned)
+    # Strip emphasis / strikethrough markers without mangling snake_case identifiers
+    cleaned = re.sub(r"(\*\*|__|~~)", "", cleaned)
+    cleaned = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)", "", cleaned)
+    cleaned = cleaned.replace("*", "")
+    # Collapse excessive whitespace
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _module_available(module_name: str) -> bool:
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec(module_name) is not None
+    except Exception:
+        return False
+
+
+def _detect_local_audio_capabilities() -> Dict[str, Any]:
+    """Probe local offline STT and TTS runtimes without making any network calls."""
+    stt_engines: List[str] = []
+    if _module_available("faster_whisper"):
+        stt_engines.append("faster-whisper")
+    for bin_name in ("whisper-cli", "whisper-cpp", "whisper"):
+        if shutil.which(bin_name):
+            stt_engines.append(bin_name)
+            break
+
+    tts_engines: List[str] = []
+    tts_voices: List[Dict[str, str]] = []
+    if _module_available("piper") or shutil.which("piper"):
+        tts_engines.append("piper")
+        tts_voices.append({"id": "piper:default", "label": "Piper (Local Neural)"})
+    if _module_available("kokoro_onnx"):
+        tts_engines.append("kokoro-onnx")
+        tts_voices.append({"id": "kokoro:af_heart", "label": "Kokoro (af_heart)"})
+        tts_voices.append({"id": "kokoro:am_michael", "label": "Kokoro (am_michael)"})
+
+    sys_name = platform.system().lower()
+    if sys_name == "windows":
+        if shutil.which("powershell") or shutil.which("powershell.exe"):
+            tts_engines.append("windows-sapi")
+            tts_voices.append(
+                {"id": "system:default", "label": "Windows System Speech (Offline)"}
+            )
+    elif sys_name == "linux":
+        if shutil.which("espeak-ng"):
+            tts_engines.append("espeak-ng")
+            tts_voices.append(
+                {"id": "system:default", "label": "espeak-ng (Offline System)"}
+            )
+        elif shutil.which("espeak"):
+            tts_engines.append("espeak")
+            tts_voices.append(
+                {"id": "system:default", "label": "espeak (Offline System)"}
+            )
+        elif shutil.which("pico2wave"):
+            tts_engines.append("pico2wave")
+            tts_voices.append(
+                {"id": "system:default", "label": "pico2wave (Offline System)"}
+            )
+    elif sys_name == "darwin":
+        if shutil.which("say"):
+            tts_engines.append("macos-say")
+            tts_voices.append(
+                {"id": "system:default", "label": "macOS Speech (Offline System)"}
+            )
+
+    if not tts_voices:
+        tts_voices.append(
+            {"id": "system:default", "label": "System Default (Not Installed)"}
+        )
+
+    stt_setup = (
+        "Install local offline STT with: pip install faster-whisper "
+        "(or place whisper-cli on PATH) and pre-cache a Whisper model locally."
+    )
+    tts_setup = (
+        "Install local neural TTS with: pip install piper-tts (or kokoro-onnx), "
+        "or install espeak-ng on Linux. Windows uses built-in System.Speech offline."
+    )
+
+    return {
+        "success": True,
+        "local_only": True,
+        "stt": {
+            "available": len(stt_engines) > 0,
+            "engine": stt_engines[0] if stt_engines else None,
+            "engines": stt_engines,
+            "models": list(_VALID_STT_MODEL_SIZES),
+            "default_model": "base",
+            "setup_instructions": "" if stt_engines else stt_setup,
+        },
+        "tts": {
+            "available": len(tts_engines) > 0,
+            "engine": tts_engines[0] if tts_engines else None,
+            "engines": tts_engines,
+            "voices": tts_voices,
+            "default_voice": tts_voices[0]["id"],
+            "speeds": [0.75, 1.0, 1.25, 1.5, 2.0],
+            "setup_instructions": "" if tts_engines else tts_setup,
+        },
+    }
+
+
+def _transcribe_local_audio(
+    audio_bytes: bytes,
+    mime_type: str = "audio/webm",
+    model_size: str = "base",
+    language: str = "",
+) -> Tuple[int, Dict[str, Any]]:
+    """Transcribe local audio bytes strictly offline using faster-whisper or whisper-cli."""
+    if not audio_bytes:
+        return 400, {"success": False, "error": "Audio payload is empty."}
+    if len(audio_bytes) > _MAX_AUDIO_DECODED_BYTES:
+        return 413, {
+            "success": False,
+            "error": f"Audio payload exceeds maximum allowed size ({_MAX_AUDIO_DECODED_BYTES // (1024 * 1024)} MiB).",
+        }
+
+    norm_model = str(model_size or "base").strip().lower()
+    if norm_model not in _VALID_STT_MODEL_SIZES:
+        norm_model = "base"
+
+    base_mime = str(mime_type or "audio/webm").split(";", 1)[0].strip().lower()
+    suffix = _AUDIO_MIME_TO_EXT.get(base_mime, ".webm")
+    norm_lang = re.sub(r"[^a-zA-Z-]", "", str(language or "").strip())[:16] or None
+
+    caps = _detect_local_audio_capabilities()
+    if not caps["stt"]["available"]:
+        return 503, {
+            "success": False,
+            "error": "No local speech-to-text runtime is installed.",
+            "setup_instructions": caps["stt"]["setup_instructions"],
+        }
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="hugur_stt_", suffix=suffix, delete=False
+        ) as tmp_file:
+            tmp_file.write(audio_bytes)
+            tmp_path = tmp_file.name
+
+        if "faster-whisper" in caps["stt"]["engines"]:
+            from faster_whisper import WhisperModel  # type: ignore
+
+            with _FASTER_WHISPER_LOCK:
+                model = _FASTER_WHISPER_MODELS.get(norm_model)
+                if model is None:
+                    # Strictly local_files_only=True so Local-Only air-gap mode
+                    # never issues outbound network calls during transcription.
+                    try:
+                        model = WhisperModel(
+                            norm_model,
+                            device="cpu",
+                            compute_type="int8",
+                            local_files_only=True,
+                        )
+                    except Exception as load_exc:
+                        return 503, {
+                            "success": False,
+                            "error": f"Local faster-whisper model '{norm_model}' is not cached offline: {load_exc}",
+                            "setup_instructions": (
+                                f"Pre-download the '{norm_model}' Whisper model into your local "
+                                "HuggingFace cache before running in Local-Only mode."
+                            ),
+                        }
+                    _FASTER_WHISPER_MODELS[norm_model] = model
+
+            segments, info = model.transcribe(
+                tmp_path,
+                language=norm_lang,
+                vad_filter=True,
+            )
+            transcript = " ".join(
+                str(seg.text or "").strip() for seg in segments
+            ).strip()
+            return 200, {
+                "success": True,
+                "text": transcript,
+                "engine": "faster-whisper",
+                "model": norm_model,
+                "language": getattr(info, "language", norm_lang or ""),
+            }
+
+        # Fallback to local whisper-cli / whisper-cpp binary if installed
+        cli_bin = next(
+            (b for b in ("whisper-cli", "whisper-cpp", "whisper") if shutil.which(b)),
+            None,
+        )
+        if cli_bin:
+            proc = subprocess.run(
+                [cli_bin, "-f", tmp_path, "--no-timestamps"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err_msg = (proc.stderr or proc.stdout or "Transcription failed").strip()
+                return 500, {
+                    "success": False,
+                    "error": f"Local STT binary failed: {err_msg[:300]}",
+                    "setup_instructions": caps["stt"]["setup_instructions"],
+                }
+            return 200, {
+                "success": True,
+                "text": (proc.stdout or "").strip(),
+                "engine": cli_bin,
+                "model": norm_model,
+            }
+
+        return 503, {
+            "success": False,
+            "error": "No local speech-to-text runtime is available.",
+            "setup_instructions": caps["stt"]["setup_instructions"],
+        }
+    except subprocess.TimeoutExpired:
+        return 504, {
+            "success": False,
+            "error": "Local audio transcription timed out.",
+        }
+    except Exception as exc:
+        return 500, {
+            "success": False,
+            "error": f"Local audio transcription error: {exc}",
+        }
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _synthesize_local_speech(
+    text: str,
+    voice: str = "system:default",
+    speed: float = 1.0,
+) -> Tuple[int, Optional[bytes], Dict[str, Any]]:
+    """Synthesize speech WAV bytes strictly offline via piper, kokoro-onnx, or OS-native TTS."""
+    raw_text = str(text or "")
+    if len(raw_text) > _MAX_TTS_TEXT_CHARS:
+        return (
+            400,
+            None,
+            {
+                "success": False,
+                "error": f"Text exceeds maximum read-aloud length ({_MAX_TTS_TEXT_CHARS} characters).",
+            },
+        )
+
+    spoken_text = _strip_markdown_for_speech(raw_text)
+    if not spoken_text:
+        return (
+            400,
+            None,
+            {
+                "success": False,
+                "error": "No speakable text remained after stripping Markdown and code blocks.",
+            },
+        )
+
+    try:
+        norm_speed = float(speed)
+        if not math.isfinite(norm_speed):
+            norm_speed = 1.0
+    except (TypeError, ValueError):
+        norm_speed = 1.0
+    norm_speed = max(0.5, min(2.5, norm_speed))
+    norm_voice = str(voice or "system:default").strip()[:120]
+
+    caps = _detect_local_audio_capabilities()
+    if not caps["tts"]["available"]:
+        return (
+            503,
+            None,
+            {
+                "success": False,
+                "error": "No local text-to-speech runtime is installed.",
+                "setup_instructions": caps["tts"]["setup_instructions"],
+            },
+        )
+
+    tmp_wav = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="hugur_tts_", suffix=".wav", delete=False
+        ) as wf:
+            tmp_wav = wf.name
+
+        # 1. Piper CLI if installed and requested (or preferred when configured via HUGUR_PIPER_MODEL)
+        piper_bin = shutil.which("piper")
+        piper_model = os.environ.get("HUGUR_PIPER_MODEL", "").strip()
+        if (
+            piper_bin
+            and piper_model
+            and os.path.isfile(piper_model)
+            and (norm_voice.startswith("piper:") or norm_voice == "system:default")
+        ):
+            length_scale = f"{max(0.4, min(2.0, 1.0 / norm_speed)):.2f}"
+            proc = subprocess.run(
+                [
+                    piper_bin,
+                    "--model",
+                    piper_model,
+                    "--output_file",
+                    tmp_wav,
+                    "--length_scale",
+                    length_scale,
+                ],
+                input=spoken_text.encode("utf-8"),
+                capture_output=True,
+                timeout=45,
+                check=False,
+            )
+            if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                return 200, Path(tmp_wav).read_bytes(), {"engine": "piper"}
+
+        # 2. OS-native offline TTS fallback (Windows System.Speech / Linux espeak-ng/espeak/pico2wave / macOS say)
+        sys_name = platform.system().lower()
+        if sys_name == "windows":
+            ps_exe = shutil.which("powershell.exe") or shutil.which("powershell")
+            if ps_exe:
+                # Map speed (0.5..2.5) to SAPI Rate (-10..10, 0 = 1.0x)
+                sapi_rate = max(-10, min(10, int(round((norm_speed - 1.0) * 6))))
+                ps_script = (
+                    "Add-Type -AssemblyName System.Speech; "
+                    "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                    f"$synth.Rate = {sapi_rate}; "
+                    "$text = [Console]::In.ReadToEnd(); "
+                    "$synth.SetOutputToWaveFile($env:HUGUR_TTS_OUT_WAV); "
+                    "$synth.Speak($text); "
+                    "$synth.Dispose();"
+                )
+                env = os.environ.copy()
+                env["HUGUR_TTS_OUT_WAV"] = tmp_wav
+                proc = subprocess.run(
+                    [ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                    input=spoken_text.encode("utf-8"),
+                    capture_output=True,
+                    timeout=45,
+                    env=env,
+                    check=False,
+                )
+                if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                    return 200, Path(tmp_wav).read_bytes(), {"engine": "windows-sapi"}
+
+        elif sys_name == "linux":
+            espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+            if espeak_bin:
+                wpm = str(max(80, min(420, int(round(170 * norm_speed)))))
+                proc = subprocess.run(
+                    [espeak_bin, "-s", wpm, "-w", tmp_wav, "--stdin"],
+                    input=spoken_text.encode("utf-8"),
+                    capture_output=True,
+                    timeout=45,
+                    check=False,
+                )
+                if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                    return (
+                        200,
+                        Path(tmp_wav).read_bytes(),
+                        {"engine": os.path.basename(espeak_bin)},
+                    )
+            pico_bin = shutil.which("pico2wave")
+            if pico_bin:
+                proc = subprocess.run(
+                    [pico_bin, "-w", tmp_wav, "--", spoken_text],
+                    capture_output=True,
+                    timeout=45,
+                    check=False,
+                )
+                if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                    return 200, Path(tmp_wav).read_bytes(), {"engine": "pico2wave"}
+
+        elif sys_name == "darwin":
+            say_bin = shutil.which("say")
+            if say_bin:
+                rate_wpm = str(max(90, min(420, int(round(180 * norm_speed)))))
+                proc = subprocess.run(
+                    [
+                        say_bin,
+                        "-r",
+                        rate_wpm,
+                        "-o",
+                        tmp_wav,
+                        "--data-format=LEI16@22050",
+                    ],
+                    input=spoken_text.encode("utf-8"),
+                    capture_output=True,
+                    timeout=45,
+                    check=False,
+                )
+                if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                    return 200, Path(tmp_wav).read_bytes(), {"engine": "macos-say"}
+
+        return (
+            503,
+            None,
+            {
+                "success": False,
+                "error": "Local text-to-speech synthesis failed to produce audio.",
+                "setup_instructions": caps["tts"]["setup_instructions"],
+            },
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            504,
+            None,
+            {"success": False, "error": "Local speech synthesis timed out."},
+        )
+    except Exception as exc:
+        return (
+            500,
+            None,
+            {"success": False, "error": f"Local speech synthesis error: {exc}"},
+        )
+    finally:
+        if tmp_wav:
+            try:
+                os.unlink(tmp_wav)
+            except OSError:
+                pass
+
+
 class PAIBridgeHandler(BaseHTTPRequestHandler):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
 
@@ -13039,6 +13519,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         "worker-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: http://127.0.0.1:*; "
+        "media-src 'self' blob: http://127.0.0.1:*; "
         "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "
@@ -13141,6 +13622,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def _send_bytes(
+        self,
+        raw: bytes,
+        content_type: str = "application/octet-stream",
+        status: int = 200,
+    ) -> None:
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
             self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
@@ -13484,6 +13983,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 1. Health & Status endpoints
         if path == "/api/health":
             self._send_json({"ok": True, "status": "ready"})
+        elif path == "/api/audio/status":
+            self._send_json(_detect_local_audio_capabilities())
         elif path == "/api/status":
             self._handle_status()
         elif path == "/api/events/stream":
@@ -14652,6 +15153,56 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "[Chat] Client requested legacy anonymous synchronous chat abort."
                 )
             self._send_json({"success": True, "aborted": True, "task_id": task_id})
+            return
+        # 1a. Local-First Offline Audio STT & TTS Endpoints
+        elif path == "/api/audio/transcriptions":
+            import base64
+
+            b64_audio = body.get("audio_base64") or body.get("audio") or ""
+            if not isinstance(b64_audio, str) or not b64_audio.strip():
+                self._send_json(
+                    {"success": False, "error": "Missing audio_base64 payload."},
+                    status=400,
+                )
+                return
+            if "," in b64_audio:
+                b64_audio = b64_audio.split(",", 1)[1]
+            try:
+                raw_audio = base64.b64decode(b64_audio, validate=True)
+            except Exception as exc:
+                self._send_json(
+                    {"success": False, "error": f"Invalid base64 audio payload: {exc}"},
+                    status=400,
+                )
+                return
+            mime_type = str(body.get("mime_type") or "audio/webm")
+            model_size = str(body.get("model") or "base")
+            language = str(body.get("language") or "")
+            status_code, payload = _transcribe_local_audio(
+                raw_audio,
+                mime_type=mime_type,
+                model_size=model_size,
+                language=language,
+            )
+            self._send_json(payload, status=status_code)
+            return
+        elif path == "/api/audio/speech":
+            text_val = body.get("text")
+            if not isinstance(text_val, str) or not text_val.strip():
+                self._send_json(
+                    {"success": False, "error": "Missing text to synthesize."},
+                    status=400,
+                )
+                return
+            voice_val = str(body.get("voice") or "system:default")
+            speed_val = body.get("speed", 1.0)
+            status_code, wav_bytes, meta = _synthesize_local_speech(
+                text_val, voice=voice_val, speed=speed_val
+            )
+            if status_code == 200 and wav_bytes:
+                self._send_bytes(wav_bytes, content_type="audio/wav", status=200)
+            else:
+                self._send_json(meta, status=status_code)
             return
         # 1b. Parse & Persist Uploaded Document/Image Attachment into Local Vault
         elif path == "/api/chat/parse_file":
