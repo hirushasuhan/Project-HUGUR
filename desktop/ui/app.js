@@ -32079,10 +32079,31 @@ function setupModalAccessibilityController() {
     "api-key-remove-modal",
   ]);
   const SKIP_INERT_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"]);
+  const INERT_EXEMPT_ATTR =
+    (typeof window !== "undefined" &&
+      window.HugurA11y &&
+      typeof window.HugurA11y.INERT_EXEMPT_ATTR === "string" &&
+      window.HugurA11y.INERT_EXEMPT_ATTR) ||
+    "data-a11y-inert-exempt";
+  const INERT_EXEMPT_SELECTOR = `[${INERT_EXEMPT_ATTR}="true"]`;
 
   const openStack = []; // [{ modal, previousFocus }]
   const focusHistory = [];
   const inertedElements = new Set();
+
+  function isInertExempt(el) {
+    if (!el) return false;
+    if (typeof el.getAttribute === "function" && el.getAttribute(INERT_EXEMPT_ATTR) === "true") {
+      return true;
+    }
+    if (typeof el.matches === "function" && el.matches(INERT_EXEMPT_SELECTOR)) {
+      return true;
+    }
+    if (typeof el.querySelector === "function" && el.querySelector(INERT_EXEMPT_SELECTOR)) {
+      return true;
+    }
+    return false;
+  }
 
   function recordFocus(el) {
     if (!el || el === document || el === window) return;
@@ -32125,6 +32146,7 @@ function setupModalAccessibilityController() {
           for (const sibling of parent.children) {
             if (ancestors.has(sibling)) continue;
             if (SKIP_INERT_TAGS.has(sibling.tagName)) continue;
+            if (isInertExempt(sibling)) continue;
             if (toastContainer && (sibling === toastContainer || sibling.contains(toastContainer))) continue;
             desiredInert.add(sibling);
           }
