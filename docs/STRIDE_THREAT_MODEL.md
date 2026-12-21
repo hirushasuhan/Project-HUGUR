@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T125`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T126`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -603,6 +603,17 @@ Residual: `confirm: true` on `POST /api/mcp/toggle` remains a caller-supplied UI
 
 Residual: `confirm: true` on `POST /api/mcp/toggle` remains a caller-supplied UI interlock rather than a separate server-side cryptographic HITL token for callers that already hold `X-PAI-Token`; keyboard focus management for non-modal docked drawers intentionally does not trap `Tab` inside `#security-verification-drawer` so operators can still navigate Chat while the drawer is docked.
 
+
+### T126 — Office catalog picker keyboard and reflow integrity (B1)
+
+- **Spoofing:** Catalog labels can resemble trusted system prompts; the picker keeps labels as data and `/api/team/hire` remains bridge authorized.
+- **Tampering:** Filter updates may replace a focused option; `renderHireCatalogResults` preserves focus on a matching option only when focus originated inside the result list.
+- **Repudiation:** An ambiguous selection can cause the user to misread the intended specialist; `aria-expanded`, listbox option state, and status announcements expose the active picker state.
+- **Information disclosure:** The picker adds no outbound route or new secret field. Catalog text remains within the existing B1 DOM rendering boundary.
+- **Denial of service:** Repeated filtering and 320px clipping can block keyboard access; the UI bounds announcements and keeps controls within the viewport.
+- **Elevation of privilege:** The picker does not grant new capabilities; `/api/team/hire` keeps its existing authenticated bridge policy.
+
+Verified by `tests/test_office_catalog_picker_a11y.py`, including negative controls for listbox semantics, focus, and reflow. Residual: assistive-technology behavior outside the tested browser combination varies by platform.
 
 ## 4. Feature-Change Sync Protocol
 

@@ -68,6 +68,7 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
     ("tests/test_desktop_modal_a11y.py", "explicit:desktop-frontend-test"),
     ("tests/test_desktop_context_menu_a11y.py", "explicit:desktop-frontend-test"),
     ("tests/test_desktop_target_size_a11y.py", "explicit:desktop-frontend-test"),
+    ("tests/test_office_catalog_picker_a11y.py", "explicit:desktop-frontend-test"),
     (
         "tests/test_desktop_runtime_diagnostics_a11y.py",
         "explicit:desktop-frontend-test",

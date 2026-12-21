@@ -227,6 +227,8 @@ At B1, all desktop right-side drawers (`#security-verification-drawer`, `#branch
 
 ## 3. Trust Boundary Inventory
 
+At B1, the Office specialist picker keeps listbox options, disclosure state, live status, and keyboard focus synchronized while maintaining 320px reflow; `/api/team/hire` remains the authenticated enforcement point (T126).
+
 At B1, one right-side drawer coordinator keeps the Security, Branches, Documents, VRAM, and MCP App drawers mutually exclusive, synchronizes focus and ARIA state, and directs MCP policy edits through the confirmed MCP Studio control (T125). The vault badge uses the runtime storage summary instead of assuming DPAPI on every platform.
 
 At B1, the bare `?` global shortcut was removed; Keyboard Shortcuts remains available through Ctrl+/ without stealing focus from non-editable controls (T124).
