@@ -10633,6 +10633,72 @@ def _sanitize_top_p(raw: Any, *, default: Optional[float] = 0.9) -> Optional[flo
     return round(min(1.0, p_val), 4)
 
 
+_MAX_RESPONSE_FORMAT_SCHEMA_BYTES = 32768
+_MAX_RESPONSE_FORMAT_SCHEMA_DEPTH = 16
+
+
+def _json_nesting_depth(obj: Any, current: int = 0) -> int:
+    """Return maximum nesting depth of a JSON-compatible object, bounded early."""
+    if current > _MAX_RESPONSE_FORMAT_SCHEMA_DEPTH:
+        return current
+    if isinstance(obj, dict):
+        if not obj:
+            return current + 1
+        return max(_json_nesting_depth(v, current + 1) for v in obj.values())
+    if isinstance(obj, list):
+        if not obj:
+            return current + 1
+        return max(_json_nesting_depth(v, current + 1) for v in obj)
+    return current
+
+
+def _sanitize_response_format(raw: Any) -> Optional[Dict[str, Any]]:
+    """Validate and normalize OpenAI-compatible response_format (json_object or json_schema)."""
+    if not isinstance(raw, dict):
+        return None
+    rf_type = str(raw.get("type") or "").strip().lower()
+    if rf_type == "json_object":
+        return {"type": "json_object"}
+    if rf_type != "json_schema":
+        return None
+
+    js = raw.get("json_schema")
+    if isinstance(js, dict):
+        schema_obj = js.get("schema")
+        raw_name = js.get("name")
+        strict_val = js.get("strict", True)
+    else:
+        schema_obj = raw.get("schema")
+        raw_name = raw.get("name")
+        strict_val = raw.get("strict", True)
+
+    if not isinstance(schema_obj, dict):
+        return None
+    if _json_nesting_depth(schema_obj) > _MAX_RESPONSE_FORMAT_SCHEMA_DEPTH:
+        return None
+    try:
+        encoded = json.dumps(schema_obj, ensure_ascii=False, allow_nan=False).encode(
+            "utf-8"
+        )
+    except (TypeError, ValueError):
+        return None
+    if len(encoded) > _MAX_RESPONSE_FORMAT_SCHEMA_BYTES:
+        return None
+
+    clean_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw_name or "").strip())[:64]
+    if not clean_name:
+        clean_name = "response_schema"
+
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": clean_name,
+            "strict": bool(strict_val) if isinstance(strict_val, bool) else True,
+            "schema": schema_obj,
+        },
+    }
+
+
 def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Validate and normalize per-chat inference overrides from API request payload.
 
@@ -10642,6 +10708,7 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
       - max_tokens: positive integer <= 131072 or None (Auto)
       - num_ctx: positive integer <= 262144 or None (Auto)
       - custom_system_prompt: trimmed string up to 8000 chars
+      - response_format: validated json_object or json_schema dict (schema <= 32 KiB, depth <= 16) or None
     """
     src = body if isinstance(body, dict) else {}
 
@@ -10652,6 +10719,7 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 
     raw_sys = src.get("custom_system_prompt")
     custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
+    response_format = _sanitize_response_format(src.get("response_format"))
 
     return {
         "temperature": temperature,
@@ -10659,6 +10727,7 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "max_tokens": max_tokens,
         "num_ctx": num_ctx,
         "custom_system_prompt": custom_system_prompt,
+        "response_format": response_format,
     }
 
 
@@ -10674,6 +10743,7 @@ def _execute_local_ollama_query(
     metrics_out: Optional[Dict[str, Any]] = None,
     top_p: Optional[float] = None,
     max_tokens: Optional[int] = None,
+    response_format: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for GGUF models."""
     low_m = (model_name or "").strip().lower()
@@ -10686,6 +10756,7 @@ def _execute_local_ollama_query(
     safe_temp = _sanitize_temperature(temperature, default=0.3)
     safe_top_p = _sanitize_top_p(top_p, default=None)
     safe_max_tokens = _sanitize_bounded_int(max_tokens, cap=131072, default=None)
+    safe_response_format = _sanitize_response_format(response_format)
     requested_ctx = _sanitize_bounded_int(num_ctx, cap=262144, default=None)
     safe_num_ctx = (
         min(requested_ctx, recommended_ctx)
@@ -10714,6 +10785,45 @@ def _execute_local_ollama_query(
             if safe_max_tokens is not None
             else min(1200, max(512, safe_num_ctx // 2))
         )
+        if safe_response_format is not None:
+            chat_msg = [{"role": "user", "content": prompt}]
+
+            def _delta_to_token(delta_obj: Any) -> None:
+                if not callable(on_token):
+                    return
+                piece = (
+                    delta_obj.get("content") or ""
+                    if isinstance(delta_obj, dict)
+                    else str(delta_obj or "")
+                )
+                if piece:
+                    on_token(piece)
+
+            ok_c, res_c = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=chat_msg,
+                passthrough_messages=chat_msg,
+                temperature=safe_temp,
+                num_ctx=safe_num_ctx,
+                max_tokens=llama_max_tokens,
+                top_p=safe_top_p,
+                response_format=safe_response_format,
+                stream=callable(on_token),
+                timeout=timeout,
+                on_delta=_delta_to_token if callable(on_token) else None,
+                abort_fn=abort_fn,
+            )
+            if ok_c and isinstance(res_c, dict):
+                if isinstance(metrics_out, dict):
+                    metrics_out["engine"] = "llama.cpp"
+                    metrics_out["model"] = model_name
+                return True, str(res_c.get("content") or "")
+            err_detail = (
+                str(res_c.get("error") or "llama-server structured output failed")
+                if isinstance(res_c, dict)
+                else str(res_c or "llama-server structured output failed")
+            )
+            return False, err_detail
         return active_sc.query_llama_cpp(
             prompt=prompt,
             model_name=model_name,
@@ -10770,6 +10880,9 @@ def _execute_local_ollama_query(
         "stream": use_stream,
         "options": options,
     }
+    ollama_fmt = _map_openai_response_format_to_ollama(safe_response_format)
+    if ollama_fmt is not None:
+        payload["format"] = ollama_fmt
     if images:
         payload["images"] = images
     req_data = json.dumps(payload).encode("utf-8")
@@ -11770,6 +11883,7 @@ def _execute_local_with_failover(
     abort_fn: Optional[Any] = None,
     virtual_route: bool = True,
     metrics_out: Optional[Dict[str, Any]] = None,
+    response_format: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str, str]:
     """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
     if isinstance(metrics_out, dict):
@@ -11786,6 +11900,7 @@ def _execute_local_with_failover(
         on_token=on_token,
         abort_fn=abort_fn,
         metrics_out=metrics_out,
+        response_format=response_format,
     )
     if ok:
         return True, res, primary_model
@@ -11842,6 +11957,7 @@ def _execute_local_with_failover(
                 on_token=on_token,
                 abort_fn=abort_fn,
                 metrics_out=metrics_out,
+                response_format=response_format,
             )
             if ok_fb:
                 label = (
@@ -23905,6 +24021,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         max_tokens_override = inf_params["max_tokens"]
         num_ctx_override = inf_params["num_ctx"]
         custom_sys_prompt = inf_params["custom_system_prompt"]
+        response_format_override = inf_params["response_format"]
 
         # Build full cognitive system prompt with invariant KV prefix + dynamic mode tail
         cognitive_system_prompt = format_cognitive_system_prompt(
@@ -24434,6 +24551,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 abort_fn=abort_cb,
                 virtual_route=False,
                 metrics_out=local_metrics,
+                response_format=response_format_override,
             )
             if ok_l:
                 reply_text = res_l
@@ -24455,6 +24573,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_token=stream_cb,
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
+                    response_format=response_format_override,
                 )
                 if ok_cloud:
                     reply_text = res_cloud
@@ -24533,6 +24652,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             abort_fn=abort_cb,
                             virtual_route=True,
                             metrics_out=local_metrics,
+                            response_format=response_format_override,
                         )
                         if ok_l:
                             reply_text = res_l
@@ -24556,6 +24676,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             on_token=stream_cb,
                             on_reset=reset_cb,
                             abort_fn=abort_cb,
+                            response_format=response_format_override,
                         )
                         if ok_cloud:
                             reply_text = res_cloud
@@ -24597,6 +24718,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         abort_fn=abort_cb,
                         virtual_route=True,
                         metrics_out=local_metrics,
+                        response_format=response_format_override,
                     )
                     actual_model_used = f"{used_fb} (offline fallback)"
                     if ok_l:
@@ -24619,6 +24741,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_token=stream_cb,
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
+                    response_format=response_format_override,
                 )
                 if ok_cloud:
                     reply_text = res_cloud
@@ -24659,6 +24782,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             abort_fn=abort_cb,
                             virtual_route=True,
                             metrics_out=local_metrics,
+                            response_format=response_format_override,
                         )
                         actual_model_used = f"{used_fb} (local fallback)"
                         if ok_l:
@@ -24688,6 +24812,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 abort_fn=abort_cb,
                 virtual_route=False,
                 metrics_out=local_metrics,
+                response_format=response_format_override,
             )
             if ok_l:
                 reply_text = res_l
@@ -24712,15 +24837,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             think_text = f"{think_text}\n\n---\n{think_trace}"
         elif think_trace:
             think_text = think_trace
-        reply_text = openui_catalog.sanitize_openui_response(
-            enforce_commonmark_compliance(clean_reply)
-        )
+        if response_format_override is not None:
+            reply_text = clean_reply.strip()
+        else:
+            reply_text = openui_catalog.sanitize_openui_response(
+                enforce_commonmark_compliance(clean_reply)
+            )
 
         # 2b. Conditional Evaluator-Optimizer Pass (bounded 1-shot self-repair on flagged code/security defects)
         evaluator_refined = False
         verification_rep = None
         if (
-            reply_text
+            response_format_override is None
+            and reply_text
             and "```" in reply_text
             and context_mode_eval.mode in ("dev", "review")
         ):
@@ -25196,6 +25325,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if "ctx_telemetry" in locals()
             else None,
             "inference_telemetry": inference_telemetry,
+            "structured_output": bool(response_format_override),
+            "response_format": response_format_override,
             "context_mode": context_mode_eval.mode
             if "context_mode_eval" in locals()
             else "chat",
@@ -25637,6 +25768,8 @@ def _persist_chat_turn_and_enrich(
         "openui_profile": res.get("openui_profile", "off"),
         "inference_telemetry": res.get("inference_telemetry"),
         "context_telemetry": res.get("context_telemetry"),
+        "structured_output": bool(res.get("structured_output", False)),
+        "response_format": res.get("response_format"),
         "timestamp": time.strftime("%I:%M %p"),
     }
     dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET

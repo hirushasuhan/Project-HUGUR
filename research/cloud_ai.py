@@ -2209,6 +2209,83 @@ def _check_explicit_provider_endpoint_error(
     return ep_err
 
 
+_MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_BYTES = 32768
+_MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_DEPTH = 16
+
+
+def _cloud_json_nesting_depth(obj: Any, current: int = 0) -> int:
+    if current > _MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_DEPTH:
+        return current
+    if isinstance(obj, dict):
+        if not obj:
+            return current + 1
+        return max(_cloud_json_nesting_depth(v, current + 1) for v in obj.values())
+    if isinstance(obj, list):
+        if not obj:
+            return current + 1
+        return max(_cloud_json_nesting_depth(v, current + 1) for v in obj)
+    return current
+
+
+def _sanitize_cloud_response_format(response_format: Any) -> Optional[Dict[str, Any]]:
+    """Validate and normalize OpenAI-compatible response_format for cloud providers."""
+    if not isinstance(response_format, dict):
+        return None
+    rf_type = str(response_format.get("type") or "").strip().lower()
+    if rf_type == "json_object":
+        return {"type": "json_object"}
+    if rf_type != "json_schema":
+        return None
+
+    js = response_format.get("json_schema")
+    if isinstance(js, dict):
+        schema_obj = js.get("schema")
+        raw_name = js.get("name")
+        strict_val = js.get("strict", True)
+    else:
+        schema_obj = response_format.get("schema")
+        raw_name = response_format.get("name")
+        strict_val = response_format.get("strict", True)
+
+    if not isinstance(schema_obj, dict):
+        return None
+    if _cloud_json_nesting_depth(schema_obj) > _MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_DEPTH:
+        return None
+    try:
+        encoded = json.dumps(schema_obj, ensure_ascii=False, allow_nan=False).encode(
+            "utf-8"
+        )
+    except (TypeError, ValueError):
+        return None
+    if len(encoded) > _MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_BYTES:
+        return None
+
+    clean_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw_name or "").strip())[:64]
+    if not clean_name:
+        clean_name = "response_schema"
+
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": clean_name,
+            "strict": bool(strict_val) if isinstance(strict_val, bool) else True,
+            "schema": schema_obj,
+        },
+    }
+
+
+def _map_response_format_to_gemini_config(
+    response_format: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Map normalized OpenAI response_format to Gemini generationConfig fields."""
+    cfg: Dict[str, Any] = {"responseMimeType": "application/json"}
+    if response_format.get("type") == "json_schema":
+        js = response_format.get("json_schema")
+        if isinstance(js, dict) and isinstance(js.get("schema"), dict):
+            cfg["responseSchema"] = js["schema"]
+    return cfg
+
+
 def _execute_single_cloud_request(
     candidate: Dict[str, Any],
     prompt: str,
@@ -2220,6 +2297,7 @@ def _execute_single_cloud_request(
     on_token: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
     top_p: Optional[float] = None,
+    response_format: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str, int]:
     """Execute raw HTTP request against one candidate provider endpoint."""
     prov = candidate["provider"]
@@ -2305,8 +2383,20 @@ def _execute_single_cloud_request(
         "temperature": safe_temp,
         "max_tokens": effective_max_tokens,
     }
+    safe_response_format = _sanitize_cloud_response_format(response_format)
     if safe_top_p is not None:
         payload["top_p"] = safe_top_p
+    if safe_response_format is not None:
+        if is_gemini and "/openai/" not in endpoint.lower():
+            gen_cfg = (
+                dict(payload.get("generationConfig"))
+                if isinstance(payload.get("generationConfig"), dict)
+                else {}
+            )
+            gen_cfg.update(_map_response_format_to_gemini_config(safe_response_format))
+            payload["generationConfig"] = gen_cfg
+        else:
+            payload["response_format"] = safe_response_format
     if use_stream:
         payload["stream"] = True
 
@@ -2447,6 +2537,7 @@ def run_model_fusion(
     max_tokens: int = 2048,
     timeout: float = 45.0,
     top_p: Optional[float] = None,
+    response_format: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str]:
     """Execute multi-model fusion: concurrently query 2-3 free models and synthesize with a judge model."""
     if not is_internet_enabled():
@@ -2467,6 +2558,7 @@ def run_model_fusion(
             temperature=temperature,
             max_tokens=max_tokens,
             top_p=top_p,
+            response_format=response_format,
         )
 
     panel_candidates = list(unique_provs.values())[:3]
@@ -2535,6 +2627,7 @@ def query_cloud_ai(
     on_reset: Optional[Any] = None,
     abort_fn: Optional[Any] = None,
     top_p: Optional[float] = None,
+    response_format: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str]:
     """Execute a chat completion with 4D quota management, in-flight leases, and automatic failover."""
     target_model = model or get_active_cloud_model() or "auto"
@@ -2542,7 +2635,13 @@ def query_cloud_ai(
     # Virtual 'fusion' model delegation
     if target_model.lower() == "fusion" and not images:
         return run_model_fusion(
-            prompt, system_prompt, temperature, max_tokens, timeout, top_p=top_p
+            prompt,
+            system_prompt,
+            temperature,
+            max_tokens,
+            timeout,
+            top_p=top_p,
+            response_format=response_format,
         )
 
     explicit_ep_err = _check_explicit_provider_endpoint_error(
@@ -2603,6 +2702,7 @@ def query_cloud_ai(
                 on_token=_wrapped_on_token if callable(on_token) else None,
                 abort_fn=abort_fn,
                 top_p=top_p,
+                response_format=response_format,
             )
             if ok:
                 est_toks = len(prompt.split()) + len(resp_text.split())
