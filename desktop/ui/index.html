@@ -682,6 +682,7 @@
                   </svg>
                   <span id="composer-privacy-text" class="composer-privacy-text">Local-Only · Prompts stay on device</span>
                 </div>
+                <span id="composer-attachment-wait-status" class="composer-attachment-wait-status hidden" role="status" aria-live="polite" aria-atomic="true"></span>
                 <button type="button" id="btn-composer-privacy-action" class="composer-privacy-action-btn">Enable Online...</button>
               </div>
 
@@ -4004,6 +4005,38 @@
       <div class="modal-footer flex-between shortcuts-help-footer">
         <span class="text-xs text-muted">Press <kbd class="command-palette-kbd">Ctrl+K</kbd> anytime to open the Command Palette</span>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-done-shortcuts-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Attachment Preview Lightbox Modal -->
+  <div id="attachment-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="attachment-preview-title">
+    <div class="modal-card attachment-preview-card">
+      <div class="modal-header flex-between attachment-preview-header">
+        <div class="attachment-preview-header-main">
+          <span id="attachment-preview-icon" class="attachment-preview-icon" aria-hidden="true"></span>
+          <div class="attachment-preview-title-group">
+            <h3 class="modal-title attachment-preview-title" id="attachment-preview-title">Attachment Preview</h3>
+            <p class="attachment-preview-meta" id="attachment-preview-meta"></p>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal attachment-preview-close-btn" id="btn-close-attachment-preview" title="Close preview (Esc)" aria-label="Close attachment preview">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <span>Close</span>
+        </button>
+      </div>
+      <div class="modal-body attachment-preview-body">
+        <div id="attachment-preview-truncation" class="attachment-preview-truncation hidden" role="note"></div>
+        <div id="attachment-preview-image-wrap" class="attachment-preview-image-wrap hidden">
+          <img id="attachment-preview-image" class="attachment-preview-image" alt="" />
+        </div>
+        <div id="attachment-preview-text-wrap" class="attachment-preview-text-wrap hidden">
+          <pre id="attachment-preview-text" class="attachment-preview-text font-mono-target"></pre>
+        </div>
+        <div id="attachment-preview-note" class="attachment-preview-note hidden">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+          <span id="attachment-preview-note-text"></span>
+        </div>
       </div>
     </div>
   </div>

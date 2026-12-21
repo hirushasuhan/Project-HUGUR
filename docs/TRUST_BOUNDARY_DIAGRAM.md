@@ -207,6 +207,8 @@ At B8, a signed release must include the desktop bridge's runtime imports as wel
 
 At B8/B2, the signed beta.5 desktop archive included the Rust core binary but omitted the five `research/conformance/*.json` inputs that its bridge handshake hashes. In an installed slot this produced the empty SHA-256 hash and silently selected Python reference mode (T108). The release inventory now requires and copies those five vector files into `research/conformance/`; installed-slot Rust handshake verification remains a release smoke test for the beta.6 candidate. Beta.5 is immutable and retains this limitation.
 
+At B1, the Attachment Inspector Dock (`desktop/ui/app.js`, `desktop/ui/index.html`, `desktop/ui/styles/views.css`) tracks in-flight attachment parses with `AbortController` cancellation, guards `chatForm` submission while parses are pending, and renders click-to-preview excerpts in `#attachment-preview-modal` via `textContent` and `isSafeImageDataUrl()` validation over existing authenticated loopback endpoints (`/api/chat/parse_file`, `/api/chat/attachments/<session_id>/<attachment_id>/preview`) with no new backend routes (`T109`).
+
 ## 3. Trust Boundary Inventory
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |
