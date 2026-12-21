@@ -991,7 +991,13 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             ref_obj = json.loads(raw_r.decode("utf-8"))
             self.assertTrue(ref_obj.get("success"))
             self.assertEqual(ref_obj.get("sync", {}).get("source"), "offline_cache")
-            mock_guarded.assert_not_called()
+            # A background Ollama health probe may use the shared opener while
+            # these HTTP requests run. Offline mode permits that loopback probe;
+            # the HF/catalog routes must never request an external URL.
+            for call in mock_guarded.call_args_list:
+                request = call.args[0]
+                self.assertEqual(request.full_url.split("/", 3)[2], "127.0.0.1:11434")
+                self.assertTrue(call.kwargs.get("allow_loopback"))
 
         self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
 
