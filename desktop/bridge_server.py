@@ -4241,6 +4241,7 @@ class WorkspaceRoutePolicy(NamedTuple):
     nested_param_paths: Tuple[Tuple[str, ...], ...] = ()
     error_extra: Tuple[Tuple[str, Any], ...] = ()
     require_absolute: bool = False
+    required_param_names: Tuple[str, ...] = ()
 
 
 _DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
@@ -4280,13 +4281,19 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
         mode="workspace", param_names=("project_path",)
     ),
     ("GET", "/api/github/status"): WorkspaceRoutePolicy(
-        mode="workspace", param_names=("project_path",)
+        mode="workspace",
+        param_names=("project_path",),
+        required_param_names=("project_path",),
     ),
     ("GET", "/api/github/ci"): WorkspaceRoutePolicy(
-        mode="workspace", param_names=("project_path",)
+        mode="workspace",
+        param_names=("project_path",),
+        required_param_names=("project_path",),
     ),
     ("GET", "/api/github/prs"): WorkspaceRoutePolicy(
-        mode="workspace", param_names=("project_path",)
+        mode="workspace",
+        param_names=("project_path",),
+        required_param_names=("project_path",),
     ),
     # --- GET routes: workspace-free ---
     ("GET", "/api/health"): _WORKSPACE_FREE_POLICY,
@@ -4370,7 +4377,10 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
         mode="workspace", param_names=("project_path",)
     ),
     ("POST", "/api/projects/validate_path"): WorkspaceRoutePolicy(
-        mode="workspace", param_names=("path",), require_existing_dir=False
+        mode="workspace",
+        param_names=("path",),
+        require_existing_dir=False,
+        required_param_names=("path",),
     ),
     ("POST", "/api/projects/set_active"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("path",)
@@ -8834,20 +8844,9 @@ def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
 
 def _validate_safe_cli_dir(raw_dir: Path) -> Optional[Path]:
     """Validate candidate CLI directory (no control chars, UNC paths, ADS colons, or symlinks)."""
-    try:
-        raw_str = str(raw_dir)
-        if not raw_str or any(ord(c) < 32 for c in raw_str):
-            return None
-        if raw_str.startswith("\\\\") or raw_str.startswith("//"):
-            return None
-        if len(raw_str) > 2 and ":" in raw_str[2:]:
-            return None
-        if raw_dir.exists() and ingest._is_symlink_or_reparse(str(raw_dir)):
-            return None
-        resolved = raw_dir.resolve()
-        return resolved if resolved.is_dir() else None
-    except Exception:
-        return None
+    return workspace_guard.validate_local_directory_path(
+        raw_dir, require_existing_dir=True, expand_user=False
+    )
 
 
 def ensure_win32_user_path_dir(
@@ -14146,20 +14145,68 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return None
         return parsed
 
+    def _send_workspace_policy_error(
+        self,
+        status: int,
+        message: str,
+        policy: Optional[WorkspaceRoutePolicy] = None,
+    ) -> None:
+        """Send a standardized workspace boundary rejection payload, including policy.error_extra."""
+        err_payload: Dict[str, Any] = {"success": False, "error": message}
+        if policy is not None:
+            for extra_k, extra_v in policy.error_extra:
+                err_payload[extra_k] = (
+                    list(extra_v) if isinstance(extra_v, tuple) else extra_v
+                )
+        self._send_json(err_payload, status=status)
+
+    def _resolve_workspace_or_send_error(
+        self,
+        candidate_path: str,
+        *,
+        require_existing_dir: bool = True,
+        default_error: str = "Access denied: path is outside registered project workspaces and connected folders.",
+        include_success: bool = True,
+        error_extra: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Path]:
+        """Resolve a fallback workspace path or send a standard JSON error response."""
+        resolved, ws_status, ws_err = _resolve_registered_workspace(
+            candidate_path, require_existing_dir=require_existing_dir
+        )
+        if resolved is None:
+            payload: Dict[str, Any] = {}
+            if include_success:
+                payload["success"] = False
+            if error_extra:
+                payload.update(error_extra)
+            payload["error"] = ws_err or default_error
+            self._send_json(payload, status=ws_status)
+            return None
+        return resolved
+
     def _validate_workspace_value_for_policy(
-        self, raw_val: Any, policy: WorkspaceRoutePolicy
+        self,
+        raw_val: Any,
+        policy: WorkspaceRoutePolicy,
+        *,
+        required: bool = False,
     ) -> Tuple[Optional[str], bool]:
         """Validate a single parameter value against policy; returns (canonical_or_none, ok)."""
         if raw_val is None:
+            if required:
+                self._send_workspace_policy_error(400, "Path cannot be empty.", policy)
+                return None, False
             return None, True
         if not isinstance(raw_val, str):
-            self._send_json(
-                {"success": False, "error": "Workspace path must be a string."},
-                status=400,
+            self._send_workspace_policy_error(
+                400, "Workspace path must be a string.", policy
             )
             return None, False
         stripped = raw_val.strip()
         if not stripped:
+            if required:
+                self._send_workspace_policy_error(400, "Path cannot be empty.", policy)
+                return None, False
             return None, True
         if policy.mode == "registration":
             resolved, ws_status, ws_err = (
@@ -14187,16 +14234,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 stripped, require_existing_dir=policy.require_existing_dir
             )
         if resolved is None:
-            err_payload: Dict[str, Any] = {
-                "success": False,
-                "error": ws_err
+            self._send_workspace_policy_error(
+                ws_status,
+                ws_err
                 or "Access denied: path is outside registered project workspaces and connected folders.",
-            }
-            for extra_k, extra_v in policy.error_extra:
-                err_payload[extra_k] = (
-                    list(extra_v) if isinstance(extra_v, tuple) else extra_v
-                )
-            self._send_json(err_payload, status=ws_status)
+                policy,
+            )
             return None, False
         return str(resolved), True
 
@@ -14217,15 +14260,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if policy.mode == "workspace_free":
             return True
 
+        required_params = set(policy.required_param_names)
+        all_param_names = tuple(
+            dict.fromkeys((*policy.param_names, *policy.required_param_names))
+        )
+
         if query_params is not None:
-            for param_name in policy.param_names:
+            for param_name in all_param_names:
+                is_required = param_name in required_params
                 values = query_params.get(param_name)
                 if not values:
+                    if is_required:
+                        self._send_workspace_policy_error(
+                            400, "Path cannot be empty.", policy
+                        )
+                        return False
                     continue
                 normalized_vals: List[str] = []
                 for item in values:
                     canonical, ok = self._validate_workspace_value_for_policy(
-                        item, policy
+                        item, policy, required=is_required
                     )
                     if not ok:
                         return False
@@ -14233,11 +14287,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 query_params[param_name] = normalized_vals
 
         if body is not None:
-            for param_name in policy.param_names:
+            for param_name in all_param_names:
+                is_required = param_name in required_params
                 if param_name not in body:
+                    if is_required:
+                        self._send_workspace_policy_error(
+                            400, "Path cannot be empty.", policy
+                        )
+                        return False
                     continue
                 canonical, ok = self._validate_workspace_value_for_policy(
-                    body.get(param_name), policy
+                    body.get(param_name), policy, required=is_required
                 )
                 if not ok:
                     return False
@@ -14511,21 +14571,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _ensure_agency_presets_seeded_once()
             sid = query_params.get("id", [""])[0].strip()
             proj_q = query_params.get("project_path", [""])[0].strip()
-            if proj_q:
-                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                    proj_q, require_existing_dir=True
-                )
-                if resolved_ws is None:
-                    self._send_json(
-                        {
-                            "success": False,
-                            "error": ws_err
-                            or "Access denied: path is outside registered project workspaces and connected folders.",
-                        },
-                        status=ws_status,
-                    )
-                    return
-                proj_q = str(resolved_ws)
             detail = (
                 _plugin_mgr.read_skill_bundle_detail(
                     sid, project_path=proj_q, include_external=True
@@ -14778,52 +14823,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, **github_tools.get_github_token_status()})
         elif path == "/api/github/status":
             proj = query_params.get("project_path", [""])[0].strip()
-            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                proj, require_existing_dir=True
-            )
-            if resolved_ws is None:
-                self._send_json(
-                    {
-                        "success": False,
-                        "error": ws_err
-                        or "Access denied: path is outside registered project workspaces and connected folders.",
-                    },
-                    status=ws_status,
-                )
-                return
-            self._send_json(github_tools.get_git_status_report(str(resolved_ws)))
+            self._send_json(github_tools.get_git_status_report(proj))
         elif path == "/api/github/ci":
             proj = query_params.get("project_path", [""])[0].strip()
-            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                proj, require_existing_dir=True
-            )
-            if resolved_ws is None:
-                self._send_json(
-                    {
-                        "success": False,
-                        "error": ws_err
-                        or "Access denied: path is outside registered project workspaces and connected folders.",
-                    },
-                    status=ws_status,
-                )
-                return
-            self._send_json(github_tools.get_github_ci_report(str(resolved_ws)))
+            self._send_json(github_tools.get_github_ci_report(proj))
         elif path == "/api/github/prs":
             proj = query_params.get("project_path", [""])[0].strip()
-            resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                proj, require_existing_dir=True
-            )
-            if resolved_ws is None:
-                self._send_json(
-                    {
-                        "success": False,
-                        "error": ws_err
-                        or "Access denied: path is outside registered project workspaces and connected folders.",
-                    },
-                    status=ws_status,
-                )
-                return
-            self._send_json(github_tools.get_github_prs_report(str(resolved_ws)))
+            self._send_json(github_tools.get_github_prs_report(proj))
         elif path == "/api/cowork/runbooks":
             self._send_json(
                 {"success": True, "runbooks": list(NEXUS_RUNBOOKS.values())}
@@ -15953,82 +15959,60 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(payload, status=status_code)
         # 2e. Validate or Create Project Directory Path (fail-closed workspace guard; no implicit makedirs)
         elif path == "/api/projects/validate_path":
-            target_p = str(body.get("path") or "").strip()
-            syntax_err = workspace_guard.validate_path_syntax(target_p)
-            if syntax_err is not None:
-                self._send_json({"success": False, "error": syntax_err}, status=400)
-            else:
-                resolved, ws_status, ws_err = (
-                    workspace_guard.resolve_registered_workspace(
-                        target_p,
-                        load_projects_fn=load_projects_data,
-                        connected_folders_mgr=_connected_folders_mgr,
-                        require_existing_dir=False,
-                    )
+            resolved = Path(str(body.get("path") or "").strip())
+            want_create = body.get("create") is True
+            confirm_create = (body.get("confirm_create") is True) or (
+                want_create and body.get("confirm") is True
+            )
+            if want_create and not confirm_create:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit creation confirmation required (confirm: true).",
+                    },
+                    status=403,
                 )
-                if resolved is None:
+            elif resolved.is_dir():
+                self._send_json(
+                    {
+                        "success": True,
+                        "path": str(resolved),
+                        "name": resolved.name or "Workspace",
+                        "exists": True,
+                        "created": False,
+                    }
+                )
+            elif confirm_create:
+                try:
+                    os.makedirs(resolved, exist_ok=True)
+                    self._send_json(
+                        {
+                            "success": True,
+                            "path": str(resolved),
+                            "name": resolved.name or "Workspace",
+                            "exists": True,
+                            "created": True,
+                        }
+                    )
+                except OSError:
+                    _log.debug("validate_path makedirs failed", exc_info=True)
                     self._send_json(
                         {
                             "success": False,
-                            "error": ws_err
-                            or "Folder path is outside registered workspaces.",
+                            "error": "Failed to create directory.",
                         },
-                        status=ws_status,
+                        status=400,
                     )
-                else:
-                    want_create = body.get("create") is True
-                    confirm_create = (body.get("confirm_create") is True) or (
-                        want_create and body.get("confirm") is True
-                    )
-                    if want_create and not confirm_create:
-                        self._send_json(
-                            {
-                                "success": False,
-                                "error": "Explicit creation confirmation required (confirm: true).",
-                            },
-                            status=403,
-                        )
-                    elif resolved.is_dir():
-                        self._send_json(
-                            {
-                                "success": True,
-                                "path": str(resolved),
-                                "name": resolved.name or "Workspace",
-                                "exists": True,
-                                "created": False,
-                            }
-                        )
-                    elif confirm_create:
-                        try:
-                            os.makedirs(resolved, exist_ok=True)
-                            self._send_json(
-                                {
-                                    "success": True,
-                                    "path": str(resolved),
-                                    "name": resolved.name or "Workspace",
-                                    "exists": True,
-                                    "created": True,
-                                }
-                            )
-                        except OSError:
-                            _log.debug("validate_path makedirs failed", exc_info=True)
-                            self._send_json(
-                                {
-                                    "success": False,
-                                    "error": "Failed to create directory.",
-                                },
-                                status=400,
-                            )
-                    else:
-                        self._send_json(
-                            {
-                                "success": True,
-                                "path": str(resolved),
-                                "name": resolved.name or "Workspace",
-                                "exists": False,
-                                "created": False,
-                            }
-                        )
+            else:
+                self._send_json(
+                    {
+                        "success": True,
+                        "path": str(resolved),
+                        "name": resolved.name or "Workspace",
+                        "exists": False,
+                        "created": False,
+                    }
+                )
         # 3. Model Switch (with optional async local preload)
         elif path == "/api/models/switch":
             m = str(body.get("model") or "").strip()
@@ -18638,22 +18622,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/plugins/delete":
             p_id = body.get("id", "").strip()
             proj_p = str(body.get("project_path") or "").strip()
-            resolved_ws: Optional[Path] = None
-            if proj_p:
-                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                    proj_p, require_existing_dir=True
-                )
-                if resolved_ws is None:
-                    self._send_json(
-                        {
-                            "success": False,
-                            "error": ws_err
-                            or "Access denied: path is outside registered project workspaces and connected folders.",
-                        },
-                        status=ws_status,
-                    )
-                    return
-                proj_p = str(resolved_ws)
+            resolved_ws: Optional[Path] = Path(proj_p) if proj_p else None
             cfg_p = get_plugins_config_path()
             curr = []
             if cfg_p.is_file():
@@ -18713,18 +18682,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if t_obj is not None:
                     task_summary = asdict(t_obj)
                     if not proj_p and t_obj.workspace_dir:
-                        resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
+                        resolved_ws = self._resolve_workspace_or_send_error(
                             str(t_obj.workspace_dir), require_existing_dir=True
                         )
                         if resolved_ws is None:
-                            self._send_json(
-                                {
-                                    "success": False,
-                                    "error": ws_err
-                                    or "Access denied: path is outside registered project workspaces and connected folders.",
-                                },
-                                status=ws_status,
-                            )
                             return
                         proj_p = str(resolved_ws)
             if not hist and sess_id and not task_summary:
@@ -18774,21 +18735,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _ensure_agency_presets_seeded_once()
             proj_p = str(body.get("project_path") or "").strip()
             scope_val = str(body.get("scope") or "global").strip().lower()
-            if scope_val == "project" or proj_p:
-                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                    proj_p, require_existing_dir=True
+            if scope_val == "project" and not proj_p:
+                self._send_json(
+                    {"success": False, "error": "Path cannot be empty."},
+                    status=400,
                 )
-                if resolved_ws is None:
-                    self._send_json(
-                        {
-                            "success": False,
-                            "error": ws_err
-                            or "Access denied: path is outside registered project workspaces and connected folders.",
-                        },
-                        status=ws_status,
-                    )
-                    return
-                proj_p = str(resolved_ws)
+                return
             res_save = _skill_learner.save_distilled_skill(
                 skill_id=str(body.get("id") or "").strip(),
                 name=str(body.get("name") or "").strip(),
@@ -18810,21 +18762,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             new_md = str(body.get("skill_md") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
             req_scope = str(body.get("scope") or "").strip().lower()
-            if req_scope == "project" or proj_p:
-                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                    proj_p, require_existing_dir=True
+            if req_scope == "project" and not proj_p:
+                self._send_json(
+                    {"success": False, "error": "Path cannot be empty."},
+                    status=400,
                 )
-                if resolved_ws is None:
-                    self._send_json(
-                        {
-                            "success": False,
-                            "error": ws_err
-                            or "Access denied: path is outside registered project workspaces and connected folders.",
-                        },
-                        status=ws_status,
-                    )
-                    return
-                proj_p = str(resolved_ws)
+                return
             existing = (
                 _plugin_mgr.read_skill_bundle_detail(
                     sid, project_path=proj_p, include_external=True
@@ -18884,21 +18827,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             a_reply = str(body.get("response") or "").strip()
             sess_id = str(body.get("session_id") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
-            if proj_p:
-                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                    proj_p, require_existing_dir=True
-                )
-                if resolved_ws is None:
-                    self._send_json(
-                        {
-                            "success": False,
-                            "error": ws_err
-                            or "Access denied: path is outside registered project workspaces and connected folders.",
-                        },
-                        status=ws_status,
-                    )
-                    return
-                proj_p = str(resolved_ws)
             if not u_prompt or not a_reply:
                 self._send_json(
                     {
@@ -20618,18 +20546,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     break
 
             candidate_to_verify = matched_path or target
-            resolved, ws_status, ws_err = _resolve_registered_workspace(
+            resolved = self._resolve_workspace_or_send_error(
                 candidate_to_verify, require_existing_dir=True
             )
             if resolved is None:
-                self._send_json(
-                    {
-                        "success": False,
-                        "error": ws_err
-                        or "Access denied: path is outside registered project workspaces and connected folders.",
-                    },
-                    status=ws_status,
-                )
                 return
             matched_path = str(resolved)
         data["active_project"] = matched_path
@@ -20694,17 +20614,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"files": [], "error": "Folder not found"}, status=404)
             return
 
-        base, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
+        base = self._resolve_workspace_or_send_error(
             p_str,
-            load_projects_fn=load_projects_data,
-            connected_folders_mgr=_connected_folders_mgr,
             require_existing_dir=True,
+            default_error="Workspace access denied",
+            include_success=False,
+            error_extra={"files": []},
         )
         if base is None:
-            self._send_json(
-                {"files": [], "error": ws_err or "Workspace access denied"},
-                status=ws_status,
-            )
             return
 
         try:
@@ -20857,28 +20774,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if target is None:
             self._send_json({"error": ws_err or "File access denied"}, status=ws_status)
             return
-        raw_target = base / f_str
         try:
             from research import ingest
         except ImportError:
             import ingest
-        cur = raw_target
-        while cur != base and cur.parent != cur:
-            if ingest._is_symlink_or_reparse(str(cur)):
-                self._send_json({"error": "Symlink file access denied"}, status=403)
-                return
-            cur = cur.parent
-
-        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
-            self._send_json(
-                {"error": "Access denied: secret file cannot be opened in editor."},
-                status=403,
-            )
-            return
-
-        if not target.is_file():
-            self._send_json({"error": "File not found or access denied"}, status=404)
-            return
 
         # Safeguard: prevent loading files > 1.5 MB into the in-app textarea
         try:
@@ -20941,42 +20840,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if target is None:
             self._send_json({"error": ws_err or "File save denied."}, status=ws_status)
             return
-        raw_target = base / f_str
 
         try:
             from research import ast_guard, ingest
         except ImportError:
             import ast_guard
             import ingest
-        if ingest.has_ads_colon(str(target)) or ingest.is_reserved_device_name(
-            target.name
-        ):
-            self._send_json(
-                {
-                    "error": "Reserved device or alternate data stream filename rejected."
-                },
-                status=400,
-            )
-            return
-        if ingest._is_symlink_or_reparse(str(target)) or ingest._is_symlink_or_reparse(
-            str(target.parent)
-        ):
-            self._send_json({"error": "Symlink file target rejected."}, status=403)
-            return
-        cur = raw_target
-        while cur != base and cur.parent != cur:
-            if ingest._is_symlink_or_reparse(str(cur)):
-                self._send_json({"error": "Symlink file target rejected."}, status=403)
-                return
-            cur = cur.parent
-        if ingest.is_secret_file(str(target)) or ingest.is_secret_file(f_str):
-            self._send_json(
-                {
-                    "error": "File save rejected: secret or sensitive file target is not allowed."
-                },
-                status=403,
-            )
-            return
         if target.suffix.lower() == ".py":
             rep = ast_guard.check_source(content)
             if not rep.ok:
@@ -21377,22 +21246,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         if action == "trigger_check":
             ws_str = str(body.get("project_dir") or "").strip()
-            ws: Optional[Path] = None
-            if ws_str:
-                resolved_ws, ws_status, ws_err = _resolve_registered_workspace(
-                    ws_str, require_existing_dir=True
-                )
-                if resolved_ws is None:
-                    self._send_json(
-                        {
-                            "success": False,
-                            "error": ws_err
-                            or "Access denied: path is outside registered project workspaces and connected folders.",
-                        },
-                        status=ws_status,
-                    )
-                    return
-                ws = resolved_ws
+            ws: Optional[Path] = Path(ws_str) if ws_str else None
             res = _office_control.check_and_mark_routine_due(
                 rid, workspace_dir=ws, force=bool(body.get("force", False))
             )
@@ -25893,23 +25747,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             return
 
-        p_dir: Optional[Path] = None
-        if project_path:
-            p_dir, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
-                project_path,
-                load_projects_fn=load_projects_data,
-                connected_folders_mgr=_connected_folders_mgr,
-                require_existing_dir=True,
-            )
-            if p_dir is None:
-                self._send_json(
-                    {
-                        "error": ws_err
-                        or "Project workspace must be registered before running autonomous tasks."
-                    },
-                    status=ws_status,
-                )
-                return
+        p_dir: Optional[Path] = Path(project_path) if project_path else None
 
         ensure_ollama_server()
 
