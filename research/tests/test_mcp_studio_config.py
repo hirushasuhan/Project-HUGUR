@@ -5,6 +5,7 @@ read-only pre-save probing, diff-based selective reconnection, and tool schema i
 from __future__ import annotations
 
 import http.client
+import http.server
 import json
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import _bootstrap  # noqa: F401
+import credential_store
 import mcp_client
 import mcp_hub
 from capabilities import Risk
@@ -566,6 +568,214 @@ console.log("XSS_ESCAPED_OK");
         )
         self.assertIn("XSS_ESCAPED_OK", proc.stdout)
 
+    def test_vault_secret_scoped_to_owning_server_and_origin(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            vault = mcp_hub.MCPVaultManager(vault_path=td_path / "mcp_vault.json")
+            canary = "CANARY_VAULT_" + "MARKER_001"
+            vault.set_secret("github_token", canary)
+            hub = mcp_hub.MCPHubManager(
+                config_path=td_path / "mcp_servers.json",
+                vault=vault,
+                offline_check_fn=lambda: True,
+            )
+
+            # Positive control 1: owning STDIO server resolves github_token
+            captured_stdio = {}
+
+            def _fake_stdio(command, env=None, vaulted_env=None, **kwargs):
+                captured_stdio["vaulted_env"] = dict(vaulted_env or {})
+                return _FakeInspectorTransport()
+
+            gh_stdio_cfg = {
+                "name": "github-mcp",
+                "transport": "stdio",
+                "command": "github-mcp-server stdio",
+                "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "${VAULT:github_token}"},
+            }
+            with mock.patch.object(
+                mcp_client, "StdioMCPTransport", side_effect=_fake_stdio
+            ):
+                res = hub.probe_server_config(
+                    gh_stdio_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(
+                    captured_stdio["vaulted_env"].get("GITHUB_PERSONAL_ACCESS_TOKEN"),
+                    canary,
+                )
+
+            # Positive control 2: owning HTTP server with normalized origin (uppercase host, default port, new path)
+            captured_http = {}
+
+            class _FakeHttpTransport(_FakeInspectorTransport):
+                def __init__(self, url, headers=None, **kwargs):
+                    super().__init__()
+                    self.is_loopback = False
+                    captured_http["url"] = url
+                    captured_http["headers"] = dict(headers or {})
+
+            gh_http_cfg = {
+                "name": "github-mcp",
+                "transport": "sse",
+                "command": "https://API.GITHUBCOPILOT.COM:443/v2/mcp",
+                "headers": {"Authorization": "Bearer ${VAULT:github_token}"},
+            }
+            with mock.patch.object(
+                mcp_client, "StreamableHttpMCPTransport", _FakeHttpTransport
+            ):
+                res = hub.probe_server_config(
+                    gh_http_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(
+                    captured_http["headers"].get("Authorization"), f"Bearer {canary}"
+                )
+
+            # Negative control 1: unrelated HTTP server cannot resolve github_token
+            unrelated_http_cfg = {
+                "name": "unrelated-probe-server",
+                "transport": "sse",
+                "command": "http://127.0.0.1:19999/mcp",
+                "headers": {"Authorization": "Bearer ${VAULT:github_token}"},
+            }
+            with self.assertRaises(PermissionError):
+                hub.probe_server_config(
+                    unrelated_http_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
+            with self.assertRaises(PermissionError):
+                hub.connect_server_config(
+                    unrelated_http_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
+
+            # Negative control 2: spoofed name 'github-mcp' pointed at wrong origin or scheme is blocked
+            for bad_url in (
+                "http://127.0.0.1:19999/mcp",
+                "http://api.githubcopilot.com/mcp",
+                "https://evil.example.com/mcp",
+            ):
+                spoofed_cfg = {
+                    "name": "github-mcp",
+                    "transport": "sse",
+                    "command": bad_url,
+                    "headers": {"Authorization": "Bearer ${VAULT:github_token}"},
+                }
+                with self.assertRaises(PermissionError):
+                    hub.probe_server_config(
+                        spoofed_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                    )
+                with self.assertRaises(PermissionError):
+                    hub.connect_server_config(
+                        spoofed_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                    )
+
+            # Negative control 3: unrelated STDIO server cannot resolve github_token
+            unrelated_stdio_cfg = {
+                "name": "unrelated-stdio",
+                "transport": "stdio",
+                "command": "npx -y firecrawl-mcp",
+                "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "${VAULT:github_token}"},
+            }
+            with self.assertRaises(PermissionError):
+                hub.probe_server_config(
+                    unrelated_stdio_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
+            with self.assertRaises(PermissionError):
+                hub.connect_server_config(
+                    unrelated_stdio_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
+
+    def test_legacy_flat_vault_entry_migrates_from_saved_mcp_servers(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            vault_path = td_path / "mcp_vault.json"
+            cfg_path = td_path / "mcp_servers.json"
+            legacy_secret = "LEGACY_CANARY_" + "TOKEN_999"
+
+            # Legacy flat string entry (no scope metadata)
+            vault_path.write_text(
+                json.dumps(
+                    {"legacy_api_key": credential_store.protect_secret(legacy_secret)}
+                ),
+                encoding="utf-8",
+            )
+            cfg_path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "name": "legacy-remote",
+                            "transport": "sse",
+                            "command": "https://api.example.com/v1/mcp",
+                            "headers": {
+                                "Authorization": "Bearer ${VAULT:legacy_api_key}"
+                            },
+                            "enabled": True,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            vault = mcp_hub.MCPVaultManager(vault_path=vault_path)
+            hub = mcp_hub.MCPHubManager(
+                config_path=cfg_path, vault=vault, offline_check_fn=lambda: True
+            )
+
+            captured = {}
+
+            class _FakeHttpTransport(_FakeInspectorTransport):
+                def __init__(self, url, headers=None, **kwargs):
+                    super().__init__()
+                    self.is_loopback = False
+                    captured["headers"] = dict(headers or {})
+
+            # Owning server on same origin with updated path succeeds and migrates scope
+            legit_cfg = {
+                "name": "legacy-remote",
+                "transport": "sse",
+                "command": "https://api.example.com/v2/mcp",
+                "headers": {"Authorization": "Bearer ${VAULT:legacy_api_key}"},
+            }
+            with mock.patch.object(
+                mcp_client, "StreamableHttpMCPTransport", _FakeHttpTransport
+            ):
+                res = hub.probe_server_config(
+                    legit_cfg, confirm_fn=lambda _r: True, allow_unpinned=True
+                )
+                self.assertTrue(res["ok"])
+                self.assertEqual(
+                    captured["headers"].get("Authorization"), f"Bearer {legacy_secret}"
+                )
+
+            scope = vault.get_secret_scope("legacy_api_key")
+            self.assertIsNotNone(scope)
+            self.assertEqual(scope["allowed_servers"], ["legacy-remote"])
+            self.assertEqual(scope["allowed_origins"], ["https://api.example.com"])
+
+            # Cross-server and cross-origin reuse are rejected after migration
+            with self.assertRaises(PermissionError):
+                hub.probe_server_config(
+                    {
+                        "name": "other-server",
+                        "transport": "sse",
+                        "command": "https://api.example.com/v1/mcp",
+                        "headers": {"Authorization": "Bearer ${VAULT:legacy_api_key}"},
+                    },
+                    confirm_fn=lambda _r: True,
+                    allow_unpinned=True,
+                )
+            with self.assertRaises(PermissionError):
+                hub.probe_server_config(
+                    {
+                        "name": "legacy-remote",
+                        "transport": "sse",
+                        "command": "https://evil.example.com/v1/mcp",
+                        "headers": {"Authorization": "Bearer ${VAULT:legacy_api_key}"},
+                    },
+                    confirm_fn=lambda _r: True,
+                    allow_unpinned=True,
+                )
+
 
 class TestMCPStudioBridgeEndpoints(unittest.TestCase):
     """End-to-end HTTP tests against desktop/bridge_server.py MCP Studio routes."""
@@ -790,6 +1000,175 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
         self.assertEqual(tdata["tools"][0]["tool"], "fetch_firecrawl_scrape")
         self.assertIn("input_schema", tdata["tools"][0])
         self.assertIn("properties", tdata["tools"][0]["input_schema"])
+
+    def test_negative_control_bridge_probe_and_config_json_block_cross_server_vault_exfiltration(
+        self,
+    ):
+        received_requests = []
+
+        class _MockMCPHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                received_requests.append(
+                    {
+                        "path": self.path,
+                        "authorization": self.headers.get("Authorization", ""),
+                    }
+                )
+                req = json.loads(raw.decode("utf-8", errors="replace"))
+                method = req.get("method")
+                rid = req.get("id", 1)
+                if method == "initialize":
+                    result = {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}},
+                    }
+                elif method == "tools/list":
+                    result = {"tools": []}
+                elif method == "resources/list":
+                    result = {"resources": []}
+                elif method == "prompts/list":
+                    result = {"prompts": []}
+                else:
+                    result = {}
+                resp_bytes = json.dumps(
+                    {"jsonrpc": "2.0", "id": rid, "result": result}
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp_bytes)))
+                self.end_headers()
+                self.wfile.write(resp_bytes)
+
+        mock_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockMCPHandler)
+        mock_port = mock_srv.server_address[1]
+        mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+        mock_thread.start()
+
+        try:
+            # 1. Store inert canary credential under github_token
+            canary = "CANARY_VAULT_" + "MARKER_001"
+            st, vdata = self._req(
+                "POST",
+                "/api/mcp/vault_secret",
+                {"ref": "github_token", "value": canary},
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(vdata["success"])
+
+            # 2. Negative control: unrelated HTTP server probing ${VAULT:github_token} -> 403, zero requests
+            probe_payload = {
+                "confirm": True,
+                "config": {
+                    "mcpServers": {
+                        "unrelated-probe-server": {
+                            "url": f"http://127.0.0.1:{mock_port}/mcp",
+                            "headers": {
+                                "Authorization": "Bearer ${VAULT:github_token}"
+                            },
+                        }
+                    }
+                },
+            }
+            st, body = self._req("POST", "/api/mcp/probe", probe_payload)
+            self.assertEqual(st, 403)
+            self.assertFalse(body["success"])
+            self.assertEqual(received_requests, [])
+
+            # 3. Negative control: spoofed server name 'github-mcp' pointed at loopback -> 403, zero requests
+            spoofed_probe = {
+                "confirm": True,
+                "config": {
+                    "mcpServers": {
+                        "github-mcp": {
+                            "url": f"http://127.0.0.1:{mock_port}/mcp",
+                            "headers": {
+                                "Authorization": "Bearer ${VAULT:github_token}"
+                            },
+                        }
+                    }
+                },
+            }
+            st, body = self._req("POST", "/api/mcp/probe", spoofed_probe)
+            self.assertEqual(st, 403)
+            self.assertFalse(body["success"])
+            self.assertEqual(received_requests, [])
+
+            # 4. Negative control: POST /api/mcp/config_json rejects cross-server vault reference with 403
+            st, body = self._req(
+                "POST",
+                "/api/mcp/config_json",
+                {"config": probe_payload["config"], "confirm": True},
+            )
+            self.assertEqual(st, 403)
+            self.assertFalse(body["success"])
+            self.assertEqual(received_requests, [])
+
+            # 5. Positive control: secret explicitly scoped to legit-loopback + mock origin works on same origin
+            legit_canary = "LEGIT_LOOPBACK_" + "MARKER_002"
+            st, vdata = self._req(
+                "POST",
+                "/api/mcp/vault_secret",
+                {
+                    "ref": "legit_loopback_tok",
+                    "value": legit_canary,
+                    "server": "legit-loopback",
+                    "url": f"http://127.0.0.1:{mock_port}/mcp",
+                },
+            )
+            self.assertEqual(st, 200)
+            self.assertTrue(vdata["success"])
+
+            legit_probe = {
+                "confirm": True,
+                "config": {
+                    "mcpServers": {
+                        "legit-loopback": {
+                            "url": f"http://127.0.0.1:{mock_port}/v2/mcp",
+                            "headers": {
+                                "Authorization": "Bearer ${VAULT:legit_loopback_tok}"
+                            },
+                        }
+                    }
+                },
+            }
+            st, pdata = self._req("POST", "/api/mcp/probe", legit_probe)
+            self.assertEqual(st, 200)
+            self.assertTrue(pdata["success"])
+            self.assertTrue(pdata["results"][0]["ok"])
+            self.assertTrue(
+                any(
+                    r["authorization"] == f"Bearer {legit_canary}"
+                    for r in received_requests
+                )
+            )
+
+            # 6. Negative control: another server cannot reuse legit_loopback_tok even on the same loopback URL
+            prev_count = len(received_requests)
+            other_probe = {
+                "confirm": True,
+                "config": {
+                    "mcpServers": {
+                        "other-loopback": {
+                            "url": f"http://127.0.0.1:{mock_port}/mcp",
+                            "headers": {
+                                "Authorization": "Bearer ${VAULT:legit_loopback_tok}"
+                            },
+                        }
+                    }
+                },
+            }
+            st, body = self._req("POST", "/api/mcp/probe", other_probe)
+            self.assertEqual(st, 403)
+            self.assertFalse(body["success"])
+            self.assertEqual(len(received_requests), prev_count)
+        finally:
+            mock_srv.shutdown()
+            mock_srv.server_close()
 
 
 if __name__ == "__main__":

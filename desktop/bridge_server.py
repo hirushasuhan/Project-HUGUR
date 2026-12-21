@@ -17421,6 +17421,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 safe_slug = (
                     re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "server"
                 )
+                target_origin = (
+                    _mcp_hub_mod.normalize_mcp_origin(cmd)
+                    if trans in ("http", "sse", "streamable_http")
+                    else ""
+                )
+                origin_scope = [target_origin] if target_origin else []
                 cred_ref = str(body.get("credential_ref") or "").strip()
                 secret_val = str(body.get("secret_value") or "").strip()
                 secret_env_var = str(body.get("secret_env_var") or "").strip()
@@ -17428,7 +17434,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
                 if secret_val:
                     cred_ref = cred_ref or f"mcp_{safe_slug}"
-                    _mcp_vault.set_secret(cred_ref, secret_val)
+                    _mcp_vault.set_secret(
+                        cred_ref,
+                        secret_val,
+                        allowed_servers=[name],
+                        allowed_origins=origin_scope,
+                    )
                     if secret_env_var:
                         secret_env_refs[secret_env_var] = cred_ref
 
@@ -17440,7 +17451,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         or "secret"
                     )
                     ref_id = f"mcp_{safe_slug}_{env_slug}"
-                    _mcp_vault.set_secret(ref_id, env_v)
+                    _mcp_vault.set_secret(
+                        ref_id,
+                        env_v,
+                        allowed_servers=[name],
+                        allowed_origins=origin_scope,
+                    )
                     secret_env_refs[env_k] = ref_id
                     if not cred_ref:
                         cred_ref = ref_id
@@ -17468,6 +17484,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "enabled": True,
                 }
                 servers = load_mcp_servers()
+                try:
+                    _mcp_hub.validate_server_vault_scopes(
+                        entry,
+                        saved_servers=servers,
+                        allow_bind_unscoped=True,
+                        allow_unscoped=False,
+                    )
+                except PermissionError as exc:
+                    self._send_json(
+                        {"success": False, "error": str(exc)},
+                        status=403,
+                    )
+                    return
                 existing = [s for s in servers if s.get("name") != name]
                 existing.append(entry)
                 ok_s = save_mcp_servers(existing)
@@ -17496,14 +17525,75 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
                 return
+            has_explicit_scope = any(
+                k in body
+                for k in (
+                    "server",
+                    "server_name",
+                    "allowed_servers",
+                    "url",
+                    "origin",
+                    "allowed_origins",
+                )
+            )
+            allowed_servers_arg: Optional[List[str]] = None
+            allowed_origins_arg: Optional[List[str]] = None
+            if has_explicit_scope:
+                srv_list: List[str] = []
+                for key in ("server", "server_name"):
+                    val = str(body.get(key) or "").strip()
+                    if val:
+                        srv_list.append(val)
+                raw_allowed_srvs = body.get("allowed_servers")
+                if isinstance(raw_allowed_srvs, list):
+                    srv_list.extend(
+                        str(x).strip() for x in raw_allowed_srvs if str(x).strip()
+                    )
+                orig_list: List[str] = []
+                for key in ("url", "origin"):
+                    val = str(body.get(key) or "").strip()
+                    if val:
+                        orig_list.append(val)
+                raw_allowed_origs = body.get("allowed_origins")
+                if isinstance(raw_allowed_origs, list):
+                    orig_list.extend(
+                        str(x).strip() for x in raw_allowed_origs if str(x).strip()
+                    )
+                allowed_servers_arg = srv_list
+                allowed_origins_arg = orig_list
+            else:
+                # Derive scope from existing saved MCP servers if any already reference this key
+                derived_srvs: List[str] = []
+                derived_origs: List[str] = []
+                saved_existing = (
+                    load_mcp_servers() if get_mcp_config_path().is_file() else []
+                )
+                for srv in saved_existing:
+                    srv_refs = _mcp_hub_mod.extract_vault_refs_from_server_config(srv)
+                    if any(r.lower() == clean_ref.lower() for r in srv_refs):
+                        s_name = str(srv.get("name") or "").strip()
+                        if s_name:
+                            derived_srvs.append(s_name)
+                        s_orig = _mcp_hub_mod.get_server_origin_from_config(srv)
+                        if s_orig:
+                            derived_origs.append(s_orig)
+                if derived_srvs or derived_origs:
+                    allowed_servers_arg = derived_srvs
+                    allowed_origins_arg = derived_origs
             try:
-                _mcp_vault.set_secret(clean_ref, secret_val)
+                _mcp_vault.set_secret(
+                    clean_ref,
+                    secret_val,
+                    allowed_servers=allowed_servers_arg,
+                    allowed_origins=allowed_origins_arg,
+                )
                 self._send_json(
                     {
                         "success": True,
                         "ref": clean_ref,
                         "placeholder": f"${{VAULT:{clean_ref}}}",
                         "vault_refs": _mcp_vault.list_refs(),
+                        "scope": _mcp_vault.get_secret_scope(clean_ref),
                     }
                 )
             except Exception as exc:
@@ -17554,6 +17644,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
 
             old_servers = load_mcp_servers()
+            for srv_cfg in new_servers:
+                try:
+                    _mcp_hub.validate_server_vault_scopes(
+                        srv_cfg,
+                        saved_servers=old_servers,
+                        allow_bind_unscoped=False,
+                        allow_unscoped=True,
+                    )
+                except PermissionError as exc:
+                    self._send_json(
+                        {"success": False, "error": str(exc)},
+                        status=403,
+                    )
+                    return
+
             diff = _mcp_hub_mod.diff_mcp_server_configs(old_servers, new_servers)
             if bool(body.get("dry_run", False)):
                 self._send_json(
@@ -17577,6 +17682,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=403,
                 )
                 return
+
+            for srv_cfg in new_servers:
+                try:
+                    _mcp_hub.validate_server_vault_scopes(
+                        srv_cfg,
+                        saved_servers=old_servers,
+                        allow_bind_unscoped=True,
+                        allow_unscoped=False,
+                    )
+                except PermissionError as exc:
+                    self._send_json(
+                        {"success": False, "error": str(exc)},
+                        status=403,
+                    )
+                    return
 
             ok_save = save_mcp_servers(new_servers)
             if not ok_save:
@@ -17682,6 +17802,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     for hk, hv in (item.get("secret_headers") or {}).items():
                         overrides[f"header:{hk}"] = hv
                     probe_targets.append((item, overrides))
+                saved_for_probe = (
+                    load_mcp_servers() if get_mcp_config_path().is_file() else []
+                )
+                for cfg, _overrides in probe_targets:
+                    try:
+                        _mcp_hub.validate_server_vault_scopes(
+                            cfg,
+                            saved_servers=saved_for_probe,
+                            allow_bind_unscoped=False,
+                            allow_unscoped=False,
+                        )
+                    except PermissionError as exc:
+                        self._send_json(
+                            {"success": False, "error": str(exc)},
+                            status=403,
+                        )
+                        return
                 for cfg, overrides in probe_targets:
                     try:
                         p_res = _mcp_hub.probe_server_config(
@@ -17693,6 +17830,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         p_res["transport"] = cfg.get("transport", "stdio")
                         results.append(p_res)
+                    except PermissionError as exc:
+                        self._send_json(
+                            {"success": False, "error": str(exc)},
+                            status=403,
+                        )
+                        return
                     except Exception as exc:
                         results.append(
                             {
@@ -17746,6 +17889,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     self._send_json({"success": False, "error": str(exc)}, status=400)
                     return
+                old_servers = (
+                    load_mcp_servers() if get_mcp_config_path().is_file() else []
+                )
                 requested_names = body.get("servers")
                 if isinstance(requested_names, list) and requested_names:
                     req_set = {
@@ -17755,7 +17901,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         s for s in parsed_servers if s.get("name") in req_set
                     ]
                 else:
-                    old_servers = load_mcp_servers()
                     diff = _mcp_hub_mod.diff_mcp_server_configs(
                         old_servers, parsed_servers
                     )
@@ -17779,6 +17924,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         status=400,
                     )
                     return
+                for srv_cfg in target_servers:
+                    try:
+                        _mcp_hub.validate_server_vault_scopes(
+                            srv_cfg,
+                            saved_servers=old_servers,
+                            allow_bind_unscoped=False,
+                            allow_unscoped=False,
+                        )
+                    except PermissionError as exc:
+                        self._send_json(
+                            {"success": False, "error": str(exc)},
+                            status=403,
+                        )
+                        return
                 probe_results: List[Dict[str, Any]] = []
                 for srv_cfg in target_servers:
                     s_name = str(srv_cfg.get("name") or "")
@@ -17790,6 +17949,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             timeout_sec=15.0,
                         )
                         probe_results.append(res)
+                    except PermissionError as exc:
+                        self._send_json(
+                            {"success": False, "error": str(exc)},
+                            status=403,
+                        )
+                        return
                     except Exception as exc:
                         probe_results.append(
                             {
@@ -17876,6 +18041,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "env": safe_env,
                 }
                 try:
+                    _mcp_hub.validate_server_vault_scopes(
+                        probe_cfg,
+                        saved_servers=(
+                            load_mcp_servers()
+                            if get_mcp_config_path().is_file()
+                            else []
+                        ),
+                        allow_bind_unscoped=False,
+                        allow_unscoped=False,
+                    )
                     p_res = _mcp_hub.probe_server_config(
                         probe_cfg,
                         secret_overrides=overrides,
@@ -17892,6 +18067,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "results": [p_res],
                         }
                     )
+                except PermissionError as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=403)
                 except Exception as exc:
                     self._send_json({"success": False, "error": str(exc)}, status=400)
                 return
@@ -17927,6 +18104,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             for srv_cfg in target_servers:
                 s_name = str(srv_cfg.get("name") or "")
                 try:
+                    _mcp_hub.validate_server_vault_scopes(
+                        srv_cfg,
+                        saved_servers=saved,
+                        allow_bind_unscoped=False,
+                        allow_unscoped=False,
+                    )
                     res = _mcp_hub.probe_server_config(
                         srv_cfg,
                         confirm_fn=lambda _req: True,
@@ -17934,6 +18117,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         timeout_sec=15.0,
                     )
                     probe_results.append(res)
+                except PermissionError as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=403)
+                    return
                 except Exception as exc:
                     probe_results.append(
                         {
@@ -18020,6 +18206,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 safe_slug = (
                     re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "server"
                 )
+                item_origin = _mcp_hub_mod.get_server_origin_from_config(item)
+                item_origin_scope = [item_origin] if item_origin else []
                 secret_env_refs: Dict[str, str] = {}
                 secret_header_refs: Dict[str, str] = {}
                 primary_cred_ref = ""
@@ -18033,7 +18221,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         or "secret"
                     )
                     ref_id = f"mcp_{safe_slug}_{env_slug}"
-                    _mcp_vault.set_secret(ref_id, env_v)
+                    _mcp_vault.set_secret(
+                        ref_id,
+                        env_v,
+                        allowed_servers=[name],
+                        allowed_origins=item_origin_scope,
+                    )
                     secret_env_refs[env_k] = ref_id
                     if not primary_cred_ref:
                         primary_cred_ref = ref_id
@@ -18047,7 +18240,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         or "header"
                     )
                     ref_id = f"mcp_{safe_slug}_hdr_{hdr_slug}"
-                    _mcp_vault.set_secret(ref_id, hdr_v)
+                    _mcp_vault.set_secret(
+                        ref_id,
+                        hdr_v,
+                        allowed_servers=[name],
+                        allowed_origins=item_origin_scope,
+                    )
                     secret_header_refs[hdr_k] = ref_id
                     if not primary_cred_ref:
                         primary_cred_ref = ref_id
@@ -18179,6 +18377,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     cfg, confirm_fn=lambda _req: True, allow_unpinned=True
                 )
                 self._send_json({"success": True, "live": info})
+            except PermissionError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=403)
             except Exception as exc:
                 self._send_json({"success": False, "error": str(exc)}, status=400)
         elif path == "/api/mcp/call_tool":
