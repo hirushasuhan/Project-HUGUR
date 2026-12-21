@@ -10,7 +10,6 @@ Aligns local agent execution telemetry with:
 from __future__ import annotations
 
 import datetime
-import hashlib
 import json
 import os
 import threading
@@ -126,32 +125,6 @@ class TraceCollector:
         return {
             "trace_id": uuid.uuid4().hex[:24],
             "span_id": uuid.uuid4().hex[:16],
-        }
-
-    @staticmethod
-    def make_expectation(
-        kind: str,
-        spec: Any,
-        *,
-        scope: str = "trace",
-        gate: bool = False,
-        expect_id: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        if kind not in _EXPECT_KINDS:
-            raise ValueError(f"Unsupported expectation kind: {kind!r}")
-        if scope not in _EXPECT_SCOPES:
-            raise ValueError(f"Unsupported expectation scope: {scope!r}")
-        clean_spec = _scrub_json_obj(spec)
-        eid = expect_id
-        if not eid:
-            canon = json.dumps(clean_spec, sort_keys=True, ensure_ascii=False)
-            eid = hashlib.sha256(f"{kind}:{canon}".encode()).hexdigest()[:12]
-        return {
-            "id": eid,
-            "kind": kind,
-            "spec": clean_spec,
-            "scope": scope,
-            "gate": bool(gate),
         }
 
     def record_span(self, span: TraceSpan) -> Dict[str, Any]:

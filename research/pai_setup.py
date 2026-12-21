@@ -1082,10 +1082,6 @@ class CancelToken:
     def is_cancelled(self) -> bool:
         return self._cancelled.is_set()
 
-    def raise_if_cancelled(self) -> None:
-        if self._cancelled.is_set():
-            raise DownloadCancelledError("Download cancelled by user")
-
 
 class PullProgressTracker:
     """
