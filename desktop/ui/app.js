@@ -32941,6 +32941,9 @@ const _devServerState = {
   suggestedPort: null,
   snippetTab: "cursor",
   logFilter: "all",
+  lastLogId: null,
+  lastRenderedFilter: null,
+  logRequestSeq: 0,
   logsPaused: false,
   pollTimer: null,
 };
@@ -33085,81 +33088,133 @@ function _devFormatLatency(ms) {
   return `${Math.round(n)}ms`;
 }
 
-function _devRenderLogs(payload) {
+function _devCreateEmptyLogRow(filter) {
+  const tr = document.createElement("tr");
+  const td = document.createElement("td");
+  td.colSpan = 6;
+  td.className = "dev-logs-empty";
+  td.textContent =
+    filter === "all"
+      ? "No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions."
+      : "No matching server logs for this filter.";
+  tr.appendChild(td);
+  return tr;
+}
+
+function _devCreateLogRow(entry) {
+  const tr = document.createElement("tr");
+
+  const tdTime = document.createElement("td");
+  tdTime.className = "dev-log-time";
+  tdTime.textContent = entry.time_display || "";
+  tr.appendChild(tdTime);
+
+  const tdMethod = document.createElement("td");
+  const mPill = document.createElement("span");
+  mPill.className = "dev-method-pill";
+  mPill.textContent = entry.method || "GET";
+  tdMethod.appendChild(mPill);
+  tr.appendChild(tdMethod);
+
+  const tdPath = document.createElement("td");
+  tdPath.textContent = entry.path || "";
+  if (entry.error) {
+    const errSpan = document.createElement("span");
+    errSpan.className = "dev-log-error-sub";
+    errSpan.title = entry.error;
+    errSpan.textContent = entry.error;
+    tdPath.appendChild(errSpan);
+  }
+  tr.appendChild(tdPath);
+
+  const tdModel = document.createElement("td");
+  const modelSpan = document.createElement("span");
+  modelSpan.textContent = entry.model || "-";
+  tdModel.appendChild(modelSpan);
+  if (entry.stream) {
+    const streamBadge = document.createElement("span");
+    streamBadge.className = "dev-stream-pill";
+    streamBadge.textContent = "stream";
+    tdModel.appendChild(streamBadge);
+  }
+  tr.appendChild(tdModel);
+
+  const tdStatus = document.createElement("td");
+  const st = Number(entry.status || 0);
+  tdStatus.className = st >= 400 ? "dev-status-err" : "dev-status-ok";
+  tdStatus.textContent = entry.status_text || String(st);
+  tr.appendChild(tdStatus);
+
+  const tdLatency = document.createElement("td");
+  tdLatency.className = "dev-col-right";
+  tdLatency.textContent = _devFormatLatency(entry.latency_ms);
+  tr.appendChild(tdLatency);
+
+  return tr;
+}
+
+function _devRenderLogs(payload, options = {}) {
   const tbody = document.getElementById("dev-logs-tbody");
   const countBadge = document.getElementById("dev-logs-count");
   if (!tbody) return;
   const logs = Array.isArray(payload?.logs) ? payload.logs : [];
   const total = Number(payload?.total ?? logs.length);
-  if (countBadge) {
-    countBadge.textContent = `${total} ${total === 1 ? "event" : "events"}`;
+  const latestId = typeof payload?.latest_id === "number" ? payload.latest_id : null;
+  const reset = Boolean(payload?.reset);
+  const filter = options.filter || _devServerState.logFilter || "all";
+  const incremental = Boolean(options.incremental) && !reset;
+
+  const badgeText = `${total} ${total === 1 ? "event" : "events"}`;
+  if (countBadge && countBadge.textContent !== badgeText) {
+    countBadge.textContent = badgeText;
   }
-  tbody.textContent = "";
-  if (logs.length === 0) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 6;
-    td.className = "dev-logs-empty";
-    td.textContent =
-      _devServerState.logFilter === "all"
-        ? "No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions."
-        : "No matching server logs for this filter.";
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+
+  const isShowingEmpty =
+    tbody.children.length === 1 &&
+    Boolean(tbody.firstElementChild?.querySelector(".dev-logs-empty"));
+
+  if (incremental) {
+    if (latestId !== null) {
+      _devServerState.lastLogId = latestId;
+    }
+    _devServerState.lastRenderedFilter = filter;
+    if (logs.length === 0) {
+      if (total === 0 && !isShowingEmpty) {
+        const frag = document.createDocumentFragment();
+        frag.appendChild(_devCreateEmptyLogRow(filter));
+        tbody.textContent = "";
+        tbody.appendChild(frag);
+      }
+      return;
+    }
+    const emptyRow = tbody.querySelector(".dev-logs-empty")?.closest("tr");
+    if (emptyRow && emptyRow.parentElement === tbody) {
+      emptyRow.remove();
+    }
+    const frag = document.createDocumentFragment();
+    for (const entry of logs) {
+      frag.appendChild(_devCreateLogRow(entry));
+    }
+    tbody.insertBefore(frag, tbody.firstChild);
+    while (tbody.children.length > 200) {
+      tbody.removeChild(tbody.lastElementChild);
+    }
     return;
   }
 
-  for (const entry of logs) {
-    const tr = document.createElement("tr");
+  _devServerState.lastLogId = latestId;
+  _devServerState.lastRenderedFilter = filter;
 
-    const tdTime = document.createElement("td");
-    tdTime.className = "dev-log-time";
-    tdTime.textContent = entry.time_display || "";
-    tr.appendChild(tdTime);
-
-    const tdMethod = document.createElement("td");
-    const mPill = document.createElement("span");
-    mPill.className = "dev-method-pill";
-    mPill.textContent = entry.method || "GET";
-    tdMethod.appendChild(mPill);
-    tr.appendChild(tdMethod);
-
-    const tdPath = document.createElement("td");
-    tdPath.textContent = entry.path || "";
-    if (entry.error) {
-      const errSpan = document.createElement("span");
-      errSpan.className = "dev-log-error-sub";
-      errSpan.title = entry.error;
-      errSpan.textContent = entry.error;
-      tdPath.appendChild(errSpan);
+  const frag = document.createDocumentFragment();
+  if (logs.length === 0) {
+    frag.appendChild(_devCreateEmptyLogRow(filter));
+  } else {
+    for (const entry of logs) {
+      frag.appendChild(_devCreateLogRow(entry));
     }
-    tr.appendChild(tdPath);
-
-    const tdModel = document.createElement("td");
-    const modelSpan = document.createElement("span");
-    modelSpan.textContent = entry.model || "-";
-    tdModel.appendChild(modelSpan);
-    if (entry.stream) {
-      const streamBadge = document.createElement("span");
-      streamBadge.className = "dev-stream-pill";
-      streamBadge.textContent = "stream";
-      tdModel.appendChild(streamBadge);
-    }
-    tr.appendChild(tdModel);
-
-    const tdStatus = document.createElement("td");
-    const st = Number(entry.status || 0);
-    tdStatus.className = st >= 400 ? "dev-status-err" : "dev-status-ok";
-    tdStatus.textContent = entry.status_text || String(st);
-    tr.appendChild(tdStatus);
-
-    const tdLatency = document.createElement("td");
-    tdLatency.className = "dev-col-right";
-    tdLatency.textContent = _devFormatLatency(entry.latency_ms);
-    tr.appendChild(tdLatency);
-
-    tbody.appendChild(tr);
   }
+  tbody.textContent = "";
+  tbody.appendChild(frag);
 }
 
 async function fetchDeveloperServerStatus() {
@@ -33173,12 +33228,30 @@ async function fetchDeveloperServerStatus() {
 
 async function fetchDeveloperServerLogs() {
   if (_devServerState.logsPaused) return;
+  const reqFilter = _devServerState.logFilter || "all";
+  const reqSeq = ++_devServerState.logRequestSeq;
+  const useCursor =
+    _devServerState.lastLogId !== null &&
+    _devServerState.lastRenderedFilter === reqFilter;
   try {
-    const q = encodeURIComponent(_devServerState.logFilter || "all");
-    const resp = await fetch(`${API_BASE}/api/local-server/logs?status=${q}&limit=200`);
+    const q = encodeURIComponent(reqFilter);
+    let url = `${API_BASE}/api/local-server/logs?status=${q}&limit=200&include_headers=false`;
+    if (useCursor) {
+      url += `&after_id=${encodeURIComponent(_devServerState.lastLogId)}`;
+    }
+    const resp = await fetch(url);
     if (!resp.ok) return;
     const data = await resp.json();
-    _devRenderLogs(data);
+    if (
+      reqSeq !== _devServerState.logRequestSeq ||
+      reqFilter !== (_devServerState.logFilter || "all")
+    ) {
+      return;
+    }
+    _devRenderLogs(data, {
+      incremental: useCursor && !data?.reset,
+      filter: reqFilter,
+    });
   } catch (_) {}
 }
 
@@ -33470,6 +33543,7 @@ function setupDeveloperLocalServer() {
       document.querySelectorAll("[data-dev-log-filter]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       _devServerState.logFilter = btn.getAttribute("data-dev-log-filter") || "all";
+      _devServerState.lastLogId = null;
       fetchDeveloperServerLogs();
     });
   });
@@ -33486,12 +33560,18 @@ function setupDeveloperLocalServer() {
   if (clearBtn) {
     clearBtn.addEventListener("click", async () => {
       try {
+        _devServerState.logRequestSeq += 1;
+        _devServerState.lastLogId = null;
+        _devServerState.lastRenderedFilter = null;
         await fetch(`${API_BASE}/api/local-server/logs/clear`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
         });
-        _devRenderLogs({ total: 0, logs: [] });
+        _devRenderLogs(
+          { total: 0, logs: [], reset: true },
+          { incremental: false, filter: _devServerState.logFilter || "all" }
+        );
       } catch (_) {}
     });
   }

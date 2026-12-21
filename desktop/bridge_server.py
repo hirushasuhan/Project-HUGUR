@@ -14830,8 +14830,28 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
             except ValueError:
                 limit = 200
+            after_id_raw = (query_params.get("after_id", [""])[0] or "").strip()
+            after_id: Optional[int] = None
+            if after_id_raw:
+                try:
+                    parsed_after_id = int(after_id_raw)
+                    if parsed_after_id >= 0:
+                        after_id = parsed_after_id
+                except ValueError:
+                    after_id = None
+            include_headers_raw = (
+                (query_params.get("include_headers", ["true"])[0] or "true")
+                .strip()
+                .lower()
+            )
+            include_headers = include_headers_raw not in ("0", "false", "no", "off")
             self._send_json(
-                _openai_local_server.get_logs(status_filter=status_filter, limit=limit)
+                _openai_local_server.get_logs(
+                    status_filter=status_filter,
+                    limit=limit,
+                    after_id=after_id,
+                    include_headers=include_headers,
+                )
             )
         elif path == "/api/rag/collections":
             self._send_json(
@@ -26819,6 +26839,7 @@ class OpenAILocalServer:
         )
         self._logs: deque = deque(maxlen=_OPENAI_LOG_BUFFER_MAX)
         self._log_seq: int = 0
+        self._cleared_at_seq: int = 0
         self._httpd: Optional[_LoopbackOpenAIHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._bound_port: Optional[int] = None
@@ -26972,28 +26993,64 @@ class OpenAILocalServer:
             self._logs.append(entry)
             return entry
 
-    def get_logs(self, status_filter: str = "all", limit: int = 200) -> Dict[str, Any]:
+    def get_logs(
+        self,
+        status_filter: str = "all",
+        limit: int = 200,
+        after_id: Optional[int] = None,
+        include_headers: bool = True,
+    ) -> Dict[str, Any]:
         with self._logs_lock:
+            latest_id = self._log_seq
+            total = len(self._logs)
+            if after_id is not None and after_id == latest_id:
+                return {
+                    "success": True,
+                    "total": total,
+                    "count": 0,
+                    "latest_id": latest_id,
+                    "reset": False,
+                    "logs": [],
+                }
+            cleared_at_seq = self._cleared_at_seq
             all_entries = list(self._logs)
-        total = len(all_entries)
-        if status_filter == "2xx":
-            filtered = [e for e in all_entries if 200 <= e["status"] < 300]
-        elif status_filter in ("err", "error", "4xx", "5xx", "4xx/5xx"):
-            filtered = [e for e in all_entries if e["status"] >= 400]
-        else:
-            filtered = all_entries
-        # Newest first for live log table
-        filtered = list(reversed(filtered))[:limit]
+        reset = after_id is not None and (
+            after_id > latest_id or (cleared_at_seq > 0 and after_id <= cleared_at_seq)
+        )
+        effective_after_id = None if reset else after_id
+        max_items = max(0, int(limit))
+        filtered: List[Dict[str, Any]] = []
+        if max_items > 0:
+            # Newest first for live log table
+            for entry in reversed(all_entries):
+                if effective_after_id is not None and entry["id"] <= effective_after_id:
+                    break
+                if status_filter == "2xx":
+                    if not (200 <= entry["status"] < 300):
+                        continue
+                elif status_filter in ("err", "error", "4xx", "5xx", "4xx/5xx"):
+                    if entry["status"] < 400:
+                        continue
+                filtered.append(entry)
+                if len(filtered) >= max_items:
+                    break
+        if not include_headers:
+            filtered = [
+                {k: v for k, v in entry.items() if k != "headers"} for entry in filtered
+            ]
         return {
             "success": True,
             "total": total,
             "count": len(filtered),
+            "latest_id": latest_id,
+            "reset": reset,
             "logs": filtered,
         }
 
     def clear_logs(self) -> Dict[str, Any]:
         with self._logs_lock:
             self._logs.clear()
+            self._cleared_at_seq = self._log_seq
         return {"success": True, "total": 0}
 
     def get_status(self) -> Dict[str, Any]:
