@@ -527,6 +527,93 @@ async function fetchBridgeJson(pathOrUrl, options = {}) {
 }
 window.fetchBridgeJson = fetchBridgeJson;
 
+async function runBridgeAction(pathOrUrl, options = {}) {
+  const {
+    method = "POST",
+    body = undefined,
+    headers = undefined,
+    timeoutMs = 8000,
+    button = null,
+    busyLabel = "Working...",
+    errorTitle = "Action Failed",
+    errorMessage = "Could not complete the requested action.",
+    skipHealthSync = false,
+    signal = undefined,
+  } = options || {};
+
+  let prevDisabled = false;
+  let prevText = "";
+  let prevBusy = null;
+  if (button) {
+    prevDisabled = Boolean(button.disabled);
+    prevText = button.textContent || "";
+    prevBusy = button.getAttribute("aria-busy");
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    if (busyLabel) button.textContent = busyLabel;
+  }
+
+  try {
+    const fetchOpts = { method, timeoutMs, skipHealthSync, signal };
+    if (body !== undefined) {
+      fetchOpts.headers = { "Content-Type": "application/json", ...(headers || {}) };
+      fetchOpts.body = typeof body === "string" ? body : JSON.stringify(body);
+    } else if (headers) {
+      fetchOpts.headers = headers;
+    }
+
+    const res = await fetchBridgeJson(pathOrUrl, fetchOpts);
+    const data = res && res.data && typeof res.data === "object" ? res.data : null;
+    if (!res.ok || !data || data.success === false) {
+      const serverErr =
+        data && typeof data.error === "string" && data.error.trim().length > 0 && data.error.trim().length < 180
+          ? data.error.trim()
+          : "";
+      const detail = serverErr || (res && res.message) || errorMessage;
+      if (typeof showToast === "function") {
+        showToast(detail, "error", errorTitle);
+      }
+      return {
+        ok: false,
+        status: (res && res.status) || 0,
+        kind: (res && res.kind) || "error",
+        data,
+        message: detail,
+      };
+    }
+
+    return { ok: true, status: res.status, data };
+  } finally {
+    if (button && button.isConnected) {
+      button.disabled = prevDisabled;
+      if (busyLabel) button.textContent = prevText;
+      if (prevBusy === null) button.removeAttribute("aria-busy");
+      else button.setAttribute("aria-busy", prevBusy);
+    }
+  }
+}
+window.runBridgeAction = runBridgeAction;
+
+const FIPA_PERFORMATIVE_LABELS = Object.freeze({
+  HANDOFF: "Handed off",
+  INFORM: "Update",
+  REQUEST: "Request",
+  PROPOSE: "Proposal",
+  ACCEPT_PROPOSAL: "Approved",
+  REJECT_PROPOSAL: "Declined",
+  FAILURE: "Blocked",
+});
+
+function formatPerformativeLabel(rawPerformative) {
+  const key = String(rawPerformative || "INFORM").trim().toUpperCase();
+  if (FIPA_PERFORMATIVE_LABELS[key]) {
+    return FIPA_PERFORMATIVE_LABELS[key];
+  }
+  const readable = key.replace(/_/g, " ").toLowerCase();
+  return readable ? readable.charAt(0).toUpperCase() + readable.slice(1) : "Update";
+}
+window.formatPerformativeLabel = formatPerformativeLabel;
+
 function formatPanelErrorMessage(subject, resultOrMsg) {
   const detail = (resultOrMsg && typeof resultOrMsg === "object" && resultOrMsg.message)
     ? resultOrMsg.message
@@ -1178,9 +1265,9 @@ const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
   "ticket-new-assignee": "New ticket assignee",
   "routine-new-title": "Recurring routine title",
   "routine-new-role": "Recurring routine role",
-  "para-new-cat": "PARA memory category",
-  "para-new-name": "PARA memory topic",
-  "para-new-content": "PARA memory content",
+  "para-new-cat": "Team memory category",
+  "para-new-name": "Team memory topic",
+  "para-new-content": "Team memory content",
   "pai-dialog-input": "Dialog input",
   "rag-new-collection-name": "New collection name",
   "rag-file-input": "Upload document to local RAG collection",
@@ -15017,22 +15104,41 @@ function setupTeam() {
 let _lastOfficeControlSnapshot = null;
 
 async function fetchOfficeControlPlane() {
-  try {
-    const q = activeProjectPath ? `?project_dir=${encodeURIComponent(activeProjectPath)}` : "";
-    const res = await fetch(`${API_BASE}/api/team/office_control${q}`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data && data.success) {
-      _lastOfficeControlSnapshot = data;
-      if (data.org_chart) {
-        syncOfficeRosterSelectors(data.org_chart);
-      }
-      renderOfficeControlPanes(data);
-      return data;
+  const q = activeProjectPath ? `?project_dir=${encodeURIComponent(activeProjectPath)}` : "";
+  const res = await fetchBridgeJson(`/api/team/office_control${q}`, { timeoutMs: 8000 });
+  if (res.ok && res.data && res.data.success !== false) {
+    BridgeConnectionStore.clearFailedPanel("office-control");
+    const data = res.data;
+    _lastOfficeControlSnapshot = data;
+    if (data.org_chart) {
+      syncOfficeRosterSelectors(data.org_chart);
     }
-  } catch (err) {
-    console.warn("Office control plane fetch error:", err);
+    renderOfficeControlPanes(data);
+    return data;
   }
+
+  const errDetail =
+    (res.data && typeof res.data.error === "string" && res.data.error.trim()) ||
+    res.message ||
+    "The local HUGUR bridge is unreachable.";
+  _lastRenderedTicketsSig = "__error__";
+  _lastRenderedRoutinesSig = "__error__";
+  _lastRenderedParaSig = "__error__";
+  renderPanelErrorState(document.getElementById("office-ticket-board"), {
+    message: formatPanelErrorMessage("the ticket queue", errDetail),
+    panelKey: "office-control",
+    onRetry: fetchOfficeControlPlane,
+  });
+  renderPanelErrorState(document.getElementById("office-routines-list"), {
+    message: formatPanelErrorMessage("scheduled routines", errDetail),
+    panelKey: "office-control",
+    onRetry: fetchOfficeControlPlane,
+  });
+  renderPanelErrorState(document.getElementById("office-para-list"), {
+    message: formatPanelErrorMessage("team memory", errDetail),
+    panelKey: "office-control",
+    onRetry: fetchOfficeControlPlane,
+  });
   return null;
 }
 
@@ -15067,25 +15173,33 @@ function ensureOfficeControlPaneListeners() {
       const toggleBtn = ev.target && ev.target.closest ? ev.target.closest("[data-toggle-routine]") : null;
       if (toggleBtn) {
         const rid = toggleBtn.getAttribute("data-toggle-routine");
-        await fetch(`${API_BASE}/api/team/routine`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "toggle", routine_id: rid }),
+        const result = await runBridgeAction("/api/team/routine", {
+          body: { action: "toggle", routine_id: rid },
+          button: toggleBtn,
+          busyLabel: "Updating...",
+          errorTitle: "Routine Update Failed",
+          errorMessage: "Could not update the routine status.",
         });
-        fetchOfficeControlPlane();
+        if (result.ok) {
+          await fetchOfficeControlPlane();
+        }
         return;
       }
       const checkBtn = ev.target && ev.target.closest ? ev.target.closest("[data-check-routine]") : null;
       if (checkBtn) {
         const rid = checkBtn.getAttribute("data-check-routine");
-        const res = await fetch(`${API_BASE}/api/team/routine`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" }),
+        const result = await runBridgeAction("/api/team/routine", {
+          body: { action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" },
+          button: checkBtn,
+          busyLabel: "Checking...",
+          errorTitle: "Routine Check Failed",
+          errorMessage: "Could not check routine readiness.",
         });
-        const rdata = await res.json().catch(() => ({}));
-        showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
-        fetchOfficeControlPlane();
+        if (result.ok) {
+          const rdata = result.data || {};
+          showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
+          await fetchOfficeControlPlane();
+        }
       }
     });
   }
@@ -15140,7 +15254,7 @@ function renderOfficeControlPanes(data) {
     if (ticketsSig !== _lastRenderedTicketsSig || boardEl.childElementCount === 0) {
       _lastRenderedTicketsSig = ticketsSig;
       if (tickets.length === 0) {
-        boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>`;
+        boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track ownership and blockers.</div>`;
       } else {
         const existingById = new Map();
         Array.from(boardEl.children).forEach((child) => {
@@ -15692,93 +15806,99 @@ function bindOfficeControlPlaneEvents() {
     }
   });
 
-  document.getElementById("btn-office-toggle-pause")?.addEventListener("click", async () => {
+  document.getElementById("btn-office-toggle-pause")?.addEventListener("click", async (ev) => {
+    const pauseBtn = ev.currentTarget || document.getElementById("btn-office-toggle-pause");
     const roles = (_lastOfficeState && _lastOfficeState.roles) || {};
     const cur = roles[_selectedOfficeRole] || {};
     const isPaused = cur.lifecycle_state === "paused" || String(cur.status || "").toUpperCase() === "PAUSED";
     const action = isPaused ? "resume" : "pause";
-    const res = await fetch(`${API_BASE}/api/team/hire`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, role: _selectedOfficeRole }),
+    const result = await runBridgeAction("/api/team/hire", {
+      body: { action, role: _selectedOfficeRole },
+      button: pauseBtn,
+      busyLabel: isPaused ? "Resuming..." : "Pausing...",
+      errorTitle: "Desk Lifecycle Failed",
+      errorMessage: "Could not update desk lifecycle.",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       showToast(`${_selectedOfficeRole} ${action}d.`, "info", "Org Lifecycle");
       await fetchOfficeStatusOnce(_activeOfficeRunId, "");
-    } else {
-      showToast(d.error || "Could not update desk lifecycle.", "error");
     }
   });
 
-  document.getElementById("btn-office-raise-budget")?.addEventListener("click", async () => {
+  document.getElementById("btn-office-raise-budget")?.addEventListener("click", async (ev) => {
+    const budgetBtn = ev.currentTarget || document.getElementById("btn-office-raise-budget");
     const cur = (_lastOfficeState && _lastOfficeState.budget) || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.budget) || {};
     const nextCalls = Math.min(200, Math.max(12, Number(cur.calls_limit || 28) + 12));
     const nextTokens = Math.min(2000000, Math.max(40000, Number(cur.token_budget || 120000) + 60000));
-    const res = await fetch(`${API_BASE}/api/team/budget`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ calls_limit: nextCalls, token_budget: nextTokens }),
+    const result = await runBridgeAction("/api/team/budget", {
+      body: { calls_limit: nextCalls, token_budget: nextTokens },
+      button: budgetBtn,
+      busyLabel: "Updating...",
+      errorTitle: "Budget Update Failed",
+      errorMessage: "Could not raise the sprint budget.",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       showToast(`Raised sprint cap to ${nextCalls} calls / ${Math.round(nextTokens / 1000)}k tokens.`, "success", "Budget Guardrail");
       await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane()]);
     }
   });
 
-  document.getElementById("btn-add-ticket")?.addEventListener("click", async () => {
+  document.getElementById("btn-add-ticket")?.addEventListener("click", async (ev) => {
+    const addTicketBtn = ev.currentTarget || document.getElementById("btn-add-ticket");
     const titleEl = document.getElementById("ticket-new-title");
     const roleEl = document.getElementById("ticket-new-assignee");
     const title = (titleEl?.value || "").trim();
     if (!title) return;
-    const res = await fetch(`${API_BASE}/api/team/ticket`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "create", title, assignee_role: roleEl?.value || "senior_developer" }),
+    const result = await runBridgeAction("/api/team/ticket", {
+      body: { action: "create", title, assignee_role: roleEl?.value || "senior_developer" },
+      button: addTicketBtn,
+      busyLabel: "Adding...",
+      errorTitle: "Ticket Creation Failed",
+      errorMessage: "Could not create the ticket.",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       if (titleEl) titleEl.value = "";
-      renderOfficeControlPanes(d);
+      renderOfficeControlPanes(result.data);
     }
   });
 
-  document.getElementById("btn-add-routine")?.addEventListener("click", async () => {
+  document.getElementById("btn-add-routine")?.addEventListener("click", async (ev) => {
+    const addRoutineBtn = ev.currentTarget || document.getElementById("btn-add-routine");
     const titleEl = document.getElementById("routine-new-title");
     const roleEl = document.getElementById("routine-new-role");
     const title = (titleEl?.value || "").trim();
     if (!title) return;
-    const res = await fetch(`${API_BASE}/api/team/routine`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "create", title, assignee_role: roleEl?.value || "qa_engineer", require_workspace_activity: true }),
+    const result = await runBridgeAction("/api/team/routine", {
+      body: { action: "create", title, assignee_role: roleEl?.value || "qa_engineer", require_workspace_activity: true },
+      button: addRoutineBtn,
+      busyLabel: "Adding...",
+      errorTitle: "Routine Creation Failed",
+      errorMessage: "Could not create the scheduled routine.",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       if (titleEl) titleEl.value = "";
-      fetchOfficeControlPlane();
+      await fetchOfficeControlPlane();
     }
   });
 
-  document.getElementById("btn-add-para")?.addEventListener("click", async () => {
+  document.getElementById("btn-add-para")?.addEventListener("click", async (ev) => {
+    const addParaBtn = ev.currentTarget || document.getElementById("btn-add-para");
     const cat = document.getElementById("para-new-cat")?.value || "daily";
     const nameEl = document.getElementById("para-new-name");
     const bodyEl = document.getElementById("para-new-content");
     const content = (bodyEl?.value || "").trim();
     if (!content) return;
-    const res = await fetch(`${API_BASE}/api/team/para_memory`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "save", category: cat, name: (nameEl?.value || "note").trim() || "note", content }),
+    const result = await runBridgeAction("/api/team/para_memory", {
+      body: { action: "save", category: cat, name: (nameEl?.value || "note").trim() || "note", content },
+      button: addParaBtn,
+      busyLabel: "Saving...",
+      errorTitle: "Team Memory Save Failed",
+      errorMessage: "Could not save to Team Memory (secret protection active).",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       if (bodyEl) bodyEl.value = "";
       showToast("Saved note to Team Memory.", "success", "Team Memory");
-      fetchOfficeControlPlane();
-    } else {
-      showToast(d.error || "Could not save to Team Memory (secret protection active).", "error");
+      await fetchOfficeControlPlane();
     }
   });
 }
@@ -16010,9 +16130,16 @@ function renderOfficeWires(handoff, opts = {}) {
     if (handoff && fromRole && toRole) {
       const fShort = (OFFICE_ROLE_UI[fromRole] || {}).badge || fromRole.toUpperCase();
       const tShort = toRole === "user" ? "YOU" : ((OFFICE_ROLE_UI[toRole] || {}).badge || toRole.toUpperCase());
-      chipEl.textContent = `${fShort} --${perf}--> ${tShort}: ${label}`;
+      const actionLabel = formatPerformativeLabel(perf);
+      chipEl.textContent = label
+        ? `${fShort} -> ${tShort} · ${actionLabel}: ${label}`
+        : `${fShort} -> ${tShort} · ${actionLabel}`;
+      chipEl.setAttribute("data-performative", perf);
+      chipEl.title = label ? `${fShort} -> ${tShort} (${perf}): ${label}` : `${fShort} -> ${tShort} (${perf})`;
       chipEl.classList.remove("hidden");
     } else {
+      chipEl.removeAttribute("data-performative");
+      chipEl.removeAttribute("title");
       chipEl.classList.add("hidden");
     }
   }
@@ -16279,9 +16406,10 @@ function renderVirtualOfficeStage(state, opts = {}) {
     const pol = state.execution_policy;
     const availGb = pol.avail_ram_mb > 0 ? ` · ${(pol.avail_ram_mb / 1024).toFixed(1)} GB Free` : "";
     const cloudTxt = pol.cloud_fallback_available ? " · Cloud Overflow On" : " · Local Only";
-    const nextPolText = `${pol.mode === "parallel_local" ? "Parallel Ready" : "Sequential RAM-Safe"}${availGb}${cloudTxt}`;
+    const nextPolText = `${pol.mode === "parallel_local" ? "Parallel Ready" : "One-at-a-Time (Memory-Safe)"}${availGb}${cloudTxt}`;
     if (policyEl.textContent !== nextPolText) policyEl.textContent = nextPolText;
-    if (policyEl.title !== (pol.reason || "")) policyEl.title = pol.reason || "";
+    const nextPolTitle = pol.reason || "Runs one local specialist at a time to protect host memory";
+    if (policyEl.title !== nextPolTitle) policyEl.title = nextPolTitle;
     policyEl.classList.toggle("cloud-ready", Boolean(pol.cloud_fallback_available));
   }
 
@@ -16914,12 +17042,14 @@ function renderTeamMessages(messages) {
     if (_renderedFipaMsgIds.has(key)) return;
     _renderedFipaMsgIds.add(key);
     const card = document.createElement("div");
-    const perf = (msg.performative || "inform").toLowerCase();
+    const rawPerf = String(msg.performative || "INFORM").trim().toUpperCase() || "INFORM";
+    const perf = rawPerf.toLowerCase();
+    const perfLabel = formatPerformativeLabel(rawPerf);
     card.className = `fipa-msg-card ${perf}`;
     card.setAttribute("data-msg-id", key);
     card.innerHTML = `
       <div class="fipa-header">
-        <span class="fipa-badge">[${escapeHtml(msg.performative || "INFORM")}]</span>
+        <span class="fipa-badge" data-performative="${escapeHtml(rawPerf)}" title="Protocol action: ${escapeHtml(rawPerf)}">${escapeHtml(perfLabel)}</span>
         <span class="fipa-agents"><strong>${escapeHtml(msg.sender)}</strong> &rarr; <strong>${escapeHtml(msg.recipient)}</strong></span>
       </div>
       <div class="fipa-body">${escapeHtml(msg.content)}</div>
@@ -29778,38 +29908,50 @@ async function loadCoworkData() {
       });
 
       tasksTable.querySelectorAll(".btn-pause-task").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          const tid = e.target.getAttribute("data-id");
-          await fetch("http://127.0.0.1:8765/api/cowork/tasks/pause", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: tid })
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-id");
+          const result = await runBridgeAction("/api/cowork/tasks/pause", {
+            body: { task_id: tid },
+            button: btn,
+            busyLabel: "Pausing...",
+            errorTitle: "Pause Task Failed",
+            errorMessage: "Could not pause the task.",
           });
-          loadCoworkData();
+          if (result.ok) {
+            await loadCoworkData();
+          }
         });
       });
 
       tasksTable.querySelectorAll(".btn-resume-task").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          const tid = e.target.getAttribute("data-id");
-          await fetch("http://127.0.0.1:8765/api/cowork/tasks/resume", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: tid })
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-id");
+          const result = await runBridgeAction("/api/cowork/tasks/resume", {
+            body: { task_id: tid },
+            button: btn,
+            busyLabel: "Resuming...",
+            errorTitle: "Resume Task Failed",
+            errorMessage: "Could not resume the task.",
           });
-          loadCoworkData();
+          if (result.ok) {
+            await loadCoworkData();
+          }
         });
       });
 
       tasksTable.querySelectorAll(".btn-cancel-task").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          const tid = e.target.getAttribute("data-id");
-          await fetch("http://127.0.0.1:8765/api/cowork/tasks/cancel", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: tid })
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-id");
+          const result = await runBridgeAction("/api/cowork/tasks/cancel", {
+            body: { task_id: tid },
+            button: btn,
+            busyLabel: "Cancelling...",
+            errorTitle: "Cancel Task Failed",
+            errorMessage: "Could not cancel the task.",
           });
-          loadCoworkData();
+          if (result.ok) {
+            await loadCoworkData();
+          }
         });
       });
 
@@ -29845,14 +29987,18 @@ async function loadCoworkData() {
       });
 
       tasksTable.querySelectorAll(".btn-complete-task").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          const tid = e.target.getAttribute("data-id");
-          await fetch("http://127.0.0.1:8765/api/cowork/tasks/complete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: tid, summary: "Completed by user in UI" })
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-id");
+          const result = await runBridgeAction("/api/cowork/tasks/complete", {
+            body: { task_id: tid, summary: "Completed by user in UI" },
+            button: btn,
+            busyLabel: "Completing...",
+            errorTitle: "Complete Task Failed",
+            errorMessage: "Could not mark the task complete.",
           });
-          loadCoworkData();
+          if (result.ok) {
+            await loadCoworkData();
+          }
         });
       });
     } else {
