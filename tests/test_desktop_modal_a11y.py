@@ -157,8 +157,8 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
     def test_all_12_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
-            12,
-            f"Expected 12 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+            13,
+            f"Expected 13 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
         alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
         expected_describedby = {
@@ -166,6 +166,7 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
             "api-key-remove-modal": "remove-key-modal-desc",
             "online-consent-modal": "online-consent-lead",
             "pai-dialog-modal": "pai-dialog-message",
+            "mcp-secret-modal": "mcp-secret-storage-notice",
         }
         for line, attrs in self.inspector.modals:
             modal_id = attrs.get("id", f"<line {line}>")
@@ -1111,6 +1112,148 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(len(res["ariaLabel"]) > 0)
         self.assertGreater(res["listItemCount"], 0)
         self.assertEqual(res["bareListItems"], 0)
+
+    def test_mcp_secret_modal_masking_dom_clearing_and_json_safe_insert(self):
+        # 1. Verify #mcp-secret-modal opens on click, masks input, toggles visibility,
+        #    and clears secret from DOM on Escape without mutating mcp.json.
+        escape_res = self.page.evaluate(
+            """async () => {
+                const editor = document.getElementById('mcp-json-editor');
+                const initialJson = JSON.stringify({
+                    mcpServers: {
+                        github: {
+                            command: "npx",
+                            args: ["-y", "@modelcontextprotocol/server-github"],
+                            env: { GITHUB_PERSONAL_ACCESS_TOKEN: "" }
+                        }
+                    }
+                }, null, 2);
+                editor.value = initialJson;
+                const pos = initialJson.indexOf('""') + 1;
+                editor.selectionStart = pos;
+                editor.selectionEnd = pos;
+
+                document.getElementById('btn-mcp-vault-secret').click();
+                await new Promise(r => setTimeout(r, 30));
+
+                const modal = document.getElementById('mcp-secret-modal');
+                const paiDialog = document.getElementById('pai-dialog-modal');
+                const refInput = document.getElementById('mcp-secret-ref-input');
+                const valInput = document.getElementById('mcp-secret-value-input');
+                const toggleBtn = document.getElementById('btn-toggle-mcp-secret-visibility');
+                const noticeText = (document.getElementById('mcp-secret-storage-notice')?.textContent || '').trim();
+
+                const initialType = valInput.type;
+                refInput.value = 'github_token';
+                refInput.dispatchEvent(new Event('input', { bubbles: true }));
+                valInput.value = 'ghp_' + 'EscapeClearTest123456';
+
+                toggleBtn.click();
+                const revealedType = valInput.type;
+                const pressedAfterReveal = toggleBtn.getAttribute('aria-pressed');
+
+                toggleBtn.click();
+                const reMaskedType = valInput.type;
+
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 30));
+
+                return {
+                    modalOpened: !modal.classList.contains('hidden') ? false : true,
+                    paiDialogRemainedHidden: paiDialog.classList.contains('hidden'),
+                    initialType,
+                    revealedType,
+                    pressedAfterReveal,
+                    reMaskedType,
+                    clearedAfterEscape: valInput.value === '',
+                    resetTypeAfterEscape: valInput.type === 'password',
+                    editorUnchanged: editor.value === initialJson,
+                    noticeText,
+                };
+            }"""
+        )
+        self.assertTrue(escape_res["modalOpened"])
+        self.assertTrue(escape_res["paiDialogRemainedHidden"])
+        self.assertEqual(escape_res["initialType"], "password")
+        self.assertEqual(escape_res["revealedType"], "text")
+        self.assertEqual(escape_res["pressedAfterReveal"], "true")
+        self.assertEqual(escape_res["reMaskedType"], "password")
+        self.assertTrue(escape_res["clearedAfterEscape"])
+        self.assertTrue(escape_res["resetTypeAfterEscape"])
+        self.assertTrue(escape_res["editorUnchanged"])
+        self.assertNotIn("DPAPI", escape_res["noticeText"])
+        self.assertNotIn("mcp_vault.json", escape_res["noticeText"])
+
+        # 2. Verify submitting #mcp-secret-modal stores via bridge, inserts valid JSON,
+        #    and clears the secret input value immediately from the DOM.
+        submit_res = self.page.evaluate(
+            """async () => {
+                const editor = document.getElementById('mcp-json-editor');
+                const pos = editor.value.indexOf('""') + 1;
+                editor.selectionStart = pos;
+                editor.selectionEnd = pos;
+
+                document.getElementById('btn-mcp-vault-secret').click();
+                await new Promise(r => setTimeout(r, 30));
+
+                const refInput = document.getElementById('mcp-secret-ref-input');
+                const valInput = document.getElementById('mcp-secret-value-input');
+                refInput.value = 'github_token';
+                valInput.value = 'ghp_' + 'SubmitInsertTest98765';
+
+                document.getElementById('btn-save-mcp-secret-modal').click();
+                await new Promise(r => setTimeout(r, 150));
+
+                const modalHidden = document.getElementById('mcp-secret-modal').classList.contains('hidden');
+                let parsed = null;
+                try { parsed = JSON.parse(editor.value); } catch (_) {}
+                return {
+                    modalHidden,
+                    valCleared: valInput.value === '',
+                    insertedTokenRef: parsed?.mcpServers?.github?.env?.GITHUB_PERSONAL_ACCESS_TOKEN || null,
+                };
+            }"""
+        )
+        self.assertTrue(submit_res["modalHidden"])
+        self.assertTrue(submit_res["valCleared"])
+        self.assertEqual(submit_res["insertedTokenRef"], "${VAULT:github_token}")
+
+        # 3. Verify showPaiPrompt({ secret: true }) masks #pai-dialog-input and clears on close.
+        prompt_res = self.page.evaluate(
+            """async () => {
+                const p = showPaiPrompt({
+                    title: 'Sensitive Prompt',
+                    message: 'Enter token',
+                    secret: true,
+                });
+                await new Promise(r => setTimeout(r, 30));
+                const input = document.getElementById('pai-dialog-input');
+                const toggle = document.getElementById('pai-dialog-input-toggle');
+                const maskedType = input.type;
+                const toggleVisible = !toggle.classList.contains('hidden');
+                input.value = 'tok_' + 'PaiPromptMasked12345';
+                toggle.click();
+                const revealedType = input.type;
+                document.getElementById('pai-dialog-cancel').click();
+                const resolved = await p;
+                return {
+                    maskedType,
+                    toggleVisible,
+                    revealedType,
+                    resolved,
+                    clearedAfterClose: input.value === '',
+                    resetTypeAfterClose: input.type === 'text',
+                    toggleHiddenAfterClose: toggle.classList.contains('hidden'),
+                };
+            }"""
+        )
+        self.assertEqual(prompt_res["maskedType"], "password")
+        self.assertTrue(prompt_res["toggleVisible"])
+        self.assertEqual(prompt_res["revealedType"], "text")
+        self.assertIsNone(prompt_res["resolved"])
+        self.assertTrue(prompt_res["clearedAfterClose"])
+        self.assertTrue(prompt_res["resetTypeAfterClose"])
+        self.assertTrue(prompt_res["toggleHiddenAfterClose"])
 
 
 if __name__ == "__main__":

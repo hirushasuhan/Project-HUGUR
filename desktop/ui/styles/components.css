@@ -1758,6 +1758,168 @@
     background: var(--bg-base); border: 1px solid var(--border-subtle); color: var(--text-main);
   }
 
+  /* Shared masked input toggle + Unified MCP Add Secret Modal */
+  .pai-secret-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+  }
+  .pai-secret-input-wrap .input-text {
+    width: 100%;
+  }
+  .pai-secret-input-wrap .input-text.has-secret-toggle,
+  .pai-secret-input-wrap .mcp-secret-value-input {
+    padding-right: 40px;
+  }
+  .pai-secret-toggle-btn {
+    position: absolute;
+    right: 6px;
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    cursor: pointer;
+    padding: 0;
+  }
+  .pai-secret-toggle-btn:hover {
+    color: var(--text-main);
+    background: var(--bg-surface-hover);
+  }
+  .pai-secret-toggle-btn.hidden {
+    display: none;
+  }
+
+  .mcp-secret-modal-card {
+    max-width: 520px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+  }
+  .mcp-secret-modal-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 18px 20px;
+  }
+  .mcp-secret-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .mcp-secret-label {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .mcp-secret-mono-input {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--text-main);
+    height: 36px;
+    padding: 0 12px;
+  }
+  .mcp-secret-value-input[type="password"] {
+    letter-spacing: 0.14em;
+  }
+  .mcp-secret-placeholder-preview {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-dim);
+  }
+  .mcp-secret-placeholder-preview code {
+    color: var(--text-muted);
+    background: transparent;
+    padding: 0;
+    font-family: inherit;
+  }
+  .mcp-secret-placement-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 4px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+  }
+  .mcp-secret-placement-btn {
+    min-height: 32px;
+    padding: 6px 10px;
+    border-radius: var(--radius-xs);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 500;
+    text-align: center;
+    cursor: pointer;
+    transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .mcp-secret-placement-btn:hover:not(:disabled) {
+    color: var(--text-main);
+  }
+  .mcp-secret-placement-btn.active {
+    background: var(--bg-active);
+    border-color: var(--border-frost);
+    color: var(--text-main);
+  }
+  .mcp-secret-placement-btn:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+  .mcp-secret-placement-hint {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-dim);
+    line-height: 1.4;
+  }
+  .mcp-secret-error {
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+    font-size: var(--text-xs);
+    line-height: 1.45;
+  }
+  .mcp-secret-notice-box {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+  .mcp-secret-notice-icon {
+    flex-shrink: 0;
+    color: var(--text-muted);
+    margin-top: 1px;
+  }
+  .mcp-secret-notice-text {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+  .mcp-secret-modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+  }
+
   /* Preflight, Install, Delete, Offline & Memory Optimizer Modals */
   .preflight-status-list { display: flex; flex-direction: column; gap: 10px; }
   .preflight-item {

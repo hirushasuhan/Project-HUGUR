@@ -1425,6 +1425,28 @@ def _record_resolved_hitl(
     return rec
 
 
+def _get_vault_storage_metadata(
+    platform: Optional[str] = None,
+) -> Dict[str, str]:
+    """Return plain-language vault storage metadata matching credential_store.protect_secret."""
+    active_platform = platform if platform is not None else sys.platform
+    if active_platform == "win32":
+        return {
+            "storage_mode": "windows_dpapi",
+            "storage_summary": (
+                "Protected on this device using Windows Credential Protection. "
+                "Never written into mcp.json."
+            ),
+        }
+    return {
+        "storage_mode": "local_file_permissions",
+        "storage_summary": (
+            "Stored locally with owner-only file permissions. "
+            "Never written into mcp.json."
+        ),
+    }
+
+
 def _get_enriched_mcp_servers() -> List[Dict[str, Any]]:
     servers = load_mcp_servers()
     live = _mcp_hub.get_live_clients()
@@ -13654,12 +13676,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 enriched.append(item)
             canonical_cfg = _mcp_hub_mod.servers_list_to_mcp_json(servers)
+            vault_storage = _get_vault_storage_metadata()
             self._send_json(
                 {
                     "success": True,
                     "config": canonical_cfg,
                     "vault_refs": sorted(vault_refs),
                     "servers": enriched,
+                    "storage_mode": vault_storage["storage_mode"],
+                    "storage_summary": vault_storage["storage_summary"],
                 }
             )
         elif path == "/api/mcp/registry":
@@ -16490,12 +16515,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             try:
                 _mcp_vault.set_secret(clean_ref, secret_val)
+                vault_storage = _get_vault_storage_metadata()
                 self._send_json(
                     {
                         "success": True,
                         "ref": clean_ref,
                         "placeholder": f"${{VAULT:{clean_ref}}}",
                         "vault_refs": _mcp_vault.list_refs(),
+                        "storage_mode": vault_storage["storage_mode"],
+                        "storage_summary": vault_storage["storage_summary"],
                     }
                 )
             except Exception as exc:
