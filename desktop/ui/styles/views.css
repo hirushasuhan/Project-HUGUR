@@ -381,7 +381,7 @@
   .chat-history-item:hover .chat-history-row-buttons,
   .chat-history-item:focus-within .chat-history-row-buttons,
   .chat-history-item.menu-open .chat-history-row-buttons {
-    max-width: 112px;
+    max-width: 120px;
     opacity: 1;
     pointer-events: auto;
   }
@@ -389,8 +389,10 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 21px;
-    height: 21px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    width: var(--target-min-size);
+    height: var(--target-min-size);
     background: transparent;
     border: 1px solid transparent;
     color: var(--text-dim);
@@ -619,6 +621,11 @@
     flex-shrink: 0;
   }
   .btn-params-reset {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     background: transparent;
     border: none;
     padding: 2px 4px;
@@ -633,6 +640,11 @@
     color: var(--text-main);
   }
   .btn-params-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     background: transparent;
     border: none;
     color: var(--text-dim);
@@ -1051,6 +1063,9 @@
   }
   .current-chat-title {
     display: inline-block;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    line-height: calc(var(--target-min-size) - 6px);
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -6824,6 +6839,11 @@
   }
 
   .log-filter-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     padding: 2px 8px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
@@ -6874,6 +6894,11 @@
   }
 
   .log-toolbar-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     padding: 3px 9px;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
@@ -7971,6 +7996,11 @@
     border-top: 1px solid var(--border-subtle);
   }
   .rag-col-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     background: transparent;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-xs);
@@ -8032,6 +8062,11 @@
     flex: 1;
   }
   .rag-file-delete {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     background: transparent;
     border: none;
     color: var(--text-dim);
@@ -8529,8 +8564,10 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    width: 36px;
-    height: 20px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    width: 40px;
+    height: var(--target-min-size);
     padding: 0;
     border: 1px solid var(--border-frost);
     border-radius: var(--radius-full);
@@ -8546,17 +8583,17 @@
 
   .hub-switch-knob {
     display: inline-block;
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
     background: var(--text-muted);
-    transform: translateX(2px);
+    transform: translateX(3px);
     transition: transform var(--trans-fast), background var(--trans-fast);
   }
 
   .hub-switch[aria-checked="true"] .hub-switch-knob {
     background: var(--btn-primary-fg);
-    transform: translateX(18px);
+    transform: translateX(19px);
   }
 
   .hub-offline-banner {
@@ -9107,12 +9144,14 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    width: 30px;
-    height: 17px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    width: 40px;
+    height: var(--target-min-size);
     border-radius: var(--radius-full);
     background: var(--border-frost);
     border: none;
-    padding: 2px;
+    padding: 3px;
     cursor: pointer;
     transition: background var(--trans-fast);
     flex-shrink: 0;
@@ -9124,8 +9163,8 @@
   }
 
   .dev-switch-thumb {
-    width: 13px;
-    height: 13px;
+    width: 18px;
+    height: 18px;
     border-radius: var(--radius-full);
     background: var(--text-muted);
     transform: translateX(0);
@@ -9135,7 +9174,7 @@
   .dev-server-toggle-btn[aria-pressed="true"] .dev-switch-thumb,
   .dev-switch-btn[aria-checked="true"] .dev-switch-thumb {
     background: var(--btn-primary-fg);
-    transform: translateX(13px);
+    transform: translateX(16px);
   }
 
   .dev-endpoint-pill {
@@ -9621,6 +9660,8 @@
     font: inherit;
     color: inherit;
     cursor: pointer;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -9913,8 +9954,10 @@
   }
 
   .sd-close-btn {
-    width: 22px;
-    height: 22px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    width: var(--target-min-size);
+    height: var(--target-min-size);
     border-radius: var(--radius-sm);
     border: 1px solid transparent;
     background: transparent;
@@ -10273,12 +10316,14 @@
   }
 
   .sd-switch {
-    width: 28px;
-    height: 16px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    width: 40px;
+    height: var(--target-min-size);
     border-radius: var(--radius-full);
     border: 1px solid var(--border-frost);
     background: var(--bg-elevated);
-    padding: 1px;
+    padding: 3px;
     display: inline-flex;
     align-items: center;
     justify-content: flex-start;
@@ -10293,8 +10338,8 @@
   }
 
   .sd-switch-knob {
-    width: 12px;
-    height: 12px;
+    width: 16px;
+    height: 16px;
     border-radius: var(--radius-full);
     background: var(--text-muted);
     display: block;

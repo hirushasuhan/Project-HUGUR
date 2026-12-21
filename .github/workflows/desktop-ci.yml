@@ -46,6 +46,10 @@ jobs:
               "desktop/openui_bundle/package-lock.json",
               "tools/ci_gate_runner.py",
               "tools/playwright_test_helper.py",
+              "tests/test_desktop_modal_a11y.py",
+              "tests/test_desktop_context_menu_a11y.py",
+              "tests/test_desktop_target_size_a11y.py",
+              "tools/axe/*",
           )
 
           def is_playwright_test_file(norm: str, base_ref: str = "") -> bool:
@@ -193,6 +197,21 @@ jobs:
           HUGUR_REQUIRE_BROWSER_TESTS: "1"
         run: |
           python tools/ci_gate_runner.py browser-suite
+
+      - name: Install Locked axe-core for Target-Size Browser Tests
+        run: npm ci --prefix tools/axe
+
+      - name: Run Desktop Target-Size Accessibility Browser Tests (Zero Skips)
+        env:
+          HUGUR_REQUIRE_BROWSER_TESTS: "1"
+        run: |
+          python -c "
+          import sys, unittest
+          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_target_size_a11y')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              sys.exit(f'FATAL: desktop target-size a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
 
   desktop-ci-gate:
     name: Desktop CI Gate
