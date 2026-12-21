@@ -68,12 +68,30 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: 1.100.1
+          components: rustfmt, clippy
 
       - name: Rust Test Suite & Release Core Build
         working-directory: core
         run: |
           cargo test
           cargo build --release
+
+      - name: Desktop Rust Format Check (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo fmt --all --check
+
+      - name: Desktop Rust Clippy (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Desktop Rust Unit Tests (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      - name: Validate Tauri Config and Capabilities Schema
+        run: |
+          python desktop/scripts/validate_tauri_config.py
+          python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
@@ -116,7 +134,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: desktop/openui_bundle/package-lock.json
 
