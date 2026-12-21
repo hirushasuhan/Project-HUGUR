@@ -95,6 +95,32 @@ EXT_TO_MIME: Dict[str, str] = {
     "xml": "application/xml",
 }
 
+SAFE_THUMBNAIL_MIME_TYPES = frozenset(
+    {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
+    }
+)
+
+_SAFE_MIME_RE = re.compile(r"^[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+$")
+_ACTIVE_WEB_MIME_TYPES = frozenset(
+    {
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "text/javascript",
+        "application/javascript",
+        "application/x-javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+        "text/xml",
+        "application/xml",
+    }
+)
+
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 _ATTACHMENT_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 _TOKEN_WORD_RE = re.compile(r"[a-z0-9_]+", re.IGNORECASE)
@@ -213,6 +239,36 @@ def sanitize_display_filename(filename: Optional[str]) -> str:
     return raw[:180]
 
 
+def _sanitize_declared_mime(declared_mime: Optional[str]) -> str:
+    """Validate a caller-supplied MIME type token; reject CRLF/control/whitespace and active web types."""
+    if not isinstance(declared_mime, str) or not declared_mime:
+        return "text/plain"
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in declared_mime):
+        return "text/plain"
+    candidate = declared_mime.lower()
+    if len(candidate) > 128 or not _SAFE_MIME_RE.match(candidate):
+        return "text/plain"
+    if candidate in _ACTIVE_WEB_MIME_TYPES:
+        return "application/octet-stream"
+    return candidate
+
+
+def _is_valid_raster_image_bytes(data: bytes, mime: str) -> bool:
+    """Verify that raw bytes match the magic signature for an allowlisted raster MIME type."""
+    head = data[:16]
+    if mime == "image/png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/jpeg":
+        return head.startswith(b"\xff\xd8\xff")
+    if mime == "image/webp":
+        return len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if mime == "image/gif":
+        return head.startswith(b"GIF87a") or head.startswith(b"GIF89a")
+    if mime == "image/bmp":
+        return head.startswith(b"BM")
+    return False
+
+
 def verify_mime_and_magic(
     filename: str, raw_bytes: bytes, declared_mime: Optional[str] = None
 ) -> Tuple[str, str]:
@@ -276,9 +332,7 @@ def verify_mime_and_magic(
             "Executable binary payload rejected by attachment MIME verification."
         )
 
-    mime = EXT_TO_MIME.get(ext) or (
-        declared_mime if declared_mime and "/" in declared_mime else "text/plain"
-    )
+    mime = EXT_TO_MIME.get(ext) or _sanitize_declared_mime(declared_mime)
     return ext, mime
 
 
@@ -1178,17 +1232,32 @@ class AttachmentVault:
     def load_thumbnail_bytes(
         self, session_id: str, attachment_id: str
     ) -> Optional[Tuple[bytes, str]]:
-        """Load cached thumbnail bytes and MIME type for authenticated loopback serving."""
+        """Load cached raster image thumbnail bytes and MIME type for authenticated loopback serving."""
         meta = self.get_metadata(session_id, attachment_id)
-        if not meta:
+        if not meta or meta.get("type") != "image":
             return None
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
-        thumb_name = str(meta.get("thumb_file") or meta.get("original_file") or "")
-        thumb_path = self._safe_attachment_file(att_dir, thumb_name)
+        thumb_name = str(meta.get("thumb_file") or "")
+        thumb_path = (
+            self._safe_attachment_file(att_dir, thumb_name) if thumb_name else None
+        )
+        if thumb_path is not None:
+            raw_mime = meta.get("thumb_mime") or meta.get("mime_type") or ""
+        else:
+            orig_name = str(meta.get("original_file") or "")
+            thumb_path = (
+                self._safe_attachment_file(att_dir, orig_name) if orig_name else None
+            )
+            raw_mime = meta.get("mime_type") or ""
         if thumb_path is None:
             return None
-        mime = str(meta.get("thumb_mime") or meta.get("mime_type") or "image/png")
-        return thumb_path.read_bytes(), mime
+        mime = str(raw_mime).strip().lower()
+        if "\r" in mime or "\n" in mime or mime not in SAFE_THUMBNAIL_MIME_TYPES:
+            return None
+        data = thumb_path.read_bytes()
+        if not _is_valid_raster_image_bytes(data, mime):
+            return None
+        return data, mime
 
     def load_document_text(self, session_id: str, attachment_id: str) -> Optional[str]:
         """Load full parsed document text from vault."""

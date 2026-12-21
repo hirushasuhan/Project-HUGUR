@@ -1015,6 +1015,9 @@ try:
         IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
     )
     from desktop.attachment_vault import (
+        SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
+    )
+    from desktop.attachment_vault import (
         VaultSecurityError,
         get_attachment_vault,
     )
@@ -1030,6 +1033,9 @@ try:
 except ImportError:
     from attachment_vault import (  # type: ignore
         IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
+    )
+    from attachment_vault import (  # type: ignore
+        SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
     )
     from attachment_vault import (  # type: ignore
         VaultSecurityError,
@@ -14181,11 +14187,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 status=404,
                             )
                             return
-                        img_bytes, mime_t = thumb
+                        img_bytes, raw_mime = thumb
+                        mime_t = str(raw_mime or "").strip().lower()
+                        if (
+                            "\r" in mime_t
+                            or "\n" in mime_t
+                            or mime_t not in _VAULT_SAFE_THUMBNAIL_MIMES
+                        ):
+                            self._send_json(
+                                {
+                                    "success": False,
+                                    "error": "Unsupported attachment thumbnail media type",
+                                },
+                                status=415,
+                            )
+                            return
                         self.send_response(200)
                         self.send_header("Content-Type", mime_t)
                         self.send_header("Content-Length", str(len(img_bytes)))
                         self.send_header("Cache-Control", "private, max-age=3600")
+                        self.send_header("X-Content-Type-Options", "nosniff")
+                        self.send_header(
+                            "Content-Security-Policy", "default-src 'none'; sandbox"
+                        )
                         self._send_cors_headers()
                         self.end_headers()
                         self.wfile.write(img_bytes)

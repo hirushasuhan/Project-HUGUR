@@ -47,9 +47,11 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import (  # noqa: E402
+    SAFE_THUMBNAIL_MIME_TYPES,
     AttachmentVault,
     VaultSecurityError,
     parse_document_full,
+    verify_mime_and_magic,
 )
 from desktop.bridge_server import (  # noqa: E402
     PAI_BRIDGE_TOKEN,
@@ -484,6 +486,102 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         self.assertGreaterEqual(cleared, 1)
         self.assertFalse((Path(self.tmp.name) / "sess_del_2").exists())
 
+    def test_negative_control_verify_mime_sanitizes_crlf_and_active_web_mimes(self):
+        # CRLF / control characters / whitespace in declared_mime must be rejected
+        for bad_mime in (
+            "text/plain\r\nX-Injected-Header: crlf-proof",
+            "text/plain\nX-Injected: 1",
+            "text/plain\rX-Injected: 1",
+            "text/plain; charset=utf-8",
+            "text/plain\x00evil",
+            " image/png ",
+        ):
+            ext, mime = verify_mime_and_magic(
+                "note.custom", b"hello", declared_mime=bad_mime
+            )
+            self.assertEqual(ext, "custom")
+            self.assertEqual(mime, "text/plain")
+            self.assertNotIn("\r", mime)
+            self.assertNotIn("\n", mime)
+
+        # Active web content MIME types on unknown extensions must fall back to application/octet-stream
+        for active_mime in (
+            "text/html",
+            "TEXT/HTML",
+            "image/svg+xml",
+            "application/xhtml+xml",
+            "application/javascript",
+            "text/javascript",
+        ):
+            _, mime = verify_mime_and_magic(
+                "payload.custom", b"<svg/>", declared_mime=active_mime
+            )
+            self.assertEqual(mime, "application/octet-stream")
+
+        # Valid non-active custom MIME token is preserved in lowercase
+        _, custom_mime = verify_mime_and_magic(
+            "data.custom", b"hello", declared_mime="Application/X-Custom+JSON"
+        )
+        self.assertEqual(custom_mime, "application/x-custom+json")
+
+    def test_negative_control_load_thumbnail_rejects_non_image_and_tampered_meta(self):
+        # Non-image uploads (.html, .svg, .custom, .txt) must never return thumbnail bytes
+        for fname, mime, content in (
+            ("page.html", "text/html", b"<h1>hello</h1>"),
+            ("vector.svg", "image/svg+xml", b"<svg onload=alert(1)></svg>"),
+            (
+                "note.custom",
+                "text/plain\r\nX-Injected-Header: crlf-proof",
+                b"hello",
+            ),
+            ("readme.txt", "text/plain", b"plain text"),
+        ):
+            meta = self.vault.save_attachment(
+                "sess_non_img", fname, content, declared_mime=mime
+            )
+            self.assertNotIn("\r", meta["mime_type"])
+            self.assertNotIn("\n", meta["mime_type"])
+            self.assertIsNone(
+                self.vault.load_thumbnail_bytes("sess_non_img", meta["attachment_id"])
+            )
+
+        # Legacy or tampered on-disk meta.json with type='image' but unsafe MIME or non-raster bytes must be rejected
+        png_bytes = _make_valid_png_bytes(16, 16)
+        img_meta = self.vault.save_attachment("sess_tamper", "ok.png", png_bytes)
+        att_dir = Path(self.tmp.name) / "sess_tamper" / img_meta["attachment_id"]
+        meta_path = att_dir / "meta.json"
+
+        # 1. Tampered MIME with CRLF injection
+        tampered = json.loads(meta_path.read_text(encoding="utf-8"))
+        tampered["thumb_mime"] = "image/png\r\nX-Injected: 1"
+        meta_path.write_text(json.dumps(tampered), encoding="utf-8")
+        self.assertIsNone(
+            self.vault.load_thumbnail_bytes("sess_tamper", img_meta["attachment_id"])
+        )
+
+        # 2. Tampered MIME with SVG/HTML
+        tampered["thumb_mime"] = "image/svg+xml"
+        meta_path.write_text(json.dumps(tampered), encoding="utf-8")
+        self.assertIsNone(
+            self.vault.load_thumbnail_bytes("sess_tamper", img_meta["attachment_id"])
+        )
+
+        # 3. Allowlisted MIME but non-raster HTML bytes on disk
+        tampered["thumb_mime"] = "image/png"
+        meta_path.write_text(json.dumps(tampered), encoding="utf-8")
+        (att_dir / tampered["thumb_file"]).write_bytes(b"<h1>not a png</h1>")
+        self.assertIsNone(
+            self.vault.load_thumbnail_bytes("sess_tamper", img_meta["attachment_id"])
+        )
+
+        # Valid raster thumbnail still returns bytes and allowlisted MIME
+        valid_meta = self.vault.save_attachment("sess_tamper", "valid.png", png_bytes)
+        loaded_thumb = self.vault.load_thumbnail_bytes(
+            "sess_tamper", valid_meta["attachment_id"]
+        )
+        self.assertIsNotNone(loaded_thumb)
+        self.assertIn(loaded_thumb[1], SAFE_THUMBNAIL_MIME_TYPES)
+
 
 class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
     """Tests dynamic vision capability inspection, authenticated HTTP endpoints, and chat pipeline routing."""
@@ -582,13 +680,19 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 urllib.request.urlopen(unauth_req, timeout=15)
             self.assertEqual(ctx.exception.code, 403)
 
-            # Authenticated thumbnail request returns 200 PNG bytes
+            # Authenticated thumbnail request returns 200 PNG bytes with hardened security headers
             auth_thumb_req = urllib.request.Request(
                 f"{self.base_url}{thumb_url}",
                 headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
             )
             with urllib.request.urlopen(auth_thumb_req, timeout=15) as resp:
                 self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+                self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(
+                    resp.headers.get("Content-Security-Policy"),
+                    "default-src 'none'; sandbox",
+                )
                 self.assertTrue(resp.read().startswith(b"\x89PNG"))
 
             # Authenticated preview request returns metadata
@@ -829,6 +933,114 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
             )
         self.assertTrue(res_cloud.get("success"))
         self.assertEqual(captured_cloud.get("images"), [expected_b64])
+
+    def test_negative_control_thumbnail_blocks_crlf_injection_html_and_svg(self):
+        """Regression test for CWE-113 (CRLF header injection) and CWE-79 (HTML/SVG serving on /thumbnail)."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as iso_dir:
+            iso_vault = AttachmentVault(root_dir=Path(iso_dir))
+
+            def _post_parse(payload_dict):
+                req = urllib.request.Request(
+                    f"{self.base_url}/api/chat/parse_file",
+                    data=json.dumps(payload_dict).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    self.assertEqual(resp.status, 200)
+                    return json.loads(resp.read().decode("utf-8"))
+
+            with patch.object(
+                bridge_server, "get_attachment_vault", return_value=iso_vault
+            ):
+                # Case 1: CRLF injection via declared mime_type on custom extension
+                crlf_res = _post_parse(
+                    {
+                        "session_id": "sess-verify-1",
+                        "filename": "note.custom",
+                        "mime_type": "text/plain\r\nX-Injected-Header: crlf-proof",
+                        "base64": base64.b64encode(b"hello").decode("ascii"),
+                    }
+                )
+                self.assertTrue(crlf_res["success"])
+                self.assertNotIn("\r", crlf_res["mime_type"])
+                self.assertNotIn("\n", crlf_res["mime_type"])
+                crlf_aid = crlf_res["attachment_id"]
+
+                crlf_thumb_req = urllib.request.Request(
+                    f"{self.base_url}/api/chat/attachments/sess-verify-1/{crlf_aid}/thumbnail",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as crlf_ctx:
+                    urllib.request.urlopen(crlf_thumb_req, timeout=15)
+                self.assertEqual(crlf_ctx.exception.code, 404)
+                self.assertIsNone(crlf_ctx.exception.headers.get("X-Injected-Header"))
+
+                # Case 2: Active HTML and SVG uploads must not be served on /thumbnail, while /preview still works
+                for fname, mime_val, raw_body in (
+                    ("page.html", "text/html", b"<h1>hello</h1>"),
+                    (
+                        "vector.svg",
+                        "image/svg+xml",
+                        b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+                    ),
+                ):
+                    upload_res = _post_parse(
+                        {
+                            "session_id": "sess-verify-1",
+                            "filename": fname,
+                            "mime_type": mime_val,
+                            "base64": base64.b64encode(raw_body).decode("ascii"),
+                        }
+                    )
+                    self.assertTrue(upload_res["success"])
+                    aid = upload_res["attachment_id"]
+
+                    thumb_req = urllib.request.Request(
+                        f"{self.base_url}/api/chat/attachments/sess-verify-1/{aid}/thumbnail",
+                        headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as thumb_ctx:
+                        urllib.request.urlopen(thumb_req, timeout=15)
+                    self.assertEqual(thumb_ctx.exception.code, 404)
+
+                    # Preview metadata endpoint remains functional for documents
+                    prev_req = urllib.request.Request(
+                        f"{self.base_url}/api/chat/attachments/sess-verify-1/{aid}/preview",
+                        headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                    )
+                    with urllib.request.urlopen(prev_req, timeout=15) as prev_resp:
+                        self.assertEqual(prev_resp.status, 200)
+                        prev_data = json.loads(prev_resp.read().decode("utf-8"))
+                        self.assertTrue(prev_data["success"])
+                        self.assertEqual(prev_data["attachment"]["attachment_id"], aid)
+
+                # Case 3: Handler-level defense-in-depth rejects non-allowlisted or CRLF MIME with HTTP 415
+                fake_aid = "a" * 32
+                for bad_thumb in (
+                    (b"<h1>xss</h1>", "text/html"),
+                    (b"<svg/>", "image/svg+xml"),
+                    (
+                        _make_valid_png_bytes(8, 8),
+                        "image/png\r\nX-Injected-Header: crlf-proof",
+                    ),
+                ):
+                    with patch.object(
+                        iso_vault, "load_thumbnail_bytes", return_value=bad_thumb
+                    ):
+                        req = urllib.request.Request(
+                            f"{self.base_url}/api/chat/attachments/sess-verify-1/{fake_aid}/thumbnail",
+                            headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as err_ctx:
+                            urllib.request.urlopen(req, timeout=15)
+                        self.assertEqual(err_ctx.exception.code, 415)
+                        self.assertIsNone(
+                            err_ctx.exception.headers.get("X-Injected-Header")
+                        )
 
 
 if __name__ == "__main__":
