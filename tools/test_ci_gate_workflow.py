@@ -28,6 +28,7 @@ DESKTOP_WORKFLOW_PATH = WORKFLOWS_DIR / "desktop-ci.yml"
 DRIFT_WORKFLOW_PATH = WORKFLOWS_DIR / "ruleset-drift-audit.yml"
 RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
+PRE_COMMIT_CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
 CONTRIBUTING_PATH = REPO_ROOT / "CONTRIBUTING.md"
 DOD_PATH = REPO_ROOT / "docs" / "DEFINITION_OF_DONE.md"
 FREEZE_PATH = REPO_ROOT / "docs" / "FREEZE_CHECKLIST.md"
@@ -318,6 +319,27 @@ class TestCiGateWorkflow(unittest.TestCase):
     def test_windows_ci_runs_ci_gate_and_drift_unit_tests(self) -> None:
         self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
         self.assertIn("tools/test_check_ruleset_drift.py", self.workflow_text)
+
+    def test_python_lint_and_pre_commit_enforce_subprocess_win32_guard(self) -> None:
+        py_lint_block = extract_job_block(self.workflow_text, "python-lint")
+        self.assertIn("python tools/check_subprocess_win32.py", py_lint_block)
+        self.assertNotIn("continue-on-error: true", py_lint_block)
+
+        pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
+        hook_match = re.search(
+            r"^\s*- id:\s*check-subprocess-win32\s*\n(?P<body>(?:        .*\n?)*)",
+            pre_commit_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            hook_match,
+            "check-subprocess-win32 hook missing from .pre-commit-config.yaml",
+        )
+        hook_body = hook_match.group("body")
+        self.assertIn("entry: python tools/check_subprocess_win32.py", hook_body)
+        self.assertIn("language: system", hook_body)
+        self.assertIn(r"files: ^(research|desktop|tools)/.*\.py$", hook_body)
+        self.assertIn("pass_filenames: false", hook_body)
 
     def test_live_network_step_remains_informational(self) -> None:
         py_block = extract_job_block(self.workflow_text, "python-research")
