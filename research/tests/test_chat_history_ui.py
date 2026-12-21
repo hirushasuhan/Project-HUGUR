@@ -243,12 +243,11 @@ class TestChatHistoryUIContracts(unittest.TestCase):
         for elem_id in required_ids:
             self.assertIn(f'id="{elem_id}"', html, f"Missing #{elem_id} in index.html")
 
-        # Verify aria-label presence on the new search/export/rename controls
+        # Verify aria-label presence on the search/export controls
         for elem_id in (
             "chat-history-search",
             "btn-clear-chat-search",
             "btn-export-all-history",
-            "current-chat-title",
             "btn-export-current-chat",
         ):
             m = re.search(rf"<[^>]*\bid=\"{re.escape(elem_id)}\"[^>]*>", html)
@@ -259,6 +258,32 @@ class TestChatHistoryUIContracts(unittest.TestCase):
             self.assertNotRegex(
                 m.group(0), r"\bon[a-z]+\s*=", f"Inline handler on #{elem_id}"
             )
+
+        # #current-chat-title uses its visible title text as its accessible name
+        # (WCAG 2.2 SC 2.5.3 Label in Name) and references #current-chat-title-hint
+        # via aria-describedby instead of overriding it with a static aria-label.
+        title_match = re.search(r'<[^>]*\bid="current-chat-title"[^>]*>', html)
+        self.assertIsNotNone(title_match, "Tag not found for #current-chat-title")
+        self.assertNotIn(
+            "aria-label=",
+            title_match.group(0),
+            "#current-chat-title must not override visible text with static aria-label",
+        )
+        self.assertIn(
+            'aria-describedby="current-chat-title-hint"',
+            title_match.group(0),
+            "Missing aria-describedby on #current-chat-title",
+        )
+        self.assertNotRegex(
+            title_match.group(0),
+            r"\bon[a-z]+\s*=",
+            "Inline handler on #current-chat-title",
+        )
+        self.assertIn(
+            'id="current-chat-title-hint"',
+            html,
+            "Missing #current-chat-title-hint in index.html",
+        )
 
     def test_app_js_guards_title_edited_escaping_and_blob_revoke(self):
         src = APP_JS.read_text(encoding="utf-8")

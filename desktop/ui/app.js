@@ -853,7 +853,6 @@ let chatSessions = [];
 let activeSessionId = null;
 let chatHistorySearchQuery = "";
 let editingSessionId = null;
-let editingSessionReturnSelector = null;
 let activeRowExportMenu = null;
 let activeRowExportRow = null;
 let lastSidebarClickId = null;
@@ -7876,7 +7875,9 @@ async function deleteChatSession(id, e) {
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
     editingSessionId = null;
-    editingSessionReturnSelector = null;
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      editingSessionReturnSelector = null;
+    }
   }
   if (typeof clearChatDraft === "function") {
     clearChatDraft(id);
@@ -7920,7 +7921,9 @@ async function clearAllChatSessions() {
   }
   if (typeof editingSessionId !== "undefined") {
     editingSessionId = null;
-    editingSessionReturnSelector = null;
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      editingSessionReturnSelector = null;
+    }
   }
   if (typeof clearChatHistorySearch === "function") {
     clearChatHistorySearch(false);
@@ -8368,6 +8371,8 @@ function renameChatSession(id, rawTitle) {
   return true;
 }
 
+let editingSessionReturnSelector = null;
+
 function getSidebarRenameReturnSelector(sessionId) {
   const active = document.activeElement;
   if (active && typeof active.closest === "function") {
@@ -8385,7 +8390,7 @@ function getSidebarRenameReturnSelector(sessionId) {
 }
 
 function restoreSidebarRenameFocus(sessionId, preferredSelector = null) {
-  if (chatHistoryList) {
+  if (chatHistoryList && typeof chatHistoryList.querySelectorAll === "function") {
     const rows = Array.from(chatHistoryList.querySelectorAll(".chat-history-item"));
     const matchingRow = rows.find((el) => el.dataset?.sessionId === sessionId);
     if (matchingRow) {
