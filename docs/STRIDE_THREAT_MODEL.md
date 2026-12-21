@@ -406,6 +406,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
 
+### T109 — Guided chat import modal & `POST /api/sessions/import` (B1 / B3 / B7)
+
+- **Spoofing:** `POST /api/sessions/import` requires the loopback `X-HUGUR-Token` / `X-PAI-Token` and `Host`/`Origin` validation on `PAIBridgeHandler`; unauthenticated local requests are rejected with HTTP 401/403.
+- **Tampering:** Imported session IDs containing path-traversal characters (`..`, `/`, `\`, `\x00`) are rejected fail-closed in both the UI parser and `_validate_session_id` (HTTP 400) before any disk writes. Duplicate IDs never silently overwrite existing conversations: users must explicitly choose `skip`, `keep_both`, or `overwrite`. Imported titles, filenames, and preview labels render exclusively via `textContent` (no `innerHTML` sinks). All imported DAG turns pass through `ConversationDAG` (`T48` `defang_envelope_markers` and `scan_secret_content`).
+- **Repudiation:** Import commits return per-session imported, skipped, and error counts and persist atomically under `~/.pai/sessions` via `persist_session_mutation(..., force_compact=True)` alongside single-transaction `IndexedDB` writes (`chatHistoryStore.importSessions`).
+- **Information disclosure:** Parsing and persistence run strictly locally (browser + loopback bridge) with zero outbound network or telemetry calls; `ConversationDAG` rejects secret-bearing imported turns fail-closed (`T48`).
+- **Denial of service:** The UI validates archive size before parsing and warns above 25 MB; `POST /api/sessions/import` enforces `_MAX_SESSION_IMPORT_BODY` (32 MiB, HTTP 413) and caps batches at 500 sessions; tree traversal uses visited-set cycle protection.
+- **Elevation of privilege:** Registered under `_WORKSPACE_FREE_POLICY` with writes strictly confined to `sessions_dir` (`Path.resolve().is_relative_to()`), preventing arbitrary filesystem writes outside `~/.pai/sessions`.
+
+Verified by `research/tests/test_chat_import.py` (including path-traversal, malformed JSON, oversized body, auth denial, duplicate conflict modes, and `T48` secret-rejection negative controls). Residual: imported chat transcripts are stored in plaintext within the local user's WebView `IndexedDB` and `~/.pai/sessions` directory.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
