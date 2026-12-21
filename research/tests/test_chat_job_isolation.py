@@ -15,10 +15,12 @@ Covers:
 
 from __future__ import annotations
 
+import http.client
 import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -362,6 +364,133 @@ class TestLiveBridgeChatJobEndpoints(unittest.TestCase):
         self.assertIn(" + part 2", sse_b)
         self.assertIn("event: done", sse_b)
         self.assertNotIn("event: aborted", sse_b)
+
+    def test_chat_stream_enforces_max_clients_cap_and_releases_on_disconnect(self):
+        """Negative control: exceeding _MAX_CHAT_SSE_CLIENTS returns HTTP 429 and closing sockets releases slots promptly."""
+        task_id = "sse_cap_job"
+        self.mgr.register_job(task_id, "sess_sse_cap", "Cap test", "auto")
+        max_clients = bridge_server._MAX_CHAT_SSE_CLIENTS
+        open_streams = []
+        try:
+            for _ in range(max_clients):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5.0)
+                conn.request(
+                    "GET",
+                    f"/api/chat/stream?task_id={task_id}&offset=0",
+                    headers={"X-HUGUR-Token": PAI_BRIDGE_TOKEN},
+                )
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/event-stream", resp.getheader("Content-Type", ""))
+                open_streams.append((conn, resp))
+
+            self.assertEqual(bridge_server._ACTIVE_CHAT_SSE_CLIENTS, max_clients)
+
+            # Excess client must be rejected with HTTP 429 JSON
+            excess_conn = http.client.HTTPConnection(
+                "127.0.0.1", self.port, timeout=5.0
+            )
+            try:
+                excess_conn.request(
+                    "GET",
+                    f"/api/chat/stream?task_id={task_id}&offset=0",
+                    headers={"X-HUGUR-Token": PAI_BRIDGE_TOKEN},
+                )
+                excess_resp = excess_conn.getresponse()
+                self.assertEqual(excess_resp.status, 429)
+                payload = json.loads(excess_resp.read().decode("utf-8"))
+                self.assertFalse(payload.get("success", True))
+                self.assertIn("Too many active chat streams", payload.get("error", ""))
+                excess_resp.close()
+            finally:
+                excess_conn.close()
+
+            # Closing one client socket must release its slot promptly (~0.25s poll slice)
+            conn0, resp0 = open_streams.pop(0)
+            resp0.close()
+            conn0.close()
+
+            deadline = time.monotonic() + 2.0
+            while (
+                bridge_server._ACTIVE_CHAT_SSE_CLIENTS >= max_clients
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.05)
+            self.assertLess(bridge_server._ACTIVE_CHAT_SSE_CLIENTS, max_clients)
+
+            # Replacement client should now be accepted with HTTP 200
+            rep_conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5.0)
+            rep_conn.request(
+                "GET",
+                f"/api/chat/stream?task_id={task_id}&offset=0",
+                headers={"X-HUGUR-Token": PAI_BRIDGE_TOKEN},
+            )
+            rep_resp = rep_conn.getresponse()
+            self.assertEqual(rep_resp.status, 200)
+            open_streams.append((rep_conn, rep_resp))
+        finally:
+            for conn, resp in open_streams:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        deadline = time.monotonic() + 2.0
+        while (
+            bridge_server._ACTIVE_CHAT_SSE_CLIENTS > 0 and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        self.assertEqual(bridge_server._ACTIVE_CHAT_SSE_CLIENTS, 0)
+
+    def test_chat_stream_offset_resume_and_terminal_events_release_slot(self):
+        """Normal streaming with offset resume and terminal done/error events completes cleanly and releases slots."""
+        task_id = "sse_resume_job"
+        self.mgr.register_job(task_id, "sess_sse_resume", "Resume test", "auto")
+        self.mgr.emit_event(task_id, "token", {"delta": "SKIP_ME"})
+        self.mgr.emit_event(task_id, "token", {"delta": "KEEP_ME"})
+
+        def _finish_soon():
+            time.sleep(0.15)
+            self.mgr.update_job(
+                task_id, status="completed", result={"reply": "SKIP_MEKEEP_ME"}
+            )
+            self.mgr.emit_event(
+                task_id, "done", {"result": {"reply": "SKIP_MEKEEP_ME"}}
+            )
+
+        finisher = threading.Thread(target=_finish_soon, daemon=True)
+        finisher.start()
+
+        st, body = self._req(
+            f"/api/chat/stream?task_id={task_id}&offset=1", method="GET"
+        )
+        finisher.join(timeout=3.0)
+        self.assertEqual(st, 200)
+        self.assertNotIn("SKIP_ME", body.split("event: done")[0])
+        self.assertIn("KEEP_ME", body)
+        self.assertIn("event: done", body)
+
+        # Synthesized terminal error event (status set without explicit error event)
+        err_task = "sse_err_job"
+        self.mgr.register_job(err_task, "sess_sse_err", "Error test", "auto")
+        self.mgr.update_job(err_task, status="error", error="Simulated failure")
+        st_err, body_err = self._req(
+            f"/api/chat/stream?task_id={err_task}&offset=0", method="GET"
+        )
+        self.assertEqual(st_err, 200)
+        self.assertIn("event: error", body_err)
+        self.assertIn("Simulated failure", body_err)
+
+        deadline = time.monotonic() + 2.0
+        while (
+            bridge_server._ACTIVE_CHAT_SSE_CLIENTS > 0 and time.monotonic() < deadline
+        ):
+            time.sleep(0.05)
+        self.assertEqual(bridge_server._ACTIVE_CHAT_SSE_CLIENTS, 0)
 
 
 class TestFrontendIsolationContract(unittest.TestCase):
