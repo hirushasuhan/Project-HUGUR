@@ -219,6 +219,8 @@ At B1, `PAIBridgeHandler._serve_static_file` in `desktop/bridge_server.py` serve
 
 At B1/B7, `POST /api/models/storage` and `POST /api/models/pull` now use `BRIDGE_API_WORKSPACE_POLICIES` `mode="registration"` with `require_absolute=True` and full ancestor/dangling symlink rejection in `workspace_guard.validate_registration_workspace_path` and `set_model_storage_path` (T109). `POST /api/models/storage` requires explicit boolean `confirm: true` for unregistered paths, requires an existing directory, persists `desktop_config.json` via `atomic_io.atomic_write_json`, and fails closed with HTTP `400`/`403` without invoking `ensure_ollama_server` when validation fails; both native folder picker callers in `desktop/ui/app.js` submit `confirm: true`.
 
+At B1, the Attachment Inspector Dock (`desktop/ui/app.js`, `desktop/ui/index.html`, `desktop/ui/styles/views.css`) tracks in-flight attachment parses with `AbortController` cancellation, guards `chatForm` submission while parses are pending, and renders click-to-preview excerpts in `#attachment-preview-modal` via `textContent` and `isSafeImageDataUrl()` validation over existing authenticated loopback endpoints (`/api/chat/parse_file`, `/api/chat/attachments/<session_id>/<attachment_id>/preview`) with no new backend routes (`T109`).
+
 ## 3. Trust Boundary Inventory
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |

@@ -450,6 +450,17 @@ Residual: Same-second filesystem edits on coarse-grained filesystems that preser
 
 Residual: `confirm: true` on `POST /api/models/storage` is a caller-supplied safety interlock rather than a separate server-issued native picker grant token, so a local process already holding `X-PAI-Token` can still select another existing non-symlink directory by passing `confirm: true`, and path-based symlink checks retain a same-user TOCTOU window.
 
+### T109 — Attachment Inspector Dock parse states, send guard & preview lightbox (B1)
+
+- **Spoofing:** No new identity or auth path; preview fetches reuse the existing loopback `X-PAI-Token` / `X-HUGUR-Token` authenticated `GET /api/chat/attachments/<session_id>/<attachment_id>/preview` and `POST /api/chat/parse_file` endpoints without adding backend routes.
+- **Tampering:** Untrusted extracted document excerpts or filenames could attempt DOM XSS inside `#attachment-preview-modal`, or crafted `data:image/svg+xml` payloads could attempt active image rendering. `#attachment-preview-modal` writes all titles, metadata, truncation reasons, and fetched/local text excerpts strictly via `textContent`, validates image data URLs with `isSafeImageDataUrl()` (raster formats only), and uses monotonic request sequencing + `AbortController` to discard stale async preview responses. Verified by `tests/test_desktop_attachment_dock.py` (including an `<img src=x onerror=...>` negative control).
+- **Repudiation:** Client-side pending-parse cancellation and preview opens are local UI actions not written to a server-side audit log; this remains an accepted UI operational residual.
+- **Information disclosure:** Preview requests remain strictly loopback-only (`API_BASE`) and reuse existing vault metadata sanitization (`safe_meta` strips local `original_file`/`thumb_file` paths in `desktop/bridge_server.py`).
+- **Denial of service:** Large attachments (up to 50 MB) previously risked silent drops on early Enter submission and left in-flight requests uncancellable; `pendingAttachmentParses` enforces `MAX_ATTACHMENTS_PER_MESSAGE` / `MAX_TOTAL_ATTACHMENT_BYTES` across both pending and completed attachments, wires Cancel to `FileReader.abort()` + `AbortController.abort()`, and guards `chatForm` submit while parses are active.
+- **Elevation of privilege:** No new privilege grant or CSP relaxation; `#attachment-preview-modal` uses delegated `addEventListener` handlers and `setupModalAccessibilityController()` under existing `script-src 'self'` CSP.
+
+Residual: client-side send guarding is a UX/defense-in-depth control; any direct loopback API caller holding `X-PAI-Token` can still invoke `/api/chat/submit` independently.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

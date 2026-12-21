@@ -4553,10 +4553,270 @@ function hydrateAttachmentThumbnailsInContainer(container, attachments) {
   });
 }
 
+let pendingAttachmentParses = [];
+let pendingAttachmentSeq = 0;
+const renderedAttachmentPreviewRegistry = new Map();
+let renderedAttachmentPreviewSeq = 0;
+let attachmentPreviewAbortController = null;
+let attachmentPreviewRequestSeq = 0;
+let attachmentPreviewModalWired = false;
+
+function hasPendingAttachmentParses() {
+  return Array.isArray(pendingAttachmentParses) && pendingAttachmentParses.length > 0;
+}
+
+function getPendingAttachmentCount() {
+  return Array.isArray(pendingAttachmentParses) ? pendingAttachmentParses.length : 0;
+}
+
+function getPendingAttachmentWaitLabel() {
+  const count = getPendingAttachmentCount();
+  if (count <= 0) return "";
+  return count === 1
+    ? "Waiting for 1 attachment to finish..."
+    : `Waiting for ${count} attachments to finish...`;
+}
+
+function syncAttachmentSendGuardState(options = {}) {
+  const count = getPendingAttachmentCount();
+  const waitLabel = getPendingAttachmentWaitLabel();
+  const waitStatusEl = document.getElementById("composer-attachment-wait-status");
+  if (waitStatusEl) {
+    if (count > 0) {
+      waitStatusEl.textContent = waitLabel;
+      waitStatusEl.classList.remove("hidden");
+    } else {
+      waitStatusEl.textContent = "";
+      waitStatusEl.classList.add("hidden");
+    }
+  }
+  if (typeof setSendButtonState === "function") {
+    const generating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
+    setSendButtonState(generating ? "generating" : "idle");
+  }
+  if (options && options.announce && count > 0 && window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
+    window.HugurA11yLive.announceStatus(waitLabel, { force: Boolean(options.force) });
+  }
+}
+
+function cancelPendingAttachment(pendingId) {
+  if (!pendingId) return;
+  const idx = pendingAttachmentParses.findIndex((p) => p && p.id === pendingId);
+  if (idx === -1) return;
+  const entry = pendingAttachmentParses[idx];
+  entry.canceled = true;
+  pendingAttachmentParses.splice(idx, 1);
+  try {
+    if (entry.reader && entry.reader.readyState === 1) {
+      entry.reader.abort();
+    }
+  } catch (_) {}
+  try {
+    if (entry.abortController) {
+      entry.abortController.abort();
+    }
+  } catch (_) {}
+  renderChatAttachmentsTray();
+  syncAttachmentSendGuardState();
+  if (window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
+    window.HugurA11yLive.announceStatus(`Canceled attachment ${entry.name || ""}`.trim(), { force: true });
+  }
+}
+
+function registerRenderedAttachmentForPreview(att) {
+  if (!att || typeof att !== "object") return "";
+  const key = att.attachment_id
+    ? `att:${att.attachment_id}:${++renderedAttachmentPreviewSeq}`
+    : `att:local:${++renderedAttachmentPreviewSeq}`;
+  renderedAttachmentPreviewRegistry.set(key, att);
+  if (renderedAttachmentPreviewRegistry.size > 200) {
+    const oldestKey = renderedAttachmentPreviewRegistry.keys().next().value;
+    if (oldestKey !== undefined) renderedAttachmentPreviewRegistry.delete(oldestKey);
+  }
+  return key;
+}
+
+function buildAttachmentPreviewMetaText(att) {
+  if (!att || typeof att !== "object") return "";
+  const isImg = att.type === "image";
+  const tok = getAttachmentTokenEstimate(att);
+  const parts = [];
+  if (isImg) {
+    if (att.size_str || att.size) parts.push(att.size_str || formatBytes(att.size));
+    parts.push(`${tok.toLocaleString()} tokens`);
+  } else {
+    if (att.page_count > 0) parts.push(`${att.page_count} page${att.page_count === 1 ? "" : "s"}`);
+    else if (att.sheet_count > 0) parts.push(`${att.sheet_count} sheet${att.sheet_count === 1 ? "" : "s"}`);
+    else if (att.size_str || att.size) parts.push(att.size_str || formatBytes(att.size));
+    if (att.chunk_count > 0) parts.push(`${att.chunk_count} section${att.chunk_count === 1 ? "" : "s"} indexed`);
+    parts.push(`${tok.toLocaleString()} tokens`);
+  }
+  return parts.join(" · ");
+}
+
+function closeAttachmentPreviewModal() {
+  attachmentPreviewRequestSeq++;
+  if (attachmentPreviewAbortController) {
+    try {
+      attachmentPreviewAbortController.abort();
+    } catch (_) {}
+    attachmentPreviewAbortController = null;
+  }
+  const modal = document.getElementById("attachment-preview-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.style.display = "none";
+}
+
+function ensureAttachmentPreviewModalWired() {
+  if (attachmentPreviewModalWired) return;
+  const modal = document.getElementById("attachment-preview-modal");
+  if (!modal) return;
+  attachmentPreviewModalWired = true;
+  const closeBtn = document.getElementById("btn-close-attachment-preview");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", closeAttachmentPreviewModal);
+  }
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      closeAttachmentPreviewModal();
+    }
+  });
+}
+
+async function openAttachmentPreviewModal(att) {
+  if (!att || typeof att !== "object") return;
+  ensureAttachmentPreviewModalWired();
+  const modal = document.getElementById("attachment-preview-modal");
+  const titleEl = document.getElementById("attachment-preview-title");
+  const metaEl = document.getElementById("attachment-preview-meta");
+  const iconEl = document.getElementById("attachment-preview-icon");
+  const truncEl = document.getElementById("attachment-preview-truncation");
+  const imgWrap = document.getElementById("attachment-preview-image-wrap");
+  const imgEl = document.getElementById("attachment-preview-image");
+  const textWrap = document.getElementById("attachment-preview-text-wrap");
+  const textEl = document.getElementById("attachment-preview-text");
+  const noteEl = document.getElementById("attachment-preview-note");
+  const noteTextEl = document.getElementById("attachment-preview-note-text");
+  if (!modal || !titleEl) return;
+
+  if (attachmentPreviewAbortController) {
+    try {
+      attachmentPreviewAbortController.abort();
+    } catch (_) {}
+    attachmentPreviewAbortController = null;
+  }
+  const reqSeq = ++attachmentPreviewRequestSeq;
+
+  const isImg = att.type === "image";
+  titleEl.textContent = att.name || att.filename || "Attachment";
+  if (metaEl) metaEl.textContent = buildAttachmentPreviewMetaText(att);
+  if (iconEl) iconEl.innerHTML = getAttachmentTypeIconSvg(att);
+
+  if (truncEl) {
+    if (att.truncated) {
+      truncEl.textContent = att.truncation_reason || "Attachment content was truncated to fit processing limits.";
+      truncEl.classList.remove("hidden");
+    } else {
+      truncEl.textContent = "";
+      truncEl.classList.add("hidden");
+    }
+  }
+
+  if (isImg) {
+    if (textWrap) textWrap.classList.add("hidden");
+    if (noteEl) noteEl.classList.add("hidden");
+    if (imgWrap && imgEl) {
+      imgEl.alt = att.name || "Attached image";
+      imgEl.removeAttribute("src");
+      imgWrap.classList.remove("hidden");
+      let fullImgSrc = "";
+      if (typeof att.image_base64 === "string" && att.image_base64.length > 0) {
+        const mime = /^image\/(png|jpeg|jpg|webp|gif|bmp)$/i.test(att.mime_type || "") ? att.mime_type : "image/png";
+        const candidate = `data:${mime};base64,${att.image_base64}`;
+        if (isSafeImageDataUrl(candidate)) fullImgSrc = candidate;
+      }
+      if (!fullImgSrc && isSafeImageDataUrl(att.thumbnail_data_url)) {
+        fullImgSrc = att.thumbnail_data_url;
+      }
+      if (fullImgSrc) {
+        imgEl.src = fullImgSrc;
+      } else if (att.thumbnail_url) {
+        loadAttachmentThumbnailIntoElement(att, imgEl);
+      }
+    }
+  } else {
+    if (imgWrap) imgWrap.classList.add("hidden");
+    if (textWrap && textEl) {
+      textWrap.classList.remove("hidden");
+      const localPreview = String(att.preview || "").trim() || String(att.content || "").trim().slice(0, 2000);
+      if (localPreview) {
+        textEl.textContent = localPreview;
+      } else {
+        const previewPath = att.preview_url || (
+          att.session_id && att.attachment_id
+            ? `/api/chat/attachments/${encodeURIComponent(att.session_id)}/${encodeURIComponent(att.attachment_id)}/preview`
+            : ""
+        );
+        if (previewPath) {
+          textEl.textContent = "Loading preview...";
+          const controller = new AbortController();
+          attachmentPreviewAbortController = controller;
+          const fetchUrl = previewPath.startsWith("http") ? previewPath : `${API_BASE}${previewPath}`;
+          fetch(fetchUrl, { signal: controller.signal })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+              if (reqSeq !== attachmentPreviewRequestSeq) return;
+              const fetchedAtt = data && data.success && data.attachment ? data.attachment : null;
+              if (fetchedAtt) {
+                if (typeof fetchedAtt.preview === "string" && fetchedAtt.preview.trim()) {
+                  att.preview = fetchedAtt.preview;
+                  textEl.textContent = fetchedAtt.preview;
+                } else {
+                  textEl.textContent = "No text excerpt available for this attachment.";
+                }
+                if (metaEl) {
+                  metaEl.textContent = buildAttachmentPreviewMetaText({ ...att, ...fetchedAtt });
+                }
+                if (truncEl && fetchedAtt.truncated && fetchedAtt.truncation_reason) {
+                  truncEl.textContent = fetchedAtt.truncation_reason;
+                  truncEl.classList.remove("hidden");
+                }
+              } else {
+                textEl.textContent = "Preview unavailable for this attachment.";
+              }
+            })
+            .catch((err) => {
+              if (reqSeq !== attachmentPreviewRequestSeq || (err && err.name === "AbortError")) return;
+              textEl.textContent = "Could not load attachment preview.";
+            });
+        } else {
+          textEl.textContent = "No text excerpt available for this attachment.";
+        }
+      }
+    }
+    if (noteEl && noteTextEl) {
+      const fitMode = att.fit_mode || att.recommended_fit_mode || "inline";
+      if (fitMode === "auto_chunk" || att.auto_rag) {
+        noteTextEl.textContent = "Smart excerpts sends the most relevant sections to stay within context limits";
+      } else {
+        noteTextEl.textContent = "Full file sends the entire extracted text in your prompt";
+      }
+      noteEl.classList.remove("hidden");
+    }
+  }
+
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
+}
+
 function renderChatAttachmentsTray() {
   if (typeof updateDocumentsActiveBadge === "function") updateDocumentsActiveBadge();
   if (!chatAttachmentsTray) return;
   const atts = Array.isArray(currentChatAttachments) ? currentChatAttachments : [];
+  const pending = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
+    : [];
   const activeCols = (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
     .map(cid => {
       const found = (typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : []).find(c => c.id === cid);
@@ -4564,7 +4824,7 @@ function renderChatAttachmentsTray() {
     })
     .filter(Boolean);
 
-  if (atts.length === 0 && activeCols.length === 0) {
+  if (atts.length === 0 && pending.length === 0 && activeCols.length === 0) {
     chatAttachmentsTray.innerHTML = "";
     chatAttachmentsTray.classList.add("hidden");
     return;
@@ -4578,7 +4838,7 @@ function renderChatAttachmentsTray() {
   const isCollapsed = typeof attachmentInspectorCollapsed !== "undefined" && Boolean(attachmentInspectorCollapsed);
 
   const colHtml = activeCols.map((col) => `
-    <div class="chat-attachment-chip is-collection-chip" title="Active Local RAG Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
+    <div class="chat-attachment-chip is-collection-chip" title="Active Local Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
       <span class="rag-status-dot" aria-hidden="true"></span>
       <span class="att-name">Collection: ${escapeHtml(col.name)} · Active</span>
       ${renderAccessibleIconButtonHtml({
@@ -4592,12 +4852,14 @@ function renderChatAttachmentsTray() {
   `).join("");
 
   let dockHtml = "";
-  if (atts.length > 0) {
+  const totalDockCount = atts.length + pending.length;
+  if (totalDockCount > 0) {
     let effectiveContextTokens = 0;
     atts.forEach((att) => {
       const tok = getAttachmentTokenEstimate(att);
-      if (att.type !== "image" && ((att.fit_mode || "inline") === "auto_chunk" || att.auto_rag)) {
-        // Auto-chunk / Auto-RAG injects top-k excerpts (~1.6k tokens) instead of the entire file
+      const effectiveFitMode = att.fit_mode || att.recommended_fit_mode || (att.auto_rag ? "auto_chunk" : "inline");
+      if (att.type !== "image" && effectiveFitMode === "auto_chunk") {
+        // Smart excerpts injects top-k sections (~1.6k tokens) instead of the entire file
         effectiveContextTokens += Math.min(tok, Math.max(1200, Math.round(ctxWin * 0.12)));
       } else {
         effectiveContextTokens += tok;
@@ -4605,13 +4867,36 @@ function renderChatAttachmentsTray() {
     });
     const pct = Math.min(100, Math.round((effectiveContextTokens / Math.max(1, ctxWin)) * 100));
     const overCtx = effectiveContextTokens > ctxWin;
-    const hasImages = atts.some((a) => a.type === "image");
+    const hasImages = atts.some((a) => a.type === "image") || pending.some((p) => p.isImage);
+
+    const pendingRowsHtml = pending.map((item) => `
+      <div class="aid-row aid-row-pending" data-pending-id="${escapeHtml(item.id)}">
+        <div class="aid-row-main">
+          <div class="aid-thumb-box" aria-hidden="true">${getAttachmentTypeIconSvg({ name: item.name, type: item.isImage ? "image" : "file" })}</div>
+          <div class="aid-meta">
+            <div class="aid-name-row">
+              <span class="aid-filename" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+              <span class="aid-pending-size">${escapeHtml(item.size_str || formatBytes(item.size))}</span>
+            </div>
+            <div class="aid-pending-progress-row">
+              <div class="aid-pending-progress-track" role="progressbar" aria-label="${escapeHtml(item.stage || "Reading file...")} ${escapeHtml(item.name)}">
+                <div class="aid-pending-progress-bar"></div>
+              </div>
+              <span class="aid-pending-stage">${escapeHtml(item.stage || "Reading file...")}</span>
+            </div>
+          </div>
+        </div>
+        <div class="aid-row-actions">
+          <button type="button" class="aid-cancel-btn" data-action="cancel-pending-attachment" data-pending-id="${escapeHtml(item.id)}" aria-label="Cancel ${escapeHtml(item.name)}">Cancel</button>
+        </div>
+      </div>
+    `).join("");
 
     const rowsHtml = atts.map((att, idx) => {
       const isImg = att.type === "image";
       const isRag = !isImg && !!(att.auto_rag && att.chunk_count > 0);
       const tok = getAttachmentTokenEstimate(att);
-      const tokStr = `${formatTokenCount(tok)} tok`;
+      const tokStr = `${formatTokenCount(tok)} tokens`;
       const isPasted = att.source === "paste" || att.source === "pasted";
       const fitMode = att.fit_mode || att.recommended_fit_mode || "inline";
       const isAutoChunk = fitMode === "auto_chunk";
@@ -4621,27 +4906,29 @@ function renderChatAttachmentsTray() {
 
       let subMetaHtml = "";
       if (isImg) {
-        subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; Full-res cached &middot; ${tokStr}`;
+        subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; ${tokStr}`;
       } else {
         const parts = [];
         if (att.page_count > 0) parts.push(`${att.page_count} page${att.page_count === 1 ? "" : "s"}`);
         else if (att.sheet_count > 0) parts.push(`${att.sheet_count} sheet${att.sheet_count === 1 ? "" : "s"}`);
         else parts.push(escapeHtml(att.size_str || formatBytes(att.size)));
-        if (isRag) {
-          parts.push(`Auto-RAG &middot; ${att.chunk_count} chunks`);
+        if (isRag || att.chunk_count > 0) {
+          parts.push(`${att.chunk_count} section${att.chunk_count === 1 ? "" : "s"} indexed`);
         }
         parts.push(tokStr);
         if (att.exceeds_window || tok > ctxWin) {
-          parts.push(`<span class="aid-exceeds">Exceeds window</span>`);
+          parts.push(`<span class="aid-exceeds" title="This file is larger than the active model's context window. Use Smart excerpts to send the most relevant sections.">Over context limit</span>`);
         }
         subMetaHtml = parts.join(" &middot; ");
       }
 
-      const thumbHtml = isImg
+      const thumbInnerHtml = isImg
         ? (thumbUrl
-          ? `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="${thumbUrl}" /></div>`
-          : `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" /></div>`)
-        : `<div class="aid-thumb-box">${getAttachmentTypeIconSvg(att)}</div>`;
+          ? `<img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="${thumbUrl}" />`
+          : `<img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" />`)
+        : getAttachmentTypeIconSvg(att);
+
+      const thumbHtml = `<button type="button" class="aid-thumb-box aid-thumb-trigger" data-action="preview-chat-attachment" data-att-idx="${idx}" title="Preview ${escapeHtml(att.name)}" aria-label="Preview ${escapeHtml(att.name)}">${thumbInnerHtml}</button>`;
 
       const truncBadgeHtml = att.truncated
         ? `<span class="att-trunc-badge" title="${escapeHtml(att.truncation_reason || "Attachment content was truncated")}">${escapeHtml(truncLabel)}</span>`
@@ -4649,8 +4936,8 @@ function renderChatAttachmentsTray() {
 
       const modeToggleHtml = showModeToggle ? `
         <div class="aid-mode-toggle" role="group" aria-label="Context fit mode for ${escapeHtml(att.name)}">
-          <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk">Auto-Chunk</button>
-          <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline">Inline</button>
+          <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk" title="Sends the most relevant sections to stay within context limits">Smart excerpts</button>
+          <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline" title="Sends the entire extracted file in your prompt">Full file</button>
         </div>
       ` : "";
 
@@ -4669,6 +4956,7 @@ function renderChatAttachmentsTray() {
           </div>
           <div class="aid-row-actions">
             ${modeToggleHtml}
+            <button type="button" class="aid-preview-btn" data-action="preview-chat-attachment" data-att-idx="${idx}" aria-label="Preview ${escapeHtml(att.name)}">Preview</button>
             ${renderAccessibleIconButtonHtml({
               label: `Remove ${att.name || "attachment"}`.trim(),
               title: "Remove attachment",
@@ -4685,18 +4973,18 @@ function renderChatAttachmentsTray() {
       ? `<span class="aid-vision-pill"><span class="aid-status-dot"></span><span>Vision Ready</span></span>`
       : (hasImages
         ? `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>No Vision Model</span></span>`
-        : `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>Text Only</span></span>`);
+        : `<span class="aid-vision-pill aid-vision-pill-neutral"><span>Text model</span></span>`);
 
     dockHtml = `
       <section class="attachment-inspector-dock ${isCollapsed ? "collapsed" : ""}" id="attachment-inspector-dock">
         <div class="aid-header">
           <div class="aid-header-left">
-            <span class="aid-title">Attachments (${atts.length}) &middot; Saved to Local Vault</span>
+            <span class="aid-title">Attachments (${totalDockCount}) &middot; Saved locally</span>
             ${visionLabel}
           </div>
           <div class="aid-header-right">
             <div class="aid-ctx-meter" title="Estimated prompt attachment tokens vs active model context window">
-              <span>Context ${fmtTokens(effectiveContextTokens)} / ${fmtTokens(ctxWin)}</span>
+              <span>Context ${fmtTokens(effectiveContextTokens)} / ${fmtTokens(ctxWin)} tokens</span>
               <div class="aid-ctx-bar"><div class="aid-ctx-fill ${overCtx ? "over" : ""}" style="width: ${pct}%;"></div></div>
             </div>
             ${renderAccessibleIconButtonHtml({
@@ -4708,7 +4996,7 @@ function renderChatAttachmentsTray() {
             })}
           </div>
         </div>
-        <div class="aid-rows" id="aid-rows">${rowsHtml}</div>
+        <div class="aid-rows" id="aid-rows">${pendingRowsHtml}${rowsHtml}</div>
       </section>
     `;
   }
@@ -4774,7 +5062,11 @@ async function parseAndAddAttachment(file, options = {}) {
     );
     return;
   }
-  if (currentChatAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+  const pendingList = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
+    : null;
+  const pendingCount = pendingList ? pendingList.length : 0;
+  if (currentChatAttachments.length + pendingCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
     showToast(`Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message reached.`, "warning", "Attachment Limit");
     return;
   }
@@ -4782,21 +5074,68 @@ async function parseAndAddAttachment(file, options = {}) {
     showToast(`File ${rawName} is too large (> 50MB)`, "warning");
     return;
   }
-  const currentTotalBytes = currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0);
+  const currentTotalBytes =
+    currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0) +
+    (pendingList ? pendingList.reduce((sum, p) => sum + (Number(p.size) || 0), 0) : 0);
   if (currentTotalBytes + (Number(file.size) || 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
     showToast(`Total attachment payload exceeds 100 MB limit for a single message.`, "warning", "Payload Limit");
     return;
   }
+
+  const abortController = typeof AbortController === "function" ? new AbortController() : { signal: undefined, abort() {} };
+  const pendingSeqVal = typeof pendingAttachmentSeq !== "undefined" ? ++pendingAttachmentSeq : 0;
+  const pendingId = `pending-att-${Date.now()}-${pendingSeqVal}`;
+  const reader = new FileReader();
+  const pendingEntry = {
+    id: pendingId,
+    name: rawName,
+    size: Number(file.size) || 0,
+    size_str: formatBytes(file.size || 0),
+    isImage: isImageFile,
+    source: sourceVal,
+    stage: "Reading file...",
+    abortController,
+    reader,
+    canceled: false,
+  };
+
+  const cleanupPendingEntry = () => {
+    if (pendingList) {
+      const idx = pendingList.findIndex((p) => p && p.id === pendingId);
+      if (idx !== -1) {
+        pendingList.splice(idx, 1);
+      }
+    }
+    if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+    if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState();
+  };
+
+  if (pendingList) {
+    pendingList.push(pendingEntry);
+  }
+  if (typeof attachmentInspectorCollapsed !== "undefined") {
+    attachmentInspectorCollapsed = false;
+  }
+  if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+  if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
+
   return new Promise((resolve) => {
-    const reader = new FileReader();
     reader.onload = async () => {
+      if (pendingEntry.canceled) {
+        cleanupPendingEntry();
+        resolve();
+        return;
+      }
       try {
+        pendingEntry.stage = "Extracting text...";
+        renderChatAttachmentsTray();
         const resultStr = reader.result;
         const commaIdx = resultStr.indexOf(",");
         const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
         const res = await fetch(`${API_BASE}/api/chat/parse_file`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: abortController.signal,
           body: JSON.stringify({
             name: rawName,
             size: file.size,
@@ -4808,6 +5147,11 @@ async function parseAndAddAttachment(file, options = {}) {
           })
         });
         const data = await res.json();
+        if (pendingEntry.canceled) {
+          cleanupPendingEntry();
+          resolve();
+          return;
+        }
         if (data.success) {
           if (typeof data.context_window === "number" && data.context_window >= 2048) {
             serverContextWindow = data.context_window;
@@ -4825,6 +5169,11 @@ async function parseAndAddAttachment(file, options = {}) {
             if (rawDataUrl) {
               thumbUrl = await createCompressedThumbnailDataUrl(rawDataUrl);
             }
+          }
+          if (pendingEntry.canceled) {
+            cleanupPendingEntry();
+            resolve();
+            return;
           }
           const estTokens = typeof data.token_estimate === "number"
             ? data.token_estimate
@@ -4871,25 +5220,36 @@ async function parseAndAddAttachment(file, options = {}) {
           currentChatAttachments.push(attObj);
           savePinnedChatAttachments();
           attachmentInspectorCollapsed = false;
-          renderChatAttachmentsTray();
+          cleanupPendingEntry();
           if (data.truncated && data.truncation_reason) {
             showToast(`Attached ${attObj.name} (${data.truncation_reason})`, "warning");
           } else {
             const modeNote = isAutoRag
-              ? ` · Auto-RAG (${data.chunk_count} chunks)`
-              : (attObj.fit_mode === "auto_chunk" ? " · Auto-Chunk" : "");
-            showToast(`Saved to vault: ${attObj.name} (${attObj.size_str}${modeNote})`, "success");
+              ? ` · ${data.chunk_count} section${data.chunk_count === 1 ? "" : "s"} indexed`
+              : (attObj.fit_mode === "auto_chunk" ? " · Smart excerpts" : "");
+            showToast(`Saved locally: ${attObj.name} (${attObj.size_str}${modeNote})`, "success");
           }
         } else {
+          cleanupPendingEntry();
           showToast(`Failed to attach ${rawName}: ${data.error || "Unknown error"}`, "error");
         }
       } catch (err) {
-        showToast(`Error attaching ${rawName}: ${err.message}`, "error");
+        cleanupPendingEntry();
+        if (!pendingEntry.canceled && (!err || err.name !== "AbortError")) {
+          showToast(`Error attaching ${rawName}: ${err.message}`, "error");
+        }
       }
       resolve();
     };
     reader.onerror = () => {
-      showToast(`Could not read ${rawName}`, "error");
+      cleanupPendingEntry();
+      if (!pendingEntry.canceled) {
+        showToast(`Could not read ${rawName}`, "error");
+      }
+      resolve();
+    };
+    reader.onabort = () => {
+      cleanupPendingEntry();
       resolve();
     };
     reader.readAsDataURL(file);
@@ -9201,6 +9561,14 @@ function setupChat() {
       stopCurrentChatGeneration();
       return;
     }
+    if (typeof hasPendingAttachmentParses === "function" && hasPendingAttachmentParses()) {
+      const waitLabel = getPendingAttachmentWaitLabel();
+      syncAttachmentSendGuardState({ announce: true, force: true });
+      if (typeof showToast === "function" && waitLabel) {
+        showToast(waitLabel, "info");
+      }
+      return;
+    }
     if (chatAutocompleteController.isAnyOpen()) {
       chatAutocompleteController.closeAll();
     }
@@ -9492,16 +9860,20 @@ function setSendButtonState(state) {
     `;
     btnSend.disabled = false;
   } else {
+    const waitingAttachments = typeof hasPendingAttachmentParses === "function" && hasPendingAttachmentParses();
+    const waitLabel = waitingAttachments ? getPendingAttachmentWaitLabel() : "";
     btnSend.classList.remove("btn-stop-mode");
+    btnSend.classList.toggle("is-waiting-attachments", waitingAttachments);
     btnSend.setAttribute("type", "submit");
-    btnSend.setAttribute("title", "Send message");
+    btnSend.setAttribute("title", waitingAttachments ? waitLabel : "Send message");
+    btnSend.setAttribute("aria-label", waitingAttachments ? waitLabel : "Send message");
     btnSend.innerHTML = `
-      <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="12" y1="19" x2="12" y2="5"></line>
         <polyline points="5 12 12 5 19 12"></polyline>
       </svg>
     `;
-    btnSend.disabled = false;
+    btnSend.disabled = waitingAttachments;
   }
 }
 
@@ -11714,6 +12086,9 @@ function renderAttachmentsHtml(attachments = []) {
         const estTok = getAttachmentTokenEstimate(att);
         const thumbUrl = getAttachmentThumbnailUrl(att);
         const isImg = att.type === "image" || Boolean(thumbUrl);
+        const previewKey = typeof registerRenderedAttachmentForPreview === "function"
+          ? registerRenderedAttachmentForPreview(att)
+          : "";
 
         if (isImg) {
           const thumbEl = thumbUrl
@@ -11723,13 +12098,13 @@ function renderAttachmentsHtml(attachments = []) {
               : `<div class="msg-att-image-placeholder">${getAttachmentTypeIconSvg(att)}</div>`);
           const subText = (att.source === "paste" || att.source === "pasted") ? "Pasted screenshot" : "Attached image";
           return `
-            <div class="msg-att-image-card" title="${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))})">
+            <button type="button" class="msg-att-image-card" data-action="preview-history-attachment" data-att-preview-key="${escapeHtml(previewKey)}" title="Preview ${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))})" aria-label="Preview ${escapeHtml(att.name)}">
               ${thumbEl}
               <div class="msg-att-image-info">
-                <div class="msg-att-image-title">${escapeHtml(att.name)} &middot; ${formatTokenCount(estTok)} tok</div>
+                <div class="msg-att-image-title">${escapeHtml(att.name)} &middot; ${formatTokenCount(estTok)} tokens</div>
                 <div class="msg-att-image-sub">${subText}</div>
               </div>
-            </div>
+            </button>
           `;
         }
 
@@ -11737,15 +12112,15 @@ function renderAttachmentsHtml(attachments = []) {
         const truncBadge = att.truncated
           ? `<span class="att-trunc-badge" title="${escapeHtml(att.truncation_reason || "Attachment content was truncated")}">${escapeHtml(truncLabel)}</span>`
           : "";
-        const modeTag = att.fit_mode === "auto_chunk" ? `<span class="msg-att-mode-tag">&middot; Auto-Chunk</span>` : "";
+        const modeTag = att.fit_mode === "auto_chunk" ? `<span class="msg-att-mode-tag">&middot; Smart excerpts</span>` : "";
         return `
-          <span class="msg-att-badge" title="${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))}${att.truncation_reason ? " — " + escapeHtml(att.truncation_reason) : ""})">
+          <button type="button" class="msg-att-badge" data-action="preview-history-attachment" data-att-preview-key="${escapeHtml(previewKey)}" title="Preview ${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))}${att.truncation_reason ? " — " + escapeHtml(att.truncation_reason) : ""})" aria-label="Preview ${escapeHtml(att.name)}">
             ${getAttachmentTypeIconSvg(att)}
             <span>${escapeHtml(att.name)}</span>
-            <span class="msg-att-meta">&middot; ${formatTokenCount(estTok)} tok</span>
+            <span class="msg-att-meta">&middot; ${formatTokenCount(estTok)} tokens</span>
             ${modeTag}
             ${truncBadge}
-          </span>
+          </button>
         `;
       }).join("")}
     </div>
@@ -28634,6 +29009,31 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  const cancelPendingAttBtn = e.target.closest("[data-action='cancel-pending-attachment']");
+  if (cancelPendingAttBtn) {
+    cancelPendingAttachment(cancelPendingAttBtn.dataset.pendingId || "");
+    return;
+  }
+
+  const previewChatAttBtn = e.target.closest("[data-action='preview-chat-attachment']");
+  if (previewChatAttBtn) {
+    const idx = Number(previewChatAttBtn.dataset.attIdx);
+    if (!Number.isNaN(idx) && idx >= 0 && idx < currentChatAttachments.length) {
+      openAttachmentPreviewModal(currentChatAttachments[idx]);
+    }
+    return;
+  }
+
+  const previewHistoryAttBtn = e.target.closest("[data-action='preview-history-attachment']");
+  if (previewHistoryAttBtn) {
+    const key = previewHistoryAttBtn.dataset.attPreviewKey || "";
+    const att = key ? renderedAttachmentPreviewRegistry.get(key) : null;
+    if (att) {
+      openAttachmentPreviewModal(att);
+    }
+    return;
+  }
+
   const removeAttBtn = e.target.closest("[data-action='remove-chat-attachment']");
   if (removeAttBtn) {
     const idx = Number(removeAttBtn.dataset.attIdx);
@@ -32328,6 +32728,12 @@ function setupModalAccessibilityController() {
         }
         break;
       }
+      case "attachment-preview-modal":
+        if (typeof closeAttachmentPreviewModal === "function") {
+          closeAttachmentPreviewModal();
+          return;
+        }
+        break;
       default:
         break;
     }
