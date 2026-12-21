@@ -615,6 +615,17 @@ Residual: `confirm: true` on `POST /api/mcp/toggle` remains a caller-supplied UI
 
 Verified by `tests/test_office_catalog_picker_a11y.py`, including negative controls for listbox semantics, focus, and reflow. Residual: assistive-technology behavior outside the tested browser combination varies by platform.
 
+### T109 — Inline Multi-Model Compare, VRAM Queueing & Council Merge (B1 / B5 / B7)
+
+- **Spoofing:** Untrusted model names or forged `compare_group_id` values could mislabel columns or attach replies to another turn; `desktop/ui/app.js` escapes model labels and telemetry, and `desktop/bridge_server.py` generates server-side `compare_group_id` and validates session-scoped `user_turn_id` ownership inside `ConversationDAG`.
+- **Tampering:** All shared user turns, sibling assistant turns, and merged Council turns persisted to `ConversationDAG` pass through `_sanitize_text_for_dag` secret screening and envelope defanging (`T48`). Unselected compare columns are excluded from `effectiveHistory` once a branch is selected via `/api/sessions/<id>/branches/switch`.
+- **Repudiation:** Each sibling `ChatTurnNode` records `model`, `compare_group_id`, and `compare_telemetry` in the atomic DAG/WAL store, preserving attribution across session reloads.
+- **Information disclosure:** Offline Air-Gap mode rejects cloud models inside `models` arrays fail-closed (HTTP `403`) before spawning any worker, and `_sanitize_text_for_dag` blocks secret-bearing prompts or replies from disk persistence.
+- **Denial of service:** `_handle_chat_compare_submit` caps `models` to 2–4 unique identifiers (HTTP `400` negative control) and `_should_queue_local_compare_models` serializes local Ollama jobs whenever GPU VRAM headroom is insufficient or unverified, preventing concurrent local model OOM crashes. Each column supports independent cancellation via `/api/chat/stop`.
+- **Elevation of privilege:** `/api/chat/compare/merge` is registered in `_WORKSPACE_ROUTE_POLICIES` (`_WORKSPACE_FREE_POLICY`), requires the authenticated bridge token, and calls `ModelCouncilRunner.synthesize_existing()` strictly over stored text without invoking tools or base model generation.
+
+Verified by `research/tests/test_multi_model_compare.py`. Residual: VRAM headroom estimation uses heuristic sizing when Ollama tags/GGUF metadata are unavailable, and cloud models selected in Online Mode transmit prompts to configured providers (`T23`).
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

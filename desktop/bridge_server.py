@@ -2757,6 +2757,8 @@ class ChatJobManager:
         prompt: str,
         model: str,
         user_record: Optional[Dict[str, Any]] = None,
+        compare_group_id: str = "",
+        shared_user_turn_id: str = "",
     ) -> Dict[str, Any]:
         with self.lock:
             self._abort_events[task_id] = threading.Event()
@@ -2765,6 +2767,8 @@ class ChatJobManager:
                 "session_id": session_id,
                 "prompt": prompt,
                 "model": model,
+                "compare_group_id": str(compare_group_id or "").strip(),
+                "shared_user_turn_id": str(shared_user_turn_id or "").strip(),
                 "status": "running",
                 "phase": "Grounding and reasoning in background...",
                 "created_at": time.time(),
@@ -3506,6 +3510,133 @@ class ChatJobManager:
                 meta_overrides=flat_meta,
             )
 
+    def save_compare_user_turn(
+        self,
+        session_id: str,
+        user_record: Dict[str, Any],
+        *,
+        parent_turn_id: Any = _DAG_UNSET,
+        topic_id: str = "",
+        compare_group_id: str = "",
+        workspace_attached: bool = False,
+    ) -> Dict[str, Any]:
+        """Persists one shared user ChatTurnNode for a multi-model compare turn (fail-closed on secrets)."""
+        clean_sid = self._validate_session_id(session_id)
+        u_txt = str(user_record.get("text") or user_record.get("content") or "").strip()
+        if not u_txt:
+            raise ValueError("Prompt text is required for compare turn.")
+        with self.get_session_lock(clean_sid):
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            dag = self.load_or_migrate_session_dag(session_id)
+            tid = str(topic_id or "").strip()
+            if not tid or tid not in dag.branches:
+                if (
+                    parent_turn_id is not _DAG_UNSET
+                    and parent_turn_id
+                    and str(parent_turn_id) in dag.turns
+                ):
+                    tid = dag.turns[str(parent_turn_id)].topic_id
+                elif dag.active_topic_id and dag.active_topic_id in dag.branches:
+                    tid = dag.active_topic_id
+                else:
+                    dec, dag = SemanticTopicRouter().route(
+                        u_txt,
+                        dag=dag,
+                        has_project=bool(workspace_attached),
+                    )
+                    dag.session_id = clean_sid
+                    tid = dec.target_topic_id
+            if tid in dag.branches:
+                dag.switch_active_branch(tid)
+            u_turn = dag.append_turn(
+                tid,
+                "user",
+                u_txt,
+                uses_workspace=bool(workspace_attached),
+                parent_turn_id=_conversation_dag_mod._UNSET
+                if parent_turn_id is _DAG_UNSET
+                else parent_turn_id,
+                compare_group_id=compare_group_id,
+            )
+            self.persist_session_mutation(
+                session_id, dag, turn_records={u_turn.turn_id: dict(user_record)}
+            )
+            tree_snap = dag.serialize_tree_response(include_turns=False)
+            return {
+                "topic_id": tid,
+                "user_turn_id": u_turn.turn_id,
+                "branches": tree_snap.get("branches", []),
+                "active_path": tree_snap.get("active_path", []),
+            }
+
+    def save_compare_sibling_turn(
+        self,
+        session_id: str,
+        user_turn_id: str,
+        assistant_record: Dict[str, Any],
+        *,
+        topic_id: str = "",
+        compare_group_id: str = "",
+        compare_telemetry: Optional[Dict[str, Any]] = None,
+        select_if_first: bool = True,
+    ) -> Dict[str, Any]:
+        """Attaches an assistant sibling ChatTurnNode to the shared user turn in ConversationDAG."""
+        clean_sid = self._validate_session_id(session_id)
+        a_txt = str(
+            assistant_record.get("text") or assistant_record.get("content") or ""
+        ).strip()
+        if not a_txt:
+            return {}
+        with self.get_session_lock(clean_sid):
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            dag = self.load_or_migrate_session_dag(session_id)
+            if user_turn_id not in dag.turns:
+                return {}
+            u_turn = dag.turns[user_turn_id]
+            tid = str(topic_id or u_turn.topic_id or dag.active_topic_id or "").strip()
+            if not tid or tid not in dag.branches:
+                tid = u_turn.topic_id
+            existing_children = [
+                t
+                for t in dag.turns.values()
+                if t.parent_turn_id == user_turn_id and t.role == "assistant"
+            ]
+            should_select = bool(select_if_first and len(existing_children) == 0)
+            a_turn = dag.append_turn(
+                tid,
+                "assistant",
+                a_txt,
+                distilled_conclusion=extract_distilled_conclusion(a_txt),
+                uses_workspace=bool(assistant_record.get("workspace_attached")),
+                parent_turn_id=user_turn_id,
+                model=str(assistant_record.get("model") or ""),
+                compare_group_id=str(
+                    compare_group_id or assistant_record.get("compare_group_id") or ""
+                ),
+                compare_telemetry=compare_telemetry,
+                select_as_active=should_select,
+            )
+            rec_copy = dict(assistant_record)
+            rec_copy["compare_group_id"] = str(
+                compare_group_id or assistant_record.get("compare_group_id") or ""
+            )
+            if compare_telemetry:
+                rec_copy["compare_telemetry"] = dict(compare_telemetry)
+            self.persist_session_mutation(
+                session_id, dag, turn_records={a_turn.turn_id: rec_copy}
+            )
+            tree_snap = dag.serialize_tree_response(include_turns=False)
+            a_sibs = dag.get_siblings(a_turn.turn_id, topic_id=tid)
+            return {
+                "topic_id": tid,
+                "user_turn_id": user_turn_id,
+                "assistant_turn_id": a_turn.turn_id,
+                "assistant_sibling_count": len(a_sibs),
+                "sibling_ids": [s.turn_id for s in a_sibs],
+                "branches": tree_snap.get("branches", []),
+                "active_path": tree_snap.get("active_path", []),
+            }
+
     def save_turn_to_session_disk(
         self,
         session_id: str,
@@ -3594,6 +3725,13 @@ class ChatJobManager:
                                     assistant_record.get("workspace_attached")
                                 ),
                                 parent_turn_id=u_turn.turn_id,
+                                model=str(assistant_record.get("model") or ""),
+                                compare_group_id=str(
+                                    assistant_record.get("compare_group_id") or ""
+                                ),
+                                compare_telemetry=assistant_record.get(
+                                    "compare_telemetry"
+                                ),
                             )
                             turn_records[a_turn.turn_id] = dict(assistant_record)
                         else:
@@ -4627,6 +4765,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     # --- POST routes: workspace-free ---
     ("POST", "/api/chat/abort"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/compare/merge"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
@@ -15859,6 +15998,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_chat(body)
         elif path == "/api/chat/submit":
             self._handle_chat_submit(body)
+        elif path == "/api/chat/compare/merge":
+            self._handle_chat_compare_merge(body)
         elif path in ("/api/chat/abort", "/api/chat/stop"):
             task_id = (
                 str(body.get("task_id") or "").strip() if isinstance(body, dict) else ""
@@ -26008,24 +26149,38 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _ACTIVE_CHAT_SSE_CLIENTS = max(0, _ACTIVE_CHAT_SSE_CLIENTS - 1)
 
     def _handle_chat_submit(self, body: Dict[str, Any]) -> None:
-        """Submit a background chat job and return task_id immediately."""
+        """Submit a background chat job (single model or 2-4 model compare) and return task_id(s) immediately."""
+        raw_models = body.get("models")
+        if raw_models is not None:
+            self._handle_chat_compare_submit(body, raw_models)
+            return
+
         task_id = f"chat_{uuid.uuid4().hex[:10]}"
         session_id = body.get("session_id") or (
             "session_" + str(int(time.time() * 1000))
         )
         prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
+        compare_group_id = str(body.get("compare_group_id") or "").strip()
 
         user_rec = {
             "role": "user",
             "text": prompt,
             "timestamp": time.strftime("%I:%M %p"),
         }
-        _chat_job_manager.register_job(task_id, session_id, prompt, model, user_rec)
+        _chat_job_manager.register_job(
+            task_id,
+            session_id,
+            prompt,
+            model,
+            user_rec,
+            compare_group_id=compare_group_id,
+        )
 
         handler_self = self
 
         def _async_worker():
+            t0 = time.monotonic()
             try:
                 cur_job = _chat_job_manager.get_job(task_id)
                 if cur_job and cur_job.get("status") == "aborted":
@@ -26040,6 +26195,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if res.get("success"):
                     if not _chat_job_manager.claim_turn_persistence(task_id):
                         return
+                    elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
+                    if compare_group_id:
+                        res["compare_group_id"] = compare_group_id
+                        res["compare_telemetry"] = _extract_compare_telemetry(
+                            res, elapsed_ms
+                        )
                     _persist_chat_turn_and_enrich(
                         session_id,
                         body,
@@ -26071,6 +26232,411 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "task_id": task_id,
                 "session_id": session_id,
                 "status": "running",
+            }
+        )
+
+    def _handle_chat_compare_submit(
+        self, body: Dict[str, Any], raw_models: Any
+    ) -> None:
+        """Submit a 2-4 model inline compare turn backed by ConversationDAG sibling turns."""
+        if not isinstance(raw_models, list):
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Field 'models' must be a list of 2 to 4 model identifiers.",
+                },
+                status=400,
+            )
+            return
+
+        cleaned_models: List[str] = []
+        seen_models: set[str] = set()
+        for item in raw_models:
+            m_str = str(item or "").strip()
+            if not m_str:
+                continue
+            key = m_str.lower()
+            if key not in seen_models:
+                seen_models.add(key)
+                cleaned_models.append(m_str)
+
+        if len(cleaned_models) < 2 or len(cleaned_models) > 4:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Compare mode requires between 2 and 4 unique models.",
+                },
+                status=400,
+            )
+            return
+
+        prompt = str(body.get("prompt") or "").strip()
+        if not prompt:
+            self._send_json(
+                {"success": False, "error": "Prompt is required for compare mode."},
+                status=400,
+            )
+            return
+
+        if not is_internet_enabled():
+            cloud_requested = [m for m in cleaned_models if is_cloud_model(m)]
+            if cloud_requested:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": (
+                            f"Cloud model(s) disabled in Offline Air-Gap mode: {', '.join(cloud_requested)}"
+                        ),
+                    },
+                    status=403,
+                )
+                return
+
+        session_id = body.get("session_id") or (
+            "session_" + str(int(time.time() * 1000))
+        )
+        compare_group_id = f"cmp_{uuid.uuid4().hex[:10]}"
+        user_rec = {
+            "role": "user",
+            "text": prompt,
+            "timestamp": time.strftime("%I:%M %p"),
+            "compare_group_id": compare_group_id,
+        }
+
+        dag_parent = (
+            body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
+        )
+        req_topic_id = str(body.get("topic_id") or "").strip()
+        try:
+            user_dag_meta = _chat_job_manager.save_compare_user_turn(
+                session_id,
+                user_rec,
+                parent_turn_id=dag_parent,
+                topic_id=req_topic_id,
+                compare_group_id=compare_group_id,
+                workspace_attached=bool(body.get("project_path")),
+            )
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+
+        shared_user_turn_id = str(user_dag_meta.get("user_turn_id") or "")
+        resolved_topic_id = str(user_dag_meta.get("topic_id") or req_topic_id)
+        queue_local_seq = _should_queue_local_compare_models(cleaned_models)
+        local_vram_lock = threading.Lock() if queue_local_seq else None
+
+        tasks_out: List[Dict[str, Any]] = []
+        handler_self = self
+        local_seen = 0
+
+        for idx, m_name in enumerate(cleaned_models):
+            task_id = f"chat_{uuid.uuid4().hex[:10]}"
+            is_local = not bool(is_cloud_model(m_name))
+            is_queued = bool(queue_local_seq and is_local and local_seen > 0)
+            if is_local:
+                local_seen += 1
+
+            _chat_job_manager.register_job(
+                task_id,
+                session_id,
+                prompt,
+                m_name,
+                user_rec,
+                compare_group_id=compare_group_id,
+                shared_user_turn_id=shared_user_turn_id,
+            )
+            tasks_out.append(
+                {
+                    "task_id": task_id,
+                    "model": m_name,
+                    "queued": is_queued,
+                    "is_cloud": not is_local,
+                }
+            )
+
+            model_body = dict(body)
+            model_body.pop("models", None)
+            model_body["model"] = m_name
+            model_body["session_id"] = session_id
+            model_body["parent_turn_id"] = shared_user_turn_id
+            model_body["topic_id"] = resolved_topic_id
+            model_body["compare_group_id"] = compare_group_id
+            model_body["is_council_mode"] = False
+
+            def _make_worker(
+                tid_w: str,
+                model_w: str,
+                body_w: Dict[str, Any],
+                needs_lock: bool,
+            ):
+                def _compare_worker():
+                    t0 = time.monotonic()
+                    try:
+                        if _chat_job_manager.is_job_aborted(tid_w):
+                            return
+                        if needs_lock and local_vram_lock is not None:
+                            _chat_job_manager.update_job(
+                                tid_w,
+                                phase="Queued (VRAM safety) — waiting for local GPU headroom...",
+                            )
+                            _chat_job_manager.emit_event(
+                                tid_w,
+                                "phase",
+                                {
+                                    "phase": "Queued (VRAM safety) — waiting for local GPU headroom..."
+                                },
+                            )
+                            with local_vram_lock:
+                                if _chat_job_manager.is_job_aborted(tid_w):
+                                    return
+                                t0 = time.monotonic()
+                                _chat_job_manager.update_job(
+                                    tid_w, phase=f"Generating with {model_w}..."
+                                )
+                                _chat_job_manager.emit_event(
+                                    tid_w,
+                                    "phase",
+                                    {"phase": f"Generating with {model_w}..."},
+                                )
+                                res = handler_self._execute_chat_pipeline_sync(
+                                    body_w, task_id=tid_w
+                                )
+                        else:
+                            _chat_job_manager.update_job(
+                                tid_w, phase=f"Generating with {model_w}..."
+                            )
+                            res = handler_self._execute_chat_pipeline_sync(
+                                body_w, task_id=tid_w
+                            )
+
+                        if _chat_job_manager.is_job_aborted(tid_w):
+                            return
+                        if res.get("success"):
+                            elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
+                            tel = _extract_compare_telemetry(res, elapsed_ms)
+                            res["model"] = res.get("model") or model_w
+                            res["compare_group_id"] = compare_group_id
+                            res["compare_telemetry"] = tel
+                            res["latency_ms"] = tel["latency_ms"]
+                            res["tokens_per_sec"] = tel["tokens_per_sec"]
+                            assistant_rec = {
+                                "role": "assistant",
+                                "text": res.get("response", ""),
+                                "thinking": res.get("thinking", ""),
+                                "grounding": res.get("grounding", []),
+                                "factcheck": res.get("factcheck"),
+                                "topic_id": resolved_topic_id,
+                                "model": res["model"],
+                                "compare_group_id": compare_group_id,
+                                "compare_telemetry": tel,
+                                "inference_telemetry": res.get("inference_telemetry"),
+                                "context_telemetry": res.get("context_telemetry"),
+                                "timestamp": time.strftime("%I:%M %p"),
+                            }
+                            sib_meta = _chat_job_manager.save_compare_sibling_turn(
+                                session_id,
+                                shared_user_turn_id,
+                                assistant_rec,
+                                topic_id=resolved_topic_id,
+                                compare_group_id=compare_group_id,
+                                compare_telemetry=tel,
+                                select_if_first=True,
+                            )
+                            if sib_meta:
+                                res["user_turn_id"] = sib_meta.get(
+                                    "user_turn_id", shared_user_turn_id
+                                )
+                                res["assistant_turn_id"] = sib_meta.get(
+                                    "assistant_turn_id"
+                                )
+                                res["assistant_sibling_count"] = sib_meta.get(
+                                    "assistant_sibling_count", 1
+                                )
+                                res["dag_active_path"] = sib_meta.get("active_path", [])
+                                res["topic_routing"] = {
+                                    "decision": "same_topic",
+                                    "topic_id": sib_meta.get(
+                                        "topic_id", resolved_topic_id
+                                    ),
+                                    "branches": sib_meta.get("branches", []),
+                                }
+                            _chat_job_manager.update_job(
+                                tid_w, status="completed", phase="Done", result=res
+                            )
+                            _chat_job_manager.emit_event(tid_w, "done", {"result": res})
+                        else:
+                            err_txt = res.get("error", "Execution failed")
+                            _chat_job_manager.update_job(
+                                tid_w, status="error", phase="Failed", error=err_txt
+                            )
+                            _chat_job_manager.emit_event(
+                                tid_w, "error", {"error": err_txt}
+                            )
+                    except Exception as exc:
+                        append_log(f"[CompareChatWorker] Job {tid_w} failed: {exc}")
+                        _chat_job_manager.update_job(
+                            tid_w, status="error", phase="Failed", error=str(exc)
+                        )
+                        _chat_job_manager.emit_event(
+                            tid_w, "error", {"error": str(exc)}
+                        )
+
+                return _compare_worker
+
+            _chat_job_manager.executor.submit(
+                _make_worker(
+                    task_id, m_name, model_body, bool(queue_local_seq and is_local)
+                )
+            )
+
+        self._send_json(
+            {
+                "success": True,
+                "compare_group_id": compare_group_id,
+                "user_turn_id": shared_user_turn_id,
+                "topic_id": resolved_topic_id,
+                "session_id": session_id,
+                "queued_local_sequential": queue_local_seq,
+                "tasks": tasks_out,
+                "status": "running",
+            }
+        )
+
+    def _handle_chat_compare_merge(self, body: Dict[str, Any]) -> None:
+        """Synthesizes existing compare column outputs using ModelCouncilRunner without re-running base models."""
+        session_id = str(body.get("session_id") or "").strip()
+        compare_group_id = str(body.get("compare_group_id") or "").strip()
+        user_turn_id = str(body.get("user_turn_id") or "").strip()
+        prompt = str(body.get("prompt") or "").strip()
+        raw_responses = body.get("responses")
+
+        collected: Dict[str, str] = {}
+        resolved_topic_id = ""
+        resolved_user_turn_id = user_turn_id
+
+        if session_id and (compare_group_id or user_turn_id):
+            try:
+                dag = _chat_job_manager.load_or_migrate_session_dag(session_id)
+                if resolved_user_turn_id and resolved_user_turn_id in dag.turns:
+                    u_node = dag.turns[resolved_user_turn_id]
+                    if not prompt:
+                        prompt = u_node.content
+                    resolved_topic_id = u_node.topic_id
+                for node in sorted(dag.turns.values(), key=lambda t: t.created_at):
+                    if node.role != "assistant":
+                        continue
+                    if node.model == "Model Council (Merged)":
+                        continue
+                    matches_group = bool(
+                        compare_group_id and node.compare_group_id == compare_group_id
+                    )
+                    matches_parent = bool(
+                        resolved_user_turn_id
+                        and node.parent_turn_id == resolved_user_turn_id
+                    )
+                    if matches_group or matches_parent:
+                        label = node.model or node.turn_id
+                        if node.content.strip():
+                            collected[label] = node.content.strip()
+                        if not resolved_user_turn_id and node.parent_turn_id:
+                            resolved_user_turn_id = node.parent_turn_id
+                        if not resolved_topic_id and node.topic_id:
+                            resolved_topic_id = node.topic_id
+                if (
+                    not prompt
+                    and resolved_user_turn_id
+                    and resolved_user_turn_id in dag.turns
+                ):
+                    prompt = dag.turns[resolved_user_turn_id].content
+            except Exception as exc:
+                _log.debug(
+                    "_handle_chat_compare_merge DAG lookup failed: %s",
+                    exc,
+                    exc_info=True,
+                )
+
+        if len(collected) < 2 and isinstance(raw_responses, dict):
+            for k, v in raw_responses.items():
+                mk = str(k or "").strip()
+                mv = str(v or "").strip()
+                if mk and mv:
+                    collected[mk] = mv
+
+        if len(collected) < 2:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "At least 2 completed model responses are required to merge with Council.",
+                },
+                status=400,
+            )
+            return
+
+        try:
+            try:
+                from research.council import ModelCouncilRunner
+            except ImportError:
+                from council import ModelCouncilRunner
+            runner = ModelCouncilRunner()
+            c_res = runner.synthesize_existing(
+                prompt=prompt or "Compare model responses",
+                responses=collected,
+            )
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            append_log(f"[CompareMerge] Council synthesis failed: {exc}")
+            self._send_json(
+                {"success": False, "error": f"Council synthesis failed: {exc}"},
+                status=500,
+            )
+            return
+
+        council_payload = {
+            "models": c_res.models,
+            "synthesis": c_res.synthesis,
+            "formatted_markdown": c_res.formatted_markdown,
+            "agreements": c_res.agreements,
+            "disagreements": c_res.disagreements,
+            "unique_discoveries": c_res.unique_discoveries,
+            "confidence": c_res.confidence,
+        }
+
+        merged_turn_id = ""
+        if session_id and resolved_user_turn_id:
+            try:
+                sib_meta = _chat_job_manager.save_compare_sibling_turn(
+                    session_id,
+                    resolved_user_turn_id,
+                    {
+                        "role": "assistant",
+                        "text": c_res.synthesis,
+                        "model": "Model Council (Merged)",
+                        "compare_group_id": compare_group_id,
+                        "council_result": council_payload,
+                        "timestamp": time.strftime("%I:%M %p"),
+                    },
+                    topic_id=resolved_topic_id,
+                    compare_group_id=compare_group_id,
+                    compare_telemetry={"merged_council": True, "models": c_res.models},
+                    select_if_first=False,
+                )
+                merged_turn_id = str(sib_meta.get("assistant_turn_id") or "")
+            except Exception as exc:
+                _log.debug(
+                    "_handle_chat_compare_merge DAG persist skipped: %s",
+                    exc,
+                    exc_info=True,
+                )
+
+        self._send_json(
+            {
+                "success": True,
+                "compare_group_id": compare_group_id,
+                "user_turn_id": resolved_user_turn_id,
+                "merged_turn_id": merged_turn_id,
+                "council_result": council_payload,
             }
         )
 
@@ -26131,6 +26697,116 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
 
 
+def _extract_compare_telemetry(res: Dict[str, Any], elapsed_ms: int) -> Dict[str, Any]:
+    """Derives compact latency_ms and tokens_per_sec telemetry for a compare column."""
+    inf_tel = res.get("inference_telemetry")
+    tps: Optional[float] = None
+    if isinstance(inf_tel, dict):
+        for k in ("tokens_per_sec", "eval_tps", "decode_tps", "tok_per_sec"):
+            val = inf_tel.get(k)
+            if val is not None:
+                try:
+                    fval = float(val)
+                    if fval > 0:
+                        tps = round(fval, 1)
+                        break
+                except (TypeError, ValueError):
+                    pass
+    if tps is None:
+        resp_txt = str(res.get("response") or "")
+        approx_tokens = max(1, len(resp_txt) // 4)
+        elapsed_s = max(0.05, elapsed_ms / 1000.0)
+        tps = round(approx_tokens / elapsed_s, 1)
+    return {
+        "latency_ms": int(elapsed_ms),
+        "tokens_per_sec": tps,
+    }
+
+
+def _estimate_local_model_vram_gb(
+    model_name: str, installed_sizes_gb: Optional[Dict[str, float]] = None
+) -> float:
+    """Estimates resident VRAM footprint (GB) for a local Ollama model."""
+    if installed_sizes_gb:
+        key = model_name.strip().lower()
+        if key in installed_sizes_gb and installed_sizes_gb[key] > 0:
+            return float(installed_sizes_gb[key]) * 1.2
+    m = model_name.lower()
+    size_match = re.search(r"(\d+(?:\.\d+)?)b", m)
+    if size_match:
+        try:
+            params_b = float(size_match.group(1))
+            return max(1.2, round(params_b * 0.75 + 0.8, 2))
+        except ValueError:
+            pass
+    return 4.5
+
+
+def _should_queue_local_compare_models(
+    models: List[str],
+    *,
+    vram_free_gb: Optional[float] = None,
+    installed_sizes_gb: Optional[Dict[str, float]] = None,
+) -> bool:
+    """Returns True when local Ollama models should run sequentially to avoid GPU VRAM OOM.
+
+    Cloud models never require local serialization. If >= 2 local models are requested,
+    checks available GPU VRAM headroom against estimated combined model footprint + 1.5 GB
+    safety margin, failing safe to sequential queueing when VRAM headroom cannot be verified.
+    """
+    local_models = [m for m in models if m and not is_cloud_model(m)]
+    if len(local_models) < 2:
+        return False
+
+    free_gb = vram_free_gb
+    if free_gb is None:
+        try:
+            try:
+                from research.hardware_deep_probe import probe_gpus
+            except ImportError:
+                from hardware_deep_probe import probe_gpus
+            gpu_info = probe_gpus()
+            gpus = gpu_info.get("gpus") if isinstance(gpu_info, dict) else None
+            if isinstance(gpus, list) and gpus:
+                best_free = 0.0
+                for g in gpus:
+                    if isinstance(g, dict):
+                        fg = g.get("vram_free_gb")
+                        if fg is None and g.get("vram_free_mb") is not None:
+                            fg = float(g["vram_free_mb"]) / 1024.0
+                        if fg is not None:
+                            best_free = max(best_free, float(fg))
+                if best_free > 0:
+                    free_gb = best_free
+        except Exception:
+            free_gb = None
+
+    if free_gb is None or free_gb <= 0:
+        # Fail-safe: unknown or CPU-only GPU VRAM -> serialize local models
+        return True
+
+    sizes_map = installed_sizes_gb
+    if sizes_map is None:
+        sizes_map = {}
+        try:
+            tags_data = fetch_ollama_tags(OLLAMA_LOOPBACK_ENDPOINT, timeout=1.0)
+            for item in tags_data.get("models") or []:
+                if isinstance(item, dict) and item.get("name") and item.get("size"):
+                    sizes_map[str(item["name"]).strip().lower()] = float(
+                        item["size"]
+                    ) / (1024.0**3)
+        except Exception as exc:
+            _log.debug(
+                "Failed to fetch Ollama model sizes for compare VRAM estimate: %s",
+                exc,
+            )
+
+    total_required_gb = (
+        sum(_estimate_local_model_vram_gb(m, sizes_map) for m in local_models) + 1.5
+    )
+    return free_gb < total_required_gb
+
+
 def _persist_chat_turn_and_enrich(
     session_id: str,
     body: Dict[str, Any],
@@ -26163,6 +26839,13 @@ def _persist_chat_turn_and_enrich(
         "response_format": res.get("response_format"),
         "timestamp": time.strftime("%I:%M %p"),
     }
+    compare_group_id = str(
+        res.get("compare_group_id") or body.get("compare_group_id") or ""
+    ).strip()
+    if compare_group_id:
+        assistant_rec["compare_group_id"] = compare_group_id
+    if res.get("compare_telemetry") is not None:
+        assistant_rec["compare_telemetry"] = res.get("compare_telemetry")
     dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
     dag_meta = _chat_job_manager.save_turn_to_session_disk(
         session_id,

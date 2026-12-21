@@ -819,6 +819,18 @@ window.createBoundedPoller = createBoundedPoller;
 // State
 let currentTab = "chat";
 let activeModel = "llama3.2:3b";
+let compareMode = false;
+let compareModels = (() => {
+  try {
+    const raw = localStorage.getItem("hugur_compare_models");
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((m) => typeof m === "string" && m.trim()).slice(0, 4) : [];
+  } catch (_) {
+    return [];
+  }
+})();
+const COMPARE_MIN_MODELS = 2;
+const COMPARE_MAX_MODELS = 4;
 let activeProjectPath = "";
 let activeProjectName = "";
 let currentOpenFile = "";
@@ -2015,6 +2027,7 @@ async function applyChatJobLifecycleEvent(payload) {
     }
     return;
   }
+  if (jobInfo.isCompareChild) return;
 
   if (status === "completed") {
     if (jobInfo._finalizing) return;
@@ -8358,6 +8371,18 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     const elTurnId = el.getAttribute("data-turn-id") || "";
     if (elTurnId && node.turn_id && elTurnId !== node.turn_id) break;
 
+    const compareSibsForCheck = getCompareSiblingsForDagNode(node, dagData.turns);
+    const isCompareNode = compareSibsForCheck.length >= 2;
+    const isCompareEl = el.classList.contains("compare-turn-message");
+    if (isCompareNode !== isCompareEl) break;
+    if (isCompareNode) {
+      const mergedCheck = getMergedCouncilSiblingForDagNode(node, dagData.turns);
+      const expectedCompareSig = `${node.compare_group_id || ""}|${node.turn_id || ""}|${compareSibsForCheck.map((s) => s.turn_id).join(",")}|${mergedCheck ? mergedCheck.turn_id : ""}`;
+      if ((el.getAttribute("data-compare-sig") || "") !== expectedCompareSig) break;
+      prefixLen++;
+      continue;
+    }
+
     const nodeContent = String(node.content || "");
     const elContent = elRole === "user"
       ? (el.getAttribute("data-raw-prompt") ?? "")
@@ -8416,6 +8441,20 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
           skipScroll: true,
         });
       } else if (node.role === "assistant") {
+        const compareSibs = getCompareSiblingsForDagNode(node, dagData.turns);
+        if (compareSibs.length >= 2) {
+          const mergedCouncilNode = getMergedCouncilSiblingForDagNode(node, dagData.turns);
+          const compareEl = renderHydratedCompareTurnCard({
+            activeNode: node,
+            siblings: compareSibs,
+            mergedCouncilNode,
+            userPrompt: lastUserPrompt || localMeta.userPrompt || "",
+            sessionId,
+            metaByTurnId,
+          });
+          frag.appendChild(compareEl);
+          continue;
+        }
         const botId = "dag-msg-" + (node.turn_id || Math.random().toString(36).substring(2, 8));
         const botEl = appendAssistantPlaceholder(botId, !!localMeta.is_team, {
           container: frag,
@@ -9619,6 +9658,8 @@ async function reconcileBackendChatJobs() {
     for (const job of jobsOldestFirst) {
       if (!job || !job.task_id || !job.session_id) continue;
       const taskId = job.task_id;
+      const existingJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
+      if (job.compare_group_id || (existingJob && existingJob.isCompareChild)) continue;
       const sessionId = job.session_id;
       const promptText = String(job.prompt || (job.user_record && job.user_record.text) || "").trim();
       const userRecord = job.user_record || {
@@ -10981,6 +11022,16 @@ function setupChat() {
     saveChatSessions(currentSession.id);
     renderChatHistorySidebar();
 
+    if (compareMode && !isTeam) {
+      if (compareModels.length < COMPARE_MIN_MODELS) {
+        showToast("Select 2 to 4 models in the model picker to compare.", "warning", "Compare Mode");
+        if (typeof openCustomModelMenu === "function") openCustomModelMenu({ focusMode: "initial" });
+        return;
+      }
+      await dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord);
+      return;
+    }
+
     const botMsgId = "msg-" + Date.now();
     appendAssistantPlaceholder(botMsgId, isTeam);
 
@@ -11100,32 +11151,46 @@ function finalizeAbortedChatJob(jobInfo, payload = {}) {
 }
 
 function stopCurrentChatGeneration() {
-  const activeJob = getActiveJobForSession(activeSessionId);
-  if (!activeJob) {
+  const sessionJobs = Array.from(activeChatJobs.values()).filter(
+    (j) => j.targetSessionId === activeSessionId
+  );
+  if (sessionJobs.length === 0) {
     syncSendButtonForActiveSession();
     return;
   }
 
-  try {
-    activeJob.abortController?.abort();
-  } catch (_) {}
-
-  if (!activeJob.isPendingSubmit) {
+  let stoppedCompare = false;
+  sessionJobs.forEach((activeJob) => {
+    if (activeJob.isCompareChild) {
+      stoppedCompare = true;
+      stopCompareColumnJob(activeJob.taskId, { silentToast: true });
+      return;
+    }
     try {
-      if (activeJob.isSyncFallback) {
-        fetch(`${API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
-      } else if (activeJob.taskId) {
-        fetch(`${API_BASE}/api/chat/stop`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ task_id: activeJob.taskId }),
-        }).catch(() => {});
-      }
+      activeJob.abortController?.abort();
     } catch (_) {}
-  }
 
-  finalizeAbortedChatJob(activeJob);
-  showToast("Generation stopped for this conversation", "info");
+    if (!activeJob.isPendingSubmit) {
+      try {
+        if (activeJob.isSyncFallback) {
+          fetch(`${API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
+        } else if (activeJob.taskId) {
+          fetch(`${API_BASE}/api/chat/stop`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ task_id: activeJob.taskId }),
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    finalizeAbortedChatJob(activeJob);
+  });
+
+  showToast(
+    stoppedCompare ? "Stopped all active compare generations" : "Generation stopped for this conversation",
+    "info"
+  );
 }
 
 function continueFromPartialResponse(partialText, originalPrompt = "") {
@@ -23733,9 +23798,19 @@ function activateCustomModelOption(optEl) {
     return;
   }
   const val = optEl.getAttribute("data-value");
-  if (val) {
-    selectCustomModel(val, { restoreFocus: true });
+  if (!val) return;
+  if (typeof compareMode !== "undefined" && compareMode) {
+    const virtualSet = new Set(["auto", "auto:fast", "auto:smart", "fusion"]);
+    if (virtualSet.has(val.toLowerCase())) {
+      showToast("Select 2 to 4 concrete local or cloud models for side-by-side comparison.", "info", "Compare Mode");
+      return;
+    }
+    if (typeof toggleCompareModelSelection === "function") {
+      toggleCompareModelSelection(val);
+    }
+    return;
   }
+  selectCustomModel(val, { restoreFocus: true });
 }
 
 function setupCustomModelDropdown() {
@@ -23800,6 +23875,10 @@ function setupCustomModelDropdown() {
       closeCustomModelMenu({ restoreFocus: true });
     }
   });
+
+  if (typeof setupCompareModeToggle === "function") {
+    setupCompareModeToggle();
+  }
 
   if (!customModelMenuController) {
     trigger.addEventListener("keydown", (e) => {
@@ -24239,14 +24318,20 @@ function populateModelSelectors(models) {
         }
         grpProv.appendChild(opt);
 
+        const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+        const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
         const optTitle = isOffline ? "Offline Mode: Cloud model disabled" : mName;
+        const isCmpChecked = isCompareActive && activeCompareModels.includes(mName);
+        const optRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+        const optAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
         subItemsHtml += `
-          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(mName)}" title="${escapeHtml(optTitle)}">
+          <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${optRole}" aria-checked="${optAriaChecked}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(mName)}" title="${escapeHtml(optTitle)}">
             <div class="cmd-opt-main">
+              ${isCompareActive ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>` : ''}
               <span class="cmd-opt-name">${escapeHtml(mName)}</span>
               <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
             </div>
-            ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+            ${(!isCompareActive && isAct) ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
           </div>
         `;
       });
@@ -24308,14 +24393,20 @@ function populateModelSelectors(models) {
       }
       grpCloud.appendChild(opt);
 
+      const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+      const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
       const customOptTitle = isOffline ? "Offline Mode: Custom endpoint disabled" : cm.model_name;
+      const isCmpChecked = isCompareActive && activeCompareModels.includes(cm.model_name);
+      const optRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+      const optAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
       customSubHtml += `
-        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(cm.model_name)}" title="${escapeHtml(customOptTitle)}">
+        <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${optRole}" aria-checked="${optAriaChecked}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(cm.model_name)}" title="${escapeHtml(customOptTitle)}">
           <div class="cmd-opt-main">
+            ${isCompareActive ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>` : ''}
             <span class="cmd-opt-name">${escapeHtml(cm.model_name)}</span>
             <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
           </div>
-          ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+          ${(!isCompareActive && isAct) ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
         </div>
       `;
     });
@@ -24380,12 +24471,18 @@ function populateModelSelectors(models) {
         ? `<span class="cmd-fit-badge ${fitFmt.cssClass}" title="${escapeHtml(fitInfo.advisory || fitFmt.label)}">${escapeHtml(fitFmt.label)}</span>`
         : `<span class="cmd-fit-badge">${escapeHtml(badge.label)}</span>`;
 
+      const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+      const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+      const isCmpChecked = isCompareActive && activeCompareModels.includes(m.name);
+      const localRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+      const localAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
       localHtml += `
-        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''}" role="menuitemradio" aria-checked="${isAct ? 'true' : 'false'}" tabindex="-1" data-value="${escapeHtml(m.name)}">
+        <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${localRole}" aria-checked="${localAriaChecked}" tabindex="-1" data-value="${escapeHtml(m.name)}">
           <div class="cmd-local-left">
-            <span class="cmd-local-check-slot">
-              ${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
-            </span>
+            ${isCompareActive
+              ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>`
+              : `<span class="cmd-local-check-slot">${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}</span>`
+            }
             <div class="cmd-local-meta">
               <span class="cmd-opt-name">${escapeHtml(m.name)}</span>
               <span class="cmd-opt-sub">${escapeHtml(subMeta)}</span>
@@ -24404,6 +24501,20 @@ function populateModelSelectors(models) {
   // Assemble left column of unified popover (Local Models first, then Routing Strategies & Cloud Providers)
   if (modelsColEl) {
     let fullMenuHtml = "";
+    const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+    const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+    const maxCompareModels = typeof COMPARE_MAX_MODELS !== "undefined" ? COMPARE_MAX_MODELS : 4;
+    if (isCompareActive) {
+      fullMenuHtml += `
+        <div class="cmd-compare-banner" id="cmd-compare-banner">
+          <span class="cmd-compare-banner-title">Compare (${activeCompareModels.length}/${maxCompareModels})</span>
+          <div class="cmd-compare-banner-actions">
+            <button type="button" class="cmd-compare-banner-btn" id="cmd-compare-clear-btn">Clear</button>
+            <button type="button" class="cmd-compare-banner-btn is-primary" id="cmd-compare-done-btn">Done</button>
+          </div>
+        </div>
+      `;
+    }
     if (localHtml) {
       fullMenuHtml += `${localHtml}<div class="cmd-divider" role="separator"></div>`;
     }
@@ -24430,6 +24541,28 @@ function populateModelSelectors(models) {
       </div>
     `;
     modelsColEl.innerHTML = fullMenuHtml;
+
+    const cmpClearBtn = modelsColEl.querySelector("#cmd-compare-clear-btn");
+    if (cmpClearBtn) {
+      cmpClearBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (typeof compareModels !== "undefined") {
+          compareModels = [];
+        }
+        try { localStorage.setItem("hugur_compare_models", "[]"); } catch (_) {}
+        if (typeof syncCompareModeUi === "function") {
+          syncCompareModeUi();
+        }
+        populateModelSelectors(availableModels);
+      });
+    }
+    const cmpDoneBtn = modelsColEl.querySelector("#cmd-compare-done-btn");
+    if (cmpDoneBtn) {
+      cmpDoneBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeCustomModelMenu({ restoreFocus: true });
+      });
+    }
 
     const footerOptBtn = modelsColEl.querySelector("#cmd-footer-optimize-btn");
     if (footerOptBtn) {
@@ -33219,7 +33352,19 @@ function updateUnifiedHeaderTrigger() {
   const warnEl = document.getElementById("cmd-trigger-warn");
   const barFill = document.getElementById("header-vram-bar-fill");
 
-  const displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
+  let displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
+  const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+  const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+  if (isCompareActive) {
+    if (activeCompareModels.length >= 2) {
+      const head = activeCompareModels.slice(0, 2).join(" + ");
+      displayName = activeCompareModels.length > 2 ? `${head} (+${activeCompareModels.length - 2})` : head;
+    } else if (activeCompareModels.length === 1) {
+      displayName = `${activeCompareModels[0]} + pick 1 more`;
+    } else {
+      displayName = "Select 2–4 models...";
+    }
+  }
   if (lblEl) {
     lblEl.textContent = displayName;
     lblEl.setAttribute("title", displayName);
@@ -36661,4 +36806,945 @@ function setupDeveloperLocalServer() {
   }
 
   _devRenderQuickConnectSnippet();
+}
+
+// =============================================================================
+// INLINE MULTI-MODEL COMPARE (ConversationDAG Sibling Columns + Council Merge)
+// =============================================================================
+
+function _collectConcreteAvailableModels() {
+  const out = [];
+  const seen = new Set();
+  const add = (m) => {
+    const s = String(m || "").trim();
+    if (!s) return;
+    const k = s.toLowerCase();
+    if (k === "auto" || k === "auto:fast" || k === "auto:smart" || k === "fusion") return;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(s);
+    }
+  };
+  if (typeof activeModel === "string") add(activeModel);
+  (availableModels || []).forEach((m) => add(m && m.name ? m.name : m));
+  const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
+  if (!isOffline) {
+    (window.__cloudProviders || []).forEach((p) => {
+      const hasKeys = (p.key_count && p.key_count > 0) || Boolean(p.zero_key) || Boolean(p.has_key);
+      if (hasKeys) (p.models || []).forEach(add);
+    });
+    (window.__configuredCloudModels || []).forEach((cm) => add(cm && cm.model_name));
+  }
+  return out;
+}
+
+function syncCompareModeUi() {
+  const toggleBtn = document.getElementById("btn-compare-mode-toggle");
+  const toggleLabel = document.getElementById("compare-mode-toggle-label");
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("is-active", Boolean(compareMode));
+    toggleBtn.setAttribute("aria-pressed", compareMode ? "true" : "false");
+  }
+  if (toggleLabel) {
+    if (compareMode) {
+      const count = compareModels.length;
+      toggleLabel.textContent = count > 0
+        ? `Compare · ${count} ${count === 1 ? "model" : "models"}`
+        : "Compare";
+    } else {
+      toggleLabel.textContent = "Compare";
+    }
+  }
+  if (typeof updateUnifiedHeaderTrigger === "function") {
+    updateUnifiedHeaderTrigger();
+  }
+}
+
+function toggleCompareModelSelection(modelValue) {
+  const val = String(modelValue || "").trim();
+  if (!val) return;
+  const idx = compareModels.indexOf(val);
+  if (idx >= 0) {
+    compareModels.splice(idx, 1);
+  } else {
+    if (compareModels.length >= COMPARE_MAX_MODELS) {
+      showToast(`Compare mode supports up to ${COMPARE_MAX_MODELS} models at once.`, "warning", "Compare Limit");
+      return;
+    }
+    compareModels.push(val);
+  }
+  try {
+    localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
+  } catch (_) {}
+  syncCompareModeUi();
+  populateModelSelectors(availableModels);
+}
+
+function setupCompareModeToggle() {
+  const toggleBtn = document.getElementById("btn-compare-mode-toggle");
+  if (!toggleBtn || toggleBtn._boundCompareToggle) return;
+  toggleBtn._boundCompareToggle = true;
+
+  toggleBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    compareMode = !compareMode;
+    if (compareMode) {
+      const concrete = _collectConcreteAvailableModels();
+      compareModels = compareModels.filter((m) => concrete.includes(m));
+      if (compareModels.length < COMPARE_MIN_MODELS) {
+        for (const cand of concrete) {
+          if (!compareModels.includes(cand)) {
+            compareModels.push(cand);
+          }
+          if (compareModels.length >= COMPARE_MIN_MODELS) break;
+        }
+      }
+      try {
+        localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
+      } catch (_) {}
+    }
+    syncCompareModeUi();
+    populateModelSelectors(availableModels);
+    if (compareMode && compareModels.length < COMPARE_MIN_MODELS) {
+      openCustomModelMenu({ focusMode: "initial" });
+    }
+  });
+
+  syncCompareModeUi();
+}
+
+function _formatCompareTelemetryText(tel) {
+  if (!tel || typeof tel !== "object") return "";
+  const parts = [];
+  if (tel.latency_ms != null && Number.isFinite(Number(tel.latency_ms))) {
+    const secs = (Number(tel.latency_ms) / 1000).toFixed(1);
+    parts.push(`${secs}s`);
+  }
+  if (tel.tokens_per_sec != null && Number.isFinite(Number(tel.tokens_per_sec)) && Number(tel.tokens_per_sec) > 0) {
+    parts.push(`${Math.round(Number(tel.tokens_per_sec))} tok/s`);
+  }
+  return parts.join(" · ");
+}
+
+function getCompareSiblingsForDagNode(node, turnsMap) {
+  if (!node || node.role !== "assistant" || !node.compare_group_id || !turnsMap || typeof turnsMap !== "object") {
+    return [];
+  }
+  const gid = String(node.compare_group_id || "");
+  const pid = node.parent_turn_id || null;
+  if (!gid) return [];
+  const sibs = [];
+  Object.values(turnsMap).forEach((t) => {
+    if (!t || t.role !== "assistant") return;
+    if (String(t.compare_group_id || "") !== gid) return;
+    if ((t.parent_turn_id || null) !== pid) return;
+    if (t.model === "Model Council (Merged)") return;
+    sibs.push(t);
+  });
+  sibs.sort((a, b) => (Number(a.created_at || 0) - Number(b.created_at || 0)) || String(a.turn_id).localeCompare(String(b.turn_id)));
+  return sibs;
+}
+
+function getMergedCouncilSiblingForDagNode(node, turnsMap) {
+  if (!node || !node.compare_group_id || !turnsMap || typeof turnsMap !== "object") return null;
+  const gid = String(node.compare_group_id || "");
+  const pid = node.parent_turn_id || null;
+  const found = Object.values(turnsMap).find(
+    (t) =>
+      t &&
+      t.role === "assistant" &&
+      String(t.compare_group_id || "") === gid &&
+      (t.parent_turn_id || null) === pid &&
+      t.model === "Model Council (Merged)"
+  );
+  return found || null;
+}
+
+function _renderCompareMarkdownInto(el, rawText) {
+  if (!el) return;
+  const txt = String(rawText || "");
+  if (typeof formatMarkdown === "function") {
+    el.innerHTML = formatMarkdown(txt);
+  } else if (typeof renderMarkdown === "function") {
+    el.innerHTML = renderMarkdown(txt);
+  } else {
+    el.textContent = txt;
+  }
+}
+
+function _updateCompareCardFooterState(cardEl) {
+  if (!cardEl) return;
+  const state = cardEl._compareState;
+  if (!state) return;
+  const mergeBtn = cardEl.querySelector(".compare-merge-btn");
+  if (!mergeBtn) return;
+  const completedCount = state.columns.filter(
+    (c) => c.status === "completed" && String(c.text || "").trim().length > 0
+  ).length;
+  const anyRunning = state.columns.some((c) => c.status === "running" || c.status === "queued");
+  mergeBtn.disabled = completedCount < 2 || anyRunning || Boolean(state.merging);
+  mergeBtn.textContent = state.merging ? "Synthesizing..." : "Merge with Council";
+}
+
+function _renderCompareCouncilSynthesis(cardEl, councilResult) {
+  if (!cardEl || !councilResult) return;
+  const host = cardEl.querySelector(".compare-council-host");
+  if (!host) return;
+  const modelsList = Array.isArray(councilResult.models) ? councilResult.models.join(" + ") : "";
+  const synthText = String(councilResult.synthesis || councilResult.formatted_markdown || "");
+  const agreements = Array.isArray(councilResult.agreements) ? councilResult.agreements : [];
+  const disagreements = Array.isArray(councilResult.disagreements) ? councilResult.disagreements : [];
+
+  const block = document.createElement("div");
+  block.className = "compare-council-block";
+
+  const hdr = document.createElement("div");
+  hdr.className = "compare-council-header";
+  const badge = document.createElement("span");
+  badge.className = "compare-council-badge";
+  badge.textContent = modelsList ? `Model Council Synthesis · ${modelsList}` : "Model Council Synthesis";
+  hdr.appendChild(badge);
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "compare-col-btn";
+  copyBtn.textContent = "Copy";
+  copyBtn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(synthText);
+      copyBtn.textContent = "Copied";
+      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+    } catch (_) {}
+  });
+  hdr.appendChild(copyBtn);
+  block.appendChild(hdr);
+
+  const bodyDiv = document.createElement("div");
+  bodyDiv.className = "compare-council-body";
+  _renderCompareMarkdownInto(bodyDiv, synthText);
+  block.appendChild(bodyDiv);
+
+  if (agreements.length > 0 || disagreements.length > 0) {
+    const details = document.createElement("details");
+    details.className = "council-collapsible";
+    details.style.marginTop = "10px";
+    const summary = document.createElement("summary");
+    summary.textContent = `Consensus Matrix (${agreements.length} agreements, ${disagreements.length} divergences)`;
+    details.appendChild(summary);
+    const listWrap = document.createElement("div");
+    listWrap.style.marginTop = "6px";
+    agreements.slice(0, 4).forEach((ag) => {
+      const p = document.createElement("p");
+      p.textContent = `✓ ${ag.point || ag.summary || JSON.stringify(ag)}`;
+      listWrap.appendChild(p);
+    });
+    disagreements.slice(0, 4).forEach((dg) => {
+      const p = document.createElement("p");
+      p.textContent = `≠ ${dg.topic || dg.point || dg.summary || JSON.stringify(dg)}`;
+      listWrap.appendChild(p);
+    });
+    details.appendChild(listWrap);
+    block.appendChild(details);
+  }
+
+  host.innerHTML = "";
+  host.appendChild(block);
+}
+
+function _applyCompareColumnUiState(cardEl, colIdx) {
+  if (!cardEl || !cardEl._compareState) return;
+  const state = cardEl._compareState;
+  const col = state.columns[colIdx];
+  const colEl = cardEl.querySelector(`.compare-column[data-col-index="${colIdx}"]`);
+  if (!col || !colEl) return;
+
+  const isSelected = Boolean(col.turnId && state.selectedTurnId && col.turnId === state.selectedTurnId);
+  colEl.classList.toggle("is-selected", isSelected);
+
+  const telEl = colEl.querySelector(".compare-col-telemetry");
+  if (telEl) {
+    if (col.status === "queued") {
+      telEl.textContent = "Queued (VRAM)";
+    } else if (col.status === "running") {
+      const sec = ((Date.now() - (col.startTime || Date.now())) / 1000).toFixed(1);
+      telEl.textContent = `Streaming · ${sec}s`;
+    } else if (col.status === "aborted") {
+      telEl.textContent = "Stopped";
+    } else if (col.status === "error") {
+      telEl.textContent = "Error";
+    } else {
+      telEl.textContent = _formatCompareTelemetryText(col.telemetry) || "Done";
+    }
+  }
+
+  const actionsEl = colEl.querySelector(".compare-col-actions");
+  if (actionsEl) {
+    actionsEl.innerHTML = "";
+    if (col.status === "running" || col.status === "queued") {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "compare-col-btn compare-btn-stop";
+      stopBtn.textContent = "Stop";
+      stopBtn.addEventListener("click", () => {
+        if (col.taskId) stopCompareColumnJob(col.taskId);
+      });
+      actionsEl.appendChild(stopBtn);
+    } else {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "compare-col-btn compare-btn-retry";
+      retryBtn.textContent = "Retry";
+      retryBtn.title = `Retry ${col.model} without changing sibling columns`;
+      retryBtn.addEventListener("click", () => {
+        retryCompareColumn(cardEl, colIdx);
+      });
+      actionsEl.appendChild(retryBtn);
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "compare-col-btn compare-btn-copy";
+      copyBtn.textContent = "Copy";
+      copyBtn.disabled = !String(col.text || "").trim();
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(col.text || "");
+          copyBtn.textContent = "Copied";
+          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+        } catch (_) {}
+      });
+      actionsEl.appendChild(copyBtn);
+
+      const contBtn = document.createElement("button");
+      contBtn.type = "button";
+      contBtn.className = `compare-col-btn compare-btn-continue ${isSelected ? "is-selected" : ""}`;
+      contBtn.textContent = "Continue with this";
+      contBtn.disabled = !col.turnId || col.status !== "completed";
+      contBtn.addEventListener("click", () => {
+        if (col.turnId) selectCompareWinner(cardEl, col.turnId);
+      });
+      actionsEl.appendChild(contBtn);
+    }
+  }
+
+  const bodyEl = colEl.querySelector(".compare-col-body");
+  if (bodyEl) {
+    if (col.status === "error") {
+      bodyEl.innerHTML = `<div class="compare-col-error">${escapeHtml(col.error || "Model execution failed.")}</div>`;
+    } else if (col.status === "running" || col.status === "queued") {
+      const liveText = String(col.text || "");
+      if (liveText) {
+        _renderCompareMarkdownInto(bodyEl, liveText);
+      } else {
+        bodyEl.innerHTML = `<div class="compare-col-status-line">${escapeHtml(col.phase || (col.status === "queued" ? "Queued (VRAM safety)..." : "Generating..."))}</div>`;
+      }
+    } else if (col.status === "aborted") {
+      const partial = String(col.text || "").trim();
+      if (partial) {
+        _renderCompareMarkdownInto(bodyEl, partial + "\n\n*[Generation stopped]*");
+      } else {
+        bodyEl.innerHTML = `<div class="compare-col-status-line">Generation stopped. Click Retry to run this model again.</div>`;
+      }
+    } else {
+      _renderCompareMarkdownInto(bodyEl, col.text || "");
+    }
+  }
+
+  _updateCompareCardFooterState(cardEl);
+}
+
+function createCompareTurnCardElement({
+  cardId,
+  compareGroupId,
+  userTurnId,
+  topicId,
+  sessionId,
+  prompt,
+  columns,
+  selectedTurnId = "",
+  mergedCouncilResult = null,
+}) {
+  const wrapper = document.createElement("div");
+  wrapper.id = cardId;
+  wrapper.className = "message assistant compare-turn-message";
+  wrapper.setAttribute("data-compare-group-id", compareGroupId || "");
+  if (selectedTurnId) {
+    wrapper.setAttribute("data-turn-id", selectedTurnId);
+  }
+
+  const card = document.createElement("div");
+  card.className = "compare-turn-card";
+
+  const state = {
+    cardId,
+    compareGroupId: compareGroupId || "",
+    userTurnId: userTurnId || "",
+    topicId: topicId || "",
+    sessionId: sessionId || activeSessionId,
+    prompt: prompt || "",
+    selectedTurnId: selectedTurnId || "",
+    activeTabIndex: 0,
+    isTabView: false,
+    merging: false,
+    columns: columns.map((c) => ({
+      model: c.model,
+      taskId: c.taskId || "",
+      turnId: c.turnId || "",
+      status: c.status || "running",
+      phase: c.phase || "Connecting...",
+      text: c.text || "",
+      error: c.error || "",
+      telemetry: c.telemetry || null,
+      startTime: c.startTime || Date.now(),
+    })),
+  };
+  wrapper._compareState = state;
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "compare-toolbar";
+  if (state.columns.length <= 2) {
+    toolbar.style.display = "none";
+  }
+
+  const pillsWrap = document.createElement("div");
+  pillsWrap.className = "compare-tab-pills";
+
+  const scrollWrap = document.createElement("div");
+  scrollWrap.className = "compare-columns-scroll";
+
+  const grid = document.createElement("div");
+  grid.className = `compare-columns-grid ${state.columns.length > 2 ? "is-multi-scroll" : ""}`;
+
+  const syncTabViewUi = () => {
+    grid.classList.toggle("is-tab-view", state.isTabView);
+    const cols = grid.querySelectorAll(".compare-column");
+    cols.forEach((cEl, i) => {
+      cEl.classList.toggle("is-tab-visible", i === state.activeTabIndex);
+    });
+    const pills = pillsWrap.querySelectorAll(".compare-tab-pill");
+    pills.forEach((pEl, i) => {
+      pEl.classList.toggle("is-active", i === state.activeTabIndex);
+    });
+    viewToggleBtn.textContent = state.isTabView ? "Columns view" : "Tab view";
+  };
+
+  state.columns.forEach((col, idx) => {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `compare-tab-pill ${idx === 0 ? "is-active" : ""}`;
+    pill.textContent = col.model;
+    pill.addEventListener("click", () => {
+      state.activeTabIndex = idx;
+      syncTabViewUi();
+      if (!state.isTabView) {
+        const targetCol = grid.querySelector(`.compare-column[data-col-index="${idx}"]`);
+        if (targetCol && typeof targetCol.scrollIntoView === "function") {
+          targetCol.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+        }
+      }
+    });
+    pillsWrap.appendChild(pill);
+
+    const colEl = document.createElement("article");
+    colEl.className = `compare-column ${idx === 0 ? "is-tab-visible" : ""}`;
+    colEl.setAttribute("data-col-index", String(idx));
+    colEl.setAttribute("data-model", col.model);
+    colEl.innerHTML = `
+      <div class="compare-col-header">
+        <div class="compare-col-meta">
+          <span class="compare-col-model" title="${escapeHtml(col.model)}">${escapeHtml(col.model)}</span>
+          <span class="compare-col-telemetry"></span>
+        </div>
+        <div class="compare-col-actions"></div>
+      </div>
+      <div class="compare-col-body"></div>
+    `;
+    grid.appendChild(colEl);
+  });
+
+  const viewToggleBtn = document.createElement("button");
+  viewToggleBtn.type = "button";
+  viewToggleBtn.className = "compare-view-toggle-btn";
+  viewToggleBtn.textContent = "Tab view";
+  viewToggleBtn.addEventListener("click", () => {
+    state.isTabView = !state.isTabView;
+    syncTabViewUi();
+  });
+
+  toolbar.appendChild(pillsWrap);
+  toolbar.appendChild(viewToggleBtn);
+  card.appendChild(toolbar);
+
+  scrollWrap.appendChild(grid);
+  card.appendChild(scrollWrap);
+
+  const footer = document.createElement("div");
+  footer.className = "compare-footer-bar";
+  const hintText = state.columns.length === 2
+    ? "Pick a reply to continue this branch, or synthesize both."
+    : `Pick a reply to continue this branch, or synthesize all ${state.columns.length}.`;
+  footer.innerHTML = `
+    <span class="compare-footer-hint">${escapeHtml(hintText)}</span>
+    <button type="button" class="compare-merge-btn" disabled>Merge with Council</button>
+  `;
+  const mergeBtn = footer.querySelector(".compare-merge-btn");
+  if (mergeBtn) {
+    mergeBtn.addEventListener("click", () => mergeCompareWithCouncil(wrapper));
+  }
+  card.appendChild(footer);
+
+  const councilHost = document.createElement("div");
+  councilHost.className = "compare-council-host";
+  card.appendChild(councilHost);
+
+  wrapper.appendChild(card);
+
+  state.columns.forEach((_, idx) => _applyCompareColumnUiState(wrapper, idx));
+  if (mergedCouncilResult) {
+    _renderCompareCouncilSynthesis(wrapper, mergedCouncilResult);
+  }
+  return wrapper;
+}
+
+function renderHydratedCompareTurnCard({
+  activeNode,
+  siblings,
+  mergedCouncilNode,
+  userPrompt,
+  sessionId,
+  metaByTurnId,
+}) {
+  const cols = siblings.map((sib) => {
+    const localM = metaByTurnId ? (metaByTurnId.get(sib.turn_id) || {}) : {};
+    return {
+      model: sib.model || localM.model || "Model",
+      turnId: sib.turn_id,
+      status: "completed",
+      text: sib.content || localM.text || "",
+      telemetry: sib.compare_telemetry || localM.compare_telemetry || null,
+    };
+  });
+  let mergedCouncilResult = null;
+  if (mergedCouncilNode) {
+    const mMeta = metaByTurnId ? (metaByTurnId.get(mergedCouncilNode.turn_id) || {}) : {};
+    mergedCouncilResult = mMeta.council_result || {
+      models: (mergedCouncilNode.compare_telemetry && mergedCouncilNode.compare_telemetry.models) || cols.map((c) => c.model),
+      synthesis: mergedCouncilNode.content || "",
+      agreements: [],
+      disagreements: [],
+    };
+  }
+  const el = createCompareTurnCardElement({
+    cardId: `compare-turn-${activeNode.compare_group_id || activeNode.turn_id}`,
+    compareGroupId: activeNode.compare_group_id || "",
+    userTurnId: activeNode.parent_turn_id || "",
+    topicId: activeNode.topic_id || "",
+    sessionId,
+    prompt: userPrompt,
+    columns: cols,
+    selectedTurnId: activeNode.turn_id,
+    mergedCouncilResult,
+  });
+  const sig = `${activeNode.compare_group_id || ""}|${activeNode.turn_id || ""}|${siblings.map((s) => s.turn_id).join(",")}|${mergedCouncilNode ? mergedCouncilNode.turn_id : ""}`;
+  el.setAttribute("data-compare-sig", sig);
+  return el;
+}
+
+async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord) {
+  const targetSessionId = activeSessionId;
+  const modelsToCompare = [...compareModels].slice(0, COMPARE_MAX_MODELS);
+  const cardId = "compare-" + Date.now();
+
+  let effectiveHistory = [];
+  try {
+    const activeSesObj = chatSessions.find((s) => s.id === targetSessionId);
+    if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
+      const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
+      effectiveHistory = buildCleanHistoryFromMessages(
+        activeSesObj.messages,
+        userIdx >= 0 ? userIdx : activeSesObj.messages.length
+      );
+    } else if (Array.isArray(chatHistory)) {
+      effectiveHistory = chatHistory.filter(
+        (m) => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim())))
+      );
+    }
+  } catch (_) {
+    effectiveHistory = [];
+  }
+
+  const cardEl = createCompareTurnCardElement({
+    cardId,
+    compareGroupId: "",
+    userTurnId: "",
+    topicId: activeDagState?.activeTopicId || "",
+    sessionId: targetSessionId,
+    prompt: promptToSend,
+    columns: modelsToCompare.map((m) => ({
+      model: m,
+      status: "running",
+      phase: "Submitting compare turn...",
+      startTime: Date.now(),
+    })),
+  });
+  if (messagesList) {
+    messagesList.querySelectorAll(".message.welcome").forEach((el) => el.remove());
+    messagesList.appendChild(cardEl);
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else {
+      messagesList.scrollTop = 1e9;
+    }
+  }
+
+  const uiModeSelect = document.getElementById("select-openui-mode");
+  const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
+  const activeInfParams = getActiveSessionInferenceParams();
+  const payload = {
+    prompt: promptToSend,
+    model: modelsToCompare[0],
+    models: modelsToCompare,
+    history: effectiveHistory,
+    session_id: targetSessionId,
+    project_path: activeProjectPath,
+    is_team_mode: false,
+    is_deep_think: false,
+    is_council_mode: false,
+    pc_control_mode: false,
+    ui_mode: uiModeVal,
+    client_surface: "desktop_studio",
+    attachments: sentAttachments,
+    temperature: activeInfParams.temperature,
+    top_p: activeInfParams.top_p,
+    max_tokens: activeInfParams.max_tokens,
+    num_ctx: activeInfParams.num_ctx,
+    custom_system_prompt: activeInfParams.custom_system_prompt,
+    collection_ids: [...activeRagCollectionIds],
+  };
+
+  try {
+    const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const submitData = await submitRes.json();
+    if (!submitRes.ok || !submitData.success || !Array.isArray(submitData.tasks)) {
+      const errMsg = submitData.error || "Compare submit failed.";
+      cardEl._compareState.columns.forEach((c, idx) => {
+        c.status = "error";
+        c.error = errMsg;
+        _applyCompareColumnUiState(cardEl, idx);
+      });
+      showToast(errMsg, "error", "Compare Failed");
+      return;
+    }
+
+    cardEl._compareState.compareGroupId = submitData.compare_group_id || "";
+    cardEl._compareState.userTurnId = submitData.user_turn_id || "";
+    cardEl._compareState.topicId = submitData.topic_id || "";
+    cardEl.setAttribute("data-compare-group-id", submitData.compare_group_id || "");
+
+    const streamPromises = submitData.tasks.map((taskInfo, idx) => {
+      const col = cardEl._compareState.columns[idx];
+      if (!col) return Promise.resolve();
+      col.taskId = taskInfo.task_id;
+      col.status = taskInfo.queued ? "queued" : "running";
+      col.phase = taskInfo.queued
+        ? "Queued (VRAM safety) — waiting for local GPU headroom..."
+        : `Generating with ${col.model}...`;
+      col.startTime = Date.now();
+      _applyCompareColumnUiState(cardEl, idx);
+
+      const jobInfo = {
+        taskId: taskInfo.task_id,
+        isCompareChild: true,
+        compareGroupId: submitData.compare_group_id || "",
+        compareCardId: cardId,
+        compareColIndex: idx,
+        compareModel: col.model,
+        sharedUserTurnId: submitData.user_turn_id || "",
+        targetSessionId,
+        promptToSend,
+        userMsgRecord,
+        abortController: new AbortController(),
+        streamText: "",
+        streamOffset: 0,
+        startTime: Date.now(),
+      };
+      activeChatJobs.set(taskInfo.task_id, jobInfo);
+      return streamCompareColumnJob(taskInfo.task_id, cardEl, idx);
+    });
+
+    syncSendButtonForActiveSession();
+    renderChatHistorySidebar();
+    await Promise.allSettled(streamPromises);
+    syncSendButtonForActiveSession();
+    renderChatHistorySidebar();
+  } catch (err) {
+    cardEl._compareState.columns.forEach((c, idx) => {
+      c.status = "error";
+      c.error = err.message || "Network error during compare submit";
+      _applyCompareColumnUiState(cardEl, idx);
+    });
+    syncSendButtonForActiveSession();
+  }
+}
+
+async function streamCompareColumnJob(taskId, cardEl, colIdx) {
+  const jobInfo = activeChatJobs.get(taskId);
+  if (!jobInfo || !cardEl || !cardEl._compareState) return;
+  const col = cardEl._compareState.columns[colIdx];
+  if (!col) return;
+
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/chat/stream?task_id=${encodeURIComponent(taskId)}&offset=${Number(jobInfo.streamOffset || 0)}`,
+      { signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined }
+    );
+    if (!res.ok || !res.body) {
+      throw new Error(`Stream failed (HTTP ${res.status})`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = "";
+    let finished = false;
+
+    const handleEvent = (evName, rawData) => {
+      if (!rawData) return;
+      let payload = {};
+      try { payload = JSON.parse(rawData); } catch (_) { return; }
+      jobInfo.streamOffset = (jobInfo.streamOffset || 0) + 1;
+
+      if (evName === "phase" && payload.phase) {
+        col.phase = payload.phase;
+        if (/queued/i.test(payload.phase)) {
+          col.status = "queued";
+        } else {
+          col.status = "running";
+        }
+        _applyCompareColumnUiState(cardEl, colIdx);
+      } else if (evName === "token" && payload.delta) {
+        col.status = "running";
+        col.text = (col.text || "") + payload.delta;
+        jobInfo.streamText = col.text;
+        _applyCompareColumnUiState(cardEl, colIdx);
+      } else if (evName === "done") {
+        finished = true;
+        activeChatJobs.delete(taskId);
+        const r = payload.result || {};
+        col.status = "completed";
+        col.text = r.response || col.text || "";
+        col.turnId = r.assistant_turn_id || col.turnId || "";
+        col.telemetry = r.compare_telemetry || {
+          latency_ms: r.latency_ms || Math.max(1, Date.now() - (col.startTime || Date.now())),
+          tokens_per_sec: r.tokens_per_sec || null,
+        };
+        if (!cardEl._compareState.selectedTurnId && col.turnId) {
+          cardEl._compareState.selectedTurnId = col.turnId;
+          cardEl.setAttribute("data-turn-id", col.turnId);
+        }
+        if (r.topic_routing && Array.isArray(r.topic_routing.branches)) {
+          activeDagState = {
+            ...activeDagState,
+            sessionId: jobInfo.targetSessionId,
+            activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
+            branches: r.topic_routing.branches,
+            activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
+          };
+          renderBranchesDrawer();
+          if (Array.isArray(r.dag_active_path) && r.dag_active_path.length > 0) {
+            syncLocalSessionFromDagPath(jobInfo.targetSessionId, r.dag_active_path, { forceSave: true });
+            chatHistory = r.dag_active_path
+              .filter((n) => n && (n.role === "user" || n.role === "assistant"))
+              .map((n) => ({ role: n.role, content: n.content || "" }));
+          }
+        }
+        _applyCompareColumnUiState(cardEl, colIdx);
+        syncSendButtonForActiveSession();
+      } else if (evName === "aborted") {
+        finished = true;
+        activeChatJobs.delete(taskId);
+        col.status = "aborted";
+        if (payload.partial_text) col.text = payload.partial_text;
+        _applyCompareColumnUiState(cardEl, colIdx);
+        syncSendButtonForActiveSession();
+      } else if (evName === "error") {
+        finished = true;
+        activeChatJobs.delete(taskId);
+        col.status = "error";
+        col.error = payload.error || "Execution failed";
+        _applyCompareColumnUiState(cardEl, colIdx);
+        syncSendButtonForActiveSession();
+      }
+    };
+
+    while (!finished) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+      const blocks = sseBuf.split(/\r?\n\r?\n/);
+      sseBuf = blocks.pop() || "";
+      for (const blk of blocks) {
+        if (!blk.trim() || blk.startsWith(":")) continue;
+        let evName = "message";
+        const dataLines = [];
+        for (const line of blk.split(/\r?\n/)) {
+          if (line.startsWith("event:")) evName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length > 0) handleEvent(evName, dataLines.join("\n"));
+      }
+    }
+  } catch (err) {
+    activeChatJobs.delete(taskId);
+    if (err && err.name === "AbortError") {
+      col.status = "aborted";
+    } else {
+      col.status = "error";
+      col.error = err.message || "Stream connection interrupted";
+    }
+    _applyCompareColumnUiState(cardEl, colIdx);
+    syncSendButtonForActiveSession();
+  }
+}
+
+function stopCompareColumnJob(taskId, options = {}) {
+  const jobInfo = activeChatJobs.get(taskId);
+  if (!jobInfo) return;
+  try { jobInfo.abortController?.abort(); } catch (_) {}
+  fetch(`${API_BASE}/api/chat/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ task_id: taskId }),
+  }).catch(() => {});
+  activeChatJobs.delete(taskId);
+  const cardEl = document.getElementById(jobInfo.compareCardId);
+  if (cardEl && cardEl._compareState) {
+    const col = cardEl._compareState.columns[jobInfo.compareColIndex];
+    if (col) {
+      col.status = "aborted";
+      _applyCompareColumnUiState(cardEl, jobInfo.compareColIndex);
+    }
+  }
+  syncSendButtonForActiveSession();
+  if (!options.silentToast) {
+    showToast(`Stopped ${jobInfo.compareModel}`, "info");
+  }
+}
+
+async function retryCompareColumn(cardEl, colIdx) {
+  if (!cardEl || !cardEl._compareState) return;
+  const state = cardEl._compareState;
+  const col = state.columns[colIdx];
+  if (!col) return;
+
+  col.status = "running";
+  col.text = "";
+  col.error = "";
+  col.phase = `Retrying ${col.model}...`;
+  col.startTime = Date.now();
+  _applyCompareColumnUiState(cardEl, colIdx);
+
+  const payload = {
+    prompt: state.prompt,
+    model: col.model,
+    session_id: state.sessionId || activeSessionId,
+    project_path: activeProjectPath,
+    parent_turn_id: state.userTurnId || null,
+    topic_id: state.topicId || "",
+    compare_group_id: state.compareGroupId || "",
+    regenerate: Boolean(state.userTurnId),
+    is_council_mode: false,
+  };
+
+  try {
+    const res = await fetch(`${API_BASE}/api/chat/submit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success || !data.task_id) {
+      col.status = "error";
+      col.error = data.error || "Retry submission failed";
+      _applyCompareColumnUiState(cardEl, colIdx);
+      return;
+    }
+    col.taskId = data.task_id;
+    const jobInfo = {
+      taskId: data.task_id,
+      isCompareChild: true,
+      compareGroupId: state.compareGroupId,
+      compareCardId: state.cardId,
+      compareColIndex: colIdx,
+      compareModel: col.model,
+      sharedUserTurnId: state.userTurnId,
+      targetSessionId: state.sessionId || activeSessionId,
+      promptToSend: state.prompt,
+      abortController: new AbortController(),
+      streamText: "",
+      streamOffset: 0,
+      startTime: Date.now(),
+    };
+    activeChatJobs.set(data.task_id, jobInfo);
+    syncSendButtonForActiveSession();
+    await streamCompareColumnJob(data.task_id, cardEl, colIdx);
+  } catch (err) {
+    col.status = "error";
+    col.error = err.message || "Retry request failed";
+    _applyCompareColumnUiState(cardEl, colIdx);
+  }
+}
+
+async function selectCompareWinner(cardEl, turnId) {
+  if (!cardEl || !cardEl._compareState || !turnId) return;
+  const state = cardEl._compareState;
+  state.selectedTurnId = turnId;
+  cardEl.setAttribute("data-turn-id", turnId);
+  state.columns.forEach((_, idx) => _applyCompareColumnUiState(cardEl, idx));
+  await switchDagBranch({ turn_id: turnId });
+}
+
+async function mergeCompareWithCouncil(cardEl) {
+  if (!cardEl || !cardEl._compareState) return;
+  const state = cardEl._compareState;
+  if (state.merging) return;
+
+  const responses = {};
+  state.columns.forEach((c) => {
+    if (c.status === "completed" && String(c.text || "").trim()) {
+      responses[c.model] = c.text.trim();
+    }
+  });
+  if (Object.keys(responses).length < 2) {
+    showToast("At least 2 completed model replies are required to merge with Council.", "info");
+    return;
+  }
+
+  state.merging = true;
+  _updateCompareCardFooterState(cardEl);
+  try {
+    const res = await fetch(`${API_BASE}/api/chat/compare/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: state.sessionId || activeSessionId,
+        compare_group_id: state.compareGroupId || "",
+        user_turn_id: state.userTurnId || "",
+        prompt: state.prompt || "",
+        responses,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success || !data.council_result) {
+      showToast(data.error || "Failed to synthesize with Model Council.", "error");
+      return;
+    }
+    _renderCompareCouncilSynthesis(cardEl, data.council_result);
+  } catch (err) {
+    showToast(`Council merge error: ${err.message}`, "error");
+  } finally {
+    state.merging = false;
+    _updateCompareCardFooterState(cardEl);
+  }
 }
