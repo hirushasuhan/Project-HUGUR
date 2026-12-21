@@ -7,8 +7,9 @@ Verifies cryptographic and governance invariants for the release trust root:
   2. research/trust.json contains at least one non-revoked, valid Ed25519 public key.
   3. constitution_sha256 in research/trust.json matches the live SHA-256 of docs/CONSTITUTION.md.
   4. In --pr-base-ref mode, fails closed when a pull request modifies protected trust-root
-     governance files (docs/CONSTITUTION.md, research/trust.json, .github/CODEOWNERS)
-     unless the 'trust-root-approved' pull request label is present.
+     or CI merge-gate governance files (such as docs/CONSTITUTION.md, research/trust.json,
+     .github/CODEOWNERS, .github/workflows/, .github/rulesets/, tools/check_trust_root.py,
+     or tools/ci_gate_runner.py) unless the 'trust-root-approved' pull request label is present.
 
 Uses only Python 3.12 standard library modules and existing repository modules.
 Prints a PASS / FAIL audit summary and exits with code 0 on pass or 1 on failure.
@@ -36,10 +37,13 @@ if hasattr(sys.stderr, "reconfigure"):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 for _p in (str(REPO_ROOT), str(RESEARCH_DIR)):
-    if _p not in sys.path:
+    if Path(_p).is_dir() and _p not in sys.path:
         sys.path.insert(0, _p)
 
-import updater as pai_updater  # noqa: E402
+try:
+    import updater as pai_updater  # noqa: E402
+except ImportError:
+    pai_updater = None
 
 DEFAULT_TRUST_JSON = REPO_ROOT / "research" / "trust.json"
 DEFAULT_CONSTITUTION = REPO_ROOT / "docs" / "CONSTITUTION.md"
@@ -58,15 +62,42 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "tools/check_codeowners_parity.py",
 )
 
+# Threat-model docs (docs/TRUST_BOUNDARY_DIAGRAM.md, docs/STRIDE_THREAT_MODEL.md,
+# docs/THREAT_MODEL.md) are intentionally excluded so normal feature PRs can update
+# them per AGENTS.md:L7-L12 without requiring 'trust-root-approved'.
 PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "docs/CONSTITUTION.md",
     "research/trust.json",
     CODEOWNERS_REL_PATH,
+    ".github/workflows/",
+    ".github/rulesets/",
     ".github/rulesets/master-ci-gate.json",
+    "tools/check_trust_root.py",
     "tools/check_threat_model_sync.py",
     "tools/check_codeowners_parity.py",
+    "tools/check_unsafe_isolation.py",
+    "tools/check_secrets.py",
+    "tools/check_pins.py",
+    "tools/check_n_plus_1.py",
+    "tools/ci_gate_runner.py",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
+
+
+def _load_updater_module(repo_root: Path = REPO_ROOT):
+    """Loads research/updater.py, supporting standalone execution via --repo-root."""
+    global pai_updater
+    if pai_updater is not None:
+        return pai_updater
+    resolved_root = Path(repo_root).resolve()
+    research_dir = resolved_root / "research"
+    for candidate in (str(resolved_root), str(research_dir)):
+        if Path(candidate).is_dir() and candidate not in sys.path:
+            sys.path.insert(0, candidate)
+    import updater as loaded_updater
+
+    pai_updater = loaded_updater
+    return pai_updater
 
 
 def sha256_file(path: Path) -> str:
@@ -91,6 +122,7 @@ def _normalize_repo_path(raw_path: str) -> str:
 def verify_trust_root(
     trust_json_path: Path = DEFAULT_TRUST_JSON,
     constitution_path: Path = DEFAULT_CONSTITUTION,
+    repo_root: Path = REPO_ROOT,
 ) -> tuple[bool, list[str]]:
     """
     Validates trust.json via research/updater.py, ensures at least one non-revoked
@@ -115,13 +147,14 @@ def verify_trust_root(
         trust_error = f"trust.json not found at: {trust_path}"
     else:
         try:
+            updater_mod = _load_updater_module(repo_root)
             with tempfile.TemporaryDirectory(prefix="hugur-trust-check-") as tmp_dir:
                 tmp_trust_dir = Path(tmp_dir) / "trust"
                 tmp_install_dir = Path(tmp_dir) / "install"
                 tmp_trust_dir.mkdir(parents=True, exist_ok=True)
                 tmp_install_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(trust_path, tmp_trust_dir / "trust.json")
-                updater_instance = pai_updater.Updater(
+                updater_instance = updater_mod.Updater(
                     trust_root=str(tmp_trust_dir),
                     install_root=str(tmp_install_dir),
                 )
@@ -303,6 +336,18 @@ def parse_pr_labels(
     return set()
 
 
+def _matches_protected_path(
+    norm_path: str,
+    protected_exact: set[str],
+    protected_prefixes: tuple[str, ...],
+) -> bool:
+    if not norm_path:
+        return False
+    if norm_path in protected_exact:
+        return True
+    return any(norm_path.startswith(prefix) for prefix in protected_prefixes)
+
+
 def check_pr_diff_guard(
     changed_files: Iterable[str],
     pr_labels: Iterable[str],
@@ -311,17 +356,27 @@ def check_pr_diff_guard(
     bootstrap_allowed_files: Iterable[str] = (),
 ) -> tuple[bool, list[str]]:
     """
-    Fails closed if any protected trust-root file was modified without the required PR label.
+    Fails closed if any protected trust-root or CI merge-gate file was modified
+    without the required PR label. Entries in protected_files ending with '/'
+    match any file under that directory prefix.
     Files in bootstrap_allowed_files (e.g. initial creation of a verified .github/CODEOWNERS
     that did not exist in the PR base ref) are exempt from the label requirement.
     """
-    protected_set = {_normalize_repo_path(p) for p in protected_files}
+    normalized_protected = [
+        _normalize_repo_path(p) for p in protected_files if _normalize_repo_path(p)
+    ]
+    protected_prefixes = tuple(p for p in normalized_protected if p.endswith("/"))
+    protected_exact = {p for p in normalized_protected if not p.endswith("/")}
     bootstrap_set = {_normalize_repo_path(p) for p in bootstrap_allowed_files}
     all_protected_touched = sorted(
         {
             _normalize_repo_path(path)
             for path in changed_files
-            if _normalize_repo_path(path) in protected_set
+            if _matches_protected_path(
+                _normalize_repo_path(path),
+                protected_exact,
+                protected_prefixes,
+            )
         }
     )
     bootstrapped = [p for p in all_protected_touched if p in bootstrap_set]
@@ -365,11 +420,11 @@ def check_pr_diff_guard(
     )
     lines.append("")
     lines.append(
-        "POLICY VIOLATION (AGENTS.md lines 51-52): docs/CONSTITUTION.md, research/trust.json, "
-        ".github/CODEOWNERS, .github/rulesets/master-ci-gate.json, "
-        "tools/check_threat_model_sync.py, and tools/check_codeowners_parity.py are protected "
-        "trust-root and merge-gate governance files and must not be modified without explicit "
-        "owner authorization (@hirushasuhan)."
+        "POLICY VIOLATION (AGENTS.md lines 51-52): Trust-root and CI merge-gate governance "
+        "paths (docs/CONSTITUTION.md, research/trust.json, .github/CODEOWNERS, "
+        ".github/workflows/, .github/rulesets/, tools/check_trust_root.py, "
+        "tools/ci_gate_runner.py, and CI gate scripts) must not be modified without "
+        "explicit owner authorization (@hirushasuhan)."
     )
     lines.append(
         f"After owner review and hash-parity verification, a maintainer must apply the "
@@ -387,16 +442,26 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     parser.add_argument(
+        "--repo-root",
+        type=Path,
+        default=None,
+        help=(
+            "Repository root directory used to resolve default trust.json, "
+            "CONSTITUTION.md, .github/CODEOWNERS, and git diff "
+            "(default: parent of tools/)."
+        ),
+    )
+    parser.add_argument(
         "--trust-json",
         type=Path,
-        default=DEFAULT_TRUST_JSON,
-        help="Path to trust.json (default: research/trust.json)",
+        default=None,
+        help="Path to trust.json (default: <repo-root>/research/trust.json)",
     )
     parser.add_argument(
         "--constitution",
         type=Path,
-        default=DEFAULT_CONSTITUTION,
-        help="Path to CONSTITUTION.md (default: docs/CONSTITUTION.md)",
+        default=None,
+        help="Path to CONSTITUTION.md (default: <repo-root>/docs/CONSTITUTION.md)",
     )
     parser.add_argument(
         "--pr-base-ref",
@@ -418,27 +483,45 @@ def main(argv: list[str] | None = None) -> int:
 
     all_passed = True
     try:
+        repo_root = (
+            args.repo_root.resolve() if args.repo_root is not None else REPO_ROOT
+        )
+        if not repo_root.is_dir():
+            raise RuntimeError(f"Repository root directory does not exist: {repo_root}")
+
+        trust_json_path = (
+            args.trust_json
+            if args.trust_json is not None
+            else repo_root / "research" / "trust.json"
+        )
+        constitution_path = (
+            args.constitution
+            if args.constitution is not None
+            else repo_root / "docs" / "CONSTITUTION.md"
+        )
+
         trust_ok, trust_lines = verify_trust_root(
-            trust_json_path=args.trust_json,
-            constitution_path=args.constitution,
+            trust_json_path=trust_json_path,
+            constitution_path=constitution_path,
+            repo_root=repo_root,
         )
         print("\n".join(trust_lines))
         if not trust_ok:
             all_passed = False
 
         if args.pr_base_ref is not None:
-            changed_files = get_pr_changed_files(args.pr_base_ref, repo_root=REPO_ROOT)
+            changed_files = get_pr_changed_files(args.pr_base_ref, repo_root=repo_root)
             labels = parse_pr_labels(pr_labels_arg=args.pr_labels)
             bootstrap_allowed: list[str] = []
             if CODEOWNERS_REL_PATH in changed_files:
                 existed_in_base = file_exists_in_git_ref(
                     args.pr_base_ref,
                     CODEOWNERS_REL_PATH,
-                    repo_root=REPO_ROOT,
+                    repo_root=repo_root,
                 )
                 if not existed_in_base:
                     codeowners_ok, _ = verify_codeowners_rules(
-                        REPO_ROOT / CODEOWNERS_REL_PATH
+                        repo_root / CODEOWNERS_REL_PATH
                     )
                     if codeowners_ok:
                         bootstrap_allowed.append(CODEOWNERS_REL_PATH)

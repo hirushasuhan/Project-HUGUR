@@ -126,9 +126,56 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
+          set -euo pipefail
+          # Defense in depth: on pull_request events, execute tools/check_trust_root.py
+          # from $BASE_REF rather than the PR checkout so a single PR cannot weaken the
+          # guard script to bypass label checks. Residual boundary: GitHub Actions still
+          # loads this workflow YAML from the PR merge commit on `on: pull_request`;
+          # `.github/rulesets/master-ci-gate.json` CODEOWNERS review is the secondary
+          # defense against workflow YAML tampering.
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_REF="${PR_BASE_SHA:-origin/${PR_BASE_REF}}"
-            python tools/check_trust_root.py --pr-base-ref "$BASE_REF"
+            BASE_GUARD="$(mktemp "${RUNNER_TEMP:-/tmp}/check_trust_root_base.XXXXXX.py")"
+            trap 'rm -f "$BASE_GUARD"' EXIT
+            if ! git show "${BASE_REF}:tools/check_trust_root.py" > "$BASE_GUARD" || [ ! -s "$BASE_GUARD" ]; then
+              echo "ERROR: Failed to extract ${BASE_REF}:tools/check_trust_root.py (failing closed)." >&2
+              exit 1
+            fi
+            if grep -q -- "--repo-root" "$BASE_GUARD"; then
+              python "$BASE_GUARD" --repo-root "$PWD" --pr-base-ref "$BASE_REF"
+            else
+              # Rollout compatibility when $BASE_REF predates --repo-root: still execute
+              # the extracted $BASE_REF script with REPO_ROOT bound to the PR checkout.
+              python - "$BASE_GUARD" "$PWD" "$BASE_REF" <<'PY'
+          import importlib.util
+          import sys
+          from pathlib import Path
+
+          guard_path, repo_root_str, base_ref = sys.argv[1], sys.argv[2], sys.argv[3]
+          repo_root = Path(repo_root_str).resolve()
+          for p in (str(repo_root), str(repo_root / "research")):
+              if p not in sys.path:
+                  sys.path.insert(0, p)
+          spec = importlib.util.spec_from_file_location("check_trust_root_base", guard_path)
+          if spec is None or spec.loader is None:
+              raise SystemExit(f"ERROR: Failed to load base trust-root guard from {guard_path}")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          mod.REPO_ROOT = repo_root
+          sys.exit(
+              mod.main(
+                  [
+                      "--trust-json",
+                      str(repo_root / "research" / "trust.json"),
+                      "--constitution",
+                      str(repo_root / "docs" / "CONSTITUTION.md"),
+                      "--pr-base-ref",
+                      base_ref,
+                  ]
+              )
+          )
+          PY
+            fi
           else
             python tools/check_trust_root.py
           fi

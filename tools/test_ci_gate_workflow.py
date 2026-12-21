@@ -319,6 +319,24 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
         self.assertIn("tools/test_check_ruleset_drift.py", self.workflow_text)
 
+    def test_trust_root_guard_runs_from_base_ref_on_pull_requests(self) -> None:
+        guard_block = extract_job_block(self.workflow_text, "trust-root-guard")
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_trust_root.py"',
+            guard_block,
+            "trust-root-guard must extract tools/check_trust_root.py from $BASE_REF on PRs",
+        )
+        self.assertIn(
+            'python "$BASE_GUARD" --repo-root "$PWD" --pr-base-ref "$BASE_REF"',
+            guard_block,
+            "trust-root-guard must execute the extracted base-ref guard with --repo-root",
+        )
+        self.assertNotIn(
+            "python tools/check_trust_root.py --pr-base-ref",
+            guard_block,
+            "trust-root-guard must not execute the PR head copy of check_trust_root.py in --pr-base-ref mode",
+        )
+
     def test_live_network_step_remains_informational(self) -> None:
         py_block = extract_job_block(self.workflow_text, "python-research")
         m = re.search(
