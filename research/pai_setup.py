@@ -1785,7 +1785,6 @@ class ProgressEmitter:
         "done",
         "error",
     }
-    P3_EVENTS = SUPPORTED_EVENTS  # Backward compatibility alias
 
     def __init__(self, enabled: bool = False):
         self.enabled = enabled
