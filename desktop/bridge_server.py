@@ -2610,6 +2610,8 @@ class ChatJobManager:
         prompt: str,
         model: str,
         user_record: Optional[Dict[str, Any]] = None,
+        *,
+        ephemeral: bool = False,
     ) -> Dict[str, Any]:
         with self.lock:
             self._abort_events[task_id] = threading.Event()
@@ -2618,6 +2620,7 @@ class ChatJobManager:
                 "session_id": session_id,
                 "prompt": prompt,
                 "model": model,
+                "ephemeral": bool(ephemeral),
                 "status": "running",
                 "phase": "Grounding and reasoning in background...",
                 "created_at": time.time(),
@@ -2769,8 +2772,10 @@ class ChatJobManager:
                     "partial_text": partial_text,
                     "partial_thinking": partial_thinking,
                 }
-            if job.get("session_id") and (
-                partial_text.strip() or partial_thinking.strip()
+            if (
+                not job.get("ephemeral")
+                and job.get("session_id")
+                and (partial_text.strip() or partial_thinking.strip())
             ):
                 user_rec = dict(
                     job.get("user_record")
@@ -3543,6 +3548,166 @@ class ChatJobManager:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
         return dag_meta
 
+    def promote_ephemeral_session(
+        self,
+        session_id: str,
+        messages: List[Dict[str, Any]],
+        *,
+        title: str = "",
+        created_at: str = "",
+        updated_at: str = "",
+    ) -> Dict[str, Any]:
+        """Atomically promotes an in-memory temporary chat session to disk storage.
+
+        Writes `{session_id}_dag.json`, `{session_id}_dag.wal.jsonl`, and
+        `{session_id}.json`, preserving turn order, timestamps, and model
+        metadata without duplicating user messages.
+        """
+        clean_sid = self._validate_session_id(session_id)
+        if not isinstance(messages, list):
+            raise ValueError("messages must be a list")
+        if len(messages) > 2000:
+            raise ValueError("messages exceeds maximum supported length (2000)")
+
+        with self.get_session_lock(clean_sid):
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            base = self.sessions_dir.resolve()
+            dag_path = (base / f"{clean_sid}_dag.json").resolve()
+            flat_path = (base / f"{clean_sid}.json").resolve()
+            wal_path = ConversationDAG.wal_path(base, clean_sid)
+            if (
+                not dag_path.is_relative_to(base)
+                or not flat_path.is_relative_to(base)
+                or not wal_path.is_relative_to(base)
+            ):
+                raise ValueError("Session path escapes sessions directory")
+
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            resolved_created = str(created_at or "").strip() or now_iso
+            resolved_updated = str(updated_at or "").strip() or now_iso
+
+            dag = ConversationDAG(session_id=clean_sid)
+            branch = dag.spawn_branch(
+                label=str(title or "Main").strip() or "Main", activate=True
+            )
+            tid = branch.topic_id
+
+            turn_records: Dict[str, Dict[str, Any]] = {}
+            normalized_messages: List[Dict[str, Any]] = []
+            parent_id: Any = None
+
+            for raw_msg in messages:
+                if not isinstance(raw_msg, dict):
+                    continue
+                role = str(raw_msg.get("role") or "").strip().lower()
+                if role not in ("user", "assistant"):
+                    continue
+                text = str(raw_msg.get("text") or raw_msg.get("content") or "")
+                rec: Dict[str, Any] = dict(raw_msg)
+                rec["role"] = role
+                rec["text"] = text
+                if not rec.get("timestamp"):
+                    rec["timestamp"] = time.strftime("%I:%M %p")
+
+                if text.strip():
+                    distilled = (
+                        extract_distilled_conclusion(text)
+                        if role == "assistant"
+                        else ""
+                    )
+                    turn = dag.append_turn(
+                        tid,
+                        role,
+                        text,
+                        distilled_conclusion=distilled,
+                        uses_workspace=bool(rec.get("workspace_attached")),
+                        parent_turn_id=parent_id,
+                    )
+                    parent_id = turn.turn_id
+                    rec["dagTurnId"] = turn.turn_id
+                    rec["topic_id"] = tid
+                    turn_records[turn.turn_id] = dict(rec)
+                normalized_messages.append(rec)
+
+            resolved_title = str(title or "").strip()
+            if resolved_title in (
+                "",
+                "Temporary Chat",
+                "New Conversation",
+                "Conversation",
+            ):
+                first_user_txt = next(
+                    (
+                        str(m.get("text") or "").strip()
+                        for m in normalized_messages
+                        if m.get("role") == "user" and str(m.get("text") or "").strip()
+                    ),
+                    "",
+                )
+                if first_user_txt:
+                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user_txt).strip()
+                    resolved_title = (
+                        (clean_t[:28] + "...")
+                        if len(clean_t) > 28
+                        else (clean_t or "Conversation")
+                    )
+                else:
+                    resolved_title = "New Conversation"
+
+            # 1. Atomically write `{sid}_dag.json`
+            dag.save(self.sessions_dir, remove_wal=False)
+
+            # 2. Atomically write `{sid}.json` preserving exact message order & metadata
+            flat_payload: Dict[str, Any] = {
+                "id": clean_sid,
+                "title": resolved_title,
+                "createdAt": resolved_created,
+                "updatedAt": resolved_updated,
+                "ephemeral": False,
+                "messages": normalized_messages,
+            }
+            self._atomic_write_json(flat_path, flat_payload)
+
+            # 3. Write WAL journal entry (`{sid}_dag.wal.jsonl`) so WAL persistence is initialized
+            wal_file, written_bytes = dag.append_wal_delta(
+                self.sessions_dir,
+                flat_records=turn_records,
+                title=resolved_title,
+                updated_at=resolved_updated,
+            )
+
+            new_wal_stat = self._stat_sig(wal_file)
+            entry = _CachedSessionEntry(
+                dag,
+                dag_stat=self._stat_sig(dag_path),
+                wal_stat=new_wal_stat,
+                flat_stat=self._stat_sig(flat_path),
+                flat_meta={
+                    "title": resolved_title,
+                    "createdAt": resolved_created,
+                    "updatedAt": resolved_updated,
+                },
+                flat_records=turn_records,
+                wal_entry_count=1,
+                wal_byte_size=(
+                    new_wal_stat[1] if new_wal_stat is not None else written_bytes
+                ),
+            )
+            self._store_cached_entry_locked(clean_sid, entry)
+
+            tree_snap = dag.serialize_tree_response(include_turns=False)
+            return {
+                "success": True,
+                "session_id": clean_sid,
+                "title": resolved_title,
+                "ephemeral": False,
+                "promoted_messages": len(normalized_messages),
+                "promoted_turns": len(dag.turns),
+                "topic_id": tid,
+                "branches": tree_snap.get("branches", []),
+                "active_path": tree_snap.get("active_path", []),
+            }
+
     def load_session_history(
         self, session_id: str, max_messages: int = 20
     ) -> List[Dict[str, str]]:
@@ -4129,6 +4294,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     # --- POST routes: workspace-free ---
     ("POST", "/api/chat/abort"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/sessions/promote"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/pull"): _WORKSPACE_FREE_POLICY,
@@ -14639,6 +14805,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_chat(body)
         elif path == "/api/chat/submit":
             self._handle_chat_submit(body)
+        elif path == "/api/chat/sessions/promote":
+            self._handle_promote_chat_session(body)
         elif path in ("/api/chat/abort", "/api/chat/stop"):
             task_id = body.get("task_id", "").strip() if body else ""
             if task_id:
@@ -22549,38 +22717,41 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             append_log(f"[Diagnostics] Error running PC diagnostic: {diag_exc}")
 
         # Check auto-memory intent: explicit directives ("remember that...", "don't use...") + implicit workflow preferences
-        mem_intent = detect_memory_intent(raw_prompt)
+        # Guard: ephemeral/temporary chat sessions must never write to _auto_memory_mgr
+        is_ephemeral = _is_ephemeral_request(body)
         auto_saved_memory = None
-        if mem_intent:
-            m_type, m_key, m_content = mem_intent
-            saved_entry = _auto_memory_mgr.save(
-                mem_type=m_type, key=m_key, content=m_content
-            )
-            auto_saved_memory = asdict(saved_entry)
-        else:
-            try:
-                imp_prefs = detect_implicit_preferences(raw_prompt)
-                if imp_prefs:
-                    first_t, first_k, first_c = imp_prefs[0]
-                    saved_imp = _auto_memory_mgr.save(
-                        mem_type=first_t,
-                        key=first_k,
-                        content=first_c,
-                        source="inferred",
-                    )
-                    auto_saved_memory = asdict(saved_imp)
-                    for m_type, m_key, m_content in imp_prefs[1:]:
-                        _auto_memory_mgr.save(
-                            mem_type=m_type,
-                            key=m_key,
-                            content=m_content,
+        if not is_ephemeral:
+            mem_intent = detect_memory_intent(raw_prompt)
+            if mem_intent:
+                m_type, m_key, m_content = mem_intent
+                saved_entry = _auto_memory_mgr.save(
+                    mem_type=m_type, key=m_key, content=m_content
+                )
+                auto_saved_memory = asdict(saved_entry)
+            else:
+                try:
+                    imp_prefs = detect_implicit_preferences(raw_prompt)
+                    if imp_prefs:
+                        first_t, first_k, first_c = imp_prefs[0]
+                        saved_imp = _auto_memory_mgr.save(
+                            mem_type=first_t,
+                            key=first_k,
+                            content=first_c,
                             source="inferred",
                         )
-            except Exception:
-                _log.debug(
-                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 8522) suppressed exception",
-                    exc_info=True,
-                )
+                        auto_saved_memory = asdict(saved_imp)
+                        for m_type, m_key, m_content in imp_prefs[1:]:
+                            _auto_memory_mgr.save(
+                                mem_type=m_type,
+                                key=m_key,
+                                content=m_content,
+                                source="inferred",
+                            )
+                except Exception:
+                    _log.debug(
+                        "PAIBridgeHandler._execute_chat_pipeline_sync (line 8522) suppressed exception",
+                        exc_info=True,
+                    )
 
         # Dual-layer Session Memory Hydration & Topic-Branch Isolation (Plan 03 / Phase 1)
         session_id_val = str(body.get("session_id") or "").strip()
@@ -22604,8 +22775,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             else None
         )
         session_dag = None
-        if session_id_val and (
-            topic_isolation_enabled or has_explicit_parent or explicit_topic_id
+        if (
+            session_id_val
+            and not is_ephemeral
+            and (topic_isolation_enabled or has_explicit_parent or explicit_topic_id)
         ):
             try:
                 session_dag = _chat_job_manager.load_or_migrate_session_dag(
@@ -22634,7 +22807,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 history = session_dag.get_branch_history(
                     explicit_topic_id, max_turns=20
                 )
-        elif (not history or not isinstance(history, list)) and session_id_val:
+        elif (
+            (not history or not isinstance(history, list))
+            and session_id_val
+            and not is_ephemeral
+        ):
             if session_dag is not None and session_dag.branches:
                 history = session_dag.get_branch_history(max_turns=20)
             else:
@@ -24364,7 +24541,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         """Execute chat completion synchronously."""
         res = self._execute_chat_pipeline_sync(body)
         session_id = str(body.get("session_id") or "").strip()
-        if res.get("success") and session_id:
+        is_ephemeral = _is_ephemeral_request(body)
+        if res.get("success") and session_id and not is_ephemeral:
             prompt = str(body.get("prompt") or "").strip()
             user_rec = {
                 "role": "user",
@@ -24599,13 +24777,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
         prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
+        is_ephemeral = _is_ephemeral_request(body)
 
         user_rec = {
             "role": "user",
             "text": prompt,
             "timestamp": time.strftime("%I:%M %p"),
         }
-        _chat_job_manager.register_job(task_id, session_id, prompt, model, user_rec)
+        _chat_job_manager.register_job(
+            task_id, session_id, prompt, model, user_rec, ephemeral=is_ephemeral
+        )
 
         handler_self = self
 
@@ -24622,13 +24803,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if cur_job and cur_job.get("status") == "aborted":
                     return
                 if res.get("success"):
-                    _persist_chat_turn_and_enrich(
-                        session_id,
-                        body,
-                        res,
-                        user_rec,
-                        fallback_model=model,
-                    )
+                    if not is_ephemeral:
+                        _persist_chat_turn_and_enrich(
+                            session_id,
+                            body,
+                            res,
+                            user_rec,
+                            fallback_model=model,
+                        )
                     _chat_job_manager.update_job(
                         task_id, status="completed", phase="Done", result=res
                     )
@@ -24652,9 +24834,54 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "success": True,
                 "task_id": task_id,
                 "session_id": session_id,
+                "ephemeral": is_ephemeral,
                 "status": "running",
             }
         )
+
+    def _handle_promote_chat_session(self, body: Dict[str, Any]) -> None:
+        """Promote an in-memory temporary chat session to persistent disk storage."""
+        if not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Invalid JSON body"}, status=400
+            )
+            return
+        session_id = str(body.get("session_id") or "").strip()
+        if not session_id:
+            self._send_json(
+                {"success": False, "error": "session_id is required"}, status=400
+            )
+            return
+        messages = body.get("messages", [])
+        if not isinstance(messages, list):
+            self._send_json(
+                {"success": False, "error": "messages must be a list"}, status=400
+            )
+            return
+        title = str(body.get("title") or "").strip()
+        created_at = str(body.get("created_at") or body.get("createdAt") or "").strip()
+        updated_at = str(body.get("updated_at") or body.get("updatedAt") or "").strip()
+        try:
+            result = _chat_job_manager.promote_ephemeral_session(
+                session_id,
+                messages,
+                title=title,
+                created_at=created_at,
+                updated_at=updated_at,
+            )
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            append_log(
+                f"[SessionPromote] Failed to promote session {session_id}: {exc}"
+            )
+            self._send_json(
+                {"success": False, "error": "Failed to promote temporary chat session"},
+                status=500,
+            )
+            return
+        self._send_json(result, status=200)
 
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
@@ -24727,6 +24954,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "project_dir": str(p_dir) if p_dir else "None",
             }
         )
+
+
+def _is_ephemeral_request(body: Any) -> bool:
+    """Return True only when a chat request explicitly opts into ephemeral mode."""
+    return isinstance(body, dict) and body.get("ephemeral") is True
 
 
 def _persist_chat_turn_and_enrich(
