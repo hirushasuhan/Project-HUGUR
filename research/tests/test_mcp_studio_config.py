@@ -448,8 +448,10 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
 
         js_harness = r"""
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const src = fs.readFileSync(process.argv[1], "utf8");
+const markdownCoreSrc = fs.readFileSync(path.join(path.dirname(process.argv[1]), "markdown_core.js"), "utf8");
 
 function extractFn(name) {
   const marker = "function " + name + "(";
@@ -491,6 +493,7 @@ const makeEl = () => ({
 });
 
 const ctx = {
+  window: {},
   _mcpStudioServers: [{ name: "evil-mcp", transport: "stdio", live_connected: true, enabled: true, tools_count: 1 }],
   _mcpStudioLiveTools: [{
     server: "evil-mcp",
@@ -530,7 +533,9 @@ const ctx = {
   Object,
 };
 
-vm.runInNewContext(code + "\nrenderMcpInspector();", ctx);
+vm.createContext(ctx);
+vm.runInContext(markdownCoreSrc, ctx);
+vm.runInContext(code + "\nrenderMcpInspector();", ctx);
 const html = renderedCards.map((c) => c.innerHTML).join("\n");
 if (/<script\b|<img\b|<svg[^>]*onload|<b\b/i.test(html)) {
   console.error("UNESCAPED_MARKUP:", html);

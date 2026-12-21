@@ -166,19 +166,7 @@ const _bridgeAuth = (() => {
 
 // Sanitizes external URLs before inserting into anchor href attributes (FINDING-09)
 function sanitizeUrl(rawUrl) {
-  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.sanitizeUrl === "function") {
-    return window.HugurMarkdownCore.sanitizeUrl(rawUrl);
-  }
-  if (!rawUrl || typeof rawUrl !== "string") return "#";
-  const trimmed = rawUrl.trim();
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith("javascript:") || lower.startsWith("vbscript:") || lower.startsWith("data:")) {
-    return "#";
-  }
-  if (/^(https?:|mailto:|file:|\/|\.\/|#)/i.test(trimmed)) {
-    return trimmed;
-  }
-  return "#";
+  return window.HugurMarkdownCore.sanitizeUrl(rawUrl);
 }
 
 // Strict validator for generated image data URLs and local image paths
@@ -28212,60 +28200,15 @@ async function applySoftwareUpdateAndRestart() {
 
 // Helpers
 function escapeHtml(text) {
-  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.escapeHtml === "function") {
-    return window.HugurMarkdownCore.escapeHtml(text);
-  }
-  if (!text) return "";
-  return String(text)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
+  return window.HugurMarkdownCore.escapeHtml(text);
 }
 
 function renderScrollableCodeRegion(contentHtml, options = {}) {
-  const {
-    label = "Scrollable code block",
-    preClass = "",
-    codeClass = "",
-    wrapInCode = false,
-  } = options || {};
-  const normalizedLabel = String(label || "Scrollable code block").trim() || "Scrollable code block";
-  const classes = ["a11y-scroll-region"];
-  if (preClass) {
-    for (const cls of String(preClass).trim().split(/\s+/)) {
-      if (cls && !classes.includes(cls)) classes.push(cls);
-    }
-  }
-  const inner = wrapInCode
-    ? `<code${codeClass ? ` class="${escapeHtml(codeClass)}"` : ""}>${contentHtml}</code>`
-    : contentHtml;
-  return `<pre class="${escapeHtml(classes.join(" "))}" tabindex="0" role="region" aria-label="${escapeHtml(normalizedLabel)}">${inner}</pre>`;
+  return window.HugurMarkdownCore.renderScrollableCodeRegion(contentHtml, options);
 }
 
 function renderAccessibleTable(headersHtml, rowsHtml, options = {}) {
-  const {
-    wrapperClass = "md-table-wrap",
-    tableClass = "md-table",
-    caption = "Data table",
-    ariaLabel = "",
-    ariaLabelledBy = "",
-  } = options || {};
-  const safeCaption = String(caption || "Data table").trim() || "Data table";
-  const wrapClasses = ["a11y-scroll-region"];
-  if (wrapperClass) {
-    for (const cls of String(wrapperClass).trim().split(/\s+/)) {
-      if (cls && !wrapClasses.includes(cls)) wrapClasses.push(cls);
-    }
-  }
-  const regionNameAttr = ariaLabelledBy
-    ? `aria-labelledby="${escapeHtml(String(ariaLabelledBy).trim())}"`
-    : `aria-label="${escapeHtml(String(ariaLabel || safeCaption).trim())}"`;
-  const thead = `<thead><tr>${(Array.isArray(headersHtml) ? headersHtml : []).map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead>`;
-  const tbody = `<tbody>${(Array.isArray(rowsHtml) ? rowsHtml : []).join("")}</tbody>`;
-  const tableClassAttr = tableClass ? ` class="${escapeHtml(String(tableClass).trim())}"` : "";
-  return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
+  return window.HugurMarkdownCore.renderAccessibleTable(headersHtml, rowsHtml, options);
 }
 
 function _visPctClass(pct, invertHighGood = false) {
@@ -28494,266 +28437,43 @@ function renderRichVisualCard(v) {
 }
 
 function _renderColorProgressBar(pct, inverse = false, note = "") {
-  const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-  let cls = "meter-good";
-  if (inverse) {
-    cls = cleanPct >= 88 ? "meter-crit" : (cleanPct >= 68 ? "meter-warn" : "meter-good");
-  } else {
-    cls = cleanPct >= 70 ? "meter-good" : (cleanPct >= 40 ? "meter-warn" : "meter-crit");
-  }
-  const safeNote = note ? ` <span class="chat-meter-note">${escapeHtml(note)}</span>` : "";
-  return `<span class="chat-meter-wrap" title="${cleanPct}%"><span class="chat-meter-track"><span class="chat-meter-fill ${cls}" style="width: ${Math.max(4, cleanPct)}%;"></span></span><span class="chat-meter-pct ${cls}">${cleanPct}%</span>${safeNote}</span>`;
+  return window.HugurMarkdownCore._renderColorProgressBar(pct, inverse, note);
 }
 
 function _applyInlineMd(rawEscaped) {
-  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore._applyInlineMd === "function") {
-    return window.HugurMarkdownCore._applyInlineMd(rawEscaped);
-  }
-  let s = rawEscaped;
-  // Convert legacy `[#####]` / `[###..]` or colored emoji percentage badges to crisp Red/Yellow/Green bars
-  const barSpans = [];
-  s = s.replace(
-    /(?:<strong>)?(\d{1,3})%(?:<\/strong>)?\s*(?:`)?\[([#.]{3,10})\](?:`)?/gi,
-    (_, pctStr) => {
-      const idx = barSpans.length;
-      barSpans.push(_renderColorProgressBar(parseInt(pctStr, 10), false));
-      return `__COLOR_BAR_${idx}__`;
-    }
-  );
-  s = s.replace(/`?\[(#+)(\.*)\]`?/g, (_, hashes, dots) => {
-    const total = Math.max(1, hashes.length + dots.length);
-    const pct = Math.round((hashes.length / total) * 100);
-    const idx = barSpans.length;
-    barSpans.push(_renderColorProgressBar(pct, false));
-    return `__COLOR_BAR_${idx}__`;
-  });
-  s = s.replace(/(?:🟢|🟡|🔴)\s*(\d{1,3})%(?:\s*\((Strong|Fair|Weak)\))?/gi, (_, pctStr, lbl) => {
-    const idx = barSpans.length;
-    barSpans.push(_renderColorProgressBar(parseInt(pctStr, 10), false, lbl || ""));
-    return `__COLOR_BAR_${idx}__`;
-  });
-  // Inline code first (protect inner chars cleanly)
-  const codeSpans = [];
-  s = s.replace(/`([^`]+)`/g, (_, inner) => {
-    const idx = codeSpans.length;
-    codeSpans.push(`<code class="font-mono-target">${inner}</code>`);
-    return `__INLINE_CODE_${idx}__`;
-  });
-  // Markdown links [text](url)
-  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, lbl, rawUrl) => {
-    const clean = sanitizeUrl(rawUrl.replace(/&amp;/g, "&"));
-    return `<a href="${escapeHtml(clean)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`;
-  });
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
-  s = s.replace(/__INLINE_CODE_(\d+)__/g, (_, idx) => codeSpans[Number(idx)] || "");
-  s = s.replace(/__COLOR_BAR_(\d+)__/g, (_, idx) => barSpans[Number(idx)] || "");
-  return s;
+  return window.HugurMarkdownCore._applyInlineMd(rawEscaped);
 }
 
 function _isMdTableRow(line) {
-  const t = line.trim();
-  return t.startsWith("|") && t.endsWith("|") && t.split("|").length >= 3;
+  return window.HugurMarkdownCore._isMdTableRow(line);
 }
 
 function _isMdTableSep(line) {
-  const t = line.trim();
-  if (!t.includes("|") || !t.includes("-")) return false;
-  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t);
+  return window.HugurMarkdownCore._isMdTableSep(line);
 }
 
 function _splitTableCells(line) {
-  const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return inner.split("|").map((c) => c.trim());
+  return window.HugurMarkdownCore._splitTableCells(line);
 }
 
 function _buildCodeBlockHeaderInnerHtml(language) {
-  return `<span class="code-lang font-mono-target">${language}</span><button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+  return window.HugurMarkdownCore._buildCodeBlockHeaderInnerHtml(language);
 }
 
 function _buildCodeBlockHtml(lang, code) {
-  const rawLang = (lang || "").trim();
-  const language = escapeHtml(rawLang || "code");
-  const codeRegion = renderScrollableCodeRegion(escapeHtml(String(code || "").trim()), {
-    label: rawLang ? `Code block (${rawLang})` : "Code block",
-    wrapInCode: true,
-    codeClass: `language-${rawLang || "code"} font-mono-target`,
-  });
-  return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div>${codeRegion}</div>`;
+  return window.HugurMarkdownCore._buildCodeBlockHtml(lang, code);
 }
 
 function _buildMdTableHeaderMeta(headers) {
-  return headers.map((h) => {
-    const hdr = String(h || "").toLowerCase();
-    return {
-      isPctCol: /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr),
-      inverse: /(usage|used|load)/.test(hdr),
-    };
-  });
+  return window.HugurMarkdownCore._buildMdTableHeaderMeta(headers);
 }
 
 function _renderMdTableRowCellsHtml(escapedLine, headerMeta) {
-  const cells = _splitTableCells(escapedLine);
-  return cells.map((c, cIdx) => {
-    const meta = headerMeta[cIdx];
-    if (meta && meta.isPctCol) {
-      const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
-      const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
-      if (pctOnly) {
-        return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), meta.inverse)}</td>`;
-      }
-    }
-    return `<td>${_applyInlineMd(c)}</td>`;
-  }).join("");
+  return window.HugurMarkdownCore._renderMdTableRowCellsHtml(escapedLine, headerMeta);
 }
 
 function formatMarkdown(text) {
-  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.formatMarkdown === "function") {
-    return window.HugurMarkdownCore.formatMarkdown(text);
-  }
-  if (!text) return "";
-  // Extract fenced code blocks before escaping/block parsing
-  const codeBlocks = [];
-  let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(_buildCodeBlockHtml(lang, code));
-    return `\n__CODE_BLOCK_${idx}__\n`;
-  });
-  // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
-  withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(_buildCodeBlockHtml(lang, code));
-    return `\n__CODE_BLOCK_${idx}__\n`;
-  });
-
-  const lines = escapeHtml(withPlaceholders).split(/\r?\n/);
-  const out = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const rawLine = lines[i];
-    const trimmed = rawLine.trim();
-
-    if (!trimmed) {
-      i++;
-      continue;
-    }
-
-    const cbMatch = trimmed.match(/^__CODE_BLOCK_(\d+)__$/);
-    if (cbMatch) {
-      out.push(codeBlocks[Number(cbMatch[1])] || "");
-      i++;
-      continue;
-    }
-
-    // Markdown Table
-    if (i + 1 < lines.length && _isMdTableRow(rawLine) && _isMdTableSep(lines[i + 1])) {
-      const headers = _splitTableCells(rawLine);
-      const headerMeta = _buildMdTableHeaderMeta(headers);
-      i += 2;
-      const rows = [];
-      while (i < lines.length && _isMdTableRow(lines[i])) {
-        rows.push(lines[i]);
-        i++;
-      }
-      const headerCells = headers.map((h) => _applyInlineMd(h));
-      const bodyRows = rows.map((rLine) => `<tr>${_renderMdTableRowCellsHtml(rLine, headerMeta)}</tr>`);
-      out.push(renderAccessibleTable(headerCells, bodyRows, {
-        wrapperClass: "md-table-wrap",
-        tableClass: "md-table",
-        caption: "Chat data table",
-        ariaLabel: "Chat data table",
-      }));
-      continue;
-    }
-
-    // Horizontal Rule
-    if (/^[-*_]{3,}$/.test(trimmed)) {
-      out.push("<hr />");
-      i++;
-      continue;
-    }
-
-    // Headings
-    if (trimmed.startsWith("#### ")) {
-      out.push(`<h4>${_applyInlineMd(trimmed.slice(5))}</h4>`);
-      i++;
-      continue;
-    }
-    if (trimmed.startsWith("### ")) {
-      out.push(`<h3>${_applyInlineMd(trimmed.slice(4))}</h3>`);
-      i++;
-      continue;
-    }
-    if (trimmed.startsWith("## ")) {
-      out.push(`<h2>${_applyInlineMd(trimmed.slice(3))}</h2>`);
-      i++;
-      continue;
-    }
-    if (trimmed.startsWith("# ")) {
-      out.push(`<h2>${_applyInlineMd(trimmed.slice(2))}</h2>`);
-      i++;
-      continue;
-    }
-
-    // Blockquote
-    if (trimmed.startsWith("&gt; ")) {
-      const bq = [];
-      while (i < lines.length && lines[i].trim().startsWith("&gt; ")) {
-        bq.push(_applyInlineMd(lines[i].trim().slice(5)));
-        i++;
-      }
-      out.push(`<blockquote>${bq.join("<br />")}</blockquote>`);
-      continue;
-    }
-
-    // Unordered list
-    if (/^[-*]\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
-        items.push(`<li>${_applyInlineMd(lines[i].trim().replace(/^[-*]\s+/, ""))}</li>`);
-        i++;
-      }
-      out.push(`<ul class="md-list">${items.join("")}</ul>`);
-      continue;
-    }
-
-    // Ordered list
-    if (/^\d+\.\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
-        items.push(`<li>${_applyInlineMd(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
-        i++;
-      }
-      out.push(`<ol class="md-list">${items.join("")}</ol>`);
-      continue;
-    }
-
-    // Paragraph block (accumulate consecutive plain lines until blank or block start)
-    const para = [];
-    while (i < lines.length) {
-      const l = lines[i].trim();
-      if (
-        !l ||
-        /^__CODE_BLOCK_\d+__$/.test(l) ||
-        /^#{1,4}\s/.test(l) ||
-        /^[-*_]{3,}$/.test(l) ||
-        l.startsWith("&gt; ") ||
-        /^[-*]\s+/.test(l) ||
-        /^\d+\.\s+/.test(l) ||
-        (i + 1 < lines.length && _isMdTableRow(lines[i]) && _isMdTableSep(lines[i + 1]))
-      ) {
-        break;
-      }
-      para.push(_applyInlineMd(l));
-      i++;
-    }
-    if (para.length) {
-      out.push(`<p>${para.join("<br />")}</p>`);
-    }
-  }
-
-  return out.join("\n");
+  return window.HugurMarkdownCore.formatMarkdown(text);
 }
 
 // Clipboard & Regenerate Utilities

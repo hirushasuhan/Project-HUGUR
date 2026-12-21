@@ -339,10 +339,12 @@ class TestDesktopAccessibility(unittest.TestCase):
 
         js_script = r"""
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 
 const src = fs.readFileSync(process.argv[1], "utf8");
+const markdownCoreSrc = fs.readFileSync(path.join(path.dirname(process.argv[1]), "markdown_core.js"), "utf8");
 
 function extractFn(name) {
   let start = src.indexOf(`\nfunction ${name}(`);
@@ -606,7 +608,9 @@ const ctx = {
     return { json: async () => ({ success: true }) };
   },
 };
+ctx.window = ctx.window || {};
 vm.createContext(ctx);
+vm.runInContext(markdownCoreSrc, ctx);
 vm.runInContext(`${bundle}\n\n${navChangeSnippet}`, ctx);
 
 (async () => {
@@ -720,10 +724,12 @@ vm.runInContext(`${bundle}\n\n${navChangeSnippet}`, ctx);
 
         js_script = r"""
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 
 const src = fs.readFileSync(process.argv[1], "utf8");
+const markdownCoreSrc = fs.readFileSync(path.join(path.dirname(process.argv[1]), "markdown_core.js"), "utf8");
 
 function extractFn(name) {
   let start = src.indexOf(`\nfunction ${name}(`);
@@ -868,7 +874,9 @@ const ctx = {
     },
   },
 };
+ctx.window = ctx.window || {};
 vm.createContext(ctx);
+vm.runInContext(markdownCoreSrc, ctx);
 vm.runInContext(bundle, ctx);
 
 (async () => {

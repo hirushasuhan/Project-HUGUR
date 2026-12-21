@@ -1790,12 +1790,17 @@ function closeServer(server) {
 
     def test_app_js_includes_url_sanitization(self):
         app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
+        core_js_path = REPO_ROOT / "desktop" / "ui" / "markdown_core.js"
         self.assertTrue(app_js_path.is_file())
-        content = app_js_path.read_text(encoding="utf-8")
-        self.assertIn("function sanitizeUrl", content)
-        self.assertIn("javascript:", content)
-        self.assertIn("vbscript:", content)
-        self.assertIn("data:", content)
+        self.assertTrue(core_js_path.is_file())
+        app_content = app_js_path.read_text(encoding="utf-8")
+        core_content = core_js_path.read_text(encoding="utf-8")
+        self.assertIn("function sanitizeUrl", app_content)
+        self.assertIn("window.HugurMarkdownCore.sanitizeUrl", app_content)
+        self.assertIn("function sanitizeUrl", core_content)
+        self.assertIn("javascript:", core_content)
+        self.assertIn("vbscript:", core_content)
+        self.assertIn("data:", core_content)
 
     def test_no_native_browser_dialogs_and_modal_present(self):
         import re
@@ -1954,10 +1959,12 @@ function closeServer(server) {
         if node_bin:
             js_test = r"""
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 
 const src = fs.readFileSync(process.argv[1], "utf8");
+const markdownCoreSrc = fs.readFileSync(path.join(path.dirname(process.argv[1]), "markdown_core.js"), "utf8");
 
 function extractFn(name) {
   const start = src.indexOf(`\nfunction ${name}(`);
@@ -2019,6 +2026,7 @@ function makeHarness(customToastBlock) {
   }
 
   const ctx = {
+    window: {},
     Map,
     Set,
     Number,
@@ -2041,6 +2049,7 @@ function makeHarness(customToastBlock) {
     },
   };
   vm.createContext(ctx);
+  vm.runInContext(markdownCoreSrc, ctx);
   vm.runInContext(`${escapeHtmlSrc}\n\n${markSvgDecorativeSrc}\n\n${renderAccessibleIconButtonSrc}\n\n${customToastBlock}\nthis.__activeToasts = activeToasts;`, ctx);
   return { ctx, children, activeTimers, clearedTimers };
 }
@@ -2167,10 +2176,12 @@ function makeHarness(customToastBlock) {
         if node_bin:
             js_test = r"""
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 
 const src = fs.readFileSync(process.argv[1], "utf8");
+const markdownCoreSrc = fs.readFileSync(path.join(path.dirname(process.argv[1]), "markdown_core.js"), "utf8");
 
 function extractFn(name) {
   const start = src.indexOf(`\nfunction ${name}(`);
@@ -2245,7 +2256,9 @@ const ctx = {
   },
 };
 
-vm.runInNewContext(bundle, ctx);
+vm.createContext(ctx);
+vm.runInContext(markdownCoreSrc, ctx);
+vm.runInContext(bundle, ctx);
 
 // 1. sanitizeImageDataUrl positive and negative controls
 const validPng = "data:image/png;base64,iVBORw0KGgo=";
@@ -2309,7 +2322,9 @@ assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&qu
         # Extract escapeHtml and renderSkillsList from app.js and verify rendered HTML directly in Node
         js_harness = r"""
 const fs = require('fs');
+const path = require('path');
 const src = fs.readFileSync(process.argv[1], 'utf8');
+const markdownCore = require(path.join(path.dirname(process.argv[1]), 'markdown_core.js'));
 const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
 const markSvgMatch = src.match(/function _markSvgDecorativeHtml\(svgHtml\)\s*\{[\s\S]*?\n\}/);
 const safeAttrMatch = src.match(/function _assertSafeA11yAttrName\(name\)\s*\{[\s\S]*?\n\}/);
@@ -2340,10 +2355,10 @@ const helperSrc = [
   'return renderSkillsList;',
 ].join('\n');
 const fn = new Function(
-  'skillsCatalogGrid', 'document', 'SVG_ICONS',
+  'window', 'skillsCatalogGrid', 'document', 'SVG_ICONS',
   helperSrc
 );
-const renderSkillsList = fn(skillsCatalogGrid, document, SVG_ICONS);
+const renderSkillsList = fn({ HugurMarkdownCore: markdownCore }, skillsCatalogGrid, document, SVG_ICONS);
 renderSkillsList([{
   id: 'demo" data-canary="1',
   name: 'Canary <img src=x onerror=alert(1)>',
@@ -2387,8 +2402,10 @@ process.stdout.write(cards[0].innerHTML);
 
         js_harness = r"""
 const fs = require('fs');
+const path = require('path');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[1], 'utf8');
+const markdownCoreSrc = fs.readFileSync(path.join(path.dirname(process.argv[1]), 'markdown_core.js'), 'utf8');
 const escMatch = src.match(/function escapeHtml\(text\)\s*\{[\s\S]*?\n\}/);
 const modalMatch = src.match(/function openSoftwareUpdateModal\(\)\s*\{[\s\S]*?\n\}/);
 if (!escMatch || !modalMatch) {
@@ -2432,7 +2449,9 @@ const sandbox = {
   updatePollingTimer: null,
   _isSoftwareUpdateActive: false,
 };
-vm.runInNewContext(`${escMatch[0]}\n${modalMatch[0]}\nopenSoftwareUpdateModal();`, sandbox);
+vm.createContext(sandbox);
+vm.runInContext(markdownCoreSrc, sandbox);
+vm.runInContext(`${escMatch[0]}\n${modalMatch[0]}\nopenSoftwareUpdateModal();`, sandbox);
 process.stdout.write(elements['modal-release-notes-content'].innerHTML);
 """
         proc = subprocess.run(

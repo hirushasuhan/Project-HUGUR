@@ -13,13 +13,15 @@ const UI_DIR = path.join(REPO_ROOT, "desktop", "ui");
 const require = createRequire(import.meta.url);
 
 const MarkdownCore = require(path.join(UI_DIR, "markdown_core.js"));
+const markdownCoreSrc = fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8");
 const workerSrc = fs.readFileSync(path.join(UI_DIR, "markdown_worker.js"), "utf8");
 const appJsSrc = fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8");
 const openuiHostSrc = fs.readFileSync(path.join(UI_DIR, "openui_host.js"), "utf8");
 
 /**
- * Load the synchronous fallback formatMarkdown / sanitizeUrl / escapeHtml directly from app.js
- * without HugurMarkdownCore present so we can verify byte-for-byte parity.
+ * Load the main-thread formatMarkdown / sanitizeUrl / escapeHtml wrappers from app.js
+ * with markdown_core.js preloaded on window.HugurMarkdownCore so we can verify
+ * byte-for-byte parity between the Web Worker and main-thread execution.
  */
 function loadAppJsSyncFallbackFormatMarkdown() {
   const extractFn = (name) => {
@@ -57,6 +59,8 @@ function loadAppJsSyncFallbackFormatMarkdown() {
   };
 
   const sandbox = { window: {} };
+  vm.createContext(sandbox);
+  vm.runInContext(markdownCoreSrc, sandbox);
   const snippet = [
     extractFn("sanitizeUrl"),
     extractFn("escapeHtml"),
@@ -73,7 +77,7 @@ function loadAppJsSyncFallbackFormatMarkdown() {
     extractFn("_renderMdTableRowCellsHtml"),
     extractFn("formatMarkdown"),
   ].join("\n\n");
-  vm.runInNewContext(snippet, sandbox);
+  vm.runInContext(snippet, sandbox);
   return sandbox.formatMarkdown;
 }
 
@@ -230,6 +234,70 @@ test("Hybrid OpenUI parsing strips ]]>openui:scripts in worker (T55)", () => {
   assert.equal(reply.result.segments[1].content.includes("alert(1)"), false);
   assert.equal(reply.result.segments[2].type, "markdown");
   assert.deepEqual(Array.from(reply.result.segments[2].blocks), ["<p>Summary <strong>below</strong>.</p>"]);
+});
+
+test("parseHybridSegments incremental scanState matches stateless core and delegates from openui_host.js", () => {
+  const fullHybrid = [
+    "Intro paragraph with **markdown**.",
+    "",
+    "```openui-lang",
+    "root = Card([hdr])",
+    'hdr = CardHeader("Metrics", "Live")',
+    "]]>openui:scripts {\"count\": 1}",
+    '[{"name":"evil","code":"alert(1)"}]',
+    "```",
+    "",
+    "Middle markdown section.",
+    "",
+    "```openui",
+    'root = Stack([Text("Second card")])',
+    "```",
+    "",
+    "Closing summary.",
+  ].join("\n");
+
+  const fakeWindow = {};
+  const hostCtx = vm.createContext({
+    window: fakeWindow,
+    document: { documentElement: null, querySelectorAll: () => [] },
+    Proxy,
+    WeakMap,
+    MutationObserver: undefined,
+  });
+  vm.runInContext(markdownCoreSrc, hostCtx);
+  vm.runInContext(openuiHostSrc, hostCtx);
+
+  const Host = fakeWindow.HugurOpenUIHost;
+  const coreState = { committedOffset: 0, committedPrefix: "", committedSegments: [] };
+  const hostState = { committedOffset: 0, committedPrefix: "", committedSegments: [] };
+
+  for (let end = 1; end <= fullHybrid.length; end += 7) {
+    const chunk = fullHybrid.slice(0, end);
+    const isStreaming = end < fullHybrid.length;
+    const stateless = MarkdownCore.parseHybridSegments(chunk, isStreaming);
+    const coreInc = MarkdownCore.parseHybridSegments(chunk, isStreaming, coreState);
+    const hostInc = JSON.parse(JSON.stringify(Host.parseHybridSegments(chunk, isStreaming, hostState)));
+    assert.deepEqual(coreInc, stateless, `Incremental core mismatch at offset ${end}`);
+    assert.deepEqual(hostInc, stateless, `Host delegated parse mismatch at offset ${end}`);
+  }
+
+  const finalStateless = MarkdownCore.parseHybridSegments(fullHybrid, false);
+  const finalCore = MarkdownCore.parseHybridSegments(fullHybrid, false, coreState);
+  const finalHost = JSON.parse(JSON.stringify(Host.parseHybridSegments(fullHybrid, false, hostState)));
+  assert.deepEqual(finalCore, finalStateless);
+  assert.deepEqual(finalHost, finalStateless);
+  assert.ok(coreState.committedOffset > 0, "scanState.committedOffset must advance across closed fences");
+  assert.equal(hostState.committedOffset, coreState.committedOffset);
+  assert.equal(finalCore[1].content.includes("openui:scripts"), false);
+
+  // Prefix mismatch resets scanState cleanly
+  const resetSegs = MarkdownCore.parseHybridSegments("Different intro\n\n```openui-lang\nroot = Card([])\n```", false, coreState);
+  assert.equal(resetSegs.length, 2);
+  assert.equal(resetSegs[0].content, "Different intro");
+
+  // Empty text resets scanState cleanly
+  assert.deepEqual(MarkdownCore.parseHybridSegments("   ", false, coreState), []);
+  assert.equal(coreState.committedOffset, 0);
 });
 
 test("Ordering, latest-wins coalescing, reset, done, and session switch drop stale worker responses", () => {

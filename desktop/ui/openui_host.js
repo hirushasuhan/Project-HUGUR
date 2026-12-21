@@ -11,178 +11,23 @@
   let _currentThemeMode = () =>
     document.documentElement && document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
 
-  const _OPENUI_FENCE_START = /^```(?:openui-lang|openui)\s*$/i;
-  const _FENCE_CLOSE = /^```\s*$/;
-  const _SCRIPTS_MARKER_RE = /^\]\]>openui:scripts\b[\s\S]*$/m;
-
   /**
    * Strip any `]]>openui:scripts` blocks (HUGUR blocks dynamic script payloads).
    */
   function stripScriptsMarker(dsl) {
-    if (global.HugurMarkdownCore && typeof global.HugurMarkdownCore.stripScriptsMarker === "function") {
-      return global.HugurMarkdownCore.stripScriptsMarker(dsl);
-    }
-    if (!dsl) return "";
-    return String(dsl).replace(_SCRIPTS_MARKER_RE, "").trim();
+    return global.HugurMarkdownCore.stripScriptsMarker(dsl);
   }
 
   /**
    * Split assistant text into ordered `{ type: "markdown" | "openui", content, complete }` segments.
-   * Supports both fenced ```openui-lang blocks (including unclosed blocks while streaming)
-   * and bare top-level `root = Card(...)` programs if the model omits fences.
-   * When an optional `scanState` object is supplied during streaming, completed prefix segments
-   * are reused without re-splitting from line 0.
+   * Delegates to the shared HugurMarkdownCore implementation, including optional incremental `scanState`.
    */
   function parseHybridSegments(rawText, isStreaming, scanState) {
-    if (!scanState && global.HugurMarkdownCore && typeof global.HugurMarkdownCore.parseHybridSegments === "function") {
-      return global.HugurMarkdownCore.parseHybridSegments(rawText, isStreaming);
-    }
-    const text = String(rawText || "");
-    if (!text.trim()) {
-      if (scanState && typeof scanState === "object") {
-        scanState.committedOffset = 0;
-        scanState.committedPrefix = "";
-        scanState.committedSegments = [];
-      }
-      return [];
-    }
-
-    // Fast path: bare openui-lang program without fences
-    if (!text.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(text)) {
-      if (scanState && typeof scanState === "object") {
-        scanState.committedOffset = 0;
-        scanState.committedPrefix = "";
-        scanState.committedSegments = [];
-      }
-      const m = text.match(/^\s*root\s*=\s*(?:Card|Stack)\s*\(/m);
-      const idx = m ? m.index : 0;
-      const prefix = text.slice(0, idx).trim();
-      const dsl = stripScriptsMarker(text.slice(idx));
-      const segs = [];
-      if (prefix) segs.push({ type: "markdown", content: prefix, complete: true });
-      if (dsl) segs.push({ type: "openui", content: dsl, complete: !isStreaming });
-      return segs;
-    }
-
-    let startOffset = 0;
-    let segments = [];
-    if (
-      scanState &&
-      typeof scanState === "object" &&
-      scanState.committedOffset > 0 &&
-      typeof scanState.committedPrefix === "string" &&
-      scanState.committedPrefix.length === scanState.committedOffset &&
-      Array.isArray(scanState.committedSegments) &&
-      text.startsWith(scanState.committedPrefix)
-    ) {
-      startOffset = scanState.committedOffset;
-      segments = scanState.committedSegments.slice();
-    } else if (scanState && typeof scanState === "object") {
-      scanState.committedOffset = 0;
-      scanState.committedPrefix = "";
-      scanState.committedSegments = [];
-    }
-
-    let mdBuf = [];
-    let uiBuf = [];
-    let inOpenUI = false;
-    let inOtherFence = false;
-    let nextCommittedOffset = startOffset;
-    let nextCommittedSegments = null;
-
-    const flushMd = () => {
-      const joined = mdBuf.join("\n").trim();
-      mdBuf = [];
-      if (joined) segments.push({ type: "markdown", content: joined, complete: true });
-    };
-
-    const flushUi = (complete) => {
-      const cleaned = stripScriptsMarker(uiBuf.join("\n"));
-      uiBuf = [];
-      if (cleaned) segments.push({ type: "openui", content: cleaned, complete: !!complete });
-    };
-
-    let pos = startOffset;
-    const len = text.length;
-    while (pos < len) {
-      const nlIdx = text.indexOf("\n", pos);
-      const hasNewline = nlIdx !== -1;
-      const lineEnd = hasNewline ? nlIdx + 1 : len;
-      const rawEnd = hasNewline && nlIdx > pos && text.charCodeAt(nlIdx - 1) === 13
-        ? nlIdx - 1
-        : (hasNewline ? nlIdx : len);
-      const line = text.slice(pos, rawEnd);
-      const trimmed = line.trim();
-
-      if (inOpenUI) {
-        if (_FENCE_CLOSE.test(trimmed)) {
-          inOpenUI = false;
-          flushUi(true);
-          if (scanState && typeof scanState === "object" && (hasNewline || !isStreaming)) {
-            nextCommittedOffset = lineEnd;
-            nextCommittedSegments = segments.slice();
-          }
-        } else {
-          uiBuf.push(line);
-        }
-        pos = lineEnd;
-        continue;
-      }
-
-      if (inOtherFence) {
-        mdBuf.push(line);
-        if (_FENCE_CLOSE.test(trimmed)) {
-          inOtherFence = false;
-        }
-        pos = lineEnd;
-        continue;
-      }
-
-      if (_OPENUI_FENCE_START.test(trimmed)) {
-        flushMd();
-        if (scanState && typeof scanState === "object" && hasNewline) {
-          nextCommittedOffset = pos;
-          nextCommittedSegments = segments.slice();
-        }
-        inOpenUI = true;
-        pos = lineEnd;
-        continue;
-      }
-
-      if (trimmed.startsWith("```")) {
-        inOtherFence = true;
-        mdBuf.push(line);
-        pos = lineEnd;
-        continue;
-      }
-
-      mdBuf.push(line);
-      pos = lineEnd;
-    }
-
-    if (inOpenUI) {
-      flushUi(!isStreaming);
-    } else {
-      flushMd();
-    }
-
-    if (scanState && typeof scanState === "object" && nextCommittedSegments && nextCommittedOffset > startOffset) {
-      scanState.committedOffset = nextCommittedOffset;
-      scanState.committedPrefix = text.slice(0, nextCommittedOffset);
-      scanState.committedSegments = nextCommittedSegments;
-    }
-
-    return segments;
+    return global.HugurMarkdownCore.parseHybridSegments(rawText, isStreaming, scanState);
   }
 
   function hasOpenUISegments(rawText) {
-    if (global.HugurMarkdownCore && typeof global.HugurMarkdownCore.hasOpenUISegments === "function") {
-      return global.HugurMarkdownCore.hasOpenUISegments(rawText);
-    }
-    if (!rawText) return false;
-    if (/```(?:openui-lang|openui)\b/i.test(rawText)) return true;
-    if (!rawText.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(rawText)) return true;
-    return false;
+    return global.HugurMarkdownCore.hasOpenUISegments(rawText);
   }
 
   function _formatFormSubmissionMessage(event) {
