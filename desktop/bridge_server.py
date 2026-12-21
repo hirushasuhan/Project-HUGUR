@@ -7407,9 +7407,7 @@ class PromptTemplateStore:
         if target.is_symlink():
             return None, "Workspace prompt_templates.json symlink is not permitted."
         try:
-            resolved_parent = (
-                hugur_dir.resolve() if hugur_dir.exists() else root_path
-            )
+            resolved_parent = hugur_dir.resolve() if hugur_dir.exists() else root_path
             if not resolved_parent.is_relative_to(root_path):
                 return None, "Workspace prompt template path escapes workspace root."
         except Exception:
@@ -7531,7 +7529,9 @@ class PromptTemplateStore:
                 if ws_file is not None:
                     ws_items = self._read_file(ws_file, scope="workspace")
             merged = list(global_items) + list(ws_items)
-            merged.sort(key=lambda r: (r.get("scope") != "workspace", r.get("command", "")))
+            merged.sort(
+                key=lambda r: (r.get("scope") != "workspace", r.get("command", ""))
+            )
             return merged, None
 
     def save_template(
@@ -7686,7 +7686,9 @@ class PromptTemplateStore:
                     "description": entry.get("description") or "",
                     "content": entry.get("content") or entry.get("prompt") or "",
                     "category": entry.get("category") or "Imported",
-                    "tags": entry.get("tags") if isinstance(entry.get("tags"), list) else [],
+                    "tags": entry.get("tags")
+                    if isinstance(entry.get("tags"), list)
+                    else [],
                 }
                 rec, err = self._sanitize_record(normalized_input, scope=norm_scope)
                 if err or rec is None:
