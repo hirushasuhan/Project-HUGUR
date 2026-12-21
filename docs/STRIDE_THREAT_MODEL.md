@@ -494,6 +494,17 @@ Residual: client-side ARIA and focus controls do not validate the semantic trust
 
 Residual: client-side focus restoration relies on in-memory DOM state during active rendering and does not persist focus across full page reloads or view switches; verified by `research/tests/test_model_hub_a11y.py`.
 
+### T110 — Dedicated Native MCP App Renderers & Stateful OpenUI Slot Lifecycle (B1)
+
+- **Spoofing:** Built-in `ui://hugur/*` URIs dispatch exclusively to dedicated native DOM builders in `desktop/ui/mcp_app_host.js` while external `ui://` resources remain isolated in `<iframe sandbox="allow-scripts">` without `allow-same-origin`.
+- **Tampering:** All four new native renderers (`thinking-graph-explorer`, `desktop-autonomy-live`, `skill-eval-viewer`, `eval-replay-matrix`) and the OpenUI loading skeleton / `.hugur-openui-error-fallback` card construct DOM nodes strictly with `document.createElement` and `textContent` (zero `innerHTML` sinks); `_sanitizeBase64Screenshot` blocks `data:image/svg+xml`, `javascript:`, remote URLs, and non-base64 payloads before setting `<img src>`. Verified by dynamic negative controls in `tools/test_mcp_app_host_js.js` and `tools/test_openui_host_js.js`.
+- **Repudiation:** Native pane tool invocations (`graph_affected`, `graph_reflect_annotate`, `desktop_abort`, `save_eval_feedback`) route through the authenticated loopback `/api/mcp_apps/call` endpoint with `X-PAI-Token` and inline `role="status"` feedback.
+- **Information disclosure:** Raw tool payloads and fallback OpenUI DSL stay collapsed inside `<details>` disclosures by default and render strictly as literal `textContent`; duplicate trailing `View OpenUI Source` disclosures in `desktop/ui/app.js` are suppressed whenever a slot is in `error` state.
+- **Denial of service:** In-place `this._viewCache` patching caps visible cluster/thought/step/matrix rows and preserves input focus/scroll position across `pushToolResult` updates; `.hugur-openui-slot[data-openui-state="loading"]` reserves `min-height: 220px` to prevent layout shift and `Retry Load` re-runs `Host.ensureLoaded()` without reloading the app.
+- **Elevation of privilege:** Mutating native pane actions (`desktop_abort`, `graph_reflect_annotate`, `save_eval_feedback`) forward explicit `confirm: true` only on direct user interaction while external iframe apps remain forced to `confirm: false` + `showPaiConfirm` HITL (`T50`).
+
+Residual: `_sanitizeBase64Screenshot` enforces MIME allowlisting and base64 character validation rather than full client-side PNG/JPEG binary decoding, and native pane actions use the active authenticated bridge token.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

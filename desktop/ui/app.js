@@ -13829,17 +13829,37 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           }
         },
       });
-      if (hasRenderedUI) {
+      const syncTrailingOpenUISource = () => {
+        const hasFallbackSlot = Boolean(
+          hybridHost.querySelector('.hugur-openui-slot[data-openui-state="error"]')
+        );
+        const existingTrailing = hybridHost.querySelector(
+          'details.hugur-openui-source-details[data-hugur-trailing-source="1"]'
+        );
+        if (hasFallbackSlot || !hasRenderedUI) {
+          if (existingTrailing) existingTrailing.remove();
+          return;
+        }
+        if (existingTrailing) return;
         const srcDetails = document.createElement("details");
         srcDetails.className = "hugur-openui-source-details";
+        srcDetails.setAttribute("data-hugur-trailing-source", "1");
         const sum = document.createElement("summary");
         sum.textContent = "View OpenUI Source";
         const pre = document.createElement("pre");
-        pre.className = "hugur-openui-source-pre";
+        pre.className = "hugur-openui-source-pre a11y-scroll-region";
+        pre.setAttribute("tabindex", "0");
+        pre.setAttribute("role", "region");
+        pre.setAttribute("aria-label", "OpenUI source");
         pre.textContent = String(text || "");
         srcDetails.appendChild(sum);
         srcDetails.appendChild(pre);
         hybridHost.appendChild(srcDetails);
+      };
+      syncTrailingOpenUISource();
+      if (!hybridHost._hugurTrailingSourceListenerAttached) {
+        hybridHost._hugurTrailingSourceListenerAttached = true;
+        hybridHost.addEventListener("hugur-openui-state-change", syncTrailingOpenUISource);
       }
     }
   }
