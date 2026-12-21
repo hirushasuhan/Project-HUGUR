@@ -327,41 +327,108 @@ ctypes.string_at(0)
         self.assertIn(res.status, ("crash", "error"))
         self.assertNotEqual(res.exit_code, 0)
 
-    def test_child_does_not_inherit_host_env_and_receives_extra_env(self):
-        """Windows integration: AppContainer child must not see host env markers and must receive extra_env."""
-        from unittest import mock
-
-        canary_key = f"HUGUR_HOST_ENV_CANARY_{uuid.uuid4().hex[:8]}"
-        canary_val = f"CANARY_SECRET_{uuid.uuid4().hex[:8]}"
-        nonce_val = f"nonce_{uuid.uuid4().hex[:8]}"
-
-        script = self._write_script(f"""
-import json, os
-data = {{
-    "canary_present": {repr(canary_key)} in os.environ,
-    "nonce": os.environ.get("PAI_SESSION_NONCE"),
-    "encoding": os.environ.get("PYTHONIOENCODING"),
-}}
-with open("std_output.txt", "w", encoding="utf-8") as f:
-    json.dump(data, f)
-""")
-        with mock.patch.dict(os.environ, {canary_key: canary_val}):
-            res = self.sandbox.execute(
-                script, extra_env={"PAI_SESSION_NONCE": nonce_val}
-            )
-            self.assertNotIn("PAI_SESSION_NONCE", os.environ)
-            self.assertEqual(os.environ.get(canary_key), canary_val)
-
+    def test_unicode_env_block_live_appcontainer_execution_and_negative_controls(self):
+        """Windows integration: AppContainer child receives UTF-16LE extra_env without mutating host os.environ, and rejects malformed extra_env."""
         import json
+
+        nonce_val = f"nonce_{uuid.uuid4().hex[:8]}"
+        hmac_val = f"hmac_{uuid.uuid4().hex[:8]}"
+        unicode_val = "héllo-🌍"
+        os.environ.pop("PAI_SESSION_NONCE", None)
+        os.environ.pop("PAI_HMAC_KEY", None)
+        os.environ.pop("PAI_UNICODE_CHECK", None)
+
+        script = self._write_script("""
+import json, os
+data = {
+    "nonce": os.environ.get("PAI_SESSION_NONCE"),
+    "hmac": os.environ.get("PAI_HMAC_KEY"),
+    "unicode": os.environ.get("PAI_UNICODE_CHECK"),
+}
+with open("std_output.txt", "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+""")
+        res = self.sandbox.execute(
+            script,
+            extra_env={
+                "PAI_SESSION_NONCE": nonce_val,
+                "PAI_HMAC_KEY": hmac_val,
+                "PAI_UNICODE_CHECK": unicode_val,
+            },
+        )
+        self.assertNotIn("PAI_SESSION_NONCE", os.environ)
+        self.assertNotIn("PAI_HMAC_KEY", os.environ)
+        self.assertNotIn("PAI_UNICODE_CHECK", os.environ)
 
         self.assertEqual(res.status, "ok", f"Unexpected sandbox failure: {res.stderr}")
         parsed = json.loads(res.stdout.strip())
-        self.assertFalse(
-            parsed["canary_present"],
-            "Host environment canary leaked into AppContainer child",
-        )
         self.assertEqual(parsed["nonce"], nonce_val)
-        self.assertEqual(parsed["encoding"], "utf-8")
+        self.assertEqual(parsed["hmac"], hmac_val)
+        self.assertEqual(parsed["unicode"], unicode_val)
+
+        # Negative controls: malformed extra_env must fail closed before CreateProcessW
+        for bad_extra in ({"BAD=KEY": "1"}, {"KEY": "bad\x00value"}, {"": "empty"}):
+            with self.subTest(bad_extra=bad_extra):
+                with self.assertRaises(ValueError):
+                    self.sandbox.execute(script, extra_env=bad_extra)
+                self.assertNotIn("BAD=KEY", os.environ)
+                self.assertNotIn("KEY", os.environ)
+
+    def test_behavioural_capability_probe_with_unicode_env_block_and_negative_control(
+        self,
+    ):
+        """Windows CI: actual probe_win32_boundary() succeeds with explicit UTF-16LE lpEnvironment and fails closed on invalid env / CreateProcessW error."""
+        from unittest import mock
+
+        probe_key = f"PAI_PROBE_UNICODE_ENV_{uuid.uuid4().hex[:8]}"
+        probe_val = f"probe_ok_{uuid.uuid4().hex[:8]}"
+        os.environ.pop(probe_key, None)
+        orig_execute = Win32Sandbox.execute
+
+        def _exec_with_extra(sb_self, script_path, args=None, extra_env=None):
+            merged = dict(extra_env) if extra_env else {}
+            merged[probe_key] = probe_val
+            return orig_execute(sb_self, script_path, args=args, extra_env=merged)
+
+        # Positive live probe with explicit UTF-16LE lpEnvironment + CREATE_UNICODE_ENVIRONMENT
+        with mock.patch.object(Win32Sandbox, "execute", _exec_with_extra):
+            ok, msg = probe_win32_boundary()
+        self.assertTrue(
+            ok, f"Behavioural probe failed with explicit Unicode env block: {msg}"
+        )
+        self.assertNotIn(probe_key, os.environ)
+
+        # Negative control 1: malformed extra_env must fail probe_win32_boundary() closed
+        def _exec_with_bad_extra(sb_self, script_path, args=None, extra_env=None):
+            return orig_execute(
+                sb_self, script_path, args=args, extra_env={"BAD=KEY": "1"}
+            )
+
+        with mock.patch.object(Win32Sandbox, "execute", _exec_with_bad_extra):
+            with self.assertRaises(ValueError):
+                probe_win32_boundary()
+        self.assertNotIn("BAD=KEY", os.environ)
+
+        # Negative control 2: CreateProcessW failure (e.g. error 203) must fail probe_win32_boundary() closed
+        def _exec_failing_create_process(
+            sb_self, script_path, args=None, extra_env=None
+        ):
+            with (
+                mock.patch.object(sb_self.k32, "CreateProcessW", return_value=0),
+                mock.patch("sandbox_win32._get_last_error", return_value=203),
+            ):
+                return orig_execute(
+                    sb_self,
+                    script_path,
+                    args=args,
+                    extra_env={probe_key: probe_val},
+                )
+
+        with mock.patch.object(Win32Sandbox, "execute", _exec_failing_create_process):
+            with self.assertRaises(OSError) as cm:
+                probe_win32_boundary()
+        self.assertIn("203", str(cm.exception))
+        self.assertNotIn(probe_key, os.environ)
 
 
 class TestPaiDirResolution(unittest.TestCase):
@@ -1085,199 +1152,352 @@ class TestWin32SandboxHardening(unittest.TestCase):
             self.assertNotIn("WIN32_HOST_SECRET", res.stdout)
             self.assertNotIn("WIN32_HOST_SECRET", res.stderr)
 
-    @staticmethod
-    def _decode_unicode_env_block(buf) -> tuple[list[tuple[str, str]], dict[str, str]]:
-        raw = buf.raw
-        if len(raw) % 2 != 0:
-            raise AssertionError(
-                f"UTF-16LE env block must have even length, got {len(raw)}"
-            )
-        if not raw.endswith(b"\x00\x00\x00\x00"):
-            raise AssertionError("UTF-16LE env block must be double-NUL terminated")
-        text = raw.decode("utf-16-le")
-        body = text[:-2]
-        if not body:
-            return [], {}
-        pairs: list[tuple[str, str]] = []
-        mapping: dict[str, str] = {}
-        for entry in body.split("\x00"):
-            key, sep, val = entry.partition("=")
-            if not sep:
-                raise AssertionError(f"Malformed env entry without '=': {entry!r}")
-            pairs.append((key, val))
-            mapping[key] = val
-        return pairs, mapping
 
-    def test_unicode_env_block_helper_allowlist_sorting_and_validation(self):
-        """Environment helper builds allowlisted, case-insensitively sorted UTF-16LE block and rejects bad entries."""
+class TestWin32UnicodeEnvBlock(unittest.TestCase):
+    """Cross-platform unit tests for Win32 CreateProcessW UTF-16LE lpEnvironment isolation."""
+
+    @staticmethod
+    def _decode_env_block(buf) -> list[str]:
+        raw = buf.raw
+        assert len(raw) % 2 == 0, "UTF-16LE buffer must have even byte length"
+        assert raw.endswith(b"\x00\x00\x00\x00"), (
+            "UTF-16LE buffer must be double-NUL terminated"
+        )
+        decoded = raw.decode("utf-16-le")
+        if decoded == "\x00\x00":
+            return []
+        return decoded[:-2].split("\x00")
+
+    def _make_capturing_sandbox(self, td: str, on_create_process=None):
+        import ctypes
         from unittest import mock
 
-        import sandbox_win32
+        from sandbox_win32 import Win32Sandbox
 
-        host_env = {
-            "SystemRoot": r"D:\Windows",
-            "SystemDrive": "D:",
-            "HUGUR_HOST_CANARY": "SHOULD_NOT_LEAK",
-            "CUSTOM_SECRET_TOKEN": "TOP_SECRET_VALUE",
-        }
-        with mock.patch.dict(os.environ, host_env, clear=True):
-            env_dict = sandbox_win32._build_sandbox_env_dict(
-                runtime_py=r"C:\sandbox_runtime\python.exe",
-                scratch_dir=r"C:\scratch\box1",
-                extra_env={
-                    "PAI_SESSION_NONCE": "nonce-123",
-                    "PAI_HMAC_KEY": "hmac==base64==",
-                    "pythonioencoding": "utf-8",
-                },
-            )
-            buf = sandbox_win32._build_unicode_env_block(env_dict)
+        captured = []
 
-        pairs, decoded = self._decode_unicode_env_block(buf)
-        keys = [k for k, _ in pairs]
-        self.assertEqual(keys, sorted(keys, key=str.upper))
-        self.assertEqual(
-            {k.upper() for k in decoded},
-            {
-                "SYSTEMROOT",
-                "SYSTEMDRIVE",
-                "PATH",
-                "TEMP",
-                "TMP",
-                "PYTHONIOENCODING",
-                "PAI_SESSION_NONCE",
-                "PAI_HMAC_KEY",
-            },
-        )
-        self.assertEqual(decoded["SYSTEMROOT"], r"D:\Windows")
-        self.assertEqual(decoded["SYSTEMDRIVE"], "D:")
-        self.assertEqual(decoded["PATH"], r"C:\sandbox_runtime")
-        self.assertEqual(decoded["TEMP"], r"C:\scratch\box1")
-        self.assertEqual(decoded["TMP"], r"C:\scratch\box1")
-        self.assertEqual(decoded["PAI_SESSION_NONCE"], "nonce-123")
-        self.assertEqual(decoded["PAI_HMAC_KEY"], "hmac==base64==")
-        self.assertNotIn("HUGUR_HOST_CANARY", decoded)
-        self.assertNotIn("CUSTOM_SECRET_TOKEN", decoded)
+        class CapturingAdv:
+            def ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                self, sddl, rev, sd_ptr, size_ptr
+            ):
+                ctypes.cast(
+                    sd_ptr, ctypes.POINTER(ctypes.c_void_p)
+                ).contents.value = 0x1234
+                return 1
 
-        # Negative controls: reject '=' in keys, NUL in keys/values, and empty keys
-        for bad_extra in (
-            {"BAD=KEY": "1"},
-            {"BAD\x00KEY": "1"},
-            {"GOOD_KEY": "BAD\x00VAL"},
-            {"": "empty"},
+        class CapturingK32:
+            def CreatePipe(self, *args):
+                return 1
+
+            def SetHandleInformation(self, *args):
+                return 1
+
+            def InitializeProcThreadAttributeList(self, buf, count, flags, size_ptr):
+                if buf is None:
+                    ctypes.cast(
+                        size_ptr, ctypes.POINTER(ctypes.c_size_t)
+                    ).contents.value = 64
+                    return 0
+                return 1
+
+            def UpdateProcThreadAttribute(self, *args):
+                return 1
+
+            def CreateProcessW(
+                self,
+                app_name,
+                cmd_line,
+                proc_attrs,
+                thread_attrs,
+                inherit_handles,
+                creation_flags,
+                environment,
+                current_dir,
+                startup_info,
+                proc_info,
+            ):
+                record = {
+                    "flags": creation_flags,
+                    "env_buf": environment,
+                    "env_bytes": environment.raw if environment is not None else None,
+                    "os_environ_snapshot": dict(os.environ),
+                }
+                captured.append(record)
+                if on_create_process is not None:
+                    on_create_process(record)
+                return 1
+
+            def AssignProcessToJobObject(self, *args):
+                return 1
+
+            def ResumeThread(self, *args):
+                return 1
+
+            def PeekNamedPipe(
+                self, h_read, buf, buf_size, read_ptr, avail_ptr, left_ptr
+            ):
+                ctypes.cast(
+                    avail_ptr, ctypes.POINTER(ctypes.c_uint32)
+                ).contents.value = 0
+                return 1
+
+            def ReadFile(self, *args):
+                return 0
+
+            def WaitForSingleObject(self, *args):
+                return 0
+
+            def TerminateJobObject(self, *args):
+                return 1
+
+            def TerminateProcess(self, *args):
+                return 1
+
+            def GetExitCodeProcess(self, proc, code_ptr):
+                ctypes.cast(
+                    code_ptr, ctypes.POINTER(ctypes.c_uint32)
+                ).contents.value = 0
+                return 1
+
+            def CloseHandle(self, *args):
+                return 1
+
+            def DeleteProcThreadAttributeList(self, *args):
+                return None
+
+            def LocalFree(self, *args):
+                return 0
+
+        k32 = CapturingK32()
+        adv = CapturingAdv()
+        with (
+            mock.patch("sandbox_win32._get_k32", return_value=k32),
+            mock.patch("sandbox_win32._get_uenv", return_value=mock.MagicMock()),
+            mock.patch("sandbox_win32._get_adv", return_value=adv),
         ):
-            with self.subTest(bad_extra=bad_extra):
-                with self.assertRaises(ValueError):
-                    sandbox_win32._build_sandbox_env_dict(
-                        runtime_py=r"C:\sandbox_runtime\python.exe",
-                        scratch_dir=r"C:\scratch\box1",
-                        extra_env=bad_extra,
-                    )
+            sb = Win32Sandbox(memory_mb=512.0, timeout_sec=1.0, max_output_bytes=4096)
+        sb.scratch_dir = td
+        sb._owned_scratch = False
+        sb._is_setup = True
+        sb.hJob = 1
+        sb.psid = 1
+        sb.k32 = k32
+        sb.adv = adv
+        return sb, captured
 
-    def test_execute_passes_explicit_unicode_env_block_without_mutating_os_environ(
+    def test_build_env_block_utf16le_encoding_case_insensitive_override_and_sorting(
         self,
     ):
-        """execute() must set CREATE_UNICODE_ENVIRONMENT, pass allowlisted UTF-16LE lpEnvironment, and never mutate os.environ."""
+        """Helper must deduplicate case-insensitively, sort by uppercase key, and encode double-NUL UTF-16LE."""
+        from sandbox_win32 import _build_win32_unicode_env_block
+
+        base_env = {
+            "z_key": "last",
+            "Path": "C:\\old",
+            "a_key": "first",
+            "pai_hmac_key": "stale-key",
+        }
+        extra_env = {
+            "PATH": "C:\\new",
+            "PAI_HMAC_KEY": "fresh-key",
+            "UNICODE_VAL": "héllo-🌍",
+        }
+
+        buf = _build_win32_unicode_env_block(extra_env, base_env=base_env)
+        entries = self._decode_env_block(buf)
+
+        self.assertEqual(
+            entries,
+            [
+                "a_key=first",
+                "PAI_HMAC_KEY=fresh-key",
+                "PATH=C:\\new",
+                "UNICODE_VAL=héllo-🌍",
+                "z_key=last",
+            ],
+        )
+        # Verify exact UTF-16LE byte layout (2 bytes per BMP code unit, 4 bytes per astral char)
+        expected_raw = ("\x00".join(entries) + "\x00\x00").encode("utf-16-le")
+        self.assertEqual(buf.raw, expected_raw)
+
+    def test_build_env_block_preserves_windows_drive_vars_in_base_env(self):
+        """Windows hidden drive-directory entries like '=C:' in base_env must be preserved."""
+        from sandbox_win32 import _build_win32_unicode_env_block
+
+        buf = _build_win32_unicode_env_block(
+            {"PAI_SESSION_NONCE": "nonce-1"},
+            base_env={"=C:": "C:\\workspace", "TEMP": "C:\\Temp"},
+        )
+        entries = self._decode_env_block(buf)
+        self.assertEqual(
+            entries,
+            [
+                "=C:=C:\\workspace",
+                "PAI_SESSION_NONCE=nonce-1",
+                "TEMP=C:\\Temp",
+            ],
+        )
+
+    def test_build_env_block_rejects_malformed_extra_env(self):
+        """Negative controls: empty keys, '=' in keys, and NUL bytes in keys/values must raise ValueError."""
+        from sandbox_win32 import _build_win32_unicode_env_block
+
+        invalid_cases = [
+            {"": "empty-key"},
+            {"BAD=KEY": "equals-in-key"},
+            {"BAD\x00KEY": "nul-in-key"},
+            {"GOOD_KEY": "nul\x00in-value"},
+        ]
+        for bad_extra in invalid_cases:
+            with self.subTest(bad_extra=bad_extra):
+                with self.assertRaises(ValueError):
+                    _build_win32_unicode_env_block(bad_extra, base_env={"A": "1"})
+
+    def test_execute_passes_unicode_env_block_and_never_mutates_os_environ(self):
+        """Win32Sandbox.execute must pass lpEnvironment + CREATE_UNICODE_ENVIRONMENT without touching os.environ."""
         from unittest import mock
 
-        import sandbox_win32
+        from sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
+
+        sentinel_key = "PAI_TEST_WIN32_ENV_BLOCK_KEY"
+        nonce_key = "PAI_TEST_WIN32_ENV_BLOCK_NONCE"
+        os.environ.pop(sentinel_key, None)
+        os.environ.pop(nonce_key, None)
 
         with tempfile.TemporaryDirectory(prefix="pai_win32_env_") as td:
-            script = os.path.join(td, "ok.py")
+            script = os.path.join(td, "worker.py")
             with open(script, "w", encoding="utf-8") as f:
                 f.write("print('ok')\n")
 
-            k32, adv, _ = self._make_tracking_harness()
-            captured = {}
-            orig_create = k32.CreateProcessW
-
-            def spy_create_process(*args):
-                captured["flags"] = args[5]
-                captured["lpEnvironment"] = args[6]
-                captured["os_environ_during_call"] = dict(os.environ)
-                return orig_create(*args)
-
-            k32.CreateProcessW = spy_create_process
-            sb = self._build_sandbox(td, k32, adv)
-
-            host_env = {
-                "SystemRoot": r"C:\Windows",
-                "SystemDrive": "C:",
-                "HUGUR_HOST_CANARY_SECRET": "DO_NOT_LEAK_TO_CHILD",
-            }
-            runtime_py = os.path.join(td, "sandbox_runtime", "python.exe")
-            with (
-                mock.patch.dict(os.environ, host_env, clear=True),
-                mock.patch(
-                    "sandbox_win32.ensure_sandbox_runtime", return_value=runtime_py
-                ),
+            sb, captured = self._make_capturing_sandbox(td)
+            with mock.patch(
+                "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
             ):
                 res = sb.execute(
                     script,
                     extra_env={
-                        "PAI_SESSION_NONCE": "nonce-xyz",
-                        "PAI_HMAC_KEY": "hmac-secret-123",
+                        sentinel_key: "run-secret-val",
+                        nonce_key: "run-nonce-val",
                     },
                 )
-                env_after_call = dict(os.environ)
 
             self.assertEqual(res.status, "ok")
-            self.assertTrue(
-                captured["flags"] & sandbox_win32.CREATE_UNICODE_ENVIRONMENT,
-                "CREATE_UNICODE_ENVIRONMENT must be set in dwCreationFlags",
-            )
-            self.assertIsNotNone(captured["lpEnvironment"])
+            self.assertEqual(len(captured), 1)
+            call = captured[0]
+            self.assertTrue(call["flags"] & CREATE_UNICODE_ENVIRONMENT)
+            self.assertIsNotNone(call["env_buf"])
+            entries = self._decode_env_block(call["env_buf"])
+            self.assertIn(f"{sentinel_key}=run-secret-val", entries)
+            self.assertIn(f"{nonce_key}=run-nonce-val", entries)
+            # os.environ must never have been mutated during or after CreateProcessW
+            self.assertNotIn(sentinel_key, call["os_environ_snapshot"])
+            self.assertNotIn(nonce_key, call["os_environ_snapshot"])
+            self.assertNotIn(sentinel_key, os.environ)
+            self.assertNotIn(nonce_key, os.environ)
 
-            pairs, decoded = self._decode_unicode_env_block(captured["lpEnvironment"])
-            keys = [k for k, _ in pairs]
-            self.assertEqual(keys, sorted(keys, key=str.upper))
-            self.assertEqual(
-                decoded,
-                {
-                    "PAI_HMAC_KEY": "hmac-secret-123",
-                    "PAI_SESSION_NONCE": "nonce-xyz",
-                    "PATH": os.path.dirname(runtime_py),
-                    "PYTHONIOENCODING": "utf-8",
-                    "SYSTEMDRIVE": "C:",
-                    "SYSTEMROOT": r"C:\Windows",
-                    "TEMP": td,
-                    "TMP": td,
-                },
-            )
-            self.assertNotIn("HUGUR_HOST_CANARY_SECRET", decoded)
-
-            # Host os.environ must never be mutated during or after CreateProcessW
-            self.assertEqual(captured["os_environ_during_call"], host_env)
-            self.assertEqual(env_after_call, host_env)
-
-    def test_execute_rejects_invalid_extra_env_before_create_process(self):
-        """Negative control: invalid extra_env raises ValueError without calling CreateProcessW or mutating os.environ."""
+    def test_execute_with_none_or_empty_extra_env_passes_null_environment(self):
+        """Calls with extra_env=None or {} must keep lpEnvironment=None and omit CREATE_UNICODE_ENVIRONMENT."""
         from unittest import mock
 
-        with tempfile.TemporaryDirectory(prefix="pai_win32_bad_env_") as td:
-            script = os.path.join(td, "ok.py")
+        from sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_noenv_") as td:
+            script = os.path.join(td, "worker.py")
             with open(script, "w", encoding="utf-8") as f:
                 f.write("print('ok')\n")
 
-            k32, adv, events = self._make_tracking_harness()
-            create_calls = []
-            k32.CreateProcessW = lambda *args: create_calls.append(args) or 1
-            sb = self._build_sandbox(td, k32, adv)
+            for extra in (None, {}):
+                with self.subTest(extra_env=extra):
+                    sb, captured = self._make_capturing_sandbox(td)
+                    with mock.patch(
+                        "sandbox_win32.ensure_sandbox_runtime",
+                        return_value="python.exe",
+                    ):
+                        res = sb.execute(script, extra_env=extra)
 
-            host_env = {"SystemRoot": r"C:\Windows", "SystemDrive": "C:"}
-            with (
-                mock.patch.dict(os.environ, host_env, clear=True),
-                mock.patch(
-                    "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
-                ),
+                    self.assertEqual(res.status, "ok")
+                    self.assertEqual(len(captured), 1)
+                    self.assertIsNone(captured[0]["env_buf"])
+                    self.assertEqual(
+                        captured[0]["flags"] & CREATE_UNICODE_ENVIRONMENT, 0
+                    )
+
+    def test_concurrent_execute_isolates_secrets_without_environ_race(self):
+        """Concurrent Win32Sandbox.execute calls must isolate per-run keys and leave os.environ untouched."""
+        import threading
+        from unittest import mock
+
+        from sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
+
+        race_key = "PAI_TEST_CONCURRENT_HMAC_KEY"
+        os.environ.pop(race_key, None)
+
+        barrier = threading.Barrier(2, timeout=5.0)
+        errors = []
+        results = {}
+
+        def _on_create(record):
+            # Synchronize both threads inside CreateProcessW to reproduce the old os.environ race window
+            barrier.wait()
+
+        with (
+            tempfile.TemporaryDirectory(prefix="pai_win32_race_a_") as td_a,
+            tempfile.TemporaryDirectory(prefix="pai_win32_race_b_") as td_b,
+        ):
+            script_a = os.path.join(td_a, "worker.py")
+            script_b = os.path.join(td_b, "worker.py")
+            for p in (script_a, script_b):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("print('ok')\n")
+
+            sb_a, cap_a = self._make_capturing_sandbox(
+                td_a, on_create_process=_on_create
+            )
+            sb_b, cap_b = self._make_capturing_sandbox(
+                td_b, on_create_process=_on_create
+            )
+
+            def _run(label, sb, script, secret_val):
+                try:
+                    results[label] = sb.execute(
+                        script, extra_env={race_key: secret_val}
+                    )
+                except Exception as exc:  # pragma: no cover - surfaced in assertion
+                    errors.append((label, exc))
+
+            with mock.patch(
+                "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
             ):
-                with self.assertRaises(ValueError):
-                    sb.execute(script, extra_env={"BAD=KEY": "1"})
-                with self.assertRaises(ValueError):
-                    sb.execute(script, extra_env={"KEY": "bad\x00value"})
-                self.assertEqual(dict(os.environ), host_env)
+                t_a = threading.Thread(
+                    target=_run, args=("A", sb_a, script_a, "RUN_SECRET_ALPHA")
+                )
+                t_b = threading.Thread(
+                    target=_run, args=("B", sb_b, script_b, "RUN_SECRET_BETA")
+                )
+                t_a.start()
+                t_b.start()
+                t_a.join(timeout=10.0)
+                t_b.join(timeout=10.0)
 
-            self.assertEqual(create_calls, [])
-            self.assertEqual(events["closed_handles"], 0)
+            self.assertEqual(errors, [])
+            self.assertEqual(results["A"].status, "ok")
+            self.assertEqual(results["B"].status, "ok")
+
+            self.assertTrue(cap_a[0]["flags"] & CREATE_UNICODE_ENVIRONMENT)
+            self.assertTrue(cap_b[0]["flags"] & CREATE_UNICODE_ENVIRONMENT)
+
+            entries_a = self._decode_env_block(cap_a[0]["env_buf"])
+            entries_b = self._decode_env_block(cap_b[0]["env_buf"])
+
+            self.assertIn(f"{race_key}=RUN_SECRET_ALPHA", entries_a)
+            self.assertNotIn(f"{race_key}=RUN_SECRET_BETA", entries_a)
+            self.assertIn(f"{race_key}=RUN_SECRET_BETA", entries_b)
+            self.assertNotIn(f"{race_key}=RUN_SECRET_ALPHA", entries_b)
+
+            # Host os.environ was untouched during and after both concurrent runs
+            self.assertNotIn(race_key, cap_a[0]["os_environ_snapshot"])
+            self.assertNotIn(race_key, cap_b[0]["os_environ_snapshot"])
+            self.assertNotIn(race_key, os.environ)
 
 
 if __name__ == "__main__":

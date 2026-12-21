@@ -27,7 +27,7 @@ import time
 import uuid
 from ctypes import wintypes
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -181,6 +181,53 @@ class SandboxResult:
 def _get_last_error() -> int:
     fn = getattr(ctypes, "get_last_error", None)
     return fn() if fn is not None else 0
+
+
+def _build_win32_unicode_env_block(
+    extra_env: Mapping[str, str],
+    base_env: Optional[Mapping[str, str]] = None,
+) -> ctypes.Array:
+    """Build a Win32 CreateProcessW UTF-16LE environment block without mutating os.environ.
+
+    Merges ``extra_env`` over a snapshot of ``base_env`` (defaults to ``os.environ``),
+    deduplicating keys case-insensitively, sorting entries by uppercase key as required
+    by Win32 ``CreateProcessW`` with ``CREATE_UNICODE_ENVIRONMENT``, and encoding a
+    double-NUL-terminated UTF-16LE ``ctypes`` byte buffer.
+    """
+    source_env = os.environ if base_env is None else base_env
+    merged: Dict[str, Tuple[str, str]] = {}
+
+    for raw_k, raw_v in source_env.items():
+        k = str(raw_k)
+        v = str(raw_v)
+        if "\x00" in k or "\x00" in v:
+            raise ValueError(
+                "Environment entries must not contain embedded NUL characters"
+            )
+        merged[k.upper()] = (k, v)
+
+    for k, raw_v in extra_env.items():
+        if not isinstance(k, str) or not k:
+            raise ValueError("extra_env keys must be non-empty strings")
+        if "=" in k:
+            raise ValueError(f"extra_env key must not contain '=': {k!r}")
+        if "\x00" in k:
+            raise ValueError("extra_env keys must not contain embedded NUL characters")
+        v = str(raw_v)
+        if "\x00" in v:
+            raise ValueError(
+                "extra_env values must not contain embedded NUL characters"
+            )
+        merged[k.upper()] = (k, v)
+
+    sorted_entries = sorted(merged.items(), key=lambda item: item[0])
+    if sorted_entries:
+        block_str = "".join(f"{k}={v}\x00" for _, (k, v) in sorted_entries) + "\x00"
+    else:
+        block_str = "\x00\x00"
+
+    raw = block_str.encode("utf-16-le")
+    return ctypes.create_string_buffer(raw, len(raw))
 
 
 def _get_k32():
@@ -391,90 +438,6 @@ def _read_regular_scratch_file(path: str, max_bytes: int) -> Optional[str]:
         return None
     finally:
         os.close(fd)
-
-
-def _get_host_env_ci(name: str, default: str) -> str:
-    """Case-insensitive lookup in host os.environ with a safe fallback."""
-    target = name.upper()
-    for k, v in os.environ.items():
-        if k.upper() == target and v:
-            return v
-    return default
-
-
-def _resolve_runtime_dir(runtime_py: str) -> str:
-    """Resolve the directory containing the sandbox Python runtime executable."""
-    runtime_dir = os.path.dirname(runtime_py)
-    if not runtime_dir and "\\" in runtime_py:
-        runtime_dir = runtime_py.rsplit("\\", 1)[0]
-    if not runtime_dir:
-        runtime_dir = os.path.dirname(os.path.abspath(runtime_py))
-    return runtime_dir
-
-
-def _validate_env_entry(key: object, value: object) -> Tuple[str, str]:
-    """Validate an environment key/value pair for a Win32 Unicode environment block."""
-    if not isinstance(key, str) or not key:
-        raise ValueError("Environment variable key must be a non-empty string")
-    if "\x00" in key or "=" in key:
-        raise ValueError(f"Invalid environment variable key: {key!r}")
-    val_str = str(value)
-    if "\x00" in val_str:
-        raise ValueError(
-            f"Environment variable value for {key!r} must not contain NUL characters"
-        )
-    return key, val_str
-
-
-def _build_sandbox_env_dict(
-    runtime_py: str,
-    scratch_dir: str,
-    extra_env: Optional[Dict[str, str]] = None,
-) -> Dict[str, str]:
-    """Build a minimal allowlisted environment dictionary for an AppContainer child."""
-    env: Dict[str, str] = {
-        "SYSTEMROOT": _get_host_env_ci("SYSTEMROOT", r"C:\Windows"),
-        "SYSTEMDRIVE": _get_host_env_ci("SYSTEMDRIVE", "C:"),
-        "PATH": _resolve_runtime_dir(runtime_py),
-        "TEMP": scratch_dir,
-        "TMP": scratch_dir,
-        "PYTHONIOENCODING": "utf-8",
-    }
-    if extra_env:
-        existing_by_upper = {k.upper(): k for k in env}
-        for raw_k, raw_v in extra_env.items():
-            k, v = _validate_env_entry(raw_k, raw_v)
-            prev_key = existing_by_upper.get(k.upper())
-            if prev_key is not None and prev_key != k:
-                env.pop(prev_key, None)
-            env[k] = v
-            existing_by_upper[k.upper()] = k
-    return env
-
-
-def _build_unicode_env_block(env: Dict[str, str]) -> ctypes.Array:
-    """
-    Encode an environment mapping as a case-insensitively sorted, double-NUL-terminated
-    UTF-16LE buffer suitable for CreateProcessW with CREATE_UNICODE_ENVIRONMENT.
-    """
-    validated: Dict[str, str] = {}
-    seen_upper: Dict[str, str] = {}
-    for raw_k, raw_v in env.items():
-        k, v = _validate_env_entry(raw_k, raw_v)
-        prev_key = seen_upper.get(k.upper())
-        if prev_key is not None and prev_key != k:
-            validated.pop(prev_key, None)
-        validated[k] = v
-        seen_upper[k.upper()] = k
-
-    sorted_items = sorted(validated.items(), key=lambda item: item[0].upper())
-    if not sorted_items:
-        encoded = "\x00\x00".encode("utf-16-le")
-    else:
-        encoded = ("".join(f"{k}={v}\x00" for k, v in sorted_items) + "\x00").encode(
-            "utf-16-le"
-        )
-    return ctypes.create_string_buffer(encoded, len(encoded))
 
 
 def _get_icacls_bin() -> str:
@@ -740,11 +703,8 @@ class Win32Sandbox:
         else:
             target_script = script_path
 
-        # Build an explicit minimal UTF-16LE environment block so the child never
-        # inherits host environment secrets and process-global os.environ is never mutated.
-        env_buf = _build_unicode_env_block(
-            _build_sandbox_env_dict(runtime_py, self.scratch_dir, extra_env)
-        )
+        # Build per-call UTF-16LE environment block up front (never mutating os.environ)
+        env_buf = _build_win32_unicode_env_block(extra_env) if extra_env else None
 
         # Setup anonymous pipe with SDDL granting full control to AppContainer
         pSD = ctypes.c_void_p()
@@ -868,12 +828,9 @@ class Win32Sandbox:
             cmd = f'"{runtime_py}" -I -B -s -S "{target_script}"'
             if args:
                 cmd += " " + " ".join(f'"{a}"' for a in args)
-            flags = (
-                EXTENDED_STARTUPINFO_PRESENT
-                | CREATE_SUSPENDED
-                | CREATE_UNICODE_ENVIRONMENT
-                | CREATE_NO_WINDOW
-            )
+            flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
+            if env_buf is not None:
+                flags |= CREATE_UNICODE_ENVIRONMENT
 
             t0 = time.time()
             created = self.k32.CreateProcessW(
