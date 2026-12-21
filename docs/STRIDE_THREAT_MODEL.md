@@ -406,6 +406,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
 
+### T109 — Deferred local RAG retrieval, prompt-routing isolation, and AgentToolLoop taint propagation (B1 / B7)
+
+- **Spoofing:** Untrusted document passages stored in active RAG collections (`~/.pai/knowledge/rag.db`) could previously overwrite `raw_prompt` before command and intent routing, spoofing user slash commands, terminal/GitHub/diagnostic intents, or implicit memory preferences. Deferring retrieval until after routing ensures all command, tool, memory, topic, and post-LLM routers evaluate only the clean user request (`test_rag_does_not_hijack_routers_or_post_llm_hooks_with_empty_and_nonempty_history`, `test_slash_commands_work_with_active_rag_and_short_circuits_skip_retrieval`).
+- **Tampering:** Retrieved passages are sanitized via `sanitize_and_envelope_passages` and injected into a separate `llm_user_query` (and `is_deep_think` / multi-agent panel context) wrapped in nonce-isolated `UNTRUSTED DATA` envelopes without mutating `raw_prompt`.
+- **Repudiation:** Structured `rag_meta` and `document_citations` continue to report retrieval mode, chunk count, rejected passage count, and source filenames on chat responses.
+- **Information disclosure:** Retrieval remains strictly local to SQLite/FTS5 and local embeddings (`B7`); short-circuiting slash commands (`/image`, `/weather`, `/council`) skip RAG retrieval so unrelated document passages are not pulled into non-LLM routes.
+- **Denial of service:** Skipping RAG indexing and retrieval on short-circuiting slash commands avoids unnecessary SQLite queries and embedding computation when active collections persist in `localStorage`.
+- **Elevation of privilege:** `AgentToolLoop.run` now receives `initial_tainted=bool(grounding_context or enveloped_ctx)` whenever RAG passages are retrieved, propagating taint to downstream MCP tool-call gating (`test_rag_context_preserved_in_deep_think_multi_agent_panel_and_tool_loop_taint`).
+
+Residual: an LLM may still be influenced by untrusted reference text that passes `DataVerifier` heuristics inside the nonce envelope; privileged tool actions remain gated by `AgentToolLoop` taint checks and HITL confirmation (`T58`).
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
