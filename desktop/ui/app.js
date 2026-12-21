@@ -5531,6 +5531,39 @@ const LEGACY_TOMBSTONES_KEY = "pai_chat_legacy_tombstones";
 const ACTIVE_CHAT_SESSION_KEY = "pai_active_chat_session_id";
 const FALLBACK_ACTIVE_SESSION_KEY = "pai_active_chat_session_fallback";
 const CHAT_SAVE_DEBOUNCE_MS = 250;
+const CHAT_SEARCH_DIGEST_MAX_CHARS = 16384;
+const CHAT_SEARCH_BACKFILL_BATCH_SIZE = 8;
+
+function buildSessionSearchText(messages, maxChars = CHAT_SEARCH_DIGEST_MAX_CHARS) {
+  if (!Array.isArray(messages) || messages.length === 0) return "";
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : CHAT_SEARCH_DIGEST_MAX_CHARS;
+  const parts = [];
+  let totalLen = 0;
+
+  for (let i = 0; i < messages.length && totalLen < limit; i++) {
+    const m = messages[i];
+    if (!m || typeof m !== "object" || typeof m.text !== "string") continue;
+    if (m.role && m.role !== "user" && m.role !== "assistant") continue;
+    const cleaned = m.text
+      .replace(/data:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=\s]+/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) continue;
+    const sepLen = parts.length > 0 ? 1 : 0;
+    const remaining = limit - totalLen - sepLen;
+    if (remaining <= 0) break;
+    if (cleaned.length <= remaining) {
+      parts.push(cleaned);
+      totalLen += sepLen + cleaned.length;
+    } else {
+      parts.push(cleaned.slice(0, remaining).trimEnd());
+      totalLen = limit;
+      break;
+    }
+  }
+
+  return parts.join(" ");
+}
 
 let chatHistoryReadyPromise = null;
 let chatHistoryLifecycleBound = false;
@@ -5549,6 +5582,18 @@ const chatHistoryStore = (() => {
   const deletedSessionSeq = new Map();
   let inFlightDestructiveOps = 0;
   let lastErrorToastAt = 0;
+  let searchBackfillPromise = null;
+  let searchBackfillState = { status: "idle", total: 0, indexed: 0, error: null };
+  const searchBackfillListeners = new Set();
+
+  function notifySearchBackfillListeners() {
+    const snapshot = { ...searchBackfillState };
+    searchBackfillListeners.forEach((fn) => {
+      try {
+        fn(snapshot);
+      } catch (_) {}
+    });
+  }
 
   function reportStorageError(action, err) {
     const detail = err && err.message ? err.message : String(err || "Unknown storage error");
@@ -5668,6 +5713,13 @@ const chatHistoryStore = (() => {
   }
 
   function toMetaRecord(session) {
+    const hasLoadedMessages = Boolean(session && (session._messagesLoaded || Array.isArray(session.messages)));
+    const searchText = hasLoadedMessages
+      ? buildSessionSearchText(session.messages)
+      : (typeof session?.searchText === "string"
+          ? session.searchText.slice(0, CHAT_SEARCH_DIGEST_MAX_CHARS)
+          : "");
+    const searchIndexed = hasLoadedMessages ? true : session?.searchIndexed === true;
     const meta = {
       id: session.id,
       title: session.title || "New Conversation",
@@ -5675,6 +5727,8 @@ const chatHistoryStore = (() => {
       updatedAt: session.updatedAt || session.createdAt || new Date().toISOString(),
       pinned: Boolean(session.pinned),
       titleEdited: Boolean(session.titleEdited),
+      searchText,
+      searchIndexed,
     };
     if (session && session.inferenceParams && typeof session.inferenceParams === "object") {
       meta.inferenceParams =
@@ -5931,7 +5985,10 @@ const chatHistoryStore = (() => {
 
     if (!db) {
       for (const s of validToWrite) {
-        memoryMeta.set(s.id, toMetaRecord(s));
+        const meta = toMetaRecord(s);
+        s.searchText = meta.searchText;
+        s.searchIndexed = meta.searchIndexed;
+        memoryMeta.set(s.id, meta);
         if (s._messagesLoaded || Array.isArray(s.messages)) {
           memoryMessages.set(s.id, Array.isArray(s.messages) ? s.messages : []);
         }
@@ -5948,7 +6005,10 @@ const chatHistoryStore = (() => {
         const metaStore = tx.objectStore(CHAT_STORE_META);
         const msgStore = tx.objectStore(CHAT_STORE_MESSAGES);
         for (const s of validToWrite) {
-          metaStore.put(toMetaRecord(s));
+          const meta = toMetaRecord(s);
+          s.searchText = meta.searchText;
+          s.searchIndexed = meta.searchIndexed;
+          metaStore.put(meta);
           if (s._messagesLoaded || Array.isArray(s.messages)) {
             msgStore.put({
               sessionId: s.id,
@@ -6096,6 +6156,8 @@ const chatHistoryStore = (() => {
     dirtySessionIds.clear();
     memoryMeta.clear();
     memoryMessages.clear();
+    searchBackfillState = { status: "idle", total: 0, indexed: 0, error: null };
+    notifySearchBackfillListeners();
     recordLegacyClearedAll();
     try {
       localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
@@ -6137,6 +6199,208 @@ const chatHistoryStore = (() => {
     return clearOp;
   }
 
+  function needsSearchBackfill(sessions = chatSessions) {
+    if (!Array.isArray(sessions) || sessions.length === 0) return false;
+    return sessions.some(
+      (s) => s && s.id && s.searchIndexed !== true && s._messagesLoaded !== true && !Array.isArray(s.messages)
+    );
+  }
+
+  function getSearchBackfillState() {
+    return { ...searchBackfillState };
+  }
+
+  async function readMessageDigestsBatch(db, sessionIds) {
+    const digests = new Map();
+    if (!db) {
+      for (const id of sessionIds) {
+        const msgs = memoryMessages.get(id);
+        digests.set(id, buildSessionSearchText(Array.isArray(msgs) ? msgs : []));
+      }
+      return digests;
+    }
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err || new Error("Failed to read session messages during search indexing"));
+      };
+      try {
+        const tx = db.transaction([CHAT_STORE_MESSAGES], "readonly");
+        const store = tx.objectStore(CHAT_STORE_MESSAGES);
+        for (const id of sessionIds) {
+          const req = store.get(id);
+          req.onsuccess = () => {
+            const rec = req.result;
+            const digest = buildSessionSearchText(rec && Array.isArray(rec.messages) ? rec.messages : []);
+            digests.set(id, digest);
+          };
+          req.onerror = () => fail(req.error || new Error("Failed to read session messages"));
+        }
+        tx.oncomplete = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        tx.onerror = () => fail(tx.error || new Error("Search index read transaction failed"));
+        tx.onabort = () => fail(tx.error || new Error("Search index read transaction aborted"));
+      } catch (err) {
+        fail(err);
+      }
+    });
+    return digests;
+  }
+
+  async function writeMetaRecordsBatch(db, metaRecords) {
+    if (!metaRecords || metaRecords.length === 0) return;
+    if (!db) {
+      for (const meta of metaRecords) {
+        memoryMeta.set(meta.id, meta);
+      }
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction([CHAT_STORE_META], "readwrite");
+        const store = tx.objectStore(CHAT_STORE_META);
+        for (const meta of metaRecords) {
+          store.put(meta);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("Failed to save search index metadata"));
+        tx.onabort = () => reject(tx.error || new Error("Search index metadata write aborted"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  function ensureSearchIndexBackfill(onUpdate, options = {}) {
+    if (typeof onUpdate === "function") {
+      searchBackfillListeners.add(onUpdate);
+    }
+    if (searchBackfillPromise) {
+      return searchBackfillPromise;
+    }
+    if (searchBackfillState.status === "error" && !options.forceRetry) {
+      return Promise.resolve(getSearchBackfillState());
+    }
+
+    const targets = (Array.isArray(chatSessions) ? chatSessions : []).filter(
+      (s) => s && s.id && s.searchIndexed !== true && s._messagesLoaded !== true && !Array.isArray(s.messages)
+    );
+    if (targets.length === 0) {
+      if (searchBackfillState.status === "error") {
+        searchBackfillState = { status: "idle", total: 0, indexed: 0, error: null };
+        notifySearchBackfillListeners();
+      }
+      return Promise.resolve(getSearchBackfillState());
+    }
+
+    searchBackfillState = {
+      status: "running",
+      total: targets.length,
+      indexed: 0,
+      error: null,
+    };
+    notifySearchBackfillListeners();
+
+    const runPromise = (async () => {
+      let lastError = null;
+      try {
+        const db = await openDb();
+        for (let offset = 0; offset < targets.length; offset += CHAT_SEARCH_BACKFILL_BATCH_SIZE) {
+          const batchSeq = ++mutationSeq;
+          const batchCandidates = targets
+            .slice(offset, offset + CHAT_SEARCH_BACKFILL_BATCH_SIZE)
+            .filter(
+              (s) =>
+                s &&
+                isWriteStillValid(s.id, batchSeq) &&
+                s.searchIndexed !== true &&
+                s._messagesLoaded !== true &&
+                !Array.isArray(s.messages)
+            );
+          if (batchCandidates.length === 0) continue;
+
+          const batchIds = batchCandidates.map((s) => s.id);
+          let digests;
+          try {
+            digests = await readMessageDigestsBatch(db, batchIds);
+          } catch (err) {
+            lastError = err;
+            reportStorageError("search indexing", err);
+            break;
+          }
+
+          const metasToPersist = [];
+          for (const s of batchCandidates) {
+            if (!isWriteStillValid(s.id, batchSeq)) continue;
+            const liveSession = chatSessions.find((cs) => cs && cs.id === s.id);
+            if (!liveSession) continue;
+            if (liveSession._messagesLoaded || Array.isArray(liveSession.messages)) {
+              liveSession.searchText = buildSessionSearchText(liveSession.messages);
+              liveSession.searchIndexed = true;
+            } else {
+              liveSession.searchText = digests.has(s.id) ? digests.get(s.id) : "";
+              liveSession.searchIndexed = true;
+            }
+            metasToPersist.push(toMetaRecord(liveSession));
+          }
+
+          if (metasToPersist.length > 0) {
+            try {
+              await writeMetaRecordsBatch(db, metasToPersist);
+            } catch (err) {
+              lastError = err;
+              reportStorageError("search index save", err);
+              break;
+            }
+          }
+
+          searchBackfillState = {
+            ...searchBackfillState,
+            indexed: Math.min(targets.length, searchBackfillState.indexed + batchCandidates.length),
+          };
+          notifySearchBackfillListeners();
+
+          if (offset + CHAT_SEARCH_BACKFILL_BATCH_SIZE < targets.length) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+      } catch (err) {
+        lastError = err;
+        reportStorageError("search indexing", err);
+      }
+
+      if (lastError) {
+        searchBackfillState = {
+          status: "error",
+          total: targets.length,
+          indexed: searchBackfillState.indexed,
+          error: (lastError && lastError.message) || "Storage error while indexing saved chats",
+        };
+      } else {
+        searchBackfillState = {
+          status: "done",
+          total: targets.length,
+          indexed: targets.length,
+          error: null,
+        };
+      }
+      notifySearchBackfillListeners();
+      return getSearchBackfillState();
+    })().finally(() => {
+      searchBackfillPromise = null;
+    });
+
+    searchBackfillPromise = runPromise;
+    return runPromise;
+  }
+
   return {
     openDb,
     loadAllSessionMeta,
@@ -6145,6 +6409,9 @@ const chatHistoryStore = (() => {
     flushDirty,
     deleteSession,
     clearAll,
+    needsSearchBackfill,
+    getSearchBackfillState,
+    ensureSearchIndexBackfill,
     isFallbackMode: () => fallbackMode,
     getDirtyCount: () => dirtySessionIds.size,
   };
@@ -6166,6 +6433,8 @@ async function ensureSessionMessagesLoaded(session) {
     const msgs = await chatHistoryStore.loadSessionMessagesById(session.id);
     session.messages = Array.isArray(msgs) ? msgs : [];
     session._messagesLoaded = true;
+    session.searchText = buildSessionSearchText(session.messages);
+    session.searchIndexed = true;
     return session.messages;
   } catch (err) {
     console.warn("Could not load messages for session:", session.id, err);
@@ -6243,6 +6512,16 @@ function initChatHistory() {
       }
       if (typeof closeAllChatExportMenus === "function") {
         closeAllChatExportMenus();
+      }
+      if (chatHistorySearchQuery.trim() && chatHistoryStore.needsSearchBackfill(chatSessions)) {
+        chatHistoryStore.ensureSearchIndexBackfill(() => {
+          renderChatHistorySidebar();
+          const paletteModal = document.getElementById("command-palette-modal");
+          const paletteInput = document.getElementById("command-palette-input");
+          if (paletteModal && !paletteModal.classList.contains("hidden") && typeof renderCommandPalette === "function") {
+            renderCommandPalette(paletteInput ? paletteInput.value : "");
+          }
+        });
       }
       renderChatHistorySidebar();
     });
@@ -7403,6 +7682,8 @@ function createNewChatSession(render = true) {
     updatedAt: new Date().toISOString(),
     pinned: false,
     titleEdited: false,
+    searchText: "",
+    searchIndexed: true,
     messages: [],
     _messagesLoaded: true,
     inferenceParams:
@@ -8327,13 +8608,79 @@ function sortSessionsByUpdatedDesc(a, b) {
 function matchesChatSearch(session, query) {
   const q = (query || "").trim().toLowerCase();
   if (!q) return true;
+  if (!session || typeof session !== "object") return false;
   if (typeof session.title === "string" && session.title.toLowerCase().includes(q)) {
     return true;
   }
   if (Array.isArray(session.messages)) {
     return session.messages.some(m => m && typeof m.text === "string" && m.text.toLowerCase().includes(q));
   }
+  if (typeof session.searchText === "string" && session.searchText.length > 0) {
+    return session.searchText.toLowerCase().includes(q);
+  }
   return false;
+}
+
+function getChatSearchSnippet(session, query, maxLen = 76) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q || !session || typeof session !== "object") return "";
+  const limit = Number.isFinite(maxLen) && maxLen >= 16 ? Math.floor(maxLen) : 76;
+
+  let sourceText = "";
+  if (Array.isArray(session.messages)) {
+    for (let i = 0; i < session.messages.length; i++) {
+      const m = session.messages[i];
+      if (!m || typeof m.text !== "string") continue;
+      const normalized = m.text
+        .replace(/data:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=\s]+/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (normalized && normalized.toLowerCase().includes(q)) {
+        sourceText = normalized;
+        break;
+      }
+    }
+  } else if (typeof session.searchText === "string" && session.searchText.length > 0) {
+    const normalized = session.searchText.replace(/\s+/g, " ").trim();
+    if (normalized.toLowerCase().includes(q)) {
+      sourceText = normalized;
+    }
+  }
+
+  if (!sourceText) return "";
+  const idx = sourceText.toLowerCase().indexOf(q);
+  if (idx === -1) return "";
+
+  const contextBefore = Math.max(12, Math.floor((limit - q.length) / 3));
+  let start = Math.max(0, idx - contextBefore);
+  let end = Math.min(sourceText.length, start + limit);
+  if (end - start < limit && start > 0) {
+    start = Math.max(0, end - limit);
+  }
+  if (start > 0) {
+    const nextSpace = sourceText.indexOf(" ", start);
+    if (nextSpace !== -1 && nextSpace < idx && nextSpace - start <= 10) {
+      start = nextSpace + 1;
+    }
+  }
+
+  let excerpt = sourceText.slice(start, end).trim();
+  if (start > 0) excerpt = `...${excerpt}`;
+  if (end < sourceText.length) excerpt = `${excerpt}...`;
+  return excerpt;
+}
+
+function renderSearchSnippetHtml(snippet, query) {
+  const text = String(snippet || "");
+  if (!text) return "";
+  const q = String(query || "").trim();
+  if (!q) return escapeHtml(text);
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return escapeHtml(text);
+  const before = escapeHtml(text.slice(0, idx));
+  const match = escapeHtml(text.slice(idx, idx + q.length));
+  const after = escapeHtml(text.slice(idx + q.length));
+  return `${before}<strong class="chat-history-snippet-match">${match}</strong>${after}`;
 }
 
 function togglePinChatSession(id, e) {
@@ -8669,13 +9016,17 @@ function openRowExportMenu(sessionId, triggerBtn, rowEl) {
   });
 }
 
-function createChatHistoryItemElement(session) {
+function createChatHistoryItemElement(session, searchQuery = "") {
   const isActive = session.id === activeSessionId;
   const isRunning = isSessionGenerating(session.id);
   const isPinned = Boolean(session.pinned);
   const isEditing = editingSessionId === session.id;
+  const trimmedQuery = String(searchQuery || "").trim();
+  const snippetText = !isEditing && trimmedQuery && typeof getChatSearchSnippet === "function"
+    ? getChatSearchSnippet(session, trimmedQuery, 76)
+    : "";
   const item = document.createElement("div");
-  item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}`;
+  item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}${snippetText ? " has-snippet" : ""}`;
   item.dataset.sessionId = session.id;
   item.title = session.title || "Conversation";
 
@@ -8735,10 +9086,16 @@ function createChatHistoryItemElement(session) {
     : `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`;
 
   const safeTitle = escapeHtml(session.title || "New Conversation");
+  const snippetHtml = snippetText
+    ? `<span class="chat-history-item-snippet">${renderSearchSnippetHtml(snippetText, trimmedQuery)}</span>`
+    : "";
   item.innerHTML = `
     <button type="button" class="chat-history-item-content chat-history-select-btn" title="${safeTitle}" aria-current="${isActive ? "true" : "false"}">
       ${leadingIcon}
-      <span class="chat-history-item-title">${safeTitle}</span>
+      <span class="chat-history-item-text">
+        <span class="chat-history-item-title">${safeTitle}</span>
+        ${snippetHtml}
+      </span>
     </button>
     <div class="chat-history-item-actions">
       ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
@@ -8830,17 +9187,73 @@ function renderChatHistorySidebar() {
   }
 
   const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery : "";
+  const trimmedQuery = query.trim();
+  const backfillState =
+    typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
+      ? chatHistoryStore.getSearchBackfillState()
+      : { status: "idle", total: 0, indexed: 0, error: null };
+
+  const triggerBackfillRetry = () => {
+    if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.ensureSearchIndexBackfill === "function") {
+      chatHistoryStore.ensureSearchIndexBackfill(
+        () => {
+          renderChatHistorySidebar();
+          const paletteModal = document.getElementById("command-palette-modal");
+          const paletteInput = document.getElementById("command-palette-input");
+          if (paletteModal && !paletteModal.classList.contains("hidden") && typeof renderCommandPalette === "function") {
+            renderCommandPalette(paletteInput ? paletteInput.value : "");
+          }
+        },
+        { forceRetry: true }
+      );
+    }
+  };
+
+  if (trimmedQuery && backfillState.status === "running") {
+    const statusEl = document.createElement("div");
+    statusEl.className = "chat-history-search-status";
+    statusEl.setAttribute("role", "status");
+    statusEl.setAttribute("aria-live", "polite");
+    statusEl.textContent = "Indexing saved chats...";
+    chatHistoryList.appendChild(statusEl);
+  } else if (trimmedQuery && backfillState.status === "error") {
+    const errorEl = document.createElement("div");
+    errorEl.className = "chat-history-search-error";
+    errorEl.setAttribute("role", "alert");
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = "Could not index all older chats for search.";
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "chat-history-search-retry-btn";
+    retryBtn.textContent = "Retry";
+    retryBtn.setAttribute("aria-label", "Retry indexing saved chats");
+    retryBtn.addEventListener("click", triggerBackfillRetry);
+    errorEl.appendChild(msgSpan);
+    errorEl.appendChild(retryBtn);
+    chatHistoryList.appendChild(errorEl);
+  }
+
   const filtered = typeof matchesChatSearch === "function"
     ? chatSessions.filter(s => matchesChatSearch(s, query))
     : chatSessions.slice();
   if (filtered.length === 0) {
-    chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
+    if (trimmedQuery && (backfillState.status === "running" || backfillState.status === "error")) {
+      return;
+    }
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "chat-history-empty";
+    emptyEl.style.padding = "16px 10px";
+    emptyEl.style.fontSize = "11.5px";
+    emptyEl.style.color = "var(--text-dim)";
+    emptyEl.style.textAlign = "center";
+    emptyEl.textContent = "No matching conversations";
+    chatHistoryList.appendChild(emptyEl);
     return;
   }
 
   const sortFn = typeof sortSessionsByUpdatedDesc === "function" ? sortSessionsByUpdatedDesc : () => 0;
   const renderRow = typeof createChatHistoryItemElement === "function"
-    ? createChatHistoryItemElement
+    ? (session) => createChatHistoryItemElement(session, trimmedQuery)
     : (session) => {
         const isActive = session.id === activeSessionId;
         const isRunning = typeof isSessionGenerating === "function" && isSessionGenerating(session.id);
@@ -8899,6 +9312,14 @@ function renderChatHistorySidebar() {
     unpinnedSessions.forEach(session => {
       chatHistoryList.appendChild(renderRow(session));
     });
+  }
+
+  if (trimmedQuery) {
+    const footerEl = document.createElement("div");
+    footerEl.className = "chat-history-search-footer";
+    footerEl.setAttribute("aria-live", "polite");
+    footerEl.textContent = `${filtered.length} ${filtered.length === 1 ? "match" : "matches"} across ${chatSessions.length} saved ${chatSessions.length === 1 ? "chat" : "chats"}`;
+    chatHistoryList.appendChild(footerEl);
   }
 }
 
@@ -32653,14 +33074,22 @@ function buildCommandPaletteGroups(rawQuery) {
 
   // 2. SAVED CHATS
   const sessionItems = (chatSessions || [])
-    .filter((s) => matches(s.title || "New Conversation", getChatDraft(s.id)))
+    .filter((s) => {
+      if (!q) return true;
+      if (matches(s.title || "New Conversation", getChatDraft(s.id))) return true;
+      return typeof matchesChatSearch === "function" ? matchesChatSearch(s, rawQuery) : false;
+    })
     .slice(0, q ? 12 : 5)
     .map((s) => {
       const isCurrent = s.id === activeSessionId;
       const meta = isCurrent ? "Active" : (hasChatDraft(s.id) ? "Draft saved" : "");
+      const bodySnippet = q && typeof getChatSearchSnippet === "function"
+        ? getChatSearchSnippet(s, rawQuery, 84)
+        : "";
       return {
         id: `chat:${s.id}`,
         label: s.title || "New Conversation",
+        sub: bodySnippet || undefined,
         meta,
         run: () => {
           switchTab("chat");
@@ -32781,16 +33210,61 @@ function renderCommandPalette(rawQuery = "") {
   const listEl = document.getElementById("command-palette-list");
   if (!listEl) return;
 
+  const trimmedQuery = String(rawQuery || "").trim();
+  const rerunPalette = () => {
+    const modal = document.getElementById("command-palette-modal");
+    const input = document.getElementById("command-palette-input");
+    if (modal && !modal.classList.contains("hidden")) {
+      renderCommandPalette(input ? input.value : rawQuery);
+    }
+    if (typeof renderChatHistorySidebar === "function") {
+      renderChatHistorySidebar();
+    }
+  };
+  if (
+    trimmedQuery &&
+    typeof chatHistoryStore !== "undefined" &&
+    typeof chatHistoryStore.needsSearchBackfill === "function" &&
+    chatHistoryStore.needsSearchBackfill(chatSessions)
+  ) {
+    chatHistoryStore.ensureSearchIndexBackfill(rerunPalette);
+  }
+
+  const backfillState =
+    typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
+      ? chatHistoryStore.getSearchBackfillState()
+      : { status: "idle", total: 0, indexed: 0, error: null };
+
+  let statusBannerHtml = "";
+  if (trimmedQuery && backfillState.status === "running") {
+    statusBannerHtml = `<div class="command-palette-status" role="status" aria-live="polite">Indexing saved chats...</div>`;
+  } else if (trimmedQuery && backfillState.status === "error") {
+    statusBannerHtml = `
+      <div class="command-palette-error" role="alert">
+        <span>Could not index all older chats for search.</span>
+        <button type="button" class="command-palette-retry-btn" aria-label="Retry indexing saved chats">Retry</button>
+      </div>
+    `;
+  }
+
   const groups = buildCommandPaletteGroups(rawQuery);
   _paletteFlatItems = [];
   _paletteActiveIndex = 0;
 
   if (!groups.length) {
+    if (statusBannerHtml) {
+      listEl.innerHTML = statusBannerHtml;
+      const retryBtn = listEl.querySelector(".command-palette-retry-btn");
+      retryBtn?.addEventListener("click", () => {
+        chatHistoryStore.ensureSearchIndexBackfill(rerunPalette, { forceRetry: true });
+      });
+      return;
+    }
     listEl.innerHTML = `<div class="command-palette-empty">No matching actions, chats, models, or commands.</div>`;
     return;
   }
 
-  let html = "";
+  let html = statusBannerHtml;
   let flatIdx = 0;
   groups.forEach((group) => {
     html += `<div class="command-palette-group">`;
@@ -32818,6 +33292,10 @@ function renderCommandPalette(rawQuery = "") {
   });
 
   listEl.innerHTML = html;
+  const retryBtn = listEl.querySelector(".command-palette-retry-btn");
+  retryBtn?.addEventListener("click", () => {
+    chatHistoryStore.ensureSearchIndexBackfill(rerunPalette, { forceRetry: true });
+  });
   listEl.querySelectorAll(".command-palette-item").forEach((btn) => {
     const idx = parseInt(btn.getAttribute("data-palette-idx"), 10);
     btn.addEventListener("mouseenter", () => updateCommandPaletteSelection(idx));
