@@ -21,7 +21,8 @@
   /* Global Two-Color Keyboard Focus Indicator (WCAG 2.2 SC 2.4.7 / C40 / C15) */
   :focus-visible,
   .toggle-pill:has(input:focus-visible),
-  .radio-pill:has(input:focus-visible) {
+  .radio-pill:has(input:focus-visible),
+  .hub-quant-option:has(input:focus-visible) {
     outline: var(--focus-ring-width) solid var(--focus-ring-color);
     outline-offset: var(--focus-ring-offset);
     box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
@@ -31,6 +32,7 @@
     :focus-visible,
     .toggle-pill:has(input:focus-visible),
     .radio-pill:has(input:focus-visible),
+    .hub-quant-option:has(input:focus-visible),
     .switch input:focus-visible + .slider,
     .chat-form:focus-within,
     .chat-input-wrapper:focus-within,

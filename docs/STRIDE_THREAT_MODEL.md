@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -405,6 +405,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+
+### T109 — Model Hub semantic controls, ARIA tablist/filter states, and focus preservation (B1)
+
+- **Spoofing:** Unlabeled generic `Unload` buttons or mismatched same-ID cards across Hugging Face and Ollama registries can cause a user to act on the wrong model. `selectHubModel()` now matches both `data-model-id` and `data-registry`, and `.btn-unload-model` exposes a model-specific `aria-label` (`Unload <model> from memory`) with `aria-hidden="true"` on its decorative `<svg>`.
+- **Tampering:** Untrusted catalog model names, fit badges, or quantization labels rendered in Discover cards, `#hub-inspector-fit-box`, or `#installed-models-list` remain escaped via `escapeHtml` or written via `textContent` (`updateHubInspectorQuantFit`) under `script-src 'self'` CSP with delegated `addEventListener` handlers and zero CSS-selector string interpolation of untrusted model names during focus restoration.
+- **Repudiation:** No new backend mutations or audit-log paths are introduced; model selection, quantization changes, and unload actions continue to route through existing authenticated loopback endpoints.
+- **Information disclosure:** No new network routes, storage sinks, or telemetry exposures are added; ARIA state attributes and focus snapshots remain strictly in-memory inside the authenticated WebView.
+- **Denial of service:** Replacing `insp.innerHTML` on every quantization radio `change` and clearing `installedModelsList.innerHTML` on residency updates previously dropped keyboard focus to `document.body`, blocking keyboard-only operation. `updateHubInspectorQuantFit()` updates `#hub-inspector-fit-box` and `.hub-quant-option.active` in place, and `renderInstalledModels()` restores focus to the matching control or a surviving card button.
+- **Elevation of privilege:** No new privilege grant or CSP relaxation; native `<button type="button">` controls and roving-`tabindex` keyboard handlers operate strictly within the existing WebView sandbox.
+
+Residual: client-side focus restoration relies on in-memory DOM state during active rendering and does not persist focus across full page reloads or view switches; verified by `research/tests/test_model_hub_a11y.py`.
 
 ## 4. Feature-Change Sync Protocol
 
