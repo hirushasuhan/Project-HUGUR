@@ -182,6 +182,7 @@
                   <span class="cmd-trigger-summary">
                     <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
                     <span class="cmd-status-badge hidden" id="cmd-model-status-badge">Standby</span>
+                    <span class="cmd-trigger-warn hidden" id="cmd-trigger-warn"></span>
                     <span class="cmd-trigger-sep hidden" id="cmd-trigger-fit-sep" aria-hidden="true">·</span>
                     <span class="cmd-trigger-fit hidden" id="cmd-trigger-fit"></span>
                     <span class="cmd-trigger-sep" id="cmd-trigger-mem-sep" aria-hidden="true">·</span>
@@ -311,7 +312,7 @@
             <span id="rt-load-progress-text" class="rt-progress-text">0%</span>
           </div>
 
-          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" title="Click to toggle VRAM &amp; Engine Inspector drawer">
+          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" aria-label="VRAM telemetry. Click to toggle VRAM and Engine Inspector drawer" title="Click to toggle VRAM &amp; Engine Inspector drawer">
             <span class="rt-vram-track" aria-hidden="true">
               <span id="rt-vram-fill" class="rt-vram-fill" style="width: 0%;"></span>
             </span>
@@ -3262,10 +3263,11 @@
                 <span id="vram-stream-badge-text">Connecting</span>
               </span>
             </div>
-            <div class="vram-drawer-bar-track">
+            <div class="vram-drawer-bar-track" aria-hidden="true">
               <div id="vram-drawer-bar-fill" class="vram-drawer-bar-fill" style="width: 0%;"></div>
             </div>
-            <div id="vram-drawer-breakdown" class="vram-drawer-breakdown">Detecting GPU VRAM...</div>
+            <div id="vram-drawer-breakdown" class="vram-drawer-breakdown" aria-describedby="vram-drawer-status-note">Detecting GPU VRAM...</div>
+            <div id="vram-drawer-status-note" class="vram-drawer-status-note hidden" role="status" aria-live="polite"></div>
             <div id="vram-drawer-ram" class="vram-drawer-ram">Host RAM: --</div>
           </section>
 

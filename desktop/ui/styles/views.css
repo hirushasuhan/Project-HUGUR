@@ -6506,8 +6506,10 @@
     .view-crumb { max-width: 185px; }
     .toggle-pill { padding: 2px 6px; font-size: var(--text-xs); gap: 4px; }
     .header-eject-btn, .theme-toggle-btn { padding: 0 8px; font-size: var(--text-xs); gap: 3px; }
-    .header-vram-bar { width: 30px; }
     .custom-model-trigger { max-width: 360px; min-width: 160px; padding: 3px 8px; font-size: var(--text-xs); }
+    .custom-model-trigger #cmd-trigger-mem-sep,
+    .custom-model-trigger #cmd-trigger-mem,
+    .custom-model-trigger #header-vram-bar { display: none; }
     .nav-control-select { max-width: 200px; min-width: 96px; }
   }
 
@@ -6531,7 +6533,9 @@
   @media (max-width: 1024px) {
     .top-nav { padding: 6px 10px; gap: 8px; }
     .view-crumb { max-width: 130px; }
-    .custom-model-trigger { max-width: 190px; min-width: 96px; }
+    .custom-model-trigger { max-width: 250px; min-width: 96px; }
+    .custom-model-trigger .cmd-trigger-text { min-width: 0; }
+    .custom-model-trigger .cmd-trigger-warn-detail { display: none; }
     .nav-control-select { max-width: 165px; min-width: 84px; }
   }
 
@@ -6684,6 +6688,9 @@
     .custom-model-trigger {
       width: 100%;
       max-width: 100%;
+      min-width: 0;
+    }
+    .custom-model-trigger .cmd-trigger-text {
       min-width: 0;
     }
     #header-model-select,
