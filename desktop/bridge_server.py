@@ -1647,31 +1647,7 @@ _DIAG_KV_SECRET_RE = re.compile(
 _DIAG_GENERIC_HOME_RE = re.compile(
     r"(?i)(?:[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s\"']+|/Users/[^/\s\"']+|/home/[^/\s\"']+)"
 )
-_DIAG_SENSITIVE_KEYS = frozenset(
-    {
-        "api_key",
-        "api_keys",
-        "apikey",
-        "secret",
-        "secrets",
-        "token",
-        "auth_token",
-        "access_token",
-        "refresh_token",
-        "bridge_token",
-        "pai_bridge_token",
-        "hugur_bridge_token",
-        "password",
-        "passwd",
-        "authorization",
-        "private_key",
-        "chat_history",
-        "messages",
-        "conversations",
-        "input_redacted",
-        "output_redacted",
-    }
-)
+_DIAG_SENSITIVE_KEYS = _SENSITIVE_DIAG_KEYS | frozenset({"auth_token"})
 
 
 def _redact_bridge_tokens(text: str) -> str:
@@ -1707,12 +1683,22 @@ def _redact_home_paths(text: str) -> str:
     return out
 
 
-def _redact_diagnostics_text(text: str) -> str:
+def _redact_diagnostics_text(
+    text: str, extra_secrets: Optional[List[str]] = None
+) -> str:
     out = _redact_bridge_tokens(str(text or ""))
+    if extra_secrets:
+        for secret_val in sorted(
+            {s for s in extra_secrets if isinstance(s, str) and len(s) >= 6},
+            key=len,
+            reverse=True,
+        ):
+            out = out.replace(secret_val, "[REDACTED_TOKEN]")
     out = _DIAG_BEARER_RE.sub(r"\1[REDACTED_TOKEN]", out)
     out = _DIAG_AUTH_HEADER_RE.sub(r"\1: [REDACTED_TOKEN]", out)
     out = _DIAG_SECRET_PREFIX_RE.sub("[REDACTED_SECRET]", out)
     out = _DIAG_KV_SECRET_RE.sub(r"\1\2[REDACTED_SECRET]", out)
+    out = redact_diagnostics_text(out, extra_secrets=extra_secrets)
     out = _redact_home_paths(out)
     try:
         if ingest.scan_secret_content(out) is not None:
@@ -1722,28 +1708,36 @@ def _redact_diagnostics_text(text: str) -> str:
     return out
 
 
-def _redact_diagnostics_obj(obj: Any, depth: int = 0) -> Any:
+def _redact_diagnostics_obj(
+    obj: Any, depth: int = 0, extra_secrets: Optional[List[str]] = None
+) -> Any:
     if depth > 12:
         return "[MAX_DEPTH]"
     if obj is None or isinstance(obj, (bool, int, float)):
         return obj
     if isinstance(obj, str):
-        return _redact_diagnostics_text(obj)
+        return _redact_diagnostics_text(obj, extra_secrets=extra_secrets)
     if isinstance(obj, list):
-        return [_redact_diagnostics_obj(item, depth + 1) for item in obj]
+        return [
+            _redact_diagnostics_obj(item, depth + 1, extra_secrets=extra_secrets)
+            for item in obj
+        ]
     if isinstance(obj, tuple):
-        return [_redact_diagnostics_obj(item, depth + 1) for item in obj]
+        return [
+            _redact_diagnostics_obj(item, depth + 1, extra_secrets=extra_secrets)
+            for item in obj
+        ]
     if isinstance(obj, dict):
         out: Dict[str, Any] = {}
         for k, v in obj.items():
             key_str = str(k)
             if key_str.strip().lower() in _DIAG_SENSITIVE_KEYS:
                 continue
-            out[_redact_diagnostics_text(key_str)] = _redact_diagnostics_obj(
-                v, depth + 1
+            out[_redact_diagnostics_text(key_str, extra_secrets=extra_secrets)] = (
+                _redact_diagnostics_obj(v, depth + 1, extra_secrets=extra_secrets)
             )
         return out
-    return _redact_diagnostics_text(str(obj))
+    return _redact_diagnostics_text(str(obj), extra_secrets=extra_secrets)
 
 
 _ALLOWED_ORIGINS = frozenset(
@@ -19040,7 +19034,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "log_file": str(_bridge_log_store.log_file),
             },
         }
-        redacted = _redact_diagnostics_obj(export_payload)
+        extra_secrets = _collect_known_runtime_secrets()
+        redacted = _redact_diagnostics_obj(export_payload, extra_secrets=extra_secrets)
         self._send_json(redacted)
 
     def _handle_logs_stream(self, query_params: Dict[str, List[str]]) -> None:

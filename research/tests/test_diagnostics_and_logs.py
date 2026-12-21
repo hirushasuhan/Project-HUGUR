@@ -12,6 +12,7 @@ Verifies:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -247,6 +248,90 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         self.assertNotIn("TestBob", serialized)
         self.assertIn("[REDACTED_TOKEN]", serialized)
         self.assertIn("[REDACTED_SECRET]", serialized)
+
+    def test_diagnostics_export_redacts_unprefixed_runtime_and_provider_secrets(self):
+        # Construct inert unprefixed secrets dynamically so check_secrets.py stays clean.
+        env_secret = "".join(["hugur_inert_", "env_secret_", "9876543210"])
+        provider_secret = "".join(["hugur_inert_", "provider_key_", "1122334455"])
+        short_env_val = "abcde"  # < 6 chars must not corrupt normal log text
+
+        append_log(
+            f"[Bridge] diag-export-proof-entry-{env_secret} and provider={provider_secret} keep={short_env_val}",
+            level="INFO",
+        )
+
+        with (
+            patch.dict(
+                os.environ,
+                {"MISTRAL_API_KEY": env_secret, "GROQ_API_KEY": short_env_val},
+                clear=False,
+            ),
+            patch.object(
+                bridge_server, "CLOUD_PROVIDERS", {"mistral": {}, "custom": {}}
+            ),
+            patch.object(
+                bridge_server,
+                "get_provider_keys",
+                side_effect=lambda pid: [provider_secret] if pid == "custom" else [],
+            ),
+        ):
+            status, exported = self._get_json("/api/diagnostics/export")
+
+        self.assertEqual(status, 200)
+        serialized = json.dumps(exported)
+        self.assertIn("diag-export-proof-entry-", serialized)
+        self.assertIn(f"keep={short_env_val}", serialized)
+        self.assertNotIn(env_secret, serialized)
+        self.assertNotIn(provider_secret, serialized)
+        self.assertIn("[REDACTED_TOKEN]", serialized)
+
+    def test_diagnostics_redaction_strips_prompt_keys_and_scrubs_extra_secrets(self):
+        unprefixed_secret = "".join(["hugur_inert_", "extra_secret_", "5566778899"])
+        raw_obj = {
+            "prompt": "private top-level prompt",
+            "prompts": ["private prompt 1", "private prompt 2"],
+            "system_prompt": "hidden system instructions",
+            "user_prompt": "hidden user message",
+            "nested": {
+                "Prompt": "mixed-case prompt",
+                "SYSTEM_PROMPT": "upper-case system prompt",
+                "USER_PROMPT": "upper-case user prompt",
+                "safe_note": f"marker-{unprefixed_secret}-end",
+                f"key-{unprefixed_secret}": "value",
+            },
+        }
+        redacted = _redact_diagnostics_obj(raw_obj, extra_secrets=[unprefixed_secret])
+        self.assertNotIn("prompt", redacted)
+        self.assertNotIn("prompts", redacted)
+        self.assertNotIn("system_prompt", redacted)
+        self.assertNotIn("user_prompt", redacted)
+        self.assertNotIn("Prompt", redacted["nested"])
+        self.assertNotIn("SYSTEM_PROMPT", redacted["nested"])
+        self.assertNotIn("USER_PROMPT", redacted["nested"])
+        self.assertEqual(redacted["nested"]["safe_note"], "marker-[REDACTED_TOKEN]-end")
+        self.assertIn("key-[REDACTED_TOKEN]", redacted["nested"])
+        serialized = json.dumps(redacted)
+        self.assertNotIn(unprefixed_secret, serialized)
+        self.assertNotIn("private top-level prompt", serialized)
+        self.assertNotIn("hidden system instructions", serialized)
+        self.assertNotIn("hidden user message", serialized)
+
+        # Also verify GET /api/diagnostics/export strips prompt keys if present in doctor payload
+        fake_doctor = {
+            "ok": True,
+            "prompt": "leaked doctor prompt",
+            "prompts": ["leaked doctor prompts"],
+            "system_prompt": "leaked system prompt",
+            "user_prompt": "leaked user prompt",
+        }
+        with patch.object(
+            PAIBridgeHandler, "_collect_doctor_payload", return_value=fake_doctor
+        ):
+            status, exported = self._get_json("/api/diagnostics/export")
+        self.assertEqual(status, 200)
+        self.assertTrue(exported["doctor"].get("ok"))
+        for key in ("prompt", "prompts", "system_prompt", "user_prompt"):
+            self.assertNotIn(key, exported["doctor"])
 
 
 if __name__ == "__main__":
