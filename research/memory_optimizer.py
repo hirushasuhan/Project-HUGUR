@@ -11,6 +11,7 @@ Reduces OOM blocks and inference timeouts on 16 GB RAM + 6–8 GB VRAM systems b
 
 from __future__ import annotations
 
+import atexit
 import concurrent.futures
 import gc
 import json
@@ -19,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -819,6 +821,42 @@ class RuntimeLifecycleManager:
         self._error: str = ""
         self._version: int = 1
         self._updated_at: float = time.time()
+        self._probe_pool_lock = threading.Lock()
+        self._probe_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._atexit_registered: bool = False
+
+    def _get_probe_pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        """Lazily initializes and returns the bounded probe worker pool."""
+        with self._probe_pool_lock:
+            if self._probe_pool is None:
+                self._probe_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=4,
+                    thread_name_prefix="pai-mem-probe",
+                )
+                if not self._atexit_registered:
+                    self._atexit_registered = True
+                    mgr_ref = weakref.ref(self)
+
+                    def _cleanup_probe_pool() -> None:
+                        mgr = mgr_ref()
+                        if mgr is not None:
+                            mgr.shutdown_probe_pool(wait=False)
+
+                    atexit.register(_cleanup_probe_pool)
+            return self._probe_pool
+
+    def shutdown_probe_pool(self, wait: bool = False) -> None:
+        """Cleanly shuts down the persistent probe worker pool if initialized."""
+        with self._probe_pool_lock:
+            pool = self._probe_pool
+            self._probe_pool = None
+        if pool is not None:
+            try:
+                pool.shutdown(wait=wait, cancel_futures=True)
+            except TypeError:
+                pool.shutdown(wait=wait)
+            except Exception:
+                pass
 
     def _transition_locked(
         self,
@@ -954,6 +992,11 @@ class RuntimeLifecycleManager:
                 self._cond.wait(timeout=max(0.05, float(timeout)))
             return self._version
 
+    def wake_waiters(self) -> None:
+        """Wakes any threads blocked in wait_for_change without bumping version."""
+        with self._cond:
+            self._cond.notify_all()
+
     def get_lifecycle_dict(self) -> Dict[str, Any]:
         with self._lock:
             return {
@@ -975,42 +1018,51 @@ class RuntimeLifecycleManager:
         """Builds a complete live telemetry snapshot combining RAM, VRAM, engines, and lifecycle state."""
         ram = get_host_ram_stats()
         mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
-        max_workers = 4 if include_top_apps else 3
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=max_workers,
-            thread_name_prefix="pai-mem-probe",
-        ) as pool:
-            f_vram = pool.submit(_probe_vram_metrics)
-            is_llama_fn = getattr(mgr, "is_llama_server_running", None)
-            f_llama = (
+        is_llama_fn = getattr(mgr, "is_llama_server_running", None)
+
+        def _submit_probes(
+            pool: concurrent.futures.ThreadPoolExecutor,
+        ) -> Tuple[
+            concurrent.futures.Future,
+            Optional[concurrent.futures.Future],
+            concurrent.futures.Future,
+            Optional[concurrent.futures.Future],
+        ]:
+            return (
+                pool.submit(_probe_vram_metrics),
                 pool.submit(is_llama_fn, timeout=0.35)
                 if callable(is_llama_fn)
-                else None
-            )
-            f_ollama = pool.submit(_probe_ollama_loaded_details, timeout=0.5)
-            f_apps = (
+                else None,
+                pool.submit(_probe_ollama_loaded_details, timeout=0.5),
                 pool.submit(get_top_external_memory_consumers, limit=4)
                 if include_top_apps
-                else None
+                else None,
             )
-            vram_metrics = _safe_future_result(
-                f_vram,
-                {
-                    "vram_total_mb": None,
-                    "vram_used_mb": None,
-                    "vram_free_mb": None,
-                    "vram_used_pct": 0.0,
-                },
-            )
-            llama_up = (
-                bool(_safe_future_result(f_llama, False))
-                if f_llama is not None
-                else False
-            )
-            ollama_raw = _safe_future_result(f_ollama, [])
-            ollama_details = list(ollama_raw) if isinstance(ollama_raw, list) else []
-            top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
-            top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
+
+        pool = self._get_probe_pool()
+        try:
+            f_vram, f_llama, f_ollama, f_apps = _submit_probes(pool)
+        except RuntimeError:
+            # Handle race if shutdown_probe_pool() ran concurrently
+            pool = self._get_probe_pool()
+            f_vram, f_llama, f_ollama, f_apps = _submit_probes(pool)
+
+        vram_metrics = _safe_future_result(
+            f_vram,
+            {
+                "vram_total_mb": None,
+                "vram_used_mb": None,
+                "vram_free_mb": None,
+                "vram_used_pct": 0.0,
+            },
+        )
+        llama_up = (
+            bool(_safe_future_result(f_llama, False)) if f_llama is not None else False
+        )
+        ollama_raw = _safe_future_result(f_ollama, [])
+        ollama_details = list(ollama_raw) if isinstance(ollama_raw, list) else []
+        top_apps_raw = _safe_future_result(f_apps, []) if f_apps is not None else []
+        top_apps = list(top_apps_raw) if isinstance(top_apps_raw, list) else []
 
         inv = _build_engine_inventory(mgr, llama_up, ollama_details)
 
@@ -1098,6 +1150,11 @@ _DEFAULT_LIFECYCLE_MGR = RuntimeLifecycleManager()
 def get_runtime_lifecycle_manager() -> RuntimeLifecycleManager:
     """Returns the process-wide RuntimeLifecycleManager singleton."""
     return _DEFAULT_LIFECYCLE_MGR
+
+
+def shutdown_default_probe_pool(wait: bool = False) -> None:
+    """Shuts down the default RuntimeLifecycleManager's persistent probe pool."""
+    _DEFAULT_LIFECYCLE_MGR.shutdown_probe_pool(wait=wait)
 
 
 def evict_engine(

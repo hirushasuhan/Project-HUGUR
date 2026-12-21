@@ -29809,6 +29809,8 @@ let _runtimeSseController = null;
 let _runtimeSseConnected = false;
 let _runtimeSseReconnectAttempt = 0;
 let _runtimeSseReconnectTimer = null;
+let _runtimeSsePaused = false;
+let _runtimeSseVisibilityBound = false;
 let _lastRuntimeSnapshot = null;
 let _lastResidencySig = "";
 
@@ -30182,6 +30184,20 @@ async function ejectLocalEngine(engine = "all", model = "", triggerBtn = null) {
   }
 }
 
+function _isRuntimeWindowHidden() {
+  if (typeof isAppWindowHidden === "function") {
+    return Boolean(isAppWindowHidden());
+  }
+  return typeof document !== "undefined" && Boolean(document.hidden);
+}
+
+function clearRuntimeSseReconnectTimer() {
+  if (_runtimeSseReconnectTimer) {
+    clearTimeout(_runtimeSseReconnectTimer);
+    _runtimeSseReconnectTimer = null;
+  }
+}
+
 function stopRuntimePollingFallback() {
   if (_memOptTimer) {
     clearTimeout(_memOptTimer);
@@ -30189,49 +30205,96 @@ function stopRuntimePollingFallback() {
   }
 }
 
+function disconnectRuntimeTelemetryStream({ paused = false } = {}) {
+  _runtimeSsePaused = Boolean(paused);
+  clearRuntimeSseReconnectTimer();
+  stopRuntimePollingFallback();
+  _runtimeSseConnected = false;
+  if (_runtimeSseController) {
+    const prevController = _runtimeSseController;
+    _runtimeSseController = null;
+    try { prevController.abort(); } catch (_) {}
+  }
+}
+
+function pauseRuntimeTelemetryStream() {
+  disconnectRuntimeTelemetryStream({ paused: true });
+}
+
+function resumeRuntimeTelemetryStream() {
+  _runtimeSsePaused = false;
+  _runtimeSseReconnectAttempt = 0;
+  if (_isRuntimeWindowHidden()) return;
+  clearRuntimeSseReconnectTimer();
+  if (!_runtimeSseConnected && !_runtimeSseController) {
+    connectRuntimeTelemetryStream();
+  }
+}
+
+function bindRuntimeTelemetryVisibility() {
+  if (_runtimeSseVisibilityBound || typeof registerVisibilityListener !== "function") {
+    return;
+  }
+  _runtimeSseVisibilityBound = true;
+  registerVisibilityListener((hidden) => {
+    if (hidden) {
+      pauseRuntimeTelemetryStream();
+    } else {
+      resumeRuntimeTelemetryStream();
+    }
+  });
+}
+
 function startRuntimePollingFallback() {
-  if (_runtimeSseConnected) return;
+  if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) return;
   updateRuntimeStreamBadge("polling");
   if (_memOptTimer) return;
   const scheduleNext = () => {
+    if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) {
+      stopRuntimePollingFallback();
+      return;
+    }
     _memOptTimer = setTimeout(async () => {
       _memOptTimer = null;
-      if (_runtimeSseConnected) {
+      if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) {
         stopRuntimePollingFallback();
         return;
       }
-      if (typeof document !== "undefined" && document.hidden) {
-        scheduleNext();
-        return;
-      }
       await refreshMemoryOptimizerPill(false);
-      if (!_runtimeSseConnected) {
+      if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
         scheduleNext();
       }
     }, 5000);
   };
   refreshMemoryOptimizerPill(false).finally(() => {
-    if (!_runtimeSseConnected && !_memOptTimer) {
+    if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden() && !_memOptTimer) {
       scheduleNext();
     }
   });
 }
 
 function scheduleRuntimeSseReconnect() {
-  if (_runtimeSseReconnectTimer) return;
+  if (_runtimeSseReconnectTimer || _runtimeSsePaused || _isRuntimeWindowHidden()) return;
   const delayMs = Math.min(30000, 1000 * Math.pow(2, Math.min(_runtimeSseReconnectAttempt, 5)));
   _runtimeSseReconnectAttempt += 1;
   startRuntimePollingFallback();
   _runtimeSseReconnectTimer = setTimeout(() => {
     _runtimeSseReconnectTimer = null;
+    if (_runtimeSsePaused || _isRuntimeWindowHidden()) return;
     connectRuntimeTelemetryStream();
   }, delayMs);
 }
 
 async function connectRuntimeTelemetryStream() {
+  clearRuntimeSseReconnectTimer();
+  if (_runtimeSsePaused || _isRuntimeWindowHidden()) {
+    disconnectRuntimeTelemetryStream({ paused: _runtimeSsePaused });
+    return;
+  }
   if (_runtimeSseController) {
-    try { _runtimeSseController.abort(); } catch (_) {}
+    const prevController = _runtimeSseController;
     _runtimeSseController = null;
+    try { prevController.abort(); } catch (_) {}
   }
   const controller = new AbortController();
   _runtimeSseController = controller;
@@ -30243,6 +30306,7 @@ async function connectRuntimeTelemetryStream() {
       headers: { Accept: "text/event-stream" },
       signal: controller.signal,
     });
+    if (controller.signal.aborted || _runtimeSseController !== controller) return;
     if (!res.ok || !res.body) {
       throw new Error(`SSE status ${res.status}`);
     }
@@ -30258,7 +30322,7 @@ async function connectRuntimeTelemetryStream() {
 
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done || controller.signal.aborted || _runtimeSseController !== controller) break;
       buffer += decoder.decode(value, { stream: true });
       let sepIdx;
       while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
@@ -30287,11 +30351,14 @@ async function connectRuntimeTelemetryStream() {
       }
     }
   } catch (err) {
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted || _runtimeSseController !== controller) return;
   }
 
+  if (_runtimeSseController === controller) {
+    _runtimeSseController = null;
+  }
   _runtimeSseConnected = false;
-  if (!controller.signal.aborted) {
+  if (!controller.signal.aborted && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
     scheduleRuntimeSseReconnect();
   }
 }
@@ -31198,16 +31265,27 @@ function setupMemoryOptimizer() {
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("beforeunload", () => {
-      if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
-        try { _runtimeSseController.abort(); } catch (_) {}
-      }
-      if (typeof stopRuntimePollingFallback === "function") {
-        stopRuntimePollingFallback();
+      if (typeof disconnectRuntimeTelemetryStream === "function") {
+        disconnectRuntimeTelemetryStream({ paused: true });
+      } else {
+        if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
+          try { _runtimeSseController.abort(); } catch (_) {}
+        }
+        if (typeof stopRuntimePollingFallback === "function") {
+          stopRuntimePollingFallback();
+        }
       }
     });
   }
 
-  if (typeof connectRuntimeTelemetryStream === "function") {
+  if (typeof bindRuntimeTelemetryVisibility === "function") {
+    bindRuntimeTelemetryVisibility();
+  }
+
+  if (
+    typeof connectRuntimeTelemetryStream === "function"
+    && !(typeof _isRuntimeWindowHidden === "function" && _isRuntimeWindowHidden())
+  ) {
     connectRuntimeTelemetryStream();
   }
 

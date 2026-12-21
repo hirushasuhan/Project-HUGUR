@@ -15,6 +15,7 @@ high-speed endpoints for the HUGUR Studio Desktop UI:
 
 from __future__ import annotations
 
+import atexit
 import base64
 import collections
 import copy
@@ -3583,8 +3584,311 @@ _runtime_lifecycle_mgr = _LazySingletonProxy(
 _RUNTIME_SSE_LOCK = threading.Lock()
 _ACTIVE_RUNTIME_SSE_CLIENTS = 0
 _MAX_RUNTIME_SSE_CLIENTS = 8
+_RUNTIME_SSE_WAIT_SLICE_SEC = 0.5
 _MODEL_SWITCH_SEQ_LOCK = threading.Lock()
 _MODEL_SWITCH_SEQ = 0
+
+
+def _wake_runtime_lifecycle_waiters() -> None:
+    """Wakes any threads blocked in _runtime_lifecycle_mgr.wait_for_change."""
+    try:
+        wake_fn = getattr(_runtime_lifecycle_mgr, "wake_waiters", None)
+        if callable(wake_fn):
+            wake_fn()
+            return
+        cond = getattr(_runtime_lifecycle_mgr, "_cond", None)
+        if cond is not None:
+            with cond:
+                cond.notify_all()
+    except Exception:
+        _log.debug(
+            "_wake_runtime_lifecycle_waiters: failed to wake lifecycle waiters",
+            exc_info=True,
+        )
+
+
+class RuntimeTelemetryBroadcaster:
+    """Single-producer telemetry broadcaster shared across /api/system/runtime_stream clients.
+
+    Starts sampling only when at least one subscriber is attached and stops cleanly once
+    the subscriber count reaches zero. Never holds broadcaster locks across hardware probes
+    or client socket writes/flushes.
+    """
+
+    def __init__(
+        self,
+        idle_interval_sec: float = 4.0,
+        transition_interval_sec: float = 1.0,
+        cache_max_age_sec: float = 5.0,
+        max_buffered_frames: int = 16,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._idle_interval_sec = float(idle_interval_sec)
+        self._transition_interval_sec = float(transition_interval_sec)
+        self._cache_max_age_sec = float(cache_max_age_sec)
+        self._subscribers: int = 0
+        self._worker: Optional[threading.Thread] = None
+        self._worker_gen: int = 0
+        self._closed: bool = False
+        self._seq: int = 0
+        self._session_seq_floor: int = 0
+        self._frames: deque[Tuple[int, bytes]] = deque(maxlen=max_buffered_frames)
+        self._latest_snapshot: Optional[Dict[str, Any]] = None
+        self._latest_snapshot_mono: float = 0.0
+        self._latest_telemetry_frame: Optional[bytes] = None
+        self._latest_lifecycle_ver: int = 0
+        self._latest_sig: Optional[Tuple[Any, ...]] = None
+
+    def active_subscriber_count(self) -> int:
+        with self._lock:
+            return self._subscribers
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._worker is not None and self._worker.is_alive()
+
+    def subscribe(self) -> bool:
+        """Attaches a subscriber and starts the shared producer thread if needed."""
+        with self._lock:
+            if self._closed:
+                return False
+            self._subscribers += 1
+            if self._worker is None or not self._worker.is_alive():
+                self._worker_gen += 1
+                gen = self._worker_gen
+                self._session_seq_floor = self._seq
+                self._latest_snapshot = None
+                self._latest_snapshot_mono = 0.0
+                self._latest_telemetry_frame = None
+                self._latest_sig = None
+                worker = threading.Thread(
+                    target=self._producer_loop,
+                    args=(gen,),
+                    name="pai-runtime-telemetry-broadcaster",
+                    daemon=True,
+                )
+                self._worker = worker
+                worker.start()
+            return True
+
+    def unsubscribe(self) -> None:
+        """Detaches a subscriber and stops the producer when subscriber count reaches zero."""
+        should_wake = False
+        with self._lock:
+            self._subscribers = max(0, self._subscribers - 1)
+            if self._subscribers == 0:
+                should_wake = True
+                self._cond.notify_all()
+        if should_wake:
+            _wake_runtime_lifecycle_waiters()
+
+    def wait_for_initial(
+        self, timeout: float = 0.5
+    ) -> Tuple[Optional[int], Optional[bytes], bool]:
+        """Returns the current session's latest telemetry frame, waiting up to timeout."""
+        with self._lock:
+            if self._closed:
+                return None, None, True
+            if (
+                self._latest_telemetry_frame is not None
+                and self._seq > self._session_seq_floor
+            ):
+                return self._seq, self._latest_telemetry_frame, False
+            self._cond.wait(timeout=max(0.05, float(timeout)))
+            if self._closed:
+                return None, None, True
+            if (
+                self._latest_telemetry_frame is not None
+                and self._seq > self._session_seq_floor
+            ):
+                return self._seq, self._latest_telemetry_frame, False
+            return None, None, False
+
+    def wait_for_next(
+        self, after_seq: int, timeout: float = 0.5
+    ) -> Tuple[List[bytes], int, bool]:
+        """Waits for published frames newer than after_seq without holding locks during I/O."""
+        with self._lock:
+            if self._closed:
+                return [], after_seq, True
+            if self._seq <= after_seq:
+                self._cond.wait(timeout=max(0.05, float(timeout)))
+            if self._closed:
+                return [], after_seq, True
+            if self._seq <= after_seq:
+                return [], after_seq, False
+            if (
+                self._frames
+                and self._frames[0][0] > after_seq + 1
+                and self._latest_telemetry_frame is not None
+            ):
+                return [self._latest_telemetry_frame], self._seq, False
+            batch = [frame for seq, frame in self._frames if seq > after_seq]
+            return batch, self._seq, False
+
+    def get_fresh_snapshot(
+        self, max_age_sec: Optional[float] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Returns a shallow copy of the latest cached snapshot if active and fresh."""
+        ttl = (
+            self._cache_max_age_sec
+            if max_age_sec is None
+            else max(0.0, float(max_age_sec))
+        )
+        cur_ver = _runtime_lifecycle_mgr.version
+        with self._lock:
+            if self._subscribers <= 0 or self._latest_snapshot is None:
+                return None
+            if (time.monotonic() - self._latest_snapshot_mono) > ttl:
+                return None
+            if self._latest_lifecycle_ver != cur_ver:
+                return None
+            return dict(self._latest_snapshot)
+
+    def shutdown(self, wait_timeout: float = 1.0) -> None:
+        """Stops the broadcaster producer thread cleanly on server/process shutdown."""
+        with self._lock:
+            self._closed = True
+            worker = self._worker
+            self._cond.notify_all()
+        _wake_runtime_lifecycle_waiters()
+        if (
+            worker is not None
+            and worker.is_alive()
+            and worker is not threading.current_thread()
+        ):
+            worker.join(timeout=max(0.05, float(wait_timeout)))
+
+    def reset(self) -> None:
+        """Resets broadcaster state (primarily for test isolation)."""
+        with self._lock:
+            self._closed = False
+            if self._subscribers == 0:
+                self._latest_snapshot = None
+                self._latest_snapshot_mono = 0.0
+                self._latest_telemetry_frame = None
+                self._latest_sig = None
+
+    def _producer_loop(self, gen: int) -> None:
+        first_tick = True
+        last_ver = 0
+        last_sig: Optional[Tuple[Any, ...]] = None
+        try:
+            while True:
+                with self._lock:
+                    if (
+                        self._closed
+                        or self._subscribers <= 0
+                        or self._worker_gen != gen
+                    ):
+                        break
+
+                active_transition = False
+                new_ver = last_ver
+                if not first_tick:
+                    active_transition = _runtime_lifecycle_mgr.state in (
+                        "LOADING",
+                        "EVICTING",
+                    )
+                    wait_s = (
+                        self._transition_interval_sec
+                        if active_transition
+                        else self._idle_interval_sec
+                    )
+                    new_ver = _runtime_lifecycle_mgr.wait_for_change(
+                        last_ver, timeout=wait_s
+                    )
+                    with self._lock:
+                        if (
+                            self._closed
+                            or self._subscribers <= 0
+                            or self._worker_gen != gen
+                        ):
+                            break
+
+                try:
+                    sc_mgr = _get_active_sidecar_manager()
+                    snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
+                except Exception:
+                    _log.debug(
+                        "RuntimeTelemetryBroadcaster snapshot probe failed",
+                        exc_info=True,
+                    )
+                    time.sleep(0.25)
+                    continue
+
+                snap_ver = int(snap.get("version") or 0)
+                cur_sig = (
+                    snap.get("state"),
+                    snap.get("active_model"),
+                    snap.get("progress_pct"),
+                    snap.get("vram_used_mb"),
+                    snap.get("vram_total_mb"),
+                    round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
+                    tuple(snap.get("active_engines") or ()),
+                )
+                telemetry_frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
+                emit_telemetry = (
+                    first_tick
+                    or new_ver != last_ver
+                    or snap_ver != last_ver
+                    or active_transition
+                    or cur_sig != last_sig
+                )
+                publish_frame = (
+                    telemetry_frame if emit_telemetry else b": heartbeat\n\n"
+                )
+                last_ver = snap_ver if snap_ver > 0 else max(new_ver, last_ver)
+                last_sig = cur_sig
+                first_tick = False
+
+                with self._lock:
+                    if (
+                        self._closed
+                        or self._subscribers <= 0
+                        or self._worker_gen != gen
+                    ):
+                        break
+                    self._seq += 1
+                    self._latest_snapshot = snap
+                    self._latest_snapshot_mono = time.monotonic()
+                    self._latest_telemetry_frame = telemetry_frame
+                    self._latest_lifecycle_ver = last_ver
+                    self._latest_sig = cur_sig
+                    self._frames.append((self._seq, publish_frame))
+                    self._cond.notify_all()
+        finally:
+            with self._lock:
+                if self._worker_gen == gen:
+                    self._worker = None
+                self._cond.notify_all()
+
+
+_runtime_telemetry_broadcaster = RuntimeTelemetryBroadcaster()
+
+
+def _shutdown_runtime_telemetry_resources() -> None:
+    """Cleanly shuts down the runtime telemetry broadcaster and probe worker pool."""
+    try:
+        _runtime_telemetry_broadcaster.shutdown(wait_timeout=1.0)
+    except Exception:
+        _log.debug(
+            "_shutdown_runtime_telemetry_resources: failed to shut down broadcaster",
+            exc_info=True,
+        )
+    try:
+        shutdown_fn = getattr(memory_optimizer, "shutdown_default_probe_pool", None)
+        if callable(shutdown_fn):
+            shutdown_fn(wait=False)
+    except Exception:
+        _log.debug(
+            "_shutdown_runtime_telemetry_resources: failed to shut down probe pool",
+            exc_info=True,
+        )
+
+
+atexit.register(_shutdown_runtime_telemetry_resources)
 
 
 def _is_cloud_or_auto_model_name(model_name: str) -> bool:
@@ -18846,6 +19150,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def _build_memory_status_payload(
         self, include_apps: bool = False
     ) -> Dict[str, Any]:
+        if not include_apps:
+            cached_snap = _runtime_telemetry_broadcaster.get_fresh_snapshot()
+            if cached_snap is not None:
+                return {"success": True, **cached_snap}
         st_mem = memory_optimizer.get_memory_optimizer_status(
             sidecar_mgr=_get_active_sidecar_manager(),
             include_top_apps=include_apps,
@@ -24649,6 +24957,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
             _ACTIVE_RUNTIME_SSE_CLIENTS += 1
 
+        subscribed = False
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -24658,22 +24967,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_cors_headers()
             self.end_headers()
             self.close_connection = True
-
-            sc_mgr = _get_active_sidecar_manager()
-            snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
-            last_ver = int(snap.get("version") or 0)
-            last_sig = (
-                snap.get("state"),
-                snap.get("active_model"),
-                snap.get("progress_pct"),
-                snap.get("vram_used_mb"),
-                snap.get("vram_total_mb"),
-                round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
-                tuple(snap.get("active_engines") or ()),
-            )
-            frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
-            self.wfile.write(frame)
-            self.wfile.flush()
 
             def _client_disconnected() -> bool:
                 try:
@@ -24693,57 +24986,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     return False
                 return False
 
+            subscribed = _runtime_telemetry_broadcaster.subscribe()
+            if not subscribed:
+                return
+
+            last_seq: Optional[int] = None
+            initial_frame: Optional[bytes] = None
+            while not getattr(self.server, "_BaseServer__shutdown_request", False):
+                if _client_disconnected():
+                    return
+                seq, frame, closed = _runtime_telemetry_broadcaster.wait_for_initial(
+                    timeout=_RUNTIME_SSE_WAIT_SLICE_SEC
+                )
+                if closed:
+                    return
+                if seq is not None and frame is not None:
+                    last_seq = seq
+                    initial_frame = frame
+                    break
+
+            if last_seq is None or initial_frame is None:
+                return
+
+            self.wfile.write(initial_frame)
+            self.wfile.flush()
+
             while not getattr(self.server, "_BaseServer__shutdown_request", False):
                 if _client_disconnected():
                     break
-                active_transition = _runtime_lifecycle_mgr.state in (
-                    "LOADING",
-                    "EVICTING",
+                frames, last_seq, closed = _runtime_telemetry_broadcaster.wait_for_next(
+                    last_seq, timeout=_RUNTIME_SSE_WAIT_SLICE_SEC
                 )
-                wait_s = 1.0 if active_transition else 4.0
-                deadline = time.monotonic() + wait_s
-                new_ver = last_ver
-                disconnected = False
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    new_ver = _runtime_lifecycle_mgr.wait_for_change(
-                        last_ver, timeout=min(0.25, remaining)
-                    )
-                    if (
-                        getattr(self.server, "_BaseServer__shutdown_request", False)
-                        or _client_disconnected()
-                    ):
-                        disconnected = True
-                        break
-                    if new_ver != last_ver:
-                        break
-                if disconnected:
+                if closed:
                     break
-
-                snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
-                cur_sig = (
-                    snap.get("state"),
-                    snap.get("active_model"),
-                    snap.get("progress_pct"),
-                    snap.get("vram_used_mb"),
-                    snap.get("vram_total_mb"),
-                    round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
-                    tuple(snap.get("active_engines") or ()),
-                )
-                if new_ver != last_ver or active_transition or cur_sig != last_sig:
-                    last_ver = max(new_ver, int(snap.get("version") or 0))
-                    last_sig = cur_sig
-                    frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
+                if (
+                    getattr(self.server, "_BaseServer__shutdown_request", False)
+                    or _client_disconnected()
+                ):
+                    break
+                for frame in frames:
                     self.wfile.write(frame)
-                    self.wfile.flush()
-                else:
-                    self.wfile.write(b": heartbeat\n\n")
                     self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             return
         finally:
+            if subscribed:
+                _runtime_telemetry_broadcaster.unsubscribe()
             with _RUNTIME_SSE_LOCK:
                 _ACTIVE_RUNTIME_SSE_CLIENTS = max(0, _ACTIVE_RUNTIME_SSE_CLIENTS - 1)
 
@@ -27040,6 +27328,7 @@ def run_bridge_server():
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\nShutting down bridge server...")
+        _shutdown_runtime_telemetry_resources()
         _chat_job_manager.compact_all_sessions()
         _openai_local_server.stop()
         server.server_close()
@@ -27047,6 +27336,7 @@ def run_bridge_server():
         log_path = Path.home() / ".pai" / "bridge_error.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(f"serve_forever error: {e}\n", encoding="utf-8")
+        _shutdown_runtime_telemetry_resources()
         _chat_job_manager.compact_all_sessions()
         _openai_local_server.stop()
         server.server_close()
