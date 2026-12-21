@@ -38,10 +38,17 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__:
-    from . import ingest, internet_service, model_resource_manager, net_guard
+    from . import (
+        ingest,
+        internet_service,
+        local_sidecars,
+        model_resource_manager,
+        net_guard,
+    )
 else:
     import ingest  # type: ignore[no-redef]
     import internet_service  # type: ignore[no-redef]
+    import local_sidecars  # type: ignore[no-redef]
     import model_resource_manager  # type: ignore[no-redef]
     import net_guard  # type: ignore[no-redef]
 
@@ -67,15 +74,6 @@ ALLOWED_HUB_HOST_SUFFIXES = (
 
 SHARD_RE = re.compile(
     r"^(?P<base>.+?)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$",
-    re.IGNORECASE,
-)
-
-QUANT_RE = re.compile(
-    r"(?<![A-Za-z0-9])("
-    r"IQ[1-4]_(?:XXS|XS|S|M|NL)|"
-    r"Q[2-8]_(?:K_(?:XL|L|M|S|XS)|[01]|K)|"
-    r"FP16|F16|BF16|F32|PTQ1_0|Q2_0"
-    r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -600,6 +598,8 @@ def validate_hub_url(
 ) -> Tuple[urllib.parse.SplitResult, List[str]]:
     """Enforces net_guard URL validation + HTTPS + hub host allowlist."""
     parts, ips = net_guard.validate_url(url, allow_private=allow_private)
+    if parts is None:
+        parts = urllib.parse.urlsplit(url)
     if not allow_private:
         if parts.scheme.lower() != "https":
             raise net_guard.UrlRejected("Model Hub requires HTTPS for remote endpoints")
@@ -651,23 +651,33 @@ def _fetch_hub_json(
     timeout: float = 8.0,
     internet_enabled_fn: Optional[Callable[[], bool]] = None,
     allow_private: bool = False,
+    headers: Optional[Dict[str, str]] = None,
+    open_fn: Optional[Callable[..., Any]] = None,
+    max_bytes: int = MAX_REMOTE_JSON_BYTES,
 ) -> Any:
     check_net = internet_enabled_fn or internet_service.is_internet_enabled
     if not check_net():
         raise PermissionError("Internet access is disabled (Air-Gap Mode).")
     validate_hub_url(url, allow_private=allow_private)
-    opener = _build_hub_opener(allow_private=allow_private)
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "HUGUR-ModelHub/1.5",
-            "Accept": "application/json",
-        },
-        method="GET",
-    )
-    with opener.open(req, timeout=timeout) as resp:
-        raw = resp.read(MAX_REMOTE_JSON_BYTES + 1)
-        if len(raw) > MAX_REMOTE_JSON_BYTES:
+    req_headers: Dict[str, str] = {
+        "User-Agent": "HUGUR-ModelHub/1.5",
+        "Accept": "application/json",
+    }
+    if headers:
+        req_headers.update(headers)
+    if open_fn is not None:
+        resp_cm = open_fn(url, headers=req_headers, timeout=timeout)
+    else:
+        opener = _build_hub_opener(allow_private=allow_private)
+        req = urllib.request.Request(
+            url,
+            headers=req_headers,
+            method="GET",
+        )
+        resp_cm = opener.open(req, timeout=timeout)
+    with resp_cm as resp:
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
             raise ValueError("Remote catalog response exceeded size cap")
         return json.loads(raw.decode("utf-8", errors="replace"))
 
@@ -720,21 +730,28 @@ def _infer_capabilities(name: str, tags: Sequence[str] = ()) -> List[str]:
     return caps
 
 
-def _infer_param_label(name: str, size_gb: float = 0.0) -> str:
+def _infer_param_label(
+    name: str,
+    size_gb: float = 0.0,
+    *,
+    tags: Sequence[str] = (),
+    default: str = "—",
+) -> str:
     m = PARAM_SIZE_RE.search(name or "")
     if m:
         return f"{m.group(1)}B"
+    for tag in tags or ():
+        m2 = PARAM_SIZE_RE.search(str(tag))
+        if m2:
+            return f"{m2.group(1)}B"
     if size_gb > 0:
         est = round(size_gb * 1.65, 1)
         return f"{est}B"
-    return "—"
+    return default
 
 
 def _extract_quant_from_filename(filename: str) -> str:
-    m = QUANT_RE.search(filename or "")
-    if m:
-        return m.group(1).upper()
-    return "GGUF"
+    return local_sidecars.parse_gguf_quantization(filename)
 
 
 def _fit_badge_from_mode(fit_mode: str) -> Dict[str, str]:
@@ -830,8 +847,12 @@ def _search_huggingface_remote(
     query: str,
     *,
     limit: int = 16,
+    timeout: float = 8.0,
     internet_enabled_fn: Optional[Callable[[], bool]] = None,
     allow_private: bool = False,
+    headers: Optional[Dict[str, str]] = None,
+    open_fn: Optional[Callable[..., Any]] = None,
+    max_bytes: int = MAX_REMOTE_JSON_BYTES,
 ) -> List[Dict[str, Any]]:
     params = {
         "filter": "gguf",
@@ -842,12 +863,18 @@ def _search_huggingface_remote(
     if query.strip():
         params["search"] = query.strip()
     url = "https://huggingface.co/api/models?" + urllib.parse.urlencode(params)
-    raw = _fetch_hub_json(
-        url,
-        timeout=8.0,
-        internet_enabled_fn=internet_enabled_fn,
-        allow_private=allow_private,
-    )
+    fetch_kwargs: Dict[str, Any] = {
+        "timeout": timeout,
+        "internet_enabled_fn": internet_enabled_fn,
+        "allow_private": allow_private,
+    }
+    if headers is not None:
+        fetch_kwargs["headers"] = headers
+    if open_fn is not None:
+        fetch_kwargs["open_fn"] = open_fn
+    if max_bytes != MAX_REMOTE_JSON_BYTES:
+        fetch_kwargs["max_bytes"] = max_bytes
+    raw = _fetch_hub_json(url, **fetch_kwargs)
     if not isinstance(raw, list):
         return []
 
@@ -858,9 +885,12 @@ def _search_huggingface_remote(
         repo_id = str(item.get("id") or item.get("modelId") or "").strip()
         if not repo_id:
             continue
-        tags = item.get("tags") or []
+        author = str(
+            item.get("author") or (repo_id.split("/", 1)[0] if "/" in repo_id else "")
+        )
+        tags = [str(t) for t in (item.get("tags") or []) if isinstance(t, str)]
         caps = _infer_capabilities(repo_id, tags)
-        params_lbl = _infer_param_label(repo_id)
+        params_lbl = _infer_param_label(repo_id, tags=tags)
         # Estimate Q4_K_M size from param count when file list isn't in search payload
         est_size_gb = 4.7
         m_p = PARAM_SIZE_RE.search(repo_id)
@@ -873,6 +903,8 @@ def _search_huggingface_remote(
             {
                 "id": repo_id,
                 "name": repo_id,
+                "author": author,
+                "tags": tags[:12],
                 "registry": "huggingface",
                 "params": params_lbl,
                 "size_gb": est_size_gb,
@@ -897,6 +929,8 @@ def _group_hf_gguf_files(
 
     for entry in tree_entries:
         if not isinstance(entry, dict):
+            continue
+        if entry.get("type") and entry.get("type") != "file":
             continue
         fpath = str(entry.get("path") or entry.get("rfilename") or "").strip()
         if not fpath or not fpath.lower().endswith(".gguf"):
@@ -1595,52 +1629,12 @@ class LocalGGUFIndexer:
 
     def _safe_walk_gguf(self, root: Path) -> Tuple[List[Path], int, bool]:
         """Bounded, symlink-safe recursive directory traversal returning (.gguf paths, skipped_symlinks, capped)."""
-        found: List[Path] = []
-        skipped_symlinks = 0
-        capped = False
-        root_res = root.resolve()
-
-        def _walk(cur: Path, depth: int) -> None:
-            nonlocal skipped_symlinks, capped
-            if depth > self.max_depth or len(found) >= self.max_files:
-                if len(found) >= self.max_files:
-                    capped = True
-                return
-            try:
-                with os.scandir(cur) as it:
-                    entries = sorted(it, key=lambda e: e.name.lower())
-            except OSError:
-                return
-
-            for entry in entries:
-                if len(found) >= self.max_files:
-                    capped = True
-                    return
-                epath = Path(entry.path)
-                if ingest._is_symlink_or_reparse(str(epath)):
-                    skipped_symlinks += 1
-                    continue
-                if ingest.has_ads_colon(str(epath)) or ingest.is_reserved_device_name(
-                    entry.name
-                ):
-                    continue
-                try:
-                    resolved = epath.resolve()
-                    if not resolved.is_relative_to(root_res):
-                        skipped_symlinks += 1
-                        continue
-                except OSError:
-                    continue
-
-                if entry.is_dir(follow_symlinks=False):
-                    _walk(epath, depth + 1)
-                elif entry.is_file(
-                    follow_symlinks=False
-                ) and entry.name.lower().endswith(".gguf"):
-                    found.append(epath)
-
-        _walk(root, 0)
-        return found, skipped_symlinks, capped
+        return local_sidecars._walk_safe_gguf_files(
+            root,
+            max_depth=self.max_depth,
+            max_files=self.max_files,
+            is_symlink_fn=ingest._is_symlink_or_reparse,
+        )
 
     def reindex(
         self,
