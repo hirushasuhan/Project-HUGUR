@@ -632,18 +632,6 @@ class MCPVaultManager:
         except Exception:
             return None
 
-    def delete_secret(self, ref_name: str) -> bool:
-        clean_ref = re.sub(r"[^a-zA-Z0-9_\-:.]", "_", (ref_name or "").strip())
-        with self._lock:
-            cur = self._load_raw()
-            if clean_ref not in cur:
-                return False
-            del cur[clean_ref]
-            credential_store.write_secret_file(
-                self.vault_path, json.dumps(cur, indent=2)
-            )
-            return True
-
     def list_refs(self) -> List[str]:
         with self._lock:
             return sorted(self._load_raw().keys())

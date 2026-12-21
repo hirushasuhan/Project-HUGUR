@@ -2397,21 +2397,6 @@ class WorkspaceGraphBridge:
         if t is not None and t.is_alive():
             t.join(timeout=timeout)
 
-    def _save_graph_files(self, file_cache: Dict[str, Any]) -> None:
-        _atomic_write_json(self.cache_path, file_cache)
-        _atomic_write_json(
-            self.graph_path,
-            {
-                "version": 1,
-                "workspace": str(self.root),
-                "nodes": [
-                    {"id": nid, **nd, "community": self.communities.get(nid, 0)}
-                    for nid, nd in self.nodes.items()
-                ],
-                "links": self.edges,
-            },
-        )
-
     def _replay_delta_journal(self) -> bool:
         """Replays any uncompacted delta.jsonl entries on top of file_cache.json."""
         if not self.delta_path.is_file() or ingest._is_symlink_or_reparse(
@@ -2863,13 +2848,6 @@ class WorkspaceGraphWatcher:
                 rel = f"{rel_dir}/{name}" if rel_dir else name
                 stats_map[rel] = (st.st_mtime_ns, st.st_size)
         return stats_map
-
-    def _workspace_mtime_sig(self) -> Tuple[int, float]:
-        stats_map = self._scan_workspace_stats()
-        if not stats_map:
-            return (0, 0.0)
-        latest_ns = max(v[0] for v in stats_map.values())
-        return (len(stats_map), latest_ns / 1e9)
 
     def _poll_changed_paths(self) -> List[str]:
         cur_stats = self._scan_workspace_stats()
