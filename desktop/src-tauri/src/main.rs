@@ -610,6 +610,7 @@ fn spawn_bridge_once(
     cmd.arg("--parent-pid");
     cmd.arg(&host_pid);
     cmd.env("PAI_BRIDGE_TOKEN", &token);
+    cmd.env("PYTHONDONTWRITEBYTECODE", "1");
     cmd.env("HUGUR_APP_PID", std::process::id().to_string());
     cmd.env("PAI_PARENT_PID", &host_pid);
     cmd.env("PAI_APP_PID", &host_pid);

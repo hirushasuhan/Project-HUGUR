@@ -39,6 +39,33 @@ BRIDGE_SERVER_PATH = REPO_ROOT / "desktop" / "bridge_server.py"
 class TestBridgeLazyImportIsolation(unittest.TestCase):
     """Verify cold import of desktop.bridge_server defers optional research modules and singletons."""
 
+    def test_signed_bridge_import_does_not_create_bytecode_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "cache_probe_before.py").write_text("VALUE = 1\n", encoding="utf-8")
+            (root / "cache_probe_after.py").write_text("VALUE = 2\n", encoding="utf-8")
+            cache = root / "cache"
+            env = os.environ.copy()
+            env.pop("PYTHONDONTWRITEBYTECODE", None)
+            env["PYTHONPYCACHEPREFIX"] = str(cache)
+            script = (
+                "import sys; "
+                f"sys.path.insert(0, {str(root)!r}); "
+                "import cache_probe_before; import desktop.bridge_server; "
+                "import cache_probe_after"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(list(cache.rglob("cache_probe_before.*.pyc")))
+            self.assertFalse(list(cache.rglob("cache_probe_after.*.pyc")))
+
     HEAVY_OPTIONAL_MODULES = (
         "research.humanizer_engine",
         "research.cloud_ai",

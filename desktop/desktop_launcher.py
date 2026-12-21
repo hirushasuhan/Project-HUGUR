@@ -18,6 +18,9 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional, Tuple
 
+# Signed release slots reject unlisted bytecode files on later verification.
+sys.dont_write_bytecode = True
+
 # Ensure search paths include research and repo/install root
 _CURR_DIR = Path(__file__).resolve().parent
 _INSTALL_ROOT = _CURR_DIR.parent
