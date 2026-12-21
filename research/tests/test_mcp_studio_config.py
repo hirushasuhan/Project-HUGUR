@@ -1169,6 +1169,167 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
         finally:
             mock_srv.shutdown()
             mock_srv.server_close()
+    def test_vault_storage_metadata_win32_and_posix(self):
+        # Verify helper returns accurate plain-language copy for both Windows and POSIX
+        win_meta = self.bs._get_vault_storage_metadata("win32")
+        self.assertEqual(win_meta["storage_mode"], "windows_dpapi")
+        self.assertIn("Windows Credential Protection", win_meta["storage_summary"])
+        self.assertNotIn("DPAPI", win_meta["storage_summary"])
+        self.assertNotIn("mcp_vault.json", win_meta["storage_summary"])
+
+        for plat in ("darwin", "linux"):
+            posix_meta = self.bs._get_vault_storage_metadata(plat)
+            self.assertEqual(posix_meta["storage_mode"], "local_file_permissions")
+            self.assertIn("owner-only file permissions", posix_meta["storage_summary"])
+            self.assertNotIn("DPAPI", posix_meta["storage_summary"])
+            self.assertNotIn("Windows", posix_meta["storage_summary"])
+            self.assertNotIn("mcp_vault.json", posix_meta["storage_summary"])
+
+        # Verify GET /api/mcp/config_json and POST /api/mcp/vault_secret return metadata
+        st, cfg_data = self._req("GET", "/api/mcp/config_json")
+        self.assertEqual(st, 200)
+        self.assertIn(
+            cfg_data["storage_mode"], ("windows_dpapi", "local_file_permissions")
+        )
+        self.assertTrue(cfg_data["storage_summary"])
+        self.assertNotIn("DPAPI", cfg_data["storage_summary"])
+
+        tok = "ghp_" + "VaultMetaCheck" + "9988776655"
+        st, vault_data = self._req(
+            "POST",
+            "/api/mcp/vault_secret",
+            {"ref": "github_token", "value": tok},
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(vault_data["storage_mode"], cfg_data["storage_mode"])
+        self.assertEqual(vault_data["storage_summary"], cfg_data["storage_summary"])
+        self.assertNotIn(tok, json.dumps(vault_data))
+
+    def test_json_aware_vault_placeholder_insertion_vm(self):
+        import shutil
+        import subprocess
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node binary not found")
+
+        app_js = (
+            Path(__file__).resolve().parents[2] / "desktop" / "ui" / "app.js"
+        ).read_text(encoding="utf-8")
+        start_idx = app_js.index("function sanitizeMcpVaultRef(")
+        end_idx = app_js.index("function closeMcpSecretModal(")
+        helper_src = app_js[start_idx:end_idx]
+
+        test_script = r"""
+const assert = require("assert");
+const vm = require("vm");
+const ctx = vm.createContext({});
+vm.runInContext(HELPER_SRC, ctx);
+
+// 1. Inside empty JSON string -> raw placeholder
+{
+  const src = '{\n  "mcpServers": {\n    "gh": {\n      "env": {\n        "TOKEN": ""\n      }\n    }\n  }\n}';
+  const pos = src.indexOf('""') + 1;
+  const res = ctx.insertMcpVaultPlaceholder(src, pos, pos, "${VAULT:github_token}");
+  assert.strictEqual(res.inserted, true);
+  assert.strictEqual(res.mode, "inside_string");
+  const parsed = JSON.parse(res.text);
+  assert.strictEqual(parsed.mcpServers.gh.env.TOKEN, "${VAULT:github_token}");
+}
+
+// 2. Inside prefixed JSON string ("Bearer ") -> raw placeholder
+{
+  const src = '{\n  "mcpServers": {\n    "api": {\n      "headers": {\n        "Authorization": "Bearer "\n      }\n    }\n  }\n}';
+  const pos = src.indexOf('"Bearer "') + '"Bearer '.length;
+  const res = ctx.insertMcpVaultPlaceholder(src, pos, pos, "${VAULT:api_token}");
+  assert.strictEqual(res.inserted, true);
+  assert.strictEqual(res.mode, "inside_string");
+  const parsed = JSON.parse(res.text);
+  assert.strictEqual(parsed.mcpServers.api.headers.Authorization, "Bearer ${VAULT:api_token}");
+}
+
+// 3. Outside string right after colon -> auto-quoted string
+{
+  const src = '{\n  "mcpServers": {\n    "gh": {\n      "env": {\n        "TOKEN": \n      }\n    }\n  }\n}';
+  const pos = src.indexOf('"TOKEN": ') + '"TOKEN": '.length;
+  const res = ctx.insertMcpVaultPlaceholder(src, pos, pos, "${VAULT:github_token}");
+  assert.strictEqual(res.inserted, true);
+  assert.strictEqual(res.mode, "quoted_string");
+  const parsed = JSON.parse(res.text);
+  assert.strictEqual(parsed.mcpServers.gh.env.TOKEN, "${VAULT:github_token}");
+}
+
+// 4. Negative control: inside JSON property key -> copy_only (never corrupts key)
+{
+  const src = '{\n  "mcpServers": {\n    "gh": {\n      "env": {\n        "TOKEN": ""\n      }\n    }\n  }\n}';
+  const pos = src.indexOf('"TOKEN"') + 3;
+  const res = ctx.insertMcpVaultPlaceholder(src, pos, pos, "${VAULT:github_token}");
+  assert.strictEqual(res.inserted, false);
+  assert.strictEqual(res.mode, "copy_only");
+  assert.strictEqual(res.text, src);
+}
+
+// 5. Negative control: after root closing brace -> copy_only (never produces invalid JSON)
+{
+  const src = '{\n  "mcpServers": {}\n}';
+  const pos = src.length;
+  const res = ctx.insertMcpVaultPlaceholder(src, pos, pos, "${VAULT:github_token}");
+  assert.strictEqual(res.inserted, false);
+  assert.strictEqual(res.mode, "copy_only");
+  assert.strictEqual(res.text, src);
+}
+console.log("JSON_INSERT_VM_OK");
+"""
+        with tempfile.NamedTemporaryFile(
+            "w", suffix=".cjs", encoding="utf-8", delete=False
+        ) as tf:
+            tf.write(f"const HELPER_SRC = {json.dumps(helper_src)};\n{test_script}")
+            script_path = Path(tf.name)
+        try:
+            proc = subprocess.run(
+                [node_bin, str(script_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Node VM test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            self.assertIn("JSON_INSERT_VM_OK", proc.stdout)
+        finally:
+            script_path.unlink(missing_ok=True)
+
+    def test_mcp_studio_no_hardcoded_dpapi_or_vault_path_copy(self):
+        root = Path(__file__).resolve().parents[2]
+        html_text = (root / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        js_text = (root / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+
+        # Extract MCP Studio HTML block + unified secret modal HTML block
+        mcp_html_start = html_text.index('id="mcp-studio-split"') - 2000
+        mcp_html_end = html_text.index("mcp-registry-section")
+        mcp_html_slice = html_text[mcp_html_start:mcp_html_end]
+        modal_html_start = html_text.index('id="mcp-secret-modal"')
+        modal_html_end = html_text.index('id="skill-distill-modal"')
+        modal_html_slice = html_text[modal_html_start:modal_html_end]
+
+        for label, chunk in (
+            ("MCP Studio HTML", mcp_html_slice),
+            ("MCP Secret Modal HTML", modal_html_slice),
+        ):
+            self.assertNotIn("DPAPI", chunk, f"Found hardcoded DPAPI in {label}")
+            self.assertNotIn(
+                "~/.pai/mcp_vault.json", chunk, f"Found raw vault path in {label}"
+            )
+
+        # Extract MCP Studio JS block
+        mcp_js_start = js_text.index("let _mcpStudioServers = [];")
+        mcp_js_end = js_text.index("function setupPluginForm(")
+        mcp_js_slice = js_text[mcp_js_start:mcp_js_end]
+        self.assertNotIn("DPAPI", mcp_js_slice)
+        self.assertNotIn("~/.pai/mcp_vault.json", mcp_js_slice)
 
 
 if __name__ == "__main__":

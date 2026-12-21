@@ -1078,7 +1078,7 @@
                 <span class="active-badge" id="mcp-servers-count">0 Connected</span>
               </div>
             </div>
-            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and local Vault credentials.</p>
+            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and Local Secret Vault credentials.</p>
 
             <!-- Quick 1-Click MCP Registry Presets -->
             <div class="mcp-preset-pills">
@@ -1109,15 +1109,15 @@
                     <button type="button" id="btn-mcp-import-file" class="mcp-toolbar-btn" title="Import servers from an external mcp.json file into the editor">Import File</button>
                     <input type="file" id="mcp-json-file-input" accept=".json,application/json" class="hidden" aria-label="Import external mcp.json file" />
                     <button type="button" id="btn-mcp-format-json" class="mcp-toolbar-btn" title="Pretty-print mcp.json">Format JSON</button>
-                    <button type="button" id="btn-mcp-vault-secret" class="mcp-toolbar-btn" title="Encrypt a token in DPAPI Vault and insert ${VAULT:<ref>}">Vault Secret</button>
+                    <button type="button" id="btn-mcp-vault-secret" class="mcp-toolbar-btn" title="Save a secret in Local Secret Vault and insert ${VAULT:<ref>}">Add Secret</button>
                   </div>
                 </div>
                 <!-- Plaintext Secret Warning Banner (shown on paste/lint when raw secrets are found) -->
                 <div class="mcp-secret-warning hidden" id="mcp-secret-warning-banner" role="alert">
                   <div class="mcp-secret-warning-text" id="mcp-secret-warning-text">
-                    Plaintext secret detected in mcp.json. Move it to DPAPI Vault before applying.
+                    Plaintext secret detected in mcp.json. Move it to Local Secret Vault before applying.
                   </div>
-                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to DPAPI Vault</button>
+                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to Local Secret Vault</button>
                 </div>
 
                 <!-- Monospace JSON Editor -->
@@ -1137,7 +1137,7 @@
 
                 <!-- Editor Footer Actions -->
                 <div class="mcp-pane-footer">
-                  <span class="mcp-footer-note">DPAPI Vault references encrypted at rest</span>
+                  <span class="mcp-footer-note" id="mcp-vault-footer-note">Local Secret Vault references are stored separately from mcp.json</span>
                   <div class="mcp-footer-actions">
                     <button type="button" id="btn-mcp-probe-changes" class="btn btn-secondary btn-xs" title="Run a read-only pre-save handshake and tool discovery probe">Probe Changes</button>
                     <button type="button" id="btn-mcp-validate-apply" class="btn btn-primary btn-xs" title="Validate mcp.json, review diff, persist, and reconnect changed servers">Validate &amp; Apply</button>
@@ -1191,7 +1191,7 @@
               <div class="tech-details-body">
                 <div><strong>Protocol:</strong> Model Context Protocol (MCP) over local STDIO subprocess or remote Streamable HTTP/SSE.</div>
                 <div><strong>Config storage:</strong> Server definitions are saved in <code>~/.pai/mcp_servers.json</code>.</div>
-                <div><strong>Credential storage:</strong> Access tokens are encrypted at rest via Windows DPAPI on Windows (owner-only <code>0o600</code> local vault on POSIX) and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
+                <div><strong>Credential storage:</strong> <span id="mcp-tech-credential-storage">Stored locally with owner-only file permissions (or Windows Credential Protection on Windows)</span> and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
               </div>
             </details>
 
@@ -3994,7 +3994,12 @@
         <pre id="pai-dialog-code" class="pai-dialog-code a11y-scroll-region hidden" tabindex="0" role="region" aria-label="Dialog command or code details"></pre>
         <div id="pai-dialog-input-wrap" class="form-group hidden" style="margin-top: 12px; margin-bottom: 0;">
           <label class="hidden-accessible" for="pai-dialog-input">Dialog input</label>
-          <input type="text" id="pai-dialog-input" class="input-text" placeholder="" autocomplete="off" />
+          <div class="pai-secret-input-wrap">
+            <input type="text" id="pai-dialog-input" class="input-text" placeholder="" autocomplete="off" />
+            <button type="button" id="pai-dialog-input-toggle" class="pai-secret-toggle-btn hidden" title="Show or hide value" aria-label="Show secret value" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            </button>
+          </div>
         </div>
       </div>
       <div class="modal-footer flex-between">
@@ -4004,6 +4009,68 @@
           <button type="button" class="btn btn-primary" id="pai-dialog-confirm">Confirm</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Unified Add Secret to Local Vault Modal (MCP Studio) -->
+  <div id="mcp-secret-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mcp-secret-modal-title" aria-describedby="mcp-secret-storage-notice">
+    <div class="modal-card mcp-secret-modal-card">
+      <div class="modal-header flex-between">
+        <h3 class="modal-title" id="mcp-secret-modal-title" style="margin: 0;">Add Secret to Local Vault</h3>
+        <button type="button" class="btn-close-modal" id="btn-close-mcp-secret-modal" title="Close" aria-label="Close Add Secret modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="mcp-secret-modal-form" autocomplete="off">
+        <div class="modal-body mcp-secret-modal-body">
+          <div class="mcp-secret-field">
+            <label for="mcp-secret-ref-input" class="mcp-secret-label">Reference Name</label>
+            <input type="text" id="mcp-secret-ref-input" class="input-text mcp-secret-mono-input" placeholder="github_token" autocomplete="off" spellcheck="false" />
+            <p class="mcp-secret-placeholder-preview" id="mcp-secret-placeholder-preview">
+              Placeholder: <code id="mcp-secret-placeholder-code">${VAULT:github_token}</code>
+            </p>
+          </div>
+
+          <div class="mcp-secret-field">
+            <label for="mcp-secret-value-input" class="mcp-secret-label">Secret Value</label>
+            <div class="pai-secret-input-wrap">
+              <input type="password" id="mcp-secret-value-input" class="input-text mcp-secret-mono-input mcp-secret-value-input" placeholder="Paste API key or token..." autocomplete="off" spellcheck="false" />
+              <button type="button" id="btn-toggle-mcp-secret-visibility" class="pai-secret-toggle-btn" title="Show or hide secret" aria-label="Show secret value" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="mcp-secret-field">
+            <span class="mcp-secret-label" id="mcp-secret-placement-label">Placement</span>
+            <div class="mcp-secret-placement-group" id="mcp-secret-placement-group" role="radiogroup" aria-labelledby="mcp-secret-placement-label">
+              <button type="button" id="btn-mcp-secret-place-cursor" class="mcp-secret-placement-btn active" role="radio" aria-checked="true" data-placement="cursor">
+                Insert at cursor (inside string)
+              </button>
+              <button type="button" id="btn-mcp-secret-place-copy" class="mcp-secret-placement-btn" role="radio" aria-checked="false" data-placement="copy">
+                Copy placeholder only
+              </button>
+            </div>
+            <p class="mcp-secret-placement-hint hidden" id="mcp-secret-placement-hint"></p>
+          </div>
+
+          <div class="mcp-secret-error hidden" id="mcp-secret-modal-error" role="alert"></div>
+
+          <div class="mcp-secret-notice-box" id="mcp-secret-storage-notice-box">
+            <svg class="mcp-secret-notice-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <p class="mcp-secret-notice-text" id="mcp-secret-storage-notice">
+              Stored locally with owner-only file permissions. Never written into mcp.json.
+            </p>
+          </div>
+        </div>
+        <div class="modal-footer mcp-secret-modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-mcp-secret-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-mcp-secret-modal">Save &amp; Insert</button>
+        </div>
+      </form>
     </div>
   </div>
 
