@@ -430,8 +430,12 @@
                   <span>Branches (<span id="branches-count-badge">0</span>)</span>
                 </button>
                 <button type="button" id="btn-toggle-documents-drawer" class="btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
                   <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
+                </button>
+                <button type="button" id="btn-toggle-preview-drawer" class="btn-toggle-branches btn-toggle-preview" aria-expanded="false" aria-controls="artifact-preview-drawer" title="Toggle Sandboxed HTML/SVG Preview Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                  <span>Preview (<span id="preview-count-badge">0</span>)</span>
                 </button>
                 <div class="chat-header-actions flex-center-gap">
                   <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
@@ -506,6 +510,11 @@
                             <option value="markdown">Text Only</option>
                           </select>
                         </div>
+                        <label class="chat-opt-row" id="label-auto-open-preview" title="Automatically open the side Preview drawer when a reply finishes with HTML or SVG code">
+                          <span class="chat-opt-label">Auto-open Preview</span>
+                          <input type="checkbox" id="chk-auto-open-preview" class="chat-opt-checkbox" checked />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
                       </div>
 
                       <div class="chat-options-divider"></div>
@@ -861,6 +870,53 @@
             <div class="documents-drawer-footer">
               <span class="rag-footer-status" id="rag-footer-status">Local SQLite RAG · Offline</span>
               <span class="rag-status-dot" aria-hidden="true"></span>
+            </div>
+          </aside>
+          <!-- Right-side Collapsible Sandboxed Artifact Preview Drawer -->
+          <aside class="artifact-preview-drawer collapsed" id="artifact-preview-drawer" aria-label="Sandboxed Artifact Preview" aria-hidden="true" inert>
+            <div class="preview-drawer-header">
+              <div class="preview-drawer-title-group">
+                <h2 class="preview-drawer-title" id="artifact-preview-title">Preview</h2>
+                <label class="sr-only" for="preview-version-select">Preview version</label>
+                <select id="preview-version-select" class="preview-version-select" aria-label="Select preview version" disabled>
+                  <option value="">No versions</option>
+                </select>
+              </div>
+              <button type="button" class="btn-close-preview-drawer" id="btn-close-preview-drawer" title="Close preview drawer" aria-label="Close preview drawer">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="preview-drawer-toolbar">
+              <div class="preview-mode-tabs" role="tablist" aria-label="Preview display mode">
+                <button type="button" id="btn-preview-tab-live" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-stage">Preview</button>
+                <button type="button" id="btn-preview-tab-source" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="artifact-preview-source">Source</button>
+              </div>
+              <div class="preview-svg-controls hidden" id="preview-svg-controls" role="group" aria-label="SVG zoom controls">
+                <button type="button" id="btn-preview-svg-zoom-out" class="preview-toolbar-btn preview-zoom-btn" title="Zoom out SVG" aria-label="Zoom out SVG">&minus;</button>
+                <button type="button" id="btn-preview-svg-zoom-reset" class="preview-toolbar-btn preview-zoom-reset" title="Reset SVG zoom and pan" aria-label="Reset SVG zoom and pan"><span id="preview-svg-zoom-label">100%</span></button>
+                <button type="button" id="btn-preview-svg-zoom-in" class="preview-toolbar-btn preview-zoom-btn" title="Zoom in SVG" aria-label="Zoom in SVG">+</button>
+              </div>
+              <div class="preview-toolbar-actions">
+                <button type="button" id="btn-preview-reload" class="preview-toolbar-btn" title="Reload preview iframe" disabled>Reload</button>
+                <button type="button" id="btn-preview-fullscreen" class="preview-toolbar-btn" aria-pressed="false" title="Toggle fullscreen preview">Fullscreen</button>
+                <button type="button" id="btn-preview-download" class="preview-toolbar-btn" title="Download artifact file" disabled>Download</button>
+              </div>
+            </div>
+            <div class="preview-drawer-body">
+              <div id="artifact-preview-empty" class="preview-drawer-empty">
+                <p>No HTML or SVG previews in this conversation yet.</p>
+                <p class="preview-drawer-empty-hint">Click <strong>Preview</strong> on any fenced <code>html</code> or <code>svg</code> code block to render it in a local-only sandbox.</p>
+              </div>
+              <div id="artifact-preview-stage" class="artifact-preview-stage hidden" role="tabpanel" aria-labelledby="btn-preview-tab-live">
+                <iframe id="artifact-preview-iframe" class="artifact-preview-iframe" sandbox="allow-scripts" title="Sandboxed artifact preview"></iframe>
+              </div>
+              <div id="artifact-preview-source" class="artifact-preview-source hidden" role="tabpanel" aria-labelledby="btn-preview-tab-source">
+                <pre class="artifact-preview-source-pre a11y-scroll-region" tabindex="0" role="region" aria-label="Artifact source code"><code id="artifact-preview-source-code" class="font-mono-target"></code></pre>
+              </div>
+            </div>
+            <div class="preview-drawer-footer">
+              <span class="preview-footer-status">Sandboxed &middot; Local-only</span>
+              <span class="preview-footer-dimensions" id="preview-footer-dimensions">&mdash;</span>
             </div>
           </aside>
         </div>
@@ -4015,6 +4071,7 @@
   <script src="markdown_core.js?v=20261212"></script>
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
+  <script src="artifact_preview_host.js?v=20261221"></script>
   <script src="poller.js?v=20261212"></script>
   <script src="keyboard_menu_helper.js?v=20261212"></script>
   <script src="app.js?v=20261209b"></script>

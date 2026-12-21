@@ -5134,6 +5134,9 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
     if (typeof toggleBranchesDrawer === "function") {
       toggleBranchesDrawer(false);
     }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
+      window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
+    }
     drawer.classList.remove("collapsed");
     drawer.removeAttribute("inert");
     drawer.setAttribute("aria-hidden", "false");
@@ -6413,6 +6416,9 @@ function initChatHistory() {
 
   initBranchesDrawer();
   initDocumentsDrawer();
+  if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.init === "function") {
+    window.HugurArtifactPreviewHost.init();
+  }
 
   chatHistoryReadyPromise = (async () => {
     try {
@@ -6498,6 +6504,9 @@ function toggleBranchesDrawer(forceOpen) {
   if (shouldOpen) {
     if (typeof setDocumentsDrawerOpen === "function") {
       setDocumentsDrawerOpen(false);
+    }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
+      window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
@@ -7737,6 +7746,9 @@ function loadSessionMessages(session) {
 
   if (activeDagState.sessionId !== session.id) {
     resetActiveDagState(session.id);
+  }
+  if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.setActiveSession === "function") {
+    window.HugurArtifactPreviewHost.setActiveSession(session.id, session.messages || []);
   }
 
   const ongoingJob = Array.from(activeChatJobs.values()).find(j => j.targetSessionId === session.id);
@@ -11008,6 +11020,19 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       });
       if (res.is_team && activeProjectPath) {
         loadProjectFiles(activeProjectPath);
+      }
+    }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.registerAssistantMessage === "function") {
+      const completedText =
+        (storedRecord && typeof storedRecord.text === "string" && storedRecord.text) ||
+        (assistantMsgRecord && typeof assistantMsgRecord.text === "string" && assistantMsgRecord.text) ||
+        "";
+      if (completedText) {
+        window.HugurArtifactPreviewHost.registerAssistantMessage(completedText, {
+          sessionId: jobInfo.targetSessionId,
+          messageId: (storedRecord && storedRecord.id) || jobInfo.botMsgId || "",
+          autoOpen: true,
+        });
       }
     }
     syncSendButtonForActiveSession();
@@ -28567,19 +28592,38 @@ function _splitTableCells(line) {
   return inner.split("|").map((c) => c.trim());
 }
 
-function _buildCodeBlockHeaderInnerHtml(language) {
-  return `<span class="code-lang font-mono-target">${language}</span><button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+function _isPreviewableCodeBlock(lang, code) {
+  const norm = String(lang || "").trim().toLowerCase();
+  if (norm === "html" || norm === "htm" || norm === "svg") return true;
+  if (norm === "xml" && /<svg(?:\s|>|\/)/i.test(String(code || ""))) return true;
+  return false;
 }
 
-function _buildCodeBlockHtml(lang, code) {
+function _buildCodeBlockHeaderInnerHtml(language, previewLang) {
+  const previewBtn = previewLang
+    ? `<button type="button" class="btn-preview-code" data-action="preview-code-block" data-preview-lang="${escapeHtml(previewLang)}" title="Open live sandboxed preview" aria-label="Preview ${escapeHtml(previewLang.toUpperCase())} code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Preview</span></button>`
+    : "";
+  const copyBtn = `<button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+  return `<span class="code-lang font-mono-target">${language}</span><div class="code-block-actions">${previewBtn}${copyBtn}</div>`;
+}
+
+function _buildCodeBlockHtml(lang, code, isComplete = true) {
   const rawLang = (lang || "").trim();
   const language = escapeHtml(rawLang || "code");
+  const normLang = rawLang.toLowerCase();
+  const canPreview = isComplete && _isPreviewableCodeBlock(rawLang, code);
+  const previewLang = canPreview
+    ? (normLang === "svg" || normLang === "xml" ? "svg" : "html")
+    : "";
   const codeRegion = renderScrollableCodeRegion(escapeHtml(String(code || "").trim()), {
     label: rawLang ? `Code block (${rawLang})` : "Code block",
     wrapInCode: true,
     codeClass: `language-${rawLang || "code"} font-mono-target`,
   });
-  return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div>${codeRegion}</div>`;
+  const previewAttrs = canPreview
+    ? ` data-previewable="true" data-preview-lang="${escapeHtml(previewLang)}"`
+    : "";
+  return `<div class="code-block-wrapper"${previewAttrs}><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language, previewLang)}</div>${codeRegion}</div>`;
 }
 
 function _buildMdTableHeaderMeta(headers) {
@@ -28622,7 +28666,7 @@ function formatMarkdown(text) {
   // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
   withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
     const idx = codeBlocks.length;
-    codeBlocks.push(_buildCodeBlockHtml(lang, code));
+    codeBlocks.push(_buildCodeBlockHtml(lang, code, false));
     return `\n__CODE_BLOCK_${idx}__\n`;
   });
 
@@ -28811,6 +28855,14 @@ function copyCodeBlock(btn) {
 // Delegated click handler for dynamic UI controls under strict script-src 'self' CSP
 document.addEventListener("click", (e) => {
   if (!e.target || typeof e.target.closest !== "function") return;
+
+  const previewBtn = e.target.closest(".btn-preview-code, [data-action='preview-code-block']");
+  if (previewBtn) {
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.openFromCodeBlockButton === "function") {
+      window.HugurArtifactPreviewHost.openFromCodeBlockButton(previewBtn);
+    }
+    return;
+  }
 
   const copyBtn = e.target.closest(".btn-copy-code, [data-action='copy-code-block']");
   if (copyBtn) {
