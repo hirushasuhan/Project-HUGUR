@@ -322,6 +322,21 @@ def _evict_single_ollama_model(model_name: str, timeout: float) -> bool:
         return False
 
 
+def _model_names_match(a: str, b: str) -> bool:
+    """Case-insensitive model name comparison normalizing implicit ':latest' tags."""
+    na = (a or "").strip().lower()
+    nb = (b or "").strip().lower()
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if ":" not in na and f"{na}:latest" == nb:
+        return True
+    if ":" not in nb and f"{nb}:latest" == na:
+        return True
+    return False
+
+
 def evict_ollama_loaded_models(
     except_model: Optional[str] = None,
     only_model: Optional[str] = None,
@@ -343,30 +358,31 @@ def evict_ollama_loaded_models(
     if only_clean and (len(only_clean) > 256 or any(ord(c) < 32 for c in only_clean)):
         return []
     loaded = list_loaded_ollama_models(timeout=1.0)
-    except_low = (except_model or "").strip().lower()
-    target_low = target_clean.lower()
-    only_low = only_clean.lower()
+    except_clean = (except_model or "").strip()
 
-    if target_low:
+    if target_clean:
         targets = [
-            m_name for m_name in loaded if m_name and m_name.lower() == target_low
+            m_name
+            for m_name in loaded
+            if m_name and _model_names_match(m_name, target_clean)
         ]
-    elif only_low:
+    elif only_clean:
         candidates = list(loaded)
-        if not any(m.lower() == only_low for m in candidates):
+        if not any(_model_names_match(m, only_clean) for m in candidates):
             candidates.append(only_clean)
         targets = [
             m_name
             for m_name in candidates
             if m_name
-            and not (except_low and m_name.lower() == except_low)
-            and m_name.lower() == only_low
+            and not (except_clean and _model_names_match(m_name, except_clean))
+            and _model_names_match(m_name, only_clean)
         ]
     else:
         targets = [
             m_name
             for m_name in loaded
-            if m_name and not (except_low and m_name.lower() == except_low)
+            if m_name
+            and not (except_clean and _model_names_match(m_name, except_clean))
         ]
     if not targets:
         return []
@@ -425,9 +441,12 @@ def eject_resident_model(
         time.sleep(0.25)
 
     status = get_memory_optimizer_status(sidecar_mgr=mgr, include_top_apps=False)
+    evicted_count = len(evicted_models) + (1 if stopped_llama else 0)
     return {
         "evicted_models": evicted_models,
         "stopped_llama": stopped_llama,
+        "evicted_count": evicted_count,
+        "nothing_evicted": evicted_count == 0,
         "status": status,
     }
 
@@ -1174,11 +1193,14 @@ def evict_engine(
             lc.mark_idle("Standby")
 
         snapshot = lc.get_snapshot(sidecar_mgr=mgr)
+        evicted_count = len(evicted)
         return {
             "success": True,
             "target_engine": engine_norm,
             "model": model_name,
             "evicted": evicted,
+            "evicted_count": evicted_count,
+            "nothing_evicted": evicted_count == 0,
             "actions": actions,
             "freed_mb": freed_mb,
             "snapshot": snapshot,

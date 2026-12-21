@@ -681,8 +681,228 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         finally:
             preload_gate.set()
             bridge_server._clear_loading_model()
+            bridge_server._clear_preload_error()
             server.shutdown()
             server.server_close()
+
+    def test_preload_failure_records_sanitized_error_publishes_sse_and_clears_on_retry_or_eject(
+        self,
+    ) -> None:
+        """Failed preloads record sanitized preload_error, emit immediate memory SSE events,
+        expose preload_error in HTTP & SSE payloads, and clear on retry or eject.
+        """
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        server = bridge_server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+
+        headers = {
+            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+            "Content-Type": "application/json",
+        }
+
+        def _req(method: str, path: str, body: dict | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+            return resp.status, json.loads(raw)
+
+        fake_mgr = local_sidecars.SidecarRuntimeManager()
+        bs_mem = bridge_server.memory_optimizer
+        published_events: list[tuple[str, dict]] = []
+        fail_done = threading.Event()
+        real_publish = bridge_server._bridge_event_bus.publish
+
+        def _capture_publish(ev_type: str, payload: dict, **kwargs):
+            published_events.append((ev_type, dict(payload)))
+            if ev_type == "memory" and payload.get("preload_error"):
+                fail_done.set()
+            return real_publish(ev_type, payload, **kwargs)
+
+        mem_stub = {
+            "total_ram_mb": 32768.0,
+            "avail_ram_mb": 14540.0,
+            "vram_mb": 8192.0,
+            "vram_total_mb": 8192.0,
+            "vram_used_mb": 1843.0,
+            "vram_free_mb": 6349.0,
+            "llama_running": False,
+            "ollama_loaded_models": [],
+            "ollama_models_detail": [],
+            "resident_models": [],
+            "active_engines": [],
+        }
+
+        try:
+            bridge_server._clear_loading_model()
+            bridge_server._clear_preload_error()
+
+            # Negative control: traceback details are stripped by sanitizer
+            tb_msg = (
+                "Traceback (most recent call last):\n"
+                '  File "/internal/bridge.py", line 42, in run\n'
+                "RuntimeError: Out of memory allocating KV cache"
+            )
+            sanitized = bridge_server._sanitize_preload_error_message(
+                tb_msg, runtime="ollama"
+            )
+            self.assertNotIn("Traceback", sanitized)
+            self.assertNotIn("/internal/bridge.py", sanitized)
+            self.assertIn("VRAM", sanitized)
+
+            with (
+                patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=fake_mgr
+                ),
+                patch.object(
+                    bridge_server.net_guard,
+                    "guarded_urlopen",
+                    side_effect=OSError("[Errno 111] Connection refused"),
+                ),
+                patch.object(bs_mem, "prepare_memory_for_engine", return_value=None),
+                patch.object(
+                    bs_mem,
+                    "get_memory_optimizer_status",
+                    side_effect=lambda **kwargs: dict(mem_stub),
+                ),
+                patch.object(
+                    bridge_server._bridge_event_bus,
+                    "publish",
+                    side_effect=_capture_publish,
+                ),
+            ):
+                st, body = _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "qwen2.5:latest", "preload": True},
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(body["preloading"])
+                self.assertTrue(
+                    fail_done.wait(timeout=3.0),
+                    "Expected immediate SSE memory event with preload_error on failure",
+                )
+
+                # Verify both start (loading_model set) and failure (preload_error set) events were published
+                mem_events = [p for et, p in published_events if et == "memory"]
+                self.assertTrue(
+                    any(
+                        ev.get("loading_model") == "qwen2.5:latest" for ev in mem_events
+                    )
+                )
+                err_events = [ev for ev in mem_events if ev.get("preload_error")]
+                self.assertGreaterEqual(len(err_events), 1)
+                err_obj = err_events[-1]["preload_error"]
+                self.assertEqual(err_obj["model"], "qwen2.5:latest")
+                self.assertEqual(err_obj["runtime"], "ollama")
+                self.assertIn("unreachable", err_obj["message"].lower())
+                self.assertIsInstance(err_obj["timestamp"], float)
+
+                # Verify HTTP /api/system/memory_status and SSE payload helper match
+                st_http, http_mem = _req("GET", "/api/system/memory_status")
+                self.assertEqual(st_http, 200)
+                self.assertIsNone(http_mem["loading_model"])
+                self.assertEqual(http_mem["preload_error"]["model"], "qwen2.5:latest")
+
+                sse_payload = bridge_server._build_memory_status_payload_dict(
+                    include_apps=False
+                )
+                self.assertEqual(
+                    sse_payload["preload_error"], http_mem["preload_error"]
+                )
+                self.assertEqual(
+                    sse_payload["loading_model"], http_mem["loading_model"]
+                )
+
+                # Verify eject clears preload_error
+                with patch.object(
+                    bs_mem,
+                    "eject_resident_model",
+                    return_value={
+                        "evicted_models": [],
+                        "stopped_llama": False,
+                        "evicted_count": 0,
+                        "nothing_evicted": True,
+                        "status": dict(mem_stub),
+                    },
+                ):
+                    st_ej, ej_body = _req(
+                        "POST",
+                        "/api/models/eject",
+                        {"engine": "ollama", "model": "qwen2.5"},
+                    )
+                    self.assertEqual(st_ej, 200)
+                    self.assertIsNone(ej_body["status"]["preload_error"])
+                    self.assertIsNone(bridge_server._get_preload_error())
+        finally:
+            bridge_server._clear_loading_model()
+            bridge_server._clear_preload_error()
+            server.shutdown()
+            server.server_close()
+
+    def test_sse_memory_event_key_tracks_vram_used_buckets_loading_model_and_preload_error(
+        self,
+    ) -> None:
+        """SSE m_key changes when vram_used_mb shifts by >= 64 MB, loading_model changes,
+        or preload_error timestamp changes, while staying bounded against small GPU jitter.
+        """
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        base = {
+            "avail_ram_mb": 14500.0,
+            "vram_mb": 8192.0,
+            "vram_total_mb": 8192.0,
+            "vram_used_mb": 1024.0,
+            "active_engines": ["Ollama (qwen2.5:latest)"],
+            "loading_model": None,
+            "preload_error": None,
+        }
+        k_base = bridge_server._compute_memory_event_key(base)
+
+        # Minor 8 MB GPU jitter stays in the same 64 MB bucket
+        k_jitter = bridge_server._compute_memory_event_key(
+            {**base, "vram_used_mb": 1032.0}
+        )
+        self.assertEqual(k_base, k_jitter)
+
+        # >= 64 MB VRAM shift changes m_key even though avail_ram_mb and active_engines are constant
+        k_vram_shift = bridge_server._compute_memory_event_key(
+            {**base, "vram_used_mb": 1088.0}
+        )
+        self.assertNotEqual(k_base, k_vram_shift)
+
+        # loading_model transition changes m_key
+        k_loading = bridge_server._compute_memory_event_key(
+            {**base, "loading_model": "qwen2.5:latest"}
+        )
+        self.assertNotEqual(k_base, k_loading)
+
+        # preload_error timestamp transition changes m_key
+        k_err = bridge_server._compute_memory_event_key(
+            {
+                **base,
+                "preload_error": {
+                    "model": "qwen2.5:latest",
+                    "runtime": "ollama",
+                    "message": "Ollama runtime unreachable on localhost.",
+                    "timestamp": 1700000000.123,
+                },
+            }
+        )
+        self.assertNotEqual(k_base, k_err)
 
 
 if __name__ == "__main__":

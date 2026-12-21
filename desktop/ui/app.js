@@ -29999,38 +29999,6 @@ function _getRuntimeResidencySignature(snap) {
   return `${String(snap.state || "IDLE").toUpperCase()}|${snap.active_model || ""}|${resParts}`;
 }
 
-function updateModelTriggerStatusBadge() {
-  const badge = document.getElementById("cmd-model-status-badge");
-  if (!badge) return;
-  const current = (typeof activeModel !== "undefined" && activeModel)
-    ? activeModel
-    : (typeof headerModelSelect !== "undefined" && headerModelSelect ? headerModelSelect.value : "");
-  if (!_isLocalRuntimeModelName(current)) {
-    badge.classList.add("hidden");
-    badge.classList.remove("is-loaded", "is-loading", "is-standby");
-    return;
-  }
-  const snap = _lastRuntimeSnapshot || {};
-  const state = String(snap.state || "IDLE").toUpperCase();
-  const isLoading = state === "LOADING" && _rtModelNamesMatch(snap.active_model || "", current);
-  const isLoaded = Boolean(_getResidentEngineForModel(current, snap));
-
-  badge.classList.remove("hidden", "is-loaded", "is-loading", "is-standby");
-  if (isLoading) {
-    badge.textContent = "Loading";
-    badge.classList.add("is-loading");
-    badge.title = `Warming ${current} weights into memory...`;
-  } else if (isLoaded) {
-    badge.textContent = "Loaded";
-    badge.classList.add("is-loaded");
-    badge.title = `${current} is resident in GPU/RAM memory`;
-  } else {
-    badge.textContent = "Standby";
-    badge.classList.add("is-standby");
-    badge.title = `${current} is installed on disk (not loaded in VRAM)`;
-  }
-}
-
 function renderRuntimeTelemetry(data) {
   if (!data || typeof data !== "object") return;
   _lastRuntimeSnapshot = data;
@@ -30270,14 +30238,34 @@ async function ejectLocalEngine(engine = "all", model = "", triggerBtn = null) {
         renderRuntimeTelemetry(data.snapshot);
       }
     }
+    const evictedModels = Array.isArray(data.evicted_models)
+      ? data.evicted_models
+      : (Array.isArray(data.evicted) ? data.evicted : []);
+    const stoppedLlama = Boolean(data.stopped_llama);
+    const evictedCount = typeof data.evicted_count === "number"
+      ? data.evicted_count
+      : (evictedModels.length + (stoppedLlama && !evictedModels.includes("llama.cpp") ? 1 : 0));
+    const nothingEvicted = typeof data.nothing_evicted === "boolean"
+      ? data.nothing_evicted
+      : evictedCount === 0;
     const label = model || (engine === "all" ? "all local engines" : engine);
-    showToast(
-      data.freed_mb > 0
-        ? `Unloaded ${label} (reclaimed ${data.freed_mb} MB RAM).`
-        : `Unloaded ${label}.`,
-      "success",
-      "Engine Evicted"
-    );
+    if (nothingEvicted) {
+      showToast(
+        engine === "all"
+          ? "No resident local engines were loaded in memory."
+          : `${label} was not resident in memory.`,
+        "info",
+        "Nothing to Eject"
+      );
+    } else {
+      showToast(
+        data.freed_mb > 0
+          ? `Unloaded ${label} (reclaimed ${data.freed_mb} MB RAM).`
+          : `Unloaded ${label}.`,
+        "success",
+        "Engine Evicted"
+      );
+    }
   } catch (err) {
     showToast(`Failed to eject engine: ${err.message}`, "error");
   } finally {
@@ -30419,6 +30407,7 @@ function _formatMemGb(mb, decimals = 1) {
 
 const MEM_POLL_ACTIVE_MS = 5000;
 let _pendingPreloadModel = null;
+let _lastShownPreloadErrorTs = null;
 let _memFastPollsRemaining = 0;
 
 function modelNamesMatch(a, b) {
@@ -30508,19 +30497,27 @@ function updateModelTriggerStatusBadge() {
   const current = activeModel || (headerModelSelect ? headerModelSelect.value : "");
   if (!isLocalModelName(current)) {
     badge.classList.add("hidden");
-    badge.classList.remove("is-loaded", "is-loading", "is-standby");
+    badge.classList.remove("is-loaded", "is-loading", "is-standby", "is-error");
     return;
   }
 
   const loadingName = (_latestMemoryStatus && _latestMemoryStatus.loading_model) || _pendingPreloadModel;
   const isLoading = Boolean(loadingName && modelNamesMatch(loadingName, current));
+  const preloadErr = _latestMemoryStatus && _latestMemoryStatus.preload_error && typeof _latestMemoryStatus.preload_error === "object"
+    ? _latestMemoryStatus.preload_error
+    : null;
+  const hasPreloadError = Boolean(preloadErr && preloadErr.model && modelNamesMatch(preloadErr.model, current));
   const isLoaded = Boolean(getResidentModelEntry(current, _latestMemoryStatus));
 
-  badge.classList.remove("hidden", "is-loaded", "is-loading", "is-standby");
+  badge.classList.remove("hidden", "is-loaded", "is-loading", "is-standby", "is-error");
   if (isLoading) {
     badge.textContent = "Loading";
     badge.classList.add("is-loading");
     badge.title = `Warming ${current} weights into memory...`;
+  } else if (hasPreloadError) {
+    badge.textContent = "Load Failed";
+    badge.classList.add("is-error");
+    badge.title = preloadErr.message || `Failed to load ${current}`;
   } else if (isLoaded) {
     badge.textContent = "Loaded";
     badge.classList.add("is-loaded");
@@ -30529,6 +30526,53 @@ function updateModelTriggerStatusBadge() {
     badge.textContent = "Standby";
     badge.classList.add("is-standby");
     badge.title = `${current} is installed on disk (not loaded in VRAM)`;
+  }
+}
+
+async function retryPreloadModel(modelName, triggerBtn = null) {
+  const target = String(modelName || activeModel || "").trim();
+  if (!target) return;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Retrying...";
+  }
+  _pendingPreloadModel = target;
+  if (_latestMemoryStatus && typeof _latestMemoryStatus === "object") {
+    _latestMemoryStatus = { ..._latestMemoryStatus, preload_error: null, loading_model: target };
+  }
+  updateModelTriggerStatusBadge();
+  if (_latestMemoryStatus) {
+    renderUnifiedMemoryPane(_latestMemoryStatus);
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/models/switch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: target, preload: true }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data || !data.success) {
+      throw new Error((data && data.error) || `HTTP ${res.status}`);
+    }
+    if (data.preloading) {
+      _pendingPreloadModel = data.loading_model || target;
+      updateModelTriggerStatusBadge();
+      triggerActiveMemoryPolling(true);
+      showToast(`Retrying load for ${target}...`, "info", "Preloading Model");
+    } else {
+      _pendingPreloadModel = null;
+      updateModelTriggerStatusBadge();
+    }
+  } catch (err) {
+    _pendingPreloadModel = null;
+    updateModelTriggerStatusBadge();
+    showToast(`Failed to retry loading ${target}: ${err.message}`, "error", "Retry Failed");
+    await refreshMemoryOptimizerPill(false);
+  } finally {
+    if (triggerBtn && document.body.contains(triggerBtn)) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = "Retry Load";
+    }
   }
 }
 
@@ -30719,7 +30763,63 @@ function renderUnifiedMemoryPane(data) {
   syncHardwareProfileSelects(_activeHwProfile);
 
   if (advEl) {
-    if (data.freed_mb && Number(data.freed_mb) > 0) {
+    const preloadErr = data.preload_error && typeof data.preload_error === "object" && data.preload_error.message
+      ? data.preload_error
+      : null;
+    if (preloadErr) {
+      advEl.textContent = "";
+      advEl.className = "cmd-mem-advisory error";
+      const bodyEl = document.createElement("div");
+      bodyEl.className = "cmd-mem-advisory-body";
+
+      const iconSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      iconSvg.setAttribute("class", "cmd-mem-advisory-icon");
+      iconSvg.setAttribute("viewBox", "0 0 24 24");
+      iconSvg.setAttribute("width", "15");
+      iconSvg.setAttribute("height", "15");
+      iconSvg.setAttribute("fill", "none");
+      iconSvg.setAttribute("stroke", "currentColor");
+      iconSvg.setAttribute("stroke-width", "2");
+      iconSvg.setAttribute("aria-hidden", "true");
+      const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      circle.setAttribute("cx", "12");
+      circle.setAttribute("cy", "12");
+      circle.setAttribute("r", "10");
+      const line1 = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      line1.setAttribute("x1", "12");
+      line1.setAttribute("y1", "8");
+      line1.setAttribute("x2", "12");
+      line1.setAttribute("y2", "12");
+      const line2 = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      line2.setAttribute("x1", "12");
+      line2.setAttribute("y1", "16");
+      line2.setAttribute("x2", "12.01");
+      line2.setAttribute("y2", "16");
+      iconSvg.appendChild(circle);
+      iconSvg.appendChild(line1);
+      iconSvg.appendChild(line2);
+
+      const textEl = document.createElement("span");
+      textEl.className = "cmd-mem-advisory-text";
+      const errModel = String(preloadErr.model || activeModel || "local model");
+      textEl.textContent = `Preload failed for ${errModel}: ${String(preloadErr.message)}`;
+
+      bodyEl.appendChild(iconSvg);
+      bodyEl.appendChild(textEl);
+
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "cmd-mem-retry-btn";
+      retryBtn.id = "btn-popover-retry-load";
+      retryBtn.textContent = "Retry Load";
+      retryBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        retryPreloadModel(errModel, retryBtn);
+      });
+
+      advEl.appendChild(bodyEl);
+      advEl.appendChild(retryBtn);
+    } else if (data.freed_mb && Number(data.freed_mb) > 0) {
       const actionsTxt = Array.isArray(data.actions) && data.actions.length ? ` · ${data.actions.join(" · ")}` : "";
       advEl.textContent = `Reclaimed ${data.freed_mb} MB RAM${actionsTxt}`;
       advEl.className = `cmd-mem-advisory${availMb < 1500 ? " warn" : ""}`;
@@ -30746,8 +30846,18 @@ function applyMemoryStatusPayload(data) {
 
   if (data.loading_model) {
     _pendingPreloadModel = data.loading_model;
-  } else if (_pendingPreloadModel) {
+  } else if (Object.prototype.hasOwnProperty.call(data, "loading_model") && _pendingPreloadModel) {
     _pendingPreloadModel = null;
+  }
+
+  const preloadErr = data.preload_error && typeof data.preload_error === "object" ? data.preload_error : null;
+  if (preloadErr && preloadErr.timestamp && preloadErr.timestamp !== _lastShownPreloadErrorTs) {
+    _lastShownPreloadErrorTs = preloadErr.timestamp;
+    const errModel = preloadErr.model || activeModel || "local model";
+    const errMsg = preloadErr.message || "Could not warm model into memory.";
+    if (typeof showToast === "function") {
+      showToast(`Preload failed for ${errModel}: ${errMsg}`, "error", "Model Load Failed");
+    }
   }
   updateUnifiedHeaderTrigger();
   renderUnifiedMemoryPane(data);
@@ -31035,12 +31145,31 @@ async function ejectResidentModel({ model = "", engine = "ollama", ejectAll = fa
     } else {
       await refreshMemoryOptimizerPill(false);
     }
-    if (ejectAll) {
+    const evictedModels = Array.isArray(data.evicted_models)
+      ? data.evicted_models
+      : (Array.isArray(data.evicted) ? data.evicted : []);
+    const stoppedLlama = Boolean(data.stopped_llama);
+    const evictedCount = typeof data.evicted_count === "number"
+      ? data.evicted_count
+      : (evictedModels.length + (stoppedLlama ? 1 : 0));
+    const nothingEvicted = typeof data.nothing_evicted === "boolean"
+      ? data.nothing_evicted
+      : evictedCount === 0;
+
+    if (nothingEvicted) {
+      if (ejectAll) {
+        showToast("No resident local models were loaded in memory.", "info", "Nothing to Eject");
+      } else if (engine === "llama.cpp") {
+        showToast("llama.cpp sidecar was not running.", "info", "Nothing to Stop");
+      } else {
+        showToast(`${model || "Model"} was not resident in memory.`, "info", "Not Loaded");
+      }
+    } else if (ejectAll) {
       showToast("Ejected all resident local models.", "success", "VRAM Cleared");
     } else if (engine === "llama.cpp") {
       showToast("Stopped llama.cpp sidecar.", "success", "Engine Stopped");
     } else {
-      showToast(`Ejected ${model} from memory.`, "success", "Model Ejected");
+      showToast(`Ejected ${evictedModels[0] || model} from memory.`, "success", "Model Ejected");
     }
   } catch (err) {
     showToast(`Failed to eject model: ${err.message}`, "error");
