@@ -4812,7 +4812,9 @@ function renderChatAttachmentsTray() {
   if (typeof updateDocumentsActiveBadge === "function") updateDocumentsActiveBadge();
   if (!chatAttachmentsTray) return;
   const atts = Array.isArray(currentChatAttachments) ? currentChatAttachments : [];
-  const pending = Array.isArray(pendingAttachmentParses) ? pendingAttachmentParses : [];
+  const pending = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
+    : [];
   const activeCols = (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
     .map(cid => {
       const found = (typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : []).find(c => c.id === cid);
@@ -4853,7 +4855,8 @@ function renderChatAttachmentsTray() {
     let effectiveContextTokens = 0;
     atts.forEach((att) => {
       const tok = getAttachmentTokenEstimate(att);
-      if (att.type !== "image" && ((att.fit_mode || "inline") === "auto_chunk" || att.auto_rag)) {
+      const effectiveFitMode = att.fit_mode || att.recommended_fit_mode || (att.auto_rag ? "auto_chunk" : "inline");
+      if (att.type !== "image" && effectiveFitMode === "auto_chunk") {
         // Smart excerpts injects top-k sections (~1.6k tokens) instead of the entire file
         effectiveContextTokens += Math.min(tok, Math.max(1200, Math.round(ctxWin * 0.12)));
       } else {
@@ -5057,7 +5060,11 @@ async function parseAndAddAttachment(file, options = {}) {
     );
     return;
   }
-  if (currentChatAttachments.length + pendingAttachmentParses.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+  const pendingList = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
+    : null;
+  const pendingCount = pendingList ? pendingList.length : 0;
+  if (currentChatAttachments.length + pendingCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
     showToast(`Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message reached.`, "warning", "Attachment Limit");
     return;
   }
@@ -5067,14 +5074,15 @@ async function parseAndAddAttachment(file, options = {}) {
   }
   const currentTotalBytes =
     currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0) +
-    pendingAttachmentParses.reduce((sum, p) => sum + (Number(p.size) || 0), 0);
+    (pendingList ? pendingList.reduce((sum, p) => sum + (Number(p.size) || 0), 0) : 0);
   if (currentTotalBytes + (Number(file.size) || 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
     showToast(`Total attachment payload exceeds 100 MB limit for a single message.`, "warning", "Payload Limit");
     return;
   }
 
-  const abortController = new AbortController();
-  const pendingId = `pending-att-${Date.now()}-${++pendingAttachmentSeq}`;
+  const abortController = typeof AbortController === "function" ? new AbortController() : { signal: undefined, abort() {} };
+  const pendingSeqVal = typeof pendingAttachmentSeq !== "undefined" ? ++pendingAttachmentSeq : 0;
+  const pendingId = `pending-att-${Date.now()}-${pendingSeqVal}`;
   const reader = new FileReader();
   const pendingEntry = {
     id: pendingId,
@@ -5090,18 +5098,24 @@ async function parseAndAddAttachment(file, options = {}) {
   };
 
   const cleanupPendingEntry = () => {
-    const idx = pendingAttachmentParses.findIndex((p) => p && p.id === pendingId);
-    if (idx !== -1) {
-      pendingAttachmentParses.splice(idx, 1);
+    if (pendingList) {
+      const idx = pendingList.findIndex((p) => p && p.id === pendingId);
+      if (idx !== -1) {
+        pendingList.splice(idx, 1);
+      }
     }
-    renderChatAttachmentsTray();
-    syncAttachmentSendGuardState();
+    if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+    if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState();
   };
 
-  pendingAttachmentParses.push(pendingEntry);
-  attachmentInspectorCollapsed = false;
-  renderChatAttachmentsTray();
-  syncAttachmentSendGuardState({ announce: true });
+  if (pendingList) {
+    pendingList.push(pendingEntry);
+  }
+  if (typeof attachmentInspectorCollapsed !== "undefined") {
+    attachmentInspectorCollapsed = false;
+  }
+  if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+  if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
 
   return new Promise((resolve) => {
     reader.onload = async () => {
@@ -11921,7 +11935,9 @@ function renderAttachmentsHtml(attachments = []) {
         const estTok = getAttachmentTokenEstimate(att);
         const thumbUrl = getAttachmentThumbnailUrl(att);
         const isImg = att.type === "image" || Boolean(thumbUrl);
-        const previewKey = registerRenderedAttachmentForPreview(att);
+        const previewKey = typeof registerRenderedAttachmentForPreview === "function"
+          ? registerRenderedAttachmentForPreview(att)
+          : "";
 
         if (isImg) {
           const thumbEl = thumbUrl
