@@ -3051,10 +3051,7 @@ function switchTab(tab) {
     if (typeof initRuntimeDiagnosticsConsole === "function") {
       initRuntimeDiagnosticsConsole();
       refreshRuntimeDiagnostics({ includeCounts: true });
-      syncRuntimeDiagnosticsPolling();
     }
-  } else if (typeof stopRuntimeDiagnosticsPolling === "function") {
-    stopRuntimeDiagnosticsPolling();
   }
   if (tab === "developer") {
     if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
@@ -26053,6 +26050,7 @@ function setupSettings() {
 
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
     loadDoctorTelemetry({ fresh: true });
+    refreshRuntimeDiagnostics({ includeCounts: true });
     showToast("System diagnostics refreshed!", "info");
   });
 
@@ -26191,36 +26189,9 @@ function applyStoredSettings() {
 const HUGUR_REPORT_ISSUE_URL = "https://github.com/hirushasuhan/Project-HUGUR/issues/new/choose";
 
 let _diagConsoleInitialized = false;
-let _diagActiveSubTab = "logs";
-let _diagSearchDebounce = null;
+let _diagActiveSubTab = "sidecars";
 let _diagRequestInFlight = false;
-
-const _diagPoller = createSingleFlightPoller(async () => {
-  const autoChk = document.getElementById("diag-auto-refresh");
-  if (!isSettingsTabActive() || !autoChk || !autoChk.checked) {
-    _diagPoller.stop();
-    return;
-  }
-  await refreshRuntimeDiagnostics({ includeCounts: false });
-}, 5000);
-
-function isSettingsTabActive() {
-  const settingsView = document.getElementById("view-settings");
-  return Boolean(settingsView && settingsView.classList.contains("active"));
-}
-
-function stopRuntimeDiagnosticsPolling() {
-  _diagPoller.stop();
-}
-
-function syncRuntimeDiagnosticsPolling() {
-  const autoChk = document.getElementById("diag-auto-refresh");
-  if (!autoChk || !autoChk.checked || !isSettingsTabActive()) {
-    stopRuntimeDiagnosticsPolling();
-    return;
-  }
-  _diagPoller.start(false);
-}
+let _settingsHealthMenusInitialized = false;
 
 function _diagCreateCell(text, className) {
   const td = document.createElement("td");
@@ -26229,37 +26200,21 @@ function _diagCreateCell(text, className) {
   return td;
 }
 
-function renderRuntimeLogsTable(logs) {
-  const tbody = document.getElementById("diag-logs-tbody");
+function renderDiagnosticsTableError(tbodyId, colSpan, subject, err, onRetry, panelKey) {
+  const tbody = document.getElementById(tbodyId);
   if (!tbody) return;
   tbody.replaceChildren();
-  const rows = Array.isArray(logs) ? logs : [];
-  if (rows.length === 0) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 4;
-    td.className = "runtime-diag-empty";
-    td.textContent = "No runtime log entries match the current filters.";
-    tr.appendChild(td);
-    tbody.appendChild(tr);
-    return;
-  }
-  rows.forEach((entry) => {
-    const tr = document.createElement("tr");
-    const lvl = String(entry.level || "INFO").toUpperCase();
-    const lvlClass =
-      lvl === "ERROR"
-        ? "col-level diag-level-error"
-        : lvl === "WARN"
-        ? "col-level diag-level-warn"
-        : lvl === "DEBUG"
-        ? "col-level diag-level-debug"
-        : "col-level diag-level-info";
-    tr.appendChild(_diagCreateCell(entry.time || entry.ts || "--:--:--", "col-time"));
-    tr.appendChild(_diagCreateCell(lvl, lvlClass));
-    tr.appendChild(_diagCreateCell(entry.source || "bridge", "col-source"));
-    tr.appendChild(_diagCreateCell(entry.message || "", "col-msg"));
-    tbody.appendChild(tr);
+  const tr = document.createElement("tr");
+  const td = document.createElement("td");
+  td.colSpan = colSpan;
+  td.className = "runtime-diag-error-cell";
+  tr.appendChild(td);
+  tbody.appendChild(tr);
+  const errDetail = err && typeof err === "object" && err.message ? err.message : String(err || "");
+  renderPanelErrorState(td, {
+    message: formatPanelErrorMessage(subject, errDetail),
+    onRetry,
+    panelKey,
   });
 }
 
@@ -26363,21 +26318,6 @@ function renderRecentTracesTable(spans) {
   });
 }
 
-async function fetchRuntimeLogs() {
-  const levelSel = document.getElementById("diag-log-level");
-  const searchEl = document.getElementById("diag-log-search");
-  const params = new URLSearchParams();
-  if (levelSel && levelSel.value) params.set("level", levelSel.value);
-  if (searchEl && searchEl.value.trim()) params.set("q", searchEl.value.trim());
-  params.set("limit", "200");
-  const res = await fetch(`${API_BASE}/api/logs?${params.toString()}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  const pathEl = document.getElementById("diag-log-file-path");
-  if (pathEl && data.log_file) pathEl.textContent = data.log_file;
-  renderRuntimeLogsTable(data.logs || []);
-}
-
 async function fetchRuntimeSidecars() {
   const res = await fetch(`${API_BASE}/api/system/sidecars`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -26392,139 +26332,228 @@ async function fetchRuntimeTraces() {
   renderRecentTracesTable(data.spans || []);
 }
 
+async function retryRuntimeDiagnosticsPanel(panel) {
+  if (panel === "traces") {
+    try {
+      await fetchRuntimeTraces();
+    } catch (err) {
+      renderDiagnosticsTableError(
+        "diag-traces-tbody",
+        5,
+        "recent execution traces",
+        err,
+        () => retryRuntimeDiagnosticsPanel("traces"),
+        "runtime-diag-traces"
+      );
+    }
+    return;
+  }
+  try {
+    await fetchRuntimeSidecars();
+  } catch (err) {
+    renderDiagnosticsTableError(
+      "diag-sidecars-tbody",
+      3,
+      "local sidecars status",
+      err,
+      () => retryRuntimeDiagnosticsPanel("sidecars"),
+      "runtime-diag-sidecars"
+    );
+  }
+}
+
 async function refreshRuntimeDiagnostics(options = {}) {
   if (_diagRequestInFlight) return;
   _diagRequestInFlight = true;
   try {
     const includeCounts = Boolean(options.includeCounts);
     if (includeCounts) {
-      await Promise.allSettled([fetchRuntimeLogs(), fetchRuntimeSidecars(), fetchRuntimeTraces()]);
-    } else if (_diagActiveSubTab === "sidecars") {
-      await fetchRuntimeSidecars();
+      const [sidecarResult, traceResult] = await Promise.allSettled([
+        fetchRuntimeSidecars(),
+        fetchRuntimeTraces(),
+      ]);
+      if (sidecarResult.status === "rejected") {
+        renderDiagnosticsTableError(
+          "diag-sidecars-tbody",
+          3,
+          "local sidecars status",
+          sidecarResult.reason,
+          () => retryRuntimeDiagnosticsPanel("sidecars"),
+          "runtime-diag-sidecars"
+        );
+      }
+      if (traceResult.status === "rejected") {
+        renderDiagnosticsTableError(
+          "diag-traces-tbody",
+          5,
+          "recent execution traces",
+          traceResult.reason,
+          () => retryRuntimeDiagnosticsPanel("traces"),
+          "runtime-diag-traces"
+        );
+      }
     } else if (_diagActiveSubTab === "traces") {
-      await fetchRuntimeTraces();
+      try {
+        await fetchRuntimeTraces();
+      } catch (err) {
+        renderDiagnosticsTableError(
+          "diag-traces-tbody",
+          5,
+          "recent execution traces",
+          err,
+          () => retryRuntimeDiagnosticsPanel("traces"),
+          "runtime-diag-traces"
+        );
+      }
     } else {
-      await fetchRuntimeLogs();
+      try {
+        await fetchRuntimeSidecars();
+      } catch (err) {
+        renderDiagnosticsTableError(
+          "diag-sidecars-tbody",
+          3,
+          "local sidecars status",
+          err,
+          () => retryRuntimeDiagnosticsPanel("sidecars"),
+          "runtime-diag-sidecars"
+        );
+      }
     }
-  } catch (err) {
-    console.warn("Runtime diagnostics refresh failed:", err);
   } finally {
     _diagRequestInFlight = false;
   }
 }
 
 function switchRuntimeDiagSubTab(subTab) {
-  _diagActiveSubTab = subTab || "logs";
+  _diagActiveSubTab = subTab === "traces" ? "traces" : "sidecars";
   document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
     const active = btn.getAttribute("data-diag-tab") === _diagActiveSubTab;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
-  ["logs", "sidecars", "traces"].forEach((key) => {
+  ["sidecars", "traces"].forEach((key) => {
     const panel = document.getElementById(`diag-panel-${key}`);
     if (panel) panel.classList.toggle("active", key === _diagActiveSubTab);
   });
   refreshRuntimeDiagnostics({ includeCounts: false });
 }
 
-function buildDiagnosticsPlainTextSummary(exportData) {
-  const doc = (exportData && exportData.doctor) || {};
-  const hw = doc.hardware || {};
-  const ram = doc.ram || {};
-  const sidecars = (exportData && exportData.sidecars) || {};
-  const traces = Array.isArray(exportData && exportData.traces) ? exportData.traces : [];
-  const logs = Array.isArray(exportData && exportData.logs) ? exportData.logs : [];
-  const errCount = logs.filter((l) => String(l.level || "").toUpperCase() === "ERROR").length;
-  const warnCount = logs.filter((l) => String(l.level || "").toUpperCase() === "WARN").length;
-  const recentErrors = logs
-    .filter((l) => String(l.level || "").toUpperCase() === "ERROR")
-    .slice(-3)
-    .map((l) => `  - [${l.time || l.ts || ""}] (${l.source || "bridge"}) ${l.message || ""}`);
+function setupSettingsHealthMenus() {
+  if (_settingsHealthMenusInitialized) return;
+  const menuSpecs = [
+    {
+      trigger: document.getElementById("btn-export-diagnostics-menu"),
+      menu: document.getElementById("settings-export-diagnostics-menu"),
+    },
+    {
+      trigger: document.getElementById("btn-health-tools-menu"),
+      menu: document.getElementById("settings-health-tools-menu"),
+    },
+  ].filter((spec) => spec.trigger && spec.menu);
 
-  const lines = [
-    "HUGUR Studio Diagnostics Summary (Redacted)",
-    `Exported: ${(exportData && exportData.exported_at) || new Date().toISOString()}`,
-    `Version: ${(exportData && exportData.app_version) || "unknown"}`,
-    `OS: ${hw.os || doc.platform || "unknown"} | Python: ${doc.python_version || "unknown"}`,
-    `CPU: ${hw.cpu || "unknown"}`,
-    `RAM: ${ram.total_gb ?? hw.ram_total_gb ?? "?"} GB Total (${ram.available_gb ?? "?"} GB Free)`,
-    `Active Model: ${doc.active_model || "none"} | Internet: ${doc.internet_enabled ? "ON" : "OFF"}`,
-    `Sidecars: llama-server=${sidecars.llama_cpp_running ? "running" : sidecars.llama_cpp_available ? "ready" : "missing"}, sd-cli=${sidecars.sd_cpp_available ? "ready" : "missing"}`,
-    `Recent Traces: ${traces.length} | Buffered Logs: ${logs.length} (${errCount} ERROR, ${warnCount} WARN)`,
-  ];
-  if (recentErrors.length > 0) {
-    lines.push("Recent Errors:");
-    lines.push(...recentErrors);
-  }
-  return lines.join("\n");
-}
+  if (menuSpecs.length === 0) return;
+  _settingsHealthMenusInitialized = true;
 
-async function copyTextToClipboardSafe(text) {
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (_) {}
-  }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
-  try {
-    ok = document.execCommand("copy");
-  } catch (_) {}
-  document.body.removeChild(ta);
-  return ok;
+  const closeAllMenus = ({ exceptMenu = null, restoreFocusTrigger = null } = {}) => {
+    menuSpecs.forEach(({ trigger, menu }) => {
+      if (menu === exceptMenu) return;
+      menu.classList.add("hidden");
+      trigger.setAttribute("aria-expanded", "false");
+    });
+    if (restoreFocusTrigger && typeof restoreFocusTrigger.focus === "function") {
+      restoreFocusTrigger.focus();
+    }
+  };
+
+  menuSpecs.forEach(({ trigger, menu }) => {
+    const isMenuOpen = () => !menu.classList.contains("hidden");
+    let controller = null;
+
+    const openMenu = ({ focusMode = "first" } = {}) => {
+      closeAllMenus({ exceptMenu: menu });
+      menu.classList.remove("hidden");
+      trigger.setAttribute("aria-expanded", "true");
+      if (controller) {
+        controller.syncRovingTabindex();
+        if (focusMode === "last") {
+          controller.focusLastItem();
+        } else if (focusMode === "first") {
+          controller.focusFirstItem();
+        }
+      }
+    };
+
+    const closeMenu = ({ restoreFocus = false } = {}) => {
+      menu.classList.add("hidden");
+      trigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus && typeof trigger.focus === "function") {
+        trigger.focus();
+      }
+    };
+
+    if (
+      window.HugurKeyboardMenu &&
+      typeof window.HugurKeyboardMenu.createCompositeMenuController === "function"
+    ) {
+      controller = window.HugurKeyboardMenu.createCompositeMenuController({
+        trigger,
+        menu,
+        itemSelector: '[role="menuitem"]',
+        isOpen: isMenuOpen,
+        closeOnTab: true,
+        onOpenMenu: ({ focusMode } = {}) => {
+          openMenu({ focusMode: focusMode || "first" });
+        },
+        onCloseMenu: ({ restoreFocus = false } = {}) => {
+          closeMenu({ restoreFocus });
+        },
+        onActivateItem: (itemEl) => {
+          closeMenu({ restoreFocus: false });
+          itemEl.click();
+        },
+      });
+    }
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isMenuOpen()) {
+        closeMenu({ restoreFocus: false });
+      } else {
+        openMenu({ focusMode: "none" });
+      }
+    });
+
+    menu.addEventListener("click", (e) => {
+      const item = e.target && typeof e.target.closest === "function"
+        ? e.target.closest('[role="menuitem"]')
+        : null;
+      if (item) {
+        closeMenu({ restoreFocus: false });
+      }
+    });
+  });
+
+  document.addEventListener("click", (e) => {
+    const insideAny = menuSpecs.some(
+      ({ trigger, menu }) => menu.contains(e.target) || trigger.contains(e.target)
+    );
+    if (!insideAny) {
+      closeAllMenus();
+    }
+  });
 }
 
 function initRuntimeDiagnosticsConsole() {
   if (_diagConsoleInitialized) return;
   _diagConsoleInitialized = true;
 
+  setupSettingsHealthMenus();
+
   document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "logs");
+      switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "sidecars");
     });
   });
-
-  const levelSel = document.getElementById("diag-log-level");
-  if (levelSel) {
-    levelSel.addEventListener("change", () => {
-      if (_diagActiveSubTab !== "logs") {
-        switchRuntimeDiagSubTab("logs");
-      } else {
-        refreshRuntimeDiagnostics({ includeCounts: false });
-      }
-    });
-  }
-
-  const searchEl = document.getElementById("diag-log-search");
-  if (searchEl) {
-    searchEl.addEventListener("input", () => {
-      if (_diagSearchDebounce) clearTimeout(_diagSearchDebounce);
-      _diagSearchDebounce = setTimeout(() => {
-        if (_diagActiveSubTab !== "logs") {
-          switchRuntimeDiagSubTab("logs");
-        } else {
-          refreshRuntimeDiagnostics({ includeCounts: false });
-        }
-      }, 220);
-    });
-  }
-
-  const autoChk = document.getElementById("diag-auto-refresh");
-  if (autoChk) {
-    autoChk.addEventListener("change", () => {
-      syncRuntimeDiagnosticsPolling();
-      if (autoChk.checked && isSettingsTabActive()) {
-        refreshRuntimeDiagnostics({ includeCounts: false });
-      }
-    });
-  }
 
   const btnDiagRefresh = document.getElementById("btn-diag-refresh");
   if (btnDiagRefresh) {
@@ -26538,7 +26567,7 @@ function initRuntimeDiagnosticsConsole() {
     btnExportJson.addEventListener("click", async () => {
       btnExportJson.disabled = true;
       try {
-        const res = await fetch(`${API_BASE}/api/diagnostics/export`);
+        const res = await fetch(`${API_BASE}/api/diagnostics/bundle?format=json`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const payload = await res.json();
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -26551,7 +26580,7 @@ function initRuntimeDiagnosticsConsole() {
         a.click();
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast("Redacted diagnostics JSON downloaded.", "success", "Diagnostics Exported");
+        showToast("Redacted diagnostics JSON snapshot downloaded.", "success", "Diagnostics Exported");
       } catch (err) {
         showToast(`Diagnostics export failed: ${err.message}`, "error");
       } finally {
@@ -26559,32 +26588,17 @@ function initRuntimeDiagnosticsConsole() {
       }
     });
   }
-
-  const btnReportIssue = document.getElementById("btn-report-diagnostics-issue");
-  if (btnReportIssue) {
-    btnReportIssue.addEventListener("click", () => {
-      hugurOpenExternalUrl(HUGUR_REPORT_ISSUE_URL);
-    });
-  }
 }
 
 function navigateToSettingsDiagnostics() {
   switchTab("settings");
-  const card = document.getElementById("settings-runtime-diagnostics-card");
+  const card = document.getElementById("settings-system-health-card");
   if (card && typeof card.scrollIntoView === "function") {
     requestAnimationFrame(() => {
       card.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
 }
-
-(function bindStatusIndicatorNavigation() {
-  const indicator = document.querySelector(".status-indicator");
-  if (indicator && !indicator._boundDiagNav) {
-    indicator._boundDiagNav = true;
-    indicator.addEventListener("click", navigateToSettingsDiagnostics);
-  }
-})();
 
 // Server Health Heartbeat
 function applyHealthStatusPayload(data) {
@@ -26754,7 +26768,7 @@ async function exportDiagnosticsBundle() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = prevText || "Export Diagnostics Bundle";
+      btn.textContent = prevText || "Download ZIP Bundle";
     }
   }
 }
@@ -26771,11 +26785,11 @@ function buildDiagnosticsPlainTextSummary(exportData) {
   const recentErrors = logs
     .filter((l) => String(l.level || "").toUpperCase() === "ERROR")
     .slice(-3)
-    .map((l) => `  - [${l.ts || l.ts_iso || ""}] (${l.source || "bridge-server"}) ${l.message || ""}`);
+    .map((l) => `  - [${l.ts || l.ts_iso || l.time || ""}] (${l.source || "bridge-server"}) ${l.message || ""}`);
 
   const lines = [
     "HUGUR Studio Diagnostics Summary (Redacted)",
-    `Generated: ${(exportData && exportData.generated_at) || new Date().toISOString()}`,
+    `Generated: ${(exportData && (exportData.generated_at || exportData.exported_at)) || new Date().toISOString()}`,
     `Version: ${(exportData && exportData.app_version) || "unknown"}`,
     `OS: ${hw.os || doc.platform || "unknown"} | Python: ${doc.python_version || "unknown"}`,
     `CPU: ${hw.cpu || "unknown"}`,
@@ -27080,7 +27094,20 @@ function setupDeveloperLogsAndHealth() {
         closePopover();
       }
     });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !popover.classList.contains("hidden")) {
+        e.preventDefault();
+        closePopover();
+        if (typeof engineBtn.focus === "function") engineBtn.focus();
+      }
+    });
   }
+
+  document.getElementById("popover-open-diagnostics-btn")?.addEventListener("click", () => {
+    closePopover();
+    navigateToSettingsDiagnostics();
+  });
 
   document.getElementById("popover-view-logs-btn")?.addEventListener("click", () => {
     closePopover();
