@@ -21,27 +21,6 @@
     return `${prefix || "mcp-ctrl"}-${_a11yIdSeq}`;
   }
 
-  function _createAccessibleIconButton(opts) {
-    const cfg = opts || {};
-    const label = String(cfg.label || "").trim();
-    if (!label) {
-      throw new Error("Accessible icon button requires a non-empty label");
-    }
-    const btn = _el("button", cfg.className || "");
-    btn.type = cfg.type || "button";
-    btn.setAttribute("aria-label", label);
-    btn.title = cfg.title || label;
-    if (cfg.iconText) {
-      const sym = _el("span", "", cfg.iconText);
-      sym.setAttribute("aria-hidden", "true");
-      btn.appendChild(sym);
-    }
-    if (typeof cfg.onClick === "function") {
-      btn.addEventListener("click", cfg.onClick);
-    }
-    return btn;
-  }
-
   function _createLabeledSelect(opts) {
     const cfg = opts || {};
     const labelText = String(cfg.label || "").trim();

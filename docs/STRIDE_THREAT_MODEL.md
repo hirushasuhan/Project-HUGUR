@@ -461,6 +461,17 @@ Residual: `confirm: true` on `POST /api/models/storage` is a caller-supplied saf
 
 Residual: client-side send guarding is a UX/defense-in-depth control; any direct loopback API caller holding `X-PAI-Token` can still invoke `/api/chat/submit` independently.
 
+### T109 — Legacy inline terminal permission dock and dead Desktop UI symbol hygiene (B1)
+
+- **Spoofing:** Retaining an unmaintained legacy `showChatPermissionDock` helper alongside the centralized Security & Verification Drawer risked accidental invocation of a divergent approval surface; deleting `showChatPermissionDock` leaves `#chat-interactive-dock` exclusively for clarification prompts via `showChatQuestionDock`.
+- **Tampering:** Removing six unused top-level DOM bindings (`btnOpenSettings`, `saveStatusNotice`, `configuredModelsList`, `configuredCountSpan`, `settingsModal`, `btnCloseSettings`), `_officePollTimer`, and module-private `_createAccessibleIconButton` reduces dead client-side DOM code without altering live DOM sanitization (`escapeHtml` / `textContent`) or bridge routes.
+- **Repudiation:** Terminal approval decisions remain routed exclusively through the centralized Security & Verification Drawer and backend `TrustStateStore` (`GET /api/security/status`); no new client-side approval path exists.
+- **Information disclosure:** No new data egress or storage path is introduced; local `#configured-models-list` and `#configured-count` rendering queries remain unchanged.
+- **Denial of service:** Removing both `let _officePollTimer = null;` and its dead guard in `stopOfficePolling()` together avoids a `ReferenceError` during office polling teardown while preserving `_activeOfficeSubscription = null` and `_officeFallbackPoller.stop()`.
+- **Elevation of privilege:** No new privilege or CSP relaxation is introduced; `tests/test_desktop_modal_a11y.py` now verifies `#chat-interactive-dock` focus trap, inert background isolation, Shift+Tab wrapping, and Escape focus restoration via the live `showChatQuestionDock` helper, and `tools/test_mcp_app_host_js.js` verifies `desktop/ui/mcp_app_host.js` behavior.
+
+Residual: `desktop/ui/app.js` remains a large zero-bundler frontend file (`withGlobalTauri: true` tracked under `T34`), and client-side `#chat-interactive-dock` keyboard/focus behavior remains verified by browser accessibility tests rather than server-side enforcement.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
