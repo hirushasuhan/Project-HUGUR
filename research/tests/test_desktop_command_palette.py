@@ -7,19 +7,20 @@ import http.server
 import json
 import os
 import socketserver
+import sys
 import threading
 import unittest
 from pathlib import Path
 
-try:
-    from playwright.sync_api import sync_playwright
-
-    PLAYWRIGHT_AVAILABLE = True
-except Exception:
-    PLAYWRIGHT_AVAILABLE = False
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.playwright_test_helper import (  # noqa: E402
+    start_playwright_chromium,
+    stop_playwright_chromium,
+)
 
 
 class _MockStudioHandler(http.server.SimpleHTTPRequestHandler):
@@ -157,40 +158,40 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
         self.assertIn('cmd: "/weather"', js)
 
 
-@unittest.skipUnless(
-    PLAYWRIGHT_AVAILABLE, "playwright is not installed in this environment"
-)
 class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        cls.pw = None
+        cls.browser = None
+        cls.httpd = None
+        cls.pw, cls.browser = start_playwright_chromium()
         _MockStudioHandler.stop_requests = []
         _MockStudioHandler.get_requests = []
         handler = functools.partial(_MockStudioHandler, directory=str(UI_DIR))
-        cls.httpd = _ReusableTCPServer(("127.0.0.1", 0), handler)
-        cls.port = cls.httpd.server_address[1]
-        cls.server_thread = threading.Thread(
-            target=cls.httpd.serve_forever, daemon=True
-        )
-        cls.server_thread.start()
-
-        cls.pw = sync_playwright().start()
         try:
-            cls.browser = cls.pw.chromium.launch(headless=True)
-        except Exception as exc:
-            cls.pw.stop()
-            cls.httpd.shutdown()
-            cls.httpd.server_close()
-            raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
+            cls.httpd = _ReusableTCPServer(("127.0.0.1", 0), handler)
+            cls.port = cls.httpd.server_address[1]
+            cls.server_thread = threading.Thread(
+                target=cls.httpd.serve_forever, daemon=True
+            )
+            cls.server_thread.start()
+        except BaseException:
+            stop_playwright_chromium(cls.pw, cls.browser)
+            cls.pw = None
+            cls.browser = None
+            raise
 
     @classmethod
     def tearDownClass(cls) -> None:
-        if getattr(cls, "browser", None):
-            cls.browser.close()
-        if getattr(cls, "pw", None):
-            cls.pw.stop()
+        stop_playwright_chromium(
+            getattr(cls, "pw", None), getattr(cls, "browser", None)
+        )
+        cls.browser = None
+        cls.pw = None
         if getattr(cls, "httpd", None):
             cls.httpd.shutdown()
             cls.httpd.server_close()
+            cls.httpd = None
 
     def setUp(self) -> None:
         _MockStudioHandler.stop_requests.clear()

@@ -36,25 +36,45 @@ jobs:
           import os
           import subprocess
           import sys
+          from pathlib import Path
 
           DESKTOP_PATTERNS = (
               "desktop/*",
               "desktop/**",
               ".github/workflows/desktop-*.yml",
               "research/openui_spec.json",
-              "research/tests/test_desktop_dag_reconciliation.py",
               "desktop/openui_bundle/package-lock.json",
-              "tests/test_desktop_modal_a11y.py",
-              "tests/test_desktop_context_menu_a11y.py",
+              "tools/ci_gate_runner.py",
+              "tools/playwright_test_helper.py",
           )
 
-          def matches_desktop(path: str) -> bool:
+          def is_playwright_test_file(norm: str, base_ref: str = "") -> bool:
+              if not (norm.startswith("research/tests/") or norm.startswith("tests/")):
+                  return False
+              p = Path(norm)
+              if not (p.name.startswith("test_") and p.suffix == ".py"):
+                  return False
+              if p.is_file():
+                  return "playwright" in p.read_text(encoding="utf-8", errors="ignore").lower()
+              if base_ref:
+                  show = subprocess.run(
+                      ["git", "show", f"{base_ref}:{norm}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if show.returncode == 0:
+                      return "playwright" in show.stdout.lower()
+              return False
+
+          def matches_desktop(path: str, base_ref: str = "") -> bool:
               norm = path.replace("\\", "/")
               while norm.startswith("./"):
                   norm = norm[2:]
               if norm.startswith("desktop/"):
                   return True
-              return any(fnmatch.fnmatch(norm, pat) for pat in DESKTOP_PATTERNS)
+              if any(fnmatch.fnmatch(norm, pat) for pat in DESKTOP_PATTERNS):
+                  return True
+              return is_playwright_test_file(norm, base_ref=base_ref)
 
           event = os.environ.get("EVENT_NAME", "")
           base_ref = ""
@@ -79,7 +99,7 @@ jobs:
                   changed = True
               else:
                   files = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-                  matched = [f for f in files if matches_desktop(f)]
+                  matched = [f for f in files if matches_desktop(f, base_ref=base_ref)]
                   changed = bool(matched)
                   print(f"Changed files ({len(files)}): {files}")
                   print(f"Desktop-relevant matches ({len(matched)}): {matched}")
@@ -168,43 +188,11 @@ jobs:
           pip install playwright
           python -m playwright install --with-deps chromium
 
-      - name: Run Desktop UI DAG Reconciliation Browser Tests (Zero Skips)
+      - name: Run Desktop UI Playwright Browser Test Suite (Zero Skips)
         env:
           HUGUR_REQUIRE_BROWSER_TESTS: "1"
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, 'research')
-          sys.path.insert(0, 'research/tests')
-          suite = unittest.TestLoader().loadTestsFromName('test_desktop_dag_reconciliation')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: desktop UI browser tests failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
-
-      - name: Run Desktop Modal & Drawer Accessibility Browser Tests (Zero Skips)
-        env:
-          HUGUR_REQUIRE_BROWSER_TESTS: "1"
-        run: |
-          python -c "
-          import sys, unittest
-          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_modal_a11y')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: desktop modal a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
-
-      - name: Run Desktop Context Menu Accessibility Browser Tests (Zero Skips)
-        env:
-          HUGUR_REQUIRE_BROWSER_TESTS: "1"
-        run: |
-          python -c "
-          import sys, unittest
-          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_context_menu_a11y')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: desktop context menu a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py browser-suite
 
   desktop-ci-gate:
     name: Desktop CI Gate

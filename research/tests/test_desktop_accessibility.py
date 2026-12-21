@@ -18,7 +18,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
+from tools.playwright_test_helper import managed_playwright_chromium  # noqa: E402
 
 # Matches inline CSS `color: #hex` or `color: var(..., #hex)` while ignoring
 # `background-color:` / `border-color:` properties.
@@ -932,52 +935,11 @@ vm.runInContext(bundle, ctx);
         )
 
     def test_browser_keyboard_model_select_sessions_and_file_tree(self) -> None:
-        try:
-            from playwright.sync_api import sync_playwright
-        except Exception:
-            self.skipTest("playwright is not installed in this environment")
-
-        chrome_candidates = [
-            shutil.which("google-chrome"),
-            shutil.which("chromium"),
-            shutil.which("chromium-browser"),
-            shutil.which("chrome"),
-            shutil.which("msedge"),
-            "/usr/bin/google-chrome",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-        ]
-        for program_files in (
-            os.environ.get("ProgramFiles"),
-            os.environ.get("ProgramFiles(x86)"),
+        with (
+            managed_playwright_chromium() as browser,
+            tempfile.TemporaryDirectory(prefix="hugur_a11y_e2e_") as tmp_dir,
         ):
-            if program_files:
-                chrome_candidates.extend(
-                    [
-                        str(
-                            Path(program_files)
-                            / "Google"
-                            / "Chrome"
-                            / "Application"
-                            / "chrome.exe"
-                        ),
-                        str(
-                            Path(program_files)
-                            / "Microsoft"
-                            / "Edge"
-                            / "Application"
-                            / "msedge.exe"
-                        ),
-                    ]
-                )
-        chrome_path = next(
-            (p for p in chrome_candidates if p and Path(p).is_file()), None
-        )
-        if not chrome_path:
-            self.skipTest("Chromium unavailable for Playwright")
-
-        token = secrets.token_hex(16)
-        with tempfile.TemporaryDirectory(prefix="hugur_a11y_e2e_") as tmp_dir:
+            token = secrets.token_hex(16)
             env = os.environ.copy()
             env["PAI_BRIDGE_TOKEN"] = token
             env["HOME"] = tmp_dir
@@ -1012,213 +974,223 @@ vm.runInContext(bundle, ctx);
                     port, "desktop/bridge_server.py did not emit PAI_BRIDGE_READY"
                 )
 
-                with sync_playwright() as p:
-                    try:
-                        browser = p.chromium.launch(
-                            executable_path=chrome_path,
-                            headless=True,
-                            args=["--no-sandbox", "--disable-gpu"],
-                        )
-                    except Exception:
-                        self.skipTest("Chromium unavailable for Playwright")
-                    try:
-                        context = browser.new_context(
-                            viewport={"width": 1440, "height": 900}
-                        )
-                        page = context.new_page()
-                        switch_requests: list[str] = []
+                context = browser.new_context(viewport={"width": 1440, "height": 900})
+                try:
+                    page = context.new_page()
+                    switch_requests: list[str] = []
+                    select_folder_requests: list[str] = []
 
-                        def handle_models_switch(route) -> None:
-                            body = route.request.post_data_json or {}
-                            switch_requests.append(str(body.get("model", "")))
-                            route.fulfill(
-                                status=200,
-                                content_type="application/json",
-                                body=json.dumps(
-                                    {"success": True, "model": body.get("model", "")}
-                                ),
-                            )
-
-                        page.route("**/api/models/switch", handle_models_switch)
-                        page.route(
-                            "**/api/system/preflight*",
-                            lambda route: route.fulfill(
-                                status=200,
-                                content_type="application/json",
-                                body=json.dumps(
-                                    {
-                                        "ready": True,
-                                        "ollama_installed": True,
-                                        "ollama_running": True,
-                                        "models_count": 1,
-                                    }
-                                ),
-                            ),
-                        )
-                        page.route(
-                            "**/api/projects/file/content*",
-                            lambda route: route.fulfill(
-                                status=200,
-                                content_type="application/json",
-                                body=json.dumps({"content": "print('ok')\n"}),
+                    def handle_models_switch(route) -> None:
+                        body = route.request.post_data_json or {}
+                        switch_requests.append(str(body.get("model", "")))
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps(
+                                {"success": True, "model": body.get("model", "")}
                             ),
                         )
 
-                        url = f"http://127.0.0.1:{port}/#token={token}&port={port}"
-                        page.goto(url, wait_until="load", timeout=20000)
-                        page.wait_for_selector("#header-model-select", timeout=15000)
-
-                        # Hide startup overlays so keyboard focus targets main workstation controls
-                        page.evaluate(
-                            """() => {
-                                ["#startup-resource-overlay", "#preflight-modal"].forEach((sel) => {
-                                    const el = document.querySelector(sel);
-                                    if (el) el.classList.add("hidden");
-                                });
-                            }"""
+                    def handle_select_folder(route) -> None:
+                        select_folder_requests.append(route.request.url)
+                        route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps({"cancelled": True, "path": ""}),
                         )
 
-                        # 1. Unified #custom-model-trigger keyboard operability & backing #header-model-select
-                        trigger_btn = page.locator("#custom-model-trigger")
-                        self.assertTrue(trigger_btn.is_visible())
-                        page.wait_for_function(
-                            "() => Boolean(document.getElementById('custom-model-trigger')?._boundCustomModelDropdown)",
-                            timeout=15000,
-                        )
-                        trigger_btn.focus()
-                        self.assertEqual(
-                            page.evaluate(
-                                "document.activeElement && document.activeElement.id"
-                            ),
-                            "custom-model-trigger",
-                        )
-                        page.keyboard.press("ArrowDown")
-                        page.wait_for_timeout(150)
-                        self.assertEqual(
-                            trigger_btn.get_attribute("aria-expanded"), "true"
-                        )
-                        page.keyboard.press("Escape")
-                        page.wait_for_timeout(100)
-                        self.assertEqual(
-                            trigger_btn.get_attribute("aria-expanded"), "false"
-                        )
-                        page.evaluate(
-                            """() => {
-                                const sel = document.getElementById("header-model-select");
-                                if (sel) {
-                                    sel.value = "auto:fast";
-                                    sel.dispatchEvent(new Event("change"));
+                    page.route("**/api/models/switch", handle_models_switch)
+                    page.route("**/api/utils/select_folder", handle_select_folder)
+                    page.route(
+                        "**/api/system/preflight*",
+                        lambda route: route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps(
+                                {
+                                    "ready": True,
+                                    "ollama_installed": True,
+                                    "ollama_running": True,
+                                    "models_count": 1,
                                 }
-                            }"""
-                        )
-                        page.wait_for_timeout(150)
-                        self.assertIn("auto:fast", switch_requests)
-
-                        # 2. Header .toggle-pill checkbox reachable via focus & Space key
-                        toggle_input = page.locator(".toggle-pill input").first
-                        toggle_input.focus()
-                        initial_checked = toggle_input.is_checked()
-                        page.keyboard.press("Space")
-                        # Confirm modal may open when enabling internet; dismiss/close cleanly
-                        modal_confirm = page.locator(
-                            "#btn-confirm-online-consent-modal"
-                        )
-                        if modal_confirm.is_visible():
-                            modal_confirm.click()
-                        page.wait_for_timeout(100)
-                        self.assertEqual(
-                            page.evaluate(
-                                "getComputedStyle(document.querySelector('.toggle-pill input')).display"
                             ),
-                            "block",
-                        )
-                        _ = initial_checked
+                        ),
+                    )
+                    page.route(
+                        "**/api/projects/file/content*",
+                        lambda route: route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body=json.dumps({"content": "print('ok')\n"}),
+                        ),
+                    )
 
-                        # 3. Chat history session navigation & keyboard-visible delete button
+                    url = f"http://127.0.0.1:{port}/#token={token}&port={port}"
+                    page.goto(url, wait_until="load", timeout=20000)
+                    page.wait_for_selector("#header-model-select", timeout=15000)
+
+                    # Hide startup overlays so keyboard focus targets main workstation controls
+                    page.evaluate(
+                        """() => {
+                            ["#startup-resource-overlay", "#preflight-modal"].forEach((sel) => {
+                                const el = document.querySelector(sel);
+                                if (el) el.classList.add("hidden");
+                            });
+                        }"""
+                    )
+
+                    # 1. Unified #custom-model-trigger keyboard operability & backing #header-model-select
+                    trigger_btn = page.locator("#custom-model-trigger")
+                    self.assertTrue(trigger_btn.is_visible())
+                    page.wait_for_function(
+                        "() => Boolean(document.getElementById('custom-model-trigger')?._boundCustomModelDropdown)",
+                        timeout=15000,
+                    )
+                    trigger_btn.focus()
+                    self.assertEqual(
                         page.evaluate(
-                            """() => {
-                                const list = document.getElementById("chat-history-list");
-                                if (!list) return;
-                                list.innerHTML = `
-                                  <div class="chat-history-item active">
-                                    <button type="button" class="chat-history-item-content" aria-current="true">Session 1</button>
-                                    <div class="chat-history-item-actions">
-                                      <button type="button" class="btn-delete-session" aria-label="Delete conversation Session 1">x</button>
-                                    </div>
-                                  </div>
-                                `;
-                            }"""
-                        )
-                        session_btn = page.locator(".chat-history-item-content").first
-                        del_btn = page.locator(".btn-delete-session").first
-                        session_btn.focus()
-                        page.keyboard.press("Tab")
-                        page.wait_for_timeout(200)
-                        self.assertTrue(
-                            page.evaluate(
-                                "document.activeElement && document.activeElement.classList.contains('btn-delete-session')"
-                            ),
-                            "Tab from session button must reach sibling delete button",
-                        )
-                        self.assertEqual(
-                            del_btn.evaluate("el => getComputedStyle(el).opacity"),
-                            "1",
-                            "Focused delete button must become visible via :focus-within / :focus-visible",
-                        )
+                            "document.activeElement && document.activeElement.id"
+                        ),
+                        "custom-model-trigger",
+                    )
+                    page.keyboard.press("ArrowDown")
+                    page.wait_for_timeout(150)
+                    self.assertEqual(trigger_btn.get_attribute("aria-expanded"), "true")
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(100)
+                    self.assertEqual(
+                        trigger_btn.get_attribute("aria-expanded"), "false"
+                    )
+                    page.evaluate(
+                        """() => {
+                            const sel = document.getElementById("header-model-select");
+                            if (sel) {
+                                sel.value = "auto:fast";
+                                sel.dispatchEvent(new Event("change"));
+                            }
+                        }"""
+                    )
+                    page.wait_for_timeout(150)
+                    self.assertIn("auto:fast", switch_requests)
 
-                        # 4. File tree keyboard activation updates aria-current
-                        page.locator('[data-tab="projects"]').first.click()
+                    # 2. #toggle-internet checkbox reachable via focus & Space key (without touching team mode)
+                    chat_options_btn = page.locator("#btn-chat-options")
+                    if chat_options_btn.is_visible():
+                        chat_options_btn.click()
+                    toggle_input = page.locator("#toggle-internet")
+                    toggle_input.focus()
+                    initial_checked = toggle_input.is_checked()
+                    page.keyboard.press("Space")
+                    # Confirm modal may open when enabling internet; dismiss/close cleanly
+                    modal_confirm = page.locator("#btn-confirm-online-consent-modal")
+                    if modal_confirm.is_visible():
+                        modal_confirm.click()
+                    page.wait_for_timeout(100)
+                    if page.locator("#chat-options-popover").is_visible():
+                        page.keyboard.press("Escape")
+                    self.assertEqual(
                         page.evaluate(
-                            """() => {
-                                const tree = document.getElementById("file-tree-container");
-                                if (!tree) return;
-                                tree.innerHTML = "";
-                                const b1 = document.createElement("button");
-                                b1.type = "button";
-                                b1.className = "file-item active";
-                                b1.dataset.relPath = "a.py";
-                                b1.setAttribute("aria-current", "true");
-                                b1.textContent = "a.py";
-                                const b2 = document.createElement("button");
-                                b2.type = "button";
-                                b2.className = "file-item";
-                                b2.dataset.relPath = "b.py";
-                                b2.setAttribute("aria-current", "false");
-                                b2.textContent = "b.py";
-                                b2.addEventListener("click", () => {
-                                    b1.classList.remove("active");
-                                    b1.setAttribute("aria-current", "false");
-                                    b2.classList.add("active");
-                                    b2.setAttribute("aria-current", "true");
-                                });
-                                tree.appendChild(b1);
-                                tree.appendChild(b2);
-                            }"""
-                        )
-                        file_b = page.locator(".file-item").nth(1)
-                        file_b.focus()
-                        page.keyboard.press("Enter")
-                        self.assertEqual(file_b.get_attribute("aria-current"), "true")
+                            "getComputedStyle(document.querySelector('.toggle-pill input')).display"
+                        ),
+                        "block",
+                    )
+                    self.assertEqual(
+                        select_folder_requests,
+                        [],
+                        "Keyboard test must not invoke /api/utils/select_folder",
+                    )
+                    _ = initial_checked
 
-                        # 5. Surviving .cmd-tier-pill style intact
-                        border_style = page.evaluate(
-                            """() => {
-                                const el = document.createElement("span");
-                                el.className = "cmd-tier-pill fast";
-                                el.textContent = "Fast";
-                                document.body.appendChild(el);
-                                const st = getComputedStyle(el).borderTopStyle;
-                                el.remove();
-                                return st;
-                            }"""
-                        )
-                        self.assertNotEqual(
-                            border_style,
-                            "none",
-                            ".cmd-tier-pill CSS must remain styled",
-                        )
-                    finally:
-                        browser.close()
+                    # 3. Chat history session navigation & keyboard-visible delete button
+                    page.evaluate(
+                        """() => {
+                            const list = document.getElementById("chat-history-list");
+                            if (!list) return;
+                            list.innerHTML = `
+                              <div class="chat-history-item active">
+                                <button type="button" class="chat-history-item-content" aria-current="true">Session 1</button>
+                                <div class="chat-history-item-actions">
+                                  <button type="button" class="btn-delete-session" aria-label="Delete conversation Session 1">x</button>
+                                </div>
+                              </div>
+                            `;
+                        }"""
+                    )
+                    session_btn = page.locator(".chat-history-item-content").first
+                    del_btn = page.locator(".btn-delete-session").first
+                    session_btn.focus()
+                    page.keyboard.press("Tab")
+                    page.wait_for_timeout(200)
+                    self.assertTrue(
+                        page.evaluate(
+                            "document.activeElement && document.activeElement.classList.contains('btn-delete-session')"
+                        ),
+                        "Tab from session button must reach sibling delete button",
+                    )
+                    self.assertEqual(
+                        del_btn.evaluate("el => getComputedStyle(el).opacity"),
+                        "1",
+                        "Focused delete button must become visible via :focus-within / :focus-visible",
+                    )
+
+                    # 4. File tree keyboard activation updates aria-current
+                    page.locator('[data-tab="projects"]').first.click()
+                    page.evaluate(
+                        """() => {
+                            const tree = document.getElementById("file-tree-container");
+                            if (!tree) return;
+                            tree.innerHTML = "";
+                            const b1 = document.createElement("button");
+                            b1.type = "button";
+                            b1.className = "file-item active";
+                            b1.dataset.relPath = "a.py";
+                            b1.setAttribute("aria-current", "true");
+                            b1.textContent = "a.py";
+                            const b2 = document.createElement("button");
+                            b2.type = "button";
+                            b2.className = "file-item";
+                            b2.dataset.relPath = "b.py";
+                            b2.setAttribute("aria-current", "false");
+                            b2.textContent = "b.py";
+                            b2.addEventListener("click", () => {
+                                b1.classList.remove("active");
+                                b1.setAttribute("aria-current", "false");
+                                b2.classList.add("active");
+                                b2.setAttribute("aria-current", "true");
+                            });
+                            tree.appendChild(b1);
+                            tree.appendChild(b2);
+                        }"""
+                    )
+                    file_b = page.locator(".file-item").nth(1)
+                    file_b.focus()
+                    page.keyboard.press("Enter")
+                    self.assertEqual(file_b.get_attribute("aria-current"), "true")
+
+                    # 5. Surviving .cmd-tier-pill style intact
+                    border_style = page.evaluate(
+                        """() => {
+                            const el = document.createElement("span");
+                            el.className = "cmd-tier-pill fast";
+                            el.textContent = "Fast";
+                            document.body.appendChild(el);
+                            const st = getComputedStyle(el).borderTopStyle;
+                            el.remove();
+                            return st;
+                        }"""
+                    )
+                    self.assertNotEqual(
+                        border_style,
+                        "none",
+                        ".cmd-tier-pill CSS must remain styled",
+                    )
+                    self.assertEqual(
+                        select_folder_requests,
+                        [],
+                        "Keyboard test must not invoke /api/utils/select_folder",
+                    )
+                finally:
+                    context.close()
             finally:
                 proc.terminate()
                 try:

@@ -644,6 +644,28 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         self.assertIn("name: Desktop CI Gate", gate_block)
         self.assertIn("if: always()", gate_block)
 
+    def test_desktop_ci_uses_unified_browser_suite_and_dynamic_path_filter(
+        self,
+    ) -> None:
+        desktop_text = DESKTOP_WORKFLOW_PATH.read_text(encoding="utf-8")
+        frontend_block = extract_job_block(desktop_text, "desktop-frontend-and-config")
+        self.assertIn("python tools/ci_gate_runner.py browser-suite", frontend_block)
+        self.assertIn('HUGUR_REQUIRE_BROWSER_TESTS: "1"', frontend_block)
+        self.assertNotIn(
+            "loadTestsFromName('test_desktop_dag_reconciliation')", frontend_block
+        )
+        self.assertNotIn(
+            "loadTestsFromName('tests.test_desktop_modal_a11y')", frontend_block
+        )
+        self.assertNotIn(
+            "loadTestsFromName('tests.test_desktop_context_menu_a11y')", frontend_block
+        )
+
+        changes_block = extract_job_block(desktop_text, "changes")
+        self.assertIn('"tools/ci_gate_runner.py"', changes_block)
+        self.assertIn('"tools/playwright_test_helper.py"', changes_block)
+        self.assertIn("is_playwright_test_file", changes_block)
+
     def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
         self.assertTrue(
             DRIFT_WORKFLOW_PATH.is_file(),
