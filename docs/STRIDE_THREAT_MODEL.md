@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -405,6 +405,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+
+### T109 — Model storage path traversal, symlink bypass, and unconfirmed root reassignment (B1 / B7)
+
+- **Spoofing:** An authenticated local caller supplying a relative path, reserved Windows device name (`CON`/`NUL`), or ancestor/dangling symlink to `POST /api/models/storage` or `POST /api/models/pull` could redirect `OLLAMA_MODELS` to an unintended filesystem location. Both routes now enforce `BRIDGE_API_WORKSPACE_POLICIES` `mode="registration"` with `require_absolute=True` and full leaf+ancestor symlink/reparse rejection (`workspace_guard.validate_registration_workspace_path` and `set_model_storage_path`).
+- **Tampering:** Unconfirmed `POST /api/models/storage` requests could previously create arbitrary nested `manifests`/`blobs` directories, mutate `desktop_config.json` via non-atomic `write_text`, and write `HKCU\Environment\OLLAMA_MODELS`. `POST /api/models/storage` now requires explicit boolean `confirm: true` unless the target is already an active/known storage root or inside a registered workspace, requires an existing directory, and persists `desktop_config.json` via `atomic_io.atomic_write_json`.
+- **Repudiation:** Failing open into `ensure_ollama_server` with HTTP `200` when `set_model_storage_path` returned `False` masked rejected storage updates. `PAIBridgeHandler.do_POST` now returns HTTP `400`/`403` immediately before invoking `ensure_ollama_server`.
+- **Information disclosure:** No new data egress is introduced; rejecting non-directory files, UNC paths, ADS colons, and symlink traversal prevents pointing Ollama at unintended host directories or network shares.
+- **Denial of service:** Rejecting invalid storage paths before restarting Ollama prevents unnecessary daemon restarts or broken model storage state on malformed requests.
+- **Elevation of privilege:** `POST /api/models/storage` remains gated by loopback `X-PAI-Token`, `Host`/`Origin` validation, registration policy, and `confirm: true` (sent by both native folder picker callers in `desktop/ui/app.js`). Verified by `TestModelStoragePathHardening` in `research/tests/test_desktop_security.py`.
+
+Residual: `confirm: true` on `POST /api/models/storage` is a caller-supplied safety interlock rather than a separate server-issued native picker grant token, so a local process already holding `X-PAI-Token` can still select another existing non-symlink directory by passing `confirm: true`, and path-based symlink checks retain a same-user TOCTOU window.
 
 ## 4. Feature-Change Sync Protocol
 

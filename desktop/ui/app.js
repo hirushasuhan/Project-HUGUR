@@ -19674,7 +19674,7 @@ function setupModels() {
             const res = await fetch(`${API_BASE}/api/models/storage`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path: picked.path }),
+              body: JSON.stringify({ path: picked.path, confirm: true }),
             });
             const data = await res.json();
             if (data.success) {
@@ -19895,7 +19895,7 @@ function setupModels() {
             const res = await fetch(`${API_BASE}/api/models/storage`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path: picked.path }),
+              body: JSON.stringify({ path: picked.path, confirm: true }),
             });
             const data = await res.json();
             if (data.success) {

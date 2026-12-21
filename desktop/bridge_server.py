@@ -3925,6 +3925,7 @@ class WorkspaceRoutePolicy(NamedTuple):
     require_existing_dir: bool = True
     nested_param_paths: Tuple[Tuple[str, ...], ...] = ()
     error_extra: Tuple[Tuple[str, Any], ...] = ()
+    require_absolute: bool = False
 
 
 _DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
@@ -4126,16 +4127,26 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/hub/watch_folders"): WorkspaceRoutePolicy(
         mode="registration", param_names=("path",), require_existing_dir=False
     ),
+    ("POST", "/api/models/pull"): WorkspaceRoutePolicy(
+        mode="registration",
+        param_names=("path",),
+        require_existing_dir=False,
+        require_absolute=True,
+    ),
+    ("POST", "/api/models/storage"): WorkspaceRoutePolicy(
+        mode="registration",
+        param_names=("path",),
+        require_existing_dir=False,
+        require_absolute=True,
+    ),
     # --- POST routes: workspace-free ---
     ("POST", "/api/chat/abort"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
-    ("POST", "/api/models/pull"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/recommended/refresh"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/import_gguf"): _WORKSPACE_FREE_POLICY,
-    ("POST", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/eject"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
@@ -7553,24 +7564,70 @@ def get_disk_free_for_path(path_str: str) -> Dict[str, Any]:
         return {"drive": "C:", "free_gb": 0.0, "total_gb": 0.0, "used_gb": 0.0}
 
 
+def _is_allowed_existing_model_storage_root(candidate_path: str) -> bool:
+    """Return True if candidate_path is already an active/known storage root or inside a registered workspace."""
+    try:
+        cand_raw = Path(os.path.expanduser(str(candidate_path or "").strip()))
+        if not cand_raw.is_absolute() or _has_symlink_or_reparse_component(cand_raw):
+            return False
+        cand_res = cand_raw.resolve()
+        if not cand_res.is_dir():
+            return False
+        cand_key = os.path.normcase(os.path.normpath(str(cand_res)))
+
+        allowed_roots: List[str] = list(get_known_storage_roots())
+        active_root = get_model_storage_path()
+        if active_root:
+            allowed_roots.append(active_root)
+        for root_str in allowed_roots:
+            try:
+                root_raw = Path(os.path.expanduser(root_str))
+                if _has_symlink_or_reparse_component(root_raw):
+                    continue
+                root_res = root_raw.resolve()
+                if os.path.normcase(os.path.normpath(str(root_res))) == cand_key:
+                    return True
+            except OSError:
+                continue
+
+        registered_roots = workspace_guard.collect_registered_workspace_roots(
+            load_projects_data, _connected_folders_mgr
+        )
+        for ws_root in registered_roots:
+            if workspace_guard.is_path_within_root(cand_res, ws_root):
+                return True
+        return False
+    except Exception:
+        _log.debug(
+            "_is_allowed_existing_model_storage_root suppressed exception",
+            exc_info=True,
+        )
+        return False
+
+
 def set_model_storage_path(new_path: str) -> bool:
     """Update active models storage path in config, process environment and Windows registry.
 
-    FINDING-02: Uses winreg API instead of PowerShell to avoid command injection.
-    Rejects control characters, UNC network paths, ADS colons, and symlinks/reparse points.
+    FINDING-02 / T109: Uses winreg API instead of PowerShell to avoid command injection.
+    Rejects control characters, UNC network paths, ADS colons, reserved device names,
+    relative paths, non-directory files, and leaf or ancestor symlinks/reparse points.
     """
     try:
         clean = (new_path or "").strip()
-        if not clean or any(ord(c) < 32 for c in clean):
+        if workspace_guard.validate_path_syntax(clean) is not None:
             return False
         if clean.startswith("\\\\") or clean.startswith("//"):
             return False
-        if len(clean) > 2 and ":" in clean[2:]:
-            return False
         p_raw = Path(clean).expanduser()
-        if p_raw.exists() and ingest._is_symlink_or_reparse(str(p_raw)):
+        if not p_raw.is_absolute():
+            return False
+        if _has_symlink_or_reparse_component(p_raw):
+            return False
+        if os.path.lexists(str(p_raw)) and not p_raw.is_dir():
             return False
         p_dir = p_raw.resolve()
+        if p_dir.exists() and not p_dir.is_dir():
+            return False
         p_dir.mkdir(parents=True, exist_ok=True)
         (p_dir / "manifests").mkdir(parents=True, exist_ok=True)
         (p_dir / "blobs").mkdir(parents=True, exist_ok=True)
@@ -7593,7 +7650,7 @@ def set_model_storage_path(new_path: str) -> bool:
             if not any(os.path.normcase(r) == norm_new for r in known):
                 known.insert(0, str(p_dir))
             data["known_storage_roots"] = known[:8]
-        cfg_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        _atomic_io_mod.atomic_write_json(cfg_path, data, indent=2)
         invalidate_local_models_cache()
         if sys.platform == "win32" and os.environ.get("PAI_DISABLE_WINREG") != "1":
             try:
@@ -13209,7 +13266,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if policy.mode == "registration":
             resolved, ws_status, ws_err = (
                 workspace_guard.validate_registration_workspace_path(
-                    stripped, require_existing_dir=policy.require_existing_dir
+                    stripped,
+                    require_existing_dir=policy.require_existing_dir,
+                    require_absolute=policy.require_absolute,
                 )
             )
         else:
@@ -14887,31 +14946,59 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, "recommended": recs, "sync": sync_meta})
         # 2d. Model Storage Path Update
         elif path == "/api/models/storage":
-            custom_p = body.get("path", "").strip()
+            custom_p = str(body.get("path") or "").strip()
             if not custom_p:
                 self._send_json(
                     {"success": False, "error": "Storage path is required."}, status=400
                 )
             else:
-                ok_set = set_model_storage_path(custom_p)
-                ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
-                switch_info = _LAST_OLLAMA_SWITCH_RESULT
-                st = get_disk_free_for_path(custom_p)
-                resp_payload: Dict[str, Any] = {
-                    "success": ok_set,
-                    "path": get_model_storage_path(),
-                    "storage": st,
-                    "ollama_restarted": bool(ollama_ok),
-                }
-                if not ollama_ok and _LAST_OLLAMA_STATUS_MESSAGE:
-                    resp_payload["ollama_warning"] = _LAST_OLLAMA_STATUS_MESSAGE
-                if isinstance(switch_info, dict):
-                    resp_payload["ollama_service"] = switch_info
-                    if switch_info.get("requires_remediation") and switch_info.get(
-                        "remediation"
-                    ):
-                        resp_payload["remediation"] = switch_info["remediation"]
-                self._send_json(resp_payload)
+                explicit_confirm = body.get("confirm") is True
+                if not explicit_confirm and not _is_allowed_existing_model_storage_root(
+                    custom_p
+                ):
+                    self._send_json(
+                        {
+                            "success": False,
+                            "needs_confirmation": True,
+                            "error": "Explicit confirmation required (confirm: true) to change model storage path.",
+                        },
+                        status=403,
+                    )
+                elif not Path(custom_p).is_dir():
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Model storage path must be an existing directory.",
+                        },
+                        status=400,
+                    )
+                elif not set_model_storage_path(custom_p):
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Invalid or disallowed model storage path.",
+                        },
+                        status=400,
+                    )
+                else:
+                    ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
+                    switch_info = _LAST_OLLAMA_SWITCH_RESULT
+                    st = get_disk_free_for_path(custom_p)
+                    resp_payload: Dict[str, Any] = {
+                        "success": True,
+                        "path": get_model_storage_path(),
+                        "storage": st,
+                        "ollama_restarted": bool(ollama_ok),
+                    }
+                    if not ollama_ok and _LAST_OLLAMA_STATUS_MESSAGE:
+                        resp_payload["ollama_warning"] = _LAST_OLLAMA_STATUS_MESSAGE
+                    if isinstance(switch_info, dict):
+                        resp_payload["ollama_service"] = switch_info
+                        if switch_info.get("requires_remediation") and switch_info.get(
+                            "remediation"
+                        ):
+                            resp_payload["remediation"] = switch_info["remediation"]
+                    self._send_json(resp_payload)
         # 2d-bis. Unified Local GGUF Inspection, Zero-Copy External Root Linking & Ollama Registration
         elif path == "/api/models/import_gguf":
             import_p = str(body.get("path") or "").strip()
@@ -20869,8 +20956,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Model name required"}, status=400)
             return
 
-        custom_path = body.get("path", "").strip()
-        if custom_path and not set_model_storage_path(custom_path):
+        custom_path = str(body.get("path") or "").strip()
+        if custom_path and (
+            not Path(custom_path).is_dir() or not set_model_storage_path(custom_path)
+        ):
             self._send_json(
                 {"error": "Invalid or disallowed custom model storage path."},
                 status=400,

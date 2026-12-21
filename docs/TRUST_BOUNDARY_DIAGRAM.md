@@ -207,6 +207,8 @@ At B8, a signed release must include the desktop bridge's runtime imports as wel
 
 At B8/B2, the signed beta.5 desktop archive included the Rust core binary but omitted the five `research/conformance/*.json` inputs that its bridge handshake hashes. In an installed slot this produced the empty SHA-256 hash and silently selected Python reference mode (T108). The release inventory now requires and copies those five vector files into `research/conformance/`; installed-slot Rust handshake verification remains a release smoke test for the beta.6 candidate. Beta.5 is immutable and retains this limitation.
 
+At B1/B7, `POST /api/models/storage` and `POST /api/models/pull` now use `BRIDGE_API_WORKSPACE_POLICIES` `mode="registration"` with `require_absolute=True` and full ancestor/dangling symlink rejection in `workspace_guard.validate_registration_workspace_path` and `set_model_storage_path` (T109). `POST /api/models/storage` requires explicit boolean `confirm: true` for unregistered paths, requires an existing directory, persists `desktop_config.json` via `atomic_io.atomic_write_json`, and fails closed with HTTP `400`/`403` without invoking `ensure_ollama_server` when validation fails; both native folder picker callers in `desktop/ui/app.js` submit `confirm: true`.
+
 ## 3. Trust Boundary Inventory
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |
