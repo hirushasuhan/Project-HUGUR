@@ -2012,6 +2012,42 @@ vm.runInContext(bundle, ctx);
         _, pct_attrs = self.parsed.elements_by_id["floating-update-pct"]
         self.assertNotIn("text-accent", pct_attrs.get("class", "").split())
 
+    def test_no_bare_question_mark_global_shortcut(self) -> None:
+        """WCAG 2.2 SC 2.1.4: bare '?' must not be bound as a global shortcut."""
+        bare_q_pattern = re.compile(r'e\.key\s*===?\s*["\']\?["\']')
+        # Negative control: detector catches a bare '?' keydown check
+        self.assertIsNotNone(
+            bare_q_pattern.search(
+                'if (!modKey && e.key === "?") { toggleShortcutsHelpModal(); }'
+            )
+        )
+
+        # Extract the global window keydown handler in setupDesktopContextMenu()
+        handler_match = re.search(
+            r"// Desktop Global Shortcuts & Browser Interceptions\s*"
+            r'window\.addEventListener\("keydown",\s*\(e\)\s*=>\s*\{(.*?)\n  \}\);',
+            self.app_js,
+            re.S,
+        )
+        self.assertIsNotNone(
+            handler_match,
+            "Global window keydown handler must be present in desktop/ui/app.js",
+        )
+        handler_body = handler_match.group(1)
+
+        # Bare '?' must not be bound globally
+        self.assertIsNone(
+            bare_q_pattern.search(handler_body),
+            "Global window keydown handler must not bind bare '?' (WCAG 2.2 SC 2.1.4)",
+        )
+        # Modifier shortcut Ctrl+/ (Cmd+/) must remain bound to toggleShortcutsHelpModal()
+        self.assertIn("toggleShortcutsHelpModal()", handler_body)
+        self.assertIn('e.code === "Slash"', handler_body)
+        # Shortcut copy in JS and HTML must not advertise bare '?' outside inputs
+        self.assertNotIn("? outside inputs", self.app_js)
+        self.assertNotIn("Ctrl+/ or ?", self.app_js)
+        self.assertNotIn("Ctrl+/ or ?", self.index_html)
+
 
 if __name__ == "__main__":
     unittest.main()

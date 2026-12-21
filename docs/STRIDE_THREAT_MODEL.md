@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -405,6 +405,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+
+### T109 — Single-character global keyboard shortcut accidental focus trap (B1)
+
+- **Spoofing:** No new identity or authentication boundary is added; shortcut labels in `KEYBOARD_SHORTCUTS` (`desktop/ui/app.js`) and `#shortcuts-help-modal` (`desktop/ui/index.html`) accurately list `Ctrl+/` without advertising bare `?`.
+- **Tampering:** Removing the bare `?` branch from the global `window` keydown listener in `setupDesktopContextMenu()` changes only client-side keyboard dispatch inside `desktop/ui/app.js` with no new DOM `innerHTML` sinks, inline handlers, or persistent storage keys.
+- **Repudiation:** Client-side shortcut invocations are not written to a tamper-proof audit log; this remains an accepted low-severity UI operational residual.
+- **Information disclosure:** `#shortcuts-help-modal` renders only the static read-only `KEYBOARD_SHORTCUTS` list and exposes no credentials, session transcripts, or bridge tokens.
+- **Denial of service:** Pressing bare `?` outside editable fields previously opened `#shortcuts-help-modal` and trapped keyboard focus via `setupModalAccessibilityController` with no turn-off or remap control (WCAG 2.2 SC 2.1.4 / Failure F99), disrupting speech-input and keyboard users. Removing the bare `?` branch eliminates accidental single-character focus traps while retaining `Ctrl+/` (`Cmd+/`), Command Palette, and `/help`; verified by live Playwright negative control in `research/tests/test_desktop_command_palette.py` and static regression check in `research/tests/test_desktop_accessibility.py`.
+- **Elevation of privilege:** Keyboard shortcut dispatch changes only local WebView UI navigation and does not alter `B1` `X-PAI-Token` authentication, CSP (`script-src 'self'`), or backend route authorization.
+
+Residual: users on non-ANSI keyboard layouts where `/` requires `Shift` rely on physical `e.code === "Slash"` without `Shift`, the Command Palette (`Ctrl+K`), or `/help` to open `#shortcuts-help-modal`.
 
 ## 4. Feature-Change Sync Protocol
 
