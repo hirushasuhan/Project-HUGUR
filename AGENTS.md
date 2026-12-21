@@ -71,7 +71,8 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
-pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, and core/ Rust hooks
+python tools/check_subprocess_win32.py               # AST guard enforcing research/subprocess_win32.no_window_kwargs (matches CI python-lint)
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, check_subprocess_win32, and core/ Rust hooks
 ```
 
 ### Python Research & Policy Suites (run from `research/` unless noted)

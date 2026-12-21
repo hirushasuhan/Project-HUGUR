@@ -14,6 +14,13 @@ repos:
         language: system
         pass_filenames: false
 
+      - id: check-subprocess-win32
+        name: Win32 subprocess lint guard (tools/check_subprocess_win32.py)
+        entry: python tools/check_subprocess_win32.py
+        language: system
+        files: ^(research|desktop|tools)/.*\.py$
+        pass_filenames: false
+
       - id: cargo-fmt
         name: Rust format check (core/)
         entry: cargo fmt --manifest-path core/Cargo.toml --all --check
