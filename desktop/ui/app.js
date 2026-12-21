@@ -5022,16 +5022,150 @@ function persistActiveSessionInferenceParams(partialUpdate) {
   return merged;
 }
 
-function setParamsInspectorOpen(isOpen) {
-  const inspector = document.getElementById("chat-params-inspector");
-  const toggleBtn = document.getElementById("btn-toggle-params-inspector");
-  if (!inspector) return;
-  inspector.classList.toggle("collapsed", !isOpen);
-  inspector.setAttribute("aria-hidden", String(!isOpen));
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-pressed", String(isOpen));
-    toggleBtn.classList.toggle("active", isOpen);
+// ==========================================================================
+// Shared Right-Side Drawer Coordinator (Params, Branches, Documents)
+// ==========================================================================
+const RIGHT_DRAWER_CONFIGS = {
+  params: {
+    id: "chat-params-inspector",
+    toggleId: "btn-toggle-params-inspector",
+    toggleAttr: "aria-pressed",
+    syncActiveClass: true,
+    getFocusTarget: (drawer) =>
+      document.getElementById("btn-reset-chat-params") ||
+      document.getElementById("btn-close-params-inspector") ||
+      drawer.querySelector("button, textarea, input, select"),
+  },
+  branches: {
+    id: "branches-drawer",
+    toggleId: "btn-toggle-branches-drawer",
+    toggleAttr: "aria-expanded",
+    syncActiveClass: true,
+    getFocusTarget: (drawer) =>
+      drawer.querySelector(".branch-card.active") ||
+      drawer.querySelector(".branch-card") ||
+      document.getElementById("btn-close-branches-drawer"),
+  },
+  documents: {
+    id: "documents-drawer",
+    toggleId: "btn-toggle-documents-drawer",
+    toggleAttr: "aria-expanded",
+    syncActiveClass: true,
+    getFocusTarget: (drawer) =>
+      document.getElementById("btn-new-rag-collection") ||
+      document.getElementById("btn-close-documents-drawer") ||
+      drawer.querySelector("button, input"),
+  },
+};
+
+let activeRightDrawerId = null;
+
+function hasOpenRightDrawerOverlay() {
+  return Boolean(
+    document.querySelector(
+      '.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden), #chat-options-popover:not(.hidden)'
+    )
+  );
+}
+
+function getActiveRightDrawerKey() {
+  if (activeRightDrawerId) {
+    const cfg = RIGHT_DRAWER_CONFIGS[activeRightDrawerId];
+    const el = cfg ? document.getElementById(cfg.id) : null;
+    if (el && !el.classList.contains("collapsed")) {
+      return activeRightDrawerId;
+    }
+    activeRightDrawerId = null;
   }
+  for (const key of Object.keys(RIGHT_DRAWER_CONFIGS)) {
+    const el = document.getElementById(RIGHT_DRAWER_CONFIGS[key].id);
+    if (el && !el.classList.contains("collapsed")) {
+      activeRightDrawerId = key;
+      return key;
+    }
+  }
+  return null;
+}
+
+function setRightDrawerOpen(drawerKey, isOpen, options = {}) {
+  const cfg = RIGHT_DRAWER_CONFIGS[drawerKey];
+  if (!cfg) return false;
+  const drawer = document.getElementById(cfg.id);
+  const toggleBtn = document.getElementById(cfg.toggleId);
+  if (!drawer) return false;
+
+  const shouldOpen = Boolean(isOpen);
+  if (shouldOpen) {
+    for (const otherKey of Object.keys(RIGHT_DRAWER_CONFIGS)) {
+      if (otherKey !== drawerKey) {
+        setRightDrawerOpen(otherKey, false, {
+          restoreFocus: false,
+          suppressFocusRestore: true,
+        });
+      }
+    }
+    activeRightDrawerId = drawerKey;
+    drawer.classList.remove("collapsed");
+    drawer.inert = false;
+    drawer.removeAttribute("inert");
+    drawer.setAttribute("aria-hidden", "false");
+    if (toggleBtn) {
+      toggleBtn.setAttribute(cfg.toggleAttr, "true");
+      if (cfg.syncActiveClass) toggleBtn.classList.add("active");
+    }
+    if (options.focusOnOpen !== false) {
+      // Ensure visibility: hidden removal is applied before focusing a descendant.
+      void drawer.offsetWidth;
+      const focusTarget =
+        typeof cfg.getFocusTarget === "function" ? cfg.getFocusTarget(drawer) : null;
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus();
+      }
+    }
+  } else {
+    const hadFocusInside = Boolean(
+      document.activeElement &&
+        typeof drawer.contains === "function" &&
+        drawer.contains(document.activeElement)
+    );
+    drawer.classList.add("collapsed");
+    drawer.inert = true;
+    drawer.setAttribute("inert", "");
+    drawer.setAttribute("aria-hidden", "true");
+    if (toggleBtn) {
+      toggleBtn.setAttribute(cfg.toggleAttr, "false");
+      if (cfg.syncActiveClass) toggleBtn.classList.remove("active");
+    }
+    if (activeRightDrawerId === drawerKey) {
+      activeRightDrawerId = null;
+    }
+    if (
+      !options.suppressFocusRestore &&
+      (options.restoreFocus || hadFocusInside) &&
+      toggleBtn &&
+      typeof toggleBtn.focus === "function"
+    ) {
+      toggleBtn.focus();
+    }
+  }
+  return shouldOpen;
+}
+
+function bindRightDrawerEscapeHandler() {
+  if (document.documentElement.dataset.rightDrawerEscBound) return;
+  document.documentElement.dataset.rightDrawerEscBound = "1";
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.defaultPrevented) return;
+    const openKey = getActiveRightDrawerKey();
+    if (!openKey) return;
+    if (hasOpenRightDrawerOverlay()) return;
+    e.preventDefault();
+    setRightDrawerOpen(openKey, false, { restoreFocus: true });
+  });
+}
+
+function setParamsInspectorOpen(isOpen, options = {}) {
+  setRightDrawerOpen("params", isOpen, options);
 }
 
 function initChatParamsInspector() {
@@ -5051,6 +5185,7 @@ function initChatParamsInspector() {
   // Always start collapsed by default for a clean chat workspace
   setParamsInspectorOpen(false);
   syncParamsInspectorFromSession(getActiveSessionObj());
+  bindRightDrawerEscapeHandler();
 
   toggleBtn?.addEventListener("click", () => {
     const isCollapsed = inspector?.classList.contains("collapsed");
@@ -5058,7 +5193,7 @@ function initChatParamsInspector() {
   });
 
   closeBtn?.addEventListener("click", () => {
-    setParamsInspectorOpen(false);
+    setParamsInspectorOpen(false, { restoreFocus: true });
   });
 
   sysInput?.addEventListener("input", () => {
@@ -5126,28 +5261,9 @@ function initChatParamsInspector() {
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
 function setDocumentsDrawerOpen(isOpen, options = {}) {
-  const drawer = document.getElementById("documents-drawer");
-  const btn = document.getElementById("btn-toggle-documents-drawer");
-  if (!drawer) return;
-  const open = !!isOpen;
-  if (open) {
-    if (typeof toggleBranchesDrawer === "function") {
-      toggleBranchesDrawer(false);
-    }
-    drawer.classList.remove("collapsed");
-    drawer.removeAttribute("inert");
-    drawer.setAttribute("aria-hidden", "false");
-    if (btn) btn.setAttribute("aria-expanded", "true");
+  const opened = setRightDrawerOpen("documents", isOpen, options);
+  if (opened && typeof fetchRagCollections === "function") {
     fetchRagCollections();
-  } else {
-    const hadFocusInside = drawer.contains(document.activeElement);
-    drawer.classList.add("collapsed");
-    drawer.setAttribute("inert", "");
-    drawer.setAttribute("aria-hidden", "true");
-    if (btn) btn.setAttribute("aria-expanded", "false");
-    if ((options.restoreFocus || hadFocusInside) && btn) {
-      btn.focus();
-    }
   }
 }
 
@@ -5325,15 +5441,7 @@ function initDocumentsDrawer() {
   if (btnClose) {
     btnClose.addEventListener("click", () => setDocumentsDrawerOpen(false, { restoreFocus: true }));
   }
-  if (!document.documentElement.dataset.documentsDrawerEscBound) {
-    document.documentElement.dataset.documentsDrawerEscBound = "1";
-    document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape") return;
-      const drawer = document.getElementById("documents-drawer");
-      if (!drawer || drawer.classList.contains("collapsed")) return;
-      setDocumentsDrawerOpen(false, { restoreFocus: true });
-    });
-  }
+  bindRightDrawerEscapeHandler();
 
   if (btnNew && formNew && inputNew) {
     btnNew.addEventListener("click", () => {
@@ -6477,40 +6585,14 @@ function resetActiveDagState(sessionId = null) {
   renderBranchesDrawer();
 }
 
-function toggleBranchesDrawer(forceOpen) {
+function toggleBranchesDrawer(forceOpen, options = {}) {
   const drawer = document.getElementById("branches-drawer");
-  const btn = document.getElementById("btn-toggle-branches-drawer");
   if (!drawer) return;
-  const shouldOpen = typeof forceOpen === "boolean"
-    ? forceOpen
-    : drawer.classList.contains("collapsed");
-  const focusWasInsideDrawer = !shouldOpen && drawer.contains(document.activeElement);
-
-  drawer.classList.toggle("collapsed", !shouldOpen);
-  drawer.inert = !shouldOpen;
-  drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
-
-  if (btn) {
-    btn.classList.toggle("active", shouldOpen);
-    btn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
-  }
-
-  if (shouldOpen) {
-    if (typeof setDocumentsDrawerOpen === "function") {
-      setDocumentsDrawerOpen(false);
-    }
-    // Ensure visibility: hidden removal is applied before focusing a descendant.
-    void drawer.offsetWidth;
-    const focusTarget =
-      drawer.querySelector(".branch-card.active") ||
-      drawer.querySelector(".branch-card") ||
-      document.getElementById("btn-close-branches-drawer");
-    if (focusTarget && typeof focusTarget.focus === "function") {
-      focusTarget.focus();
-    }
-  } else if (focusWasInsideDrawer && btn && typeof btn.focus === "function") {
-    btn.focus();
-  }
+  const shouldOpen =
+    typeof forceOpen === "boolean"
+      ? forceOpen
+      : drawer.classList.contains("collapsed");
+  setRightDrawerOpen("branches", shouldOpen, options);
 }
 
 function initBranchesDrawer() {
@@ -6527,26 +6609,9 @@ function initBranchesDrawer() {
   }
   if (btnClose && !btnClose.dataset.bound) {
     btnClose.dataset.bound = "1";
-    btnClose.addEventListener("click", () => toggleBranchesDrawer(false));
+    btnClose.addEventListener("click", () => toggleBranchesDrawer(false, { restoreFocus: true }));
   }
-  if (!document.documentElement.dataset.branchesDrawerEscBound) {
-    document.documentElement.dataset.branchesDrawerEscBound = "1";
-    document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const drawer = document.getElementById("branches-drawer");
-      if (!drawer || drawer.classList.contains("collapsed")) return;
-      const hasOpenModal = Boolean(
-        document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)')
-      );
-      if (hasOpenModal) return;
-      e.preventDefault();
-      toggleBranchesDrawer(false);
-      const toggleBtn = document.getElementById("btn-toggle-branches-drawer");
-      if (toggleBtn && document.activeElement !== toggleBtn && typeof toggleBtn.focus === "function") {
-        toggleBtn.focus();
-      }
-    });
-  }
+  bindRightDrawerEscapeHandler();
   renderBranchesDrawer();
 }
 

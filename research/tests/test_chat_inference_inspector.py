@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -626,12 +627,16 @@ class TestCloudAIParameterForwarding(unittest.TestCase):
 class TestFrontendInspectorContract(unittest.TestCase):
     def test_index_html_and_app_js_expose_required_inspector_controls(self):
         html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        css = (REPO_ROOT / "desktop" / "ui" / "styles" / "views.css").read_text(
+            encoding="utf-8"
+        )
         js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
 
         for dom_id in (
             'id="btn-toggle-params-inspector"',
             'id="chat-params-inspector"',
             'id="btn-reset-chat-params"',
+            'id="btn-close-params-inspector"',
             'id="chat-param-system-prompt"',
             'id="chat-param-temperature"',
             'id="chat-param-top-p"',
@@ -642,9 +647,44 @@ class TestFrontendInspectorContract(unittest.TestCase):
                 dom_id, html, f"Missing expected DOM element {dom_id} in index.html"
             )
 
-        # Inspector starts collapsed by default
-        self.assertIn(
-            'id="chat-params-inspector" class="chat-params-inspector collapsed"', html
+        # Inspector starts collapsed, aria-hidden="true", and inert by default
+        aside_match = re.search(r'<aside\b[^>]*id="chat-params-inspector"[^>]*>', html)
+        self.assertIsNotNone(aside_match, "Missing #chat-params-inspector aside tag")
+        aside_tag = aside_match.group(0)
+        self.assertIn('class="chat-params-inspector collapsed"', aside_tag)
+        self.assertIn('aria-hidden="true"', aside_tag)
+        self.assertRegex(aside_tag, r"\binert\b")
+
+        # Collapsed inspector CSS hides descendants from keyboard focus
+        collapsed_rule = re.search(
+            r"\.chat-params-inspector\.collapsed\s*\{([^}]*)\}", css, re.S
+        )
+        self.assertIsNotNone(
+            collapsed_rule, "Missing .chat-params-inspector.collapsed rule in views.css"
+        )
+        self.assertIn("visibility: hidden", collapsed_rule.group(1))
+
+        # Adjacent Params and Chat Options header buttons render distinct SVG icons
+        params_btn_match = re.search(
+            r'<button\b[^>]*id="btn-toggle-params-inspector"[^>]*>.*?</button>',
+            html,
+            re.S,
+        )
+        options_btn_match = re.search(
+            r'<button\b[^>]*id="btn-chat-options"[^>]*>.*?</button>',
+            html,
+            re.S,
+        )
+        self.assertIsNotNone(params_btn_match)
+        self.assertIsNotNone(options_btn_match)
+        params_svg = re.search(r"<svg\b.*?</svg>", params_btn_match.group(0), re.S)
+        options_svg = re.search(r"<svg\b.*?</svg>", options_btn_match.group(0), re.S)
+        self.assertIsNotNone(params_svg)
+        self.assertIsNotNone(options_svg)
+        self.assertNotEqual(
+            params_svg.group(0),
+            options_svg.group(0),
+            "#btn-toggle-params-inspector and #btn-chat-options must use distinct SVG icons",
         )
 
         # Payload in dispatchChatRequest transmits all five inference parameters
@@ -656,6 +696,265 @@ class TestFrontendInspectorContract(unittest.TestCase):
             "custom_system_prompt: activeInfParams.custom_system_prompt",
         ):
             self.assertIn(field, js, f"Missing payload field '{field}' in app.js")
+
+    def test_shared_right_drawer_coordinator_behavior(self):
+        import shutil
+        import subprocess
+        import tempfile
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node binary not available")
+
+        js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        start_marker = "const RIGHT_DRAWER_CONFIGS = {"
+        end_marker = "function initChatParamsInspector()"
+        start_idx = js.index(start_marker)
+        end_idx = js.index(end_marker, start_idx)
+        coordinator_src = js[start_idx:end_idx]
+
+        docs_start = js.index("function setDocumentsDrawerOpen(")
+        docs_end = js.index("async function fetchRagCollections()", docs_start)
+        docs_src = js[docs_start:docs_end]
+
+        branches_start = js.index("function toggleBranchesDrawer(")
+        branches_end = js.index("function initBranchesDrawer()", branches_start)
+        branches_src = js[branches_start:branches_end]
+
+        harness = r"""
+const assert = require("assert");
+const vm = require("vm");
+
+function makeEl(id, { classes = [], attrs = {}, inert = false, parent = null } = {}) {
+  const classSet = new Set(classes);
+  const attrMap = new Map(Object.entries(attrs));
+  const children = [];
+  const el = {
+    id,
+    inert,
+    parent,
+    children,
+    offsetWidth: 300,
+    classList: {
+      add: (c) => classSet.add(c),
+      remove: (c) => classSet.delete(c),
+      contains: (c) => classSet.has(c),
+      toggle: (c, force) => {
+        const next = typeof force === "boolean" ? force : !classSet.has(c);
+        if (next) classSet.add(c);
+        else classSet.delete(c);
+        return next;
+      },
+    },
+    setAttribute: (k, v) => attrMap.set(k, String(v)),
+    getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
+    hasAttribute: (k) => attrMap.has(k),
+    removeAttribute: (k) => attrMap.delete(k),
+    contains: (target) => {
+      if (!target) return false;
+      if (target === el) return true;
+      return children.some((child) => child.contains(target));
+    },
+    querySelector: () => children[0] || null,
+    focus: () => {
+      doc.activeElement = el;
+    },
+  };
+  if (parent) parent.children.push(el);
+  return el;
+}
+
+const listeners = new Map();
+let openOverlaySelectorResult = null;
+const elements = new Map();
+
+const doc = {
+  activeElement: null,
+  documentElement: { dataset: {} },
+  getElementById: (id) => elements.get(id) || null,
+  querySelector: (sel) => {
+    if (sel.includes(".modal-backdrop:not(.hidden)") && openOverlaySelectorResult) {
+      return openOverlaySelectorResult;
+    }
+    return null;
+  },
+  addEventListener: (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, []);
+    listeners.get(type).push(fn);
+  },
+};
+
+const paramsDrawer = makeEl("chat-params-inspector", {
+  classes: ["chat-params-inspector", "collapsed"],
+  attrs: { "aria-hidden": "true", inert: "" },
+  inert: true,
+});
+const paramsResetBtn = makeEl("btn-reset-chat-params", { parent: paramsDrawer });
+const paramsCloseBtn = makeEl("btn-close-params-inspector", { parent: paramsDrawer });
+const paramsToggleBtn = makeEl("btn-toggle-params-inspector", {
+  attrs: { "aria-pressed": "false" },
+});
+
+const branchesDrawer = makeEl("branches-drawer", {
+  classes: ["branches-drawer", "collapsed"],
+  attrs: { "aria-hidden": "true", inert: "" },
+  inert: true,
+});
+const branchesCloseBtn = makeEl("btn-close-branches-drawer", { parent: branchesDrawer });
+const branchesToggleBtn = makeEl("btn-toggle-branches-drawer", {
+  attrs: { "aria-expanded": "false" },
+});
+
+const docsDrawer = makeEl("documents-drawer", {
+  classes: ["documents-drawer", "collapsed"],
+  attrs: { "aria-hidden": "true", inert: "" },
+  inert: true,
+});
+const docsNewBtn = makeEl("btn-new-rag-collection", { parent: docsDrawer });
+const docsToggleBtn = makeEl("btn-toggle-documents-drawer", {
+  attrs: { "aria-expanded": "false" },
+});
+
+for (const el of [
+  paramsDrawer,
+  paramsResetBtn,
+  paramsCloseBtn,
+  paramsToggleBtn,
+  branchesDrawer,
+  branchesCloseBtn,
+  branchesToggleBtn,
+  docsDrawer,
+  docsNewBtn,
+  docsToggleBtn,
+]) {
+  elements.set(el.id, el);
+}
+
+let fetchRagCalls = 0;
+const ctx = vm.createContext({
+  document: doc,
+  fetchRagCollections: () => {
+    fetchRagCalls += 1;
+  },
+});
+
+vm.runInContext(__COORDINATOR_SRC__, ctx);
+vm.runInContext(__DOCS_SRC__, ctx);
+vm.runInContext(__BRANCHES_SRC__, ctx);
+
+ctx.bindRightDrawerEscapeHandler();
+// Calling bindRightDrawerEscapeHandler twice registers only one Escape listener
+ctx.bindRightDrawerEscapeHandler();
+assert.strictEqual((listeners.get("keydown") || []).length, 1);
+
+// 1. Open Params inspector -> non-inert, aria-hidden="false", aria-pressed="true", focuses inside
+ctx.setParamsInspectorOpen(true);
+assert.strictEqual(paramsDrawer.classList.contains("collapsed"), false);
+assert.strictEqual(paramsDrawer.inert, false);
+assert.strictEqual(paramsDrawer.hasAttribute("inert"), false);
+assert.strictEqual(paramsDrawer.getAttribute("aria-hidden"), "false");
+assert.strictEqual(paramsToggleBtn.getAttribute("aria-pressed"), "true");
+assert.strictEqual(paramsToggleBtn.classList.contains("active"), true);
+assert.strictEqual(doc.activeElement, paramsResetBtn);
+
+// 2. Open Branches while Params is open -> Params collapses and becomes inert
+ctx.toggleBranchesDrawer(true);
+assert.strictEqual(branchesDrawer.classList.contains("collapsed"), false);
+assert.strictEqual(branchesDrawer.inert, false);
+assert.strictEqual(branchesToggleBtn.getAttribute("aria-expanded"), "true");
+assert.strictEqual(paramsDrawer.classList.contains("collapsed"), true);
+assert.strictEqual(paramsDrawer.inert, true);
+assert.strictEqual(paramsDrawer.hasAttribute("inert"), true);
+assert.strictEqual(paramsDrawer.getAttribute("aria-hidden"), "true");
+assert.strictEqual(paramsToggleBtn.getAttribute("aria-pressed"), "false");
+assert.strictEqual(paramsToggleBtn.classList.contains("active"), false);
+assert.strictEqual(doc.activeElement, branchesCloseBtn);
+
+// 3. Open Documents while Branches is open -> Branches collapses and becomes inert
+ctx.setDocumentsDrawerOpen(true);
+assert.strictEqual(docsDrawer.classList.contains("collapsed"), false);
+assert.strictEqual(docsDrawer.inert, false);
+assert.strictEqual(docsToggleBtn.getAttribute("aria-expanded"), "true");
+assert.strictEqual(fetchRagCalls, 1);
+assert.strictEqual(branchesDrawer.classList.contains("collapsed"), true);
+assert.strictEqual(branchesDrawer.inert, true);
+assert.strictEqual(branchesToggleBtn.getAttribute("aria-expanded"), "false");
+
+// 4. Open Params while Documents is open -> Documents collapses and becomes inert
+ctx.setParamsInspectorOpen(true);
+assert.strictEqual(docsDrawer.classList.contains("collapsed"), true);
+assert.strictEqual(docsDrawer.inert, true);
+assert.strictEqual(docsToggleBtn.getAttribute("aria-expanded"), "false");
+assert.strictEqual(paramsDrawer.classList.contains("collapsed"), false);
+
+function dispatchEscape(defaultPrevented = false) {
+  let prevented = defaultPrevented;
+  const evt = {
+    key: "Escape",
+    get defaultPrevented() {
+      return prevented;
+    },
+    preventDefault() {
+      prevented = true;
+    },
+  };
+  for (const fn of listeners.get("keydown") || []) fn(evt);
+  return prevented;
+}
+
+// 5. Negative control: modal/popover open blocks Escape from closing Params
+openOverlaySelectorResult = { id: "api-key-modal" };
+assert.strictEqual(dispatchEscape(false), false);
+assert.strictEqual(paramsDrawer.classList.contains("collapsed"), false);
+
+openOverlaySelectorResult = { id: "chat-options-popover" };
+assert.strictEqual(dispatchEscape(false), false);
+assert.strictEqual(paramsDrawer.classList.contains("collapsed"), false);
+openOverlaySelectorResult = null;
+
+// 6. Pressing Escape with no overlay open collapses Params, restores inert & focus
+assert.strictEqual(dispatchEscape(false), true);
+assert.strictEqual(paramsDrawer.classList.contains("collapsed"), true);
+assert.strictEqual(paramsDrawer.inert, true);
+assert.strictEqual(paramsDrawer.hasAttribute("inert"), true);
+assert.strictEqual(paramsDrawer.getAttribute("aria-hidden"), "true");
+assert.strictEqual(paramsToggleBtn.getAttribute("aria-pressed"), "false");
+assert.strictEqual(doc.activeElement, paramsToggleBtn);
+
+// 7. Explicit close button flow restores focus to #btn-toggle-params-inspector
+ctx.setParamsInspectorOpen(true);
+doc.activeElement = paramsCloseBtn;
+ctx.setParamsInspectorOpen(false, { restoreFocus: true });
+assert.strictEqual(paramsDrawer.classList.contains("collapsed"), true);
+assert.strictEqual(paramsDrawer.inert, true);
+assert.strictEqual(doc.activeElement, paramsToggleBtn);
+"""
+        script = (
+            harness.replace("__COORDINATOR_SRC__", json.dumps(coordinator_src))
+            .replace("__DOCS_SRC__", json.dumps(docs_src))
+            .replace("__BRANCHES_SRC__", json.dumps(branches_src))
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".cjs", encoding="utf-8", delete=False
+        ) as tmp:
+            tmp.write(script)
+            tmp_path = Path(tmp.name)
+        try:
+            proc = subprocess.run(
+                [node_bin, str(tmp_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Shared right-drawer coordinator VM test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

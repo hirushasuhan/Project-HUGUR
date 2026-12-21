@@ -523,7 +523,14 @@
     max-width: 0;
     border-left: none;
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
+  }
+  .btn-toggle-params:focus-visible,
+  .btn-params-reset:focus-visible,
+  .btn-params-close:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
   }
   .params-inspector-header {
     padding: 12px 16px;
@@ -744,8 +751,16 @@
       right: 0;
       top: 0;
       bottom: 0;
+      width: min(300px, 100%);
+      min-width: 0;
+      max-width: 100%;
       z-index: 25;
-      box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+      box-shadow: var(--shadow-lg);
+    }
+  }
+  @media (max-width: 540px) {
+    .chat-params-inspector {
+      width: 100%;
     }
   }
   .chat-header-bar {
@@ -6819,7 +6834,7 @@
     pointer-events: none;
   }
 
-  @media (max-width: 768px) {
+  @media (max-width: 1024px) {
     .branches-drawer {
       position: absolute;
       top: 0;
@@ -6932,7 +6947,7 @@
     visibility: hidden;
     pointer-events: none;
   }
-  @media (max-width: 768px) {
+  @media (max-width: 1024px) {
     .documents-drawer {
       position: absolute;
       top: 0;
@@ -6943,6 +6958,11 @@
       max-width: 100%;
       z-index: 25;
       box-shadow: var(--shadow-lg);
+    }
+  }
+  @media (max-width: 540px) {
+    .documents-drawer {
+      width: 100%;
     }
   }
   .documents-drawer-header {

@@ -2012,6 +2012,96 @@ vm.runInContext(bundle, ctx);
         _, pct_attrs = self.parsed.elements_by_id["floating-update-pct"]
         self.assertNotIn("text-accent", pct_attrs.get("class", "").split())
 
+    def test_right_side_drawers_shared_coordinator_inert_focus_and_distinct_header_icons(
+        self,
+    ) -> None:
+        # All three right-side drawers start collapsed, aria-hidden="true", and inert
+        for drawer_id, css_class in (
+            ("chat-params-inspector", "chat-params-inspector"),
+            ("branches-drawer", "branches-drawer"),
+            ("documents-drawer", "documents-drawer"),
+        ):
+            self.assertIn(drawer_id, self.parsed.elements_by_id)
+            tag, attrs = self.parsed.elements_by_id[drawer_id]
+            self.assertEqual(tag, "aside")
+            classes = attrs.get("class", "").split()
+            self.assertIn(css_class, classes)
+            self.assertIn("collapsed", classes)
+            self.assertEqual(attrs.get("aria-hidden"), "true")
+            self.assertIn(
+                "inert",
+                attrs,
+                f"Collapsed right-side drawer #{drawer_id} must declare inert in index.html",
+            )
+
+            collapsed_rule = re.search(
+                rf"\.{re.escape(css_class)}\.collapsed\s*\{{([^}}]*)\}}",
+                self.style_css,
+                re.S,
+            )
+            self.assertIsNotNone(
+                collapsed_rule,
+                f".{css_class}.collapsed rule must exist in desktop/ui/styles/views.css",
+            )
+            self.assertIn("visibility: hidden", collapsed_rule.group(1))
+
+            overlay_rule = re.search(
+                rf"@media\s*\(max-width:\s*1024px\)\s*\{{\s*\.{re.escape(css_class)}\s*\{{([^}}]*)\}}",
+                self.style_css,
+                re.S,
+            )
+            self.assertIsNotNone(
+                overlay_rule,
+                f".{css_class} must define aligned @media (max-width: 1024px) overlay rules",
+            )
+            self.assertIn("position: absolute", overlay_rule.group(1))
+            self.assertIn("z-index: 25", overlay_rule.group(1))
+
+        # Focus-visible outline rings for inspector controls
+        for selector in (
+            r"\.btn-toggle-params:focus-visible",
+            r"\.btn-params-reset:focus-visible",
+            r"\.btn-params-close:focus-visible",
+        ):
+            self.assertRegex(
+                self.style_css,
+                rf"{selector}[^{{]*\{{[^}}]*outline:",
+                f"{selector} must declare a visible focus outline",
+            )
+
+        # Adjacent Params and Chat Options header buttons render distinct decorative SVGs
+        params_btn = re.search(
+            r'<button\b[^>]*id="btn-toggle-params-inspector"[^>]*>.*?</button>',
+            self.index_html,
+            re.S,
+        )
+        options_btn = re.search(
+            r'<button\b[^>]*id="btn-chat-options"[^>]*>.*?</button>',
+            self.index_html,
+            re.S,
+        )
+        self.assertIsNotNone(params_btn)
+        self.assertIsNotNone(options_btn)
+        params_svg = re.search(r"<svg\b.*?</svg>", params_btn.group(0), re.S)
+        options_svg = re.search(r"<svg\b.*?</svg>", options_btn.group(0), re.S)
+        self.assertIsNotNone(params_svg)
+        self.assertIsNotNone(options_svg)
+        self.assertIn('aria-hidden="true"', params_svg.group(0))
+        self.assertIn('aria-hidden="true"', options_svg.group(0))
+        self.assertNotEqual(
+            params_svg.group(0),
+            options_svg.group(0),
+            "#btn-toggle-params-inspector and #btn-chat-options must not share identical SVG markup",
+        )
+
+        # Shared coordinator replaces ad-hoc per-drawer Escape listeners
+        self.assertIn("const RIGHT_DRAWER_CONFIGS = {", self.app_js)
+        self.assertIn("function setRightDrawerOpen(", self.app_js)
+        self.assertIn("function bindRightDrawerEscapeHandler(", self.app_js)
+        self.assertIn("#chat-options-popover:not(.hidden)", self.app_js)
+        self.assertNotIn("documentsDrawerEscBound", self.app_js)
+        self.assertNotIn("branchesDrawerEscBound", self.app_js)
+
 
 if __name__ == "__main__":
     unittest.main()
