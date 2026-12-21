@@ -20,7 +20,7 @@ Verifies:
 """
 
 import json
-import os
+import sys
 import threading
 import unittest
 from collections import Counter
@@ -31,14 +31,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
-REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-try:
-    from playwright.sync_api import sync_playwright
-
-    HAS_PLAYWRIGHT = True
-except Exception:
-    HAS_PLAYWRIGHT = False
+from tools.playwright_test_helper import (  # noqa: E402
+    start_playwright_chromium,
+    stop_playwright_chromium,
+)
 
 
 class _DesktopHtmlInspector(HTMLParser):
@@ -229,53 +228,56 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
                 )
 
 
-@unittest.skipUnless(
-    HAS_PLAYWRIGHT or REQUIRE_BROWSER_TESTS,
-    "playwright is required for live browser behavioral checks",
-)
 class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not HAS_PLAYWRIGHT:
-            raise AssertionError(
-                "HUGUR_REQUIRE_BROWSER_TESTS=1 is set, but playwright is not installed."
+        cls.pw = None
+        cls.browser = None
+        cls.server = None
+        cls.pw, cls.browser = start_playwright_chromium()
+        try:
+            cls.server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), _MockDesktopBridgeHandler
             )
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockDesktopBridgeHandler)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
+            cls.port = cls.server.server_address[1]
+            cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+            cls.thread.start()
 
-        cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(headless=True)
-        cls.page = cls.browser.new_page(viewport={"width": 1280, "height": 860})
-        cls.page.add_init_script(
-            f"window.__HUGUR_API_BASE__ = 'http://127.0.0.1:{cls.port}';"
-        )
-        cls.page.goto(
-            f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
-        )
-        # Wait for DOMContentLoaded startup handlers to wire modals and controller
-        cls.page.wait_for_function(
-            "() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'",
-            timeout=15000,
-        )
-        # Hide startup overlay if still visible and pin mock API base
-        cls.page.evaluate(
-            """() => {
-                const ov = document.getElementById('startup-resource-overlay');
-                if (ov) ov.style.display = 'none';
-                window.__HUGUR_API_BASE__ = window.location.origin;
-            }"""
-        )
+            cls.page = cls.browser.new_page(viewport={"width": 1280, "height": 860})
+            cls.page.add_init_script(
+                f"window.__HUGUR_API_BASE__ = 'http://127.0.0.1:{cls.port}';"
+            )
+            cls.page.goto(
+                f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
+            )
+            # Wait for DOMContentLoaded startup handlers to wire modals and controller
+            cls.page.wait_for_function(
+                "() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'",
+                timeout=15000,
+            )
+            # Hide startup overlay if still visible and pin mock API base
+            cls.page.evaluate(
+                """() => {
+                    const ov = document.getElementById('startup-resource-overlay');
+                    if (ov) ov.style.display = 'none';
+                    window.__HUGUR_API_BASE__ = window.location.origin;
+                }"""
+            )
+        except BaseException:
+            cls.tearDownClass()
+            raise
 
     @classmethod
     def tearDownClass(cls):
-        try:
-            cls.browser.close()
-        finally:
-            cls.pw.stop()
+        stop_playwright_chromium(
+            getattr(cls, "pw", None), getattr(cls, "browser", None)
+        )
+        cls.browser = None
+        cls.pw = None
+        if getattr(cls, "server", None):
             cls.server.shutdown()
             cls.server.server_close()
+            cls.server = None
 
     def _is_hidden(self, modal_id):
         return self.page.evaluate(

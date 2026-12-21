@@ -32,18 +32,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 BRIDGE_SCRIPT = REPO_ROOT / "desktop" / "bridge_server.py"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-
-def _find_chromium_executable() -> str | None:
-    for candidate in (
-        os.environ.get("HUGUR_CHROME_BIN", "").strip(),
-        "/usr/bin/google-chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-    ):
-        if candidate and Path(candidate).is_file():
-            return candidate
-    return None
+from tools.playwright_test_helper import (  # noqa: E402
+    start_playwright_chromium,
+    stop_playwright_chromium,
+)
 
 
 def _drain_bridge_stream(stream) -> None:
@@ -115,43 +110,22 @@ class TestModularCSSBrowserRegression(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls._pw, cls._browser = start_playwright_chromium()
         try:
-            from playwright.sync_api import sync_playwright
-        except Exception:
-            raise unittest.SkipTest("playwright is not installed in this environment")
-
-        cls._temp_dir = tempfile.mkdtemp(prefix="hugur_css_qa_")
-        cls._token = secrets.token_hex(16)
-        cls._bridge_proc, cls._port = _start_ephemeral_bridge(cls._temp_dir, cls._token)
-
-        try:
-            cls._pw = sync_playwright().start()
-            launch_kwargs = {
-                "headless": True,
-                "args": ["--no-sandbox", "--disable-gpu"],
-            }
-            chrome_bin = _find_chromium_executable()
-            if chrome_bin:
-                launch_kwargs["executable_path"] = chrome_bin
-            cls._browser = cls._pw.chromium.launch(**launch_kwargs)
-        except Exception as exc:
+            cls._temp_dir = tempfile.mkdtemp(prefix="hugur_css_qa_")
+            cls._token = secrets.token_hex(16)
+            cls._bridge_proc, cls._port = _start_ephemeral_bridge(
+                cls._temp_dir, cls._token
+            )
+        except BaseException:
             cls._teardown_resources()
-            raise unittest.SkipTest(f"Chromium unavailable for Playwright: {exc}")
+            raise
 
     @classmethod
     def _teardown_resources(cls):
-        if cls._browser is not None:
-            try:
-                cls._browser.close()
-            except Exception:
-                pass
-            cls._browser = None
-        if cls._pw is not None:
-            try:
-                cls._pw.stop()
-            except Exception:
-                pass
-            cls._pw = None
+        stop_playwright_chromium(cls._pw, cls._browser)
+        cls._browser = None
+        cls._pw = None
         if cls._bridge_proc is not None:
             try:
                 cls._bridge_proc.terminate()

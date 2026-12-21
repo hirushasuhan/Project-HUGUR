@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socketserver
+import sys
 import threading
 import unittest
 from pathlib import Path
@@ -15,10 +16,15 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 APP_JS_PATH = UI_DIR / "app.js"
-PLAYWRIGHT_SKIP_REASON = (
-    "Playwright browser tests run in Desktop CI "
-    "(set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.playwright_test_helper import (  # noqa: E402
+    BROWSER_TESTS_DESKTOP_CI_SKIP_REASON,
+    managed_playwright_chromium,
 )
+
+PLAYWRIGHT_SKIP_REASON = BROWSER_TESTS_DESKTOP_CI_SKIP_REASON
 
 
 def _make_exchanges(count: int, prefix: str):
@@ -194,31 +200,21 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
     """End-to-end headless Chromium Playwright regression tests (required in Desktop CI)."""
 
     def _run_with_page(self, sessions_seed, api_handler, callback):
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError as exc:
-            if os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS") == "1":
-                self.fail(
-                    "Playwright is required when HUGUR_REQUIRE_BROWSER_TESTS=1, "
-                    f"but playwright.sync_api could not be imported: {exc}"
-                )
-            self.skipTest(PLAYWRIGHT_SKIP_REASON)
+        with managed_playwright_chromium(skip_reason=PLAYWRIGHT_SKIP_REASON) as browser:
 
-        class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-            def __init__(self, *args, **kwargs):
-                super().__init__(*args, directory=str(UI_DIR), **kwargs)
+            class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, directory=str(UI_DIR), **kwargs)
 
-            def log_message(self, format, *args):
-                pass
+                def log_message(self, format, *args):
+                    pass
 
-        server = socketserver.TCPServer(("127.0.0.1", 0), _QuietHandler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+            server = socketserver.TCPServer(("127.0.0.1", 0), _QuietHandler)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
 
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
+            try:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 800})
                 page = ctx.new_page()
                 page.route("**/api/**", api_handler)
@@ -231,12 +227,10 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                 page.goto(
                     f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded"
                 )
-                result = callback(page)
-                browser.close()
-                return result
-        finally:
-            server.shutdown()
-            server.server_close()
+                return callback(page)
+            finally:
+                server.shutdown()
+                server.server_close()
 
     def test_turn_completion_and_session_switch_at_150_exchanges(self):
         msgs1, dag1 = _make_exchanges(150, "s1")
