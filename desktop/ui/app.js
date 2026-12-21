@@ -9181,6 +9181,9 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  if (typeof stopActiveReadAloud === "function") {
+    stopActiveReadAloud();
+  }
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
@@ -10622,9 +10625,697 @@ function renderChatHistorySidebar(options = {}) {
   }
 }
 
+// ==============================================================================
+// Local-First Offline Audio: Composer STT Dictation & Per-Message TTS Read Aloud
+// ==============================================================================
+
+const AUDIO_SETTINGS_STORAGE_KEY = "pai_audio_settings";
+const DEFAULT_AUDIO_SETTINGS = Object.freeze({
+  sttModel: "base",
+  ttsVoice: "system:default",
+  ttsSpeed: 1.0,
+  autoRead: false,
+});
+
+let _audioCapabilitiesCache = null;
+let _activeReadAloud = null; // { msgEl, btnEl, speedSelectEl, audio, objectUrl, abortController, text }
+let _dictationState = null;  // { stream, recorder, chunks, audioCtx, analyser, rafId, timerId, startMs, cancelled }
+
+function getAudioSettings() {
+  try {
+    const raw = localStorage.getItem(AUDIO_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_AUDIO_SETTINGS };
+    const parsed = JSON.parse(raw);
+    const validModels = ["tiny", "base", "small", "medium"];
+    const validSpeeds = [0.75, 1, 1.25, 1.5, 2];
+    const sttModel = validModels.includes(parsed.sttModel) ? parsed.sttModel : DEFAULT_AUDIO_SETTINGS.sttModel;
+    const ttsVoice = typeof parsed.ttsVoice === "string" && parsed.ttsVoice.trim()
+      ? parsed.ttsVoice.trim()
+      : DEFAULT_AUDIO_SETTINGS.ttsVoice;
+    const parsedSpeed = Number(parsed.ttsSpeed);
+    const ttsSpeed = validSpeeds.includes(parsedSpeed) ? parsedSpeed : DEFAULT_AUDIO_SETTINGS.ttsSpeed;
+    const autoRead = Boolean(parsed.autoRead);
+    return { sttModel, ttsVoice, ttsSpeed, autoRead };
+  } catch (_) {
+    return { ...DEFAULT_AUDIO_SETTINGS };
+  }
+}
+
+function saveAudioSettings(nextPartial) {
+  const merged = { ...getAudioSettings(), ...(nextPartial || {}) };
+  try {
+    localStorage.setItem(AUDIO_SETTINGS_STORAGE_KEY, JSON.stringify(merged));
+  } catch (_) {}
+  syncAudioSettingsControls(merged);
+  return merged;
+}
+
+function syncAudioSettingsControls(cfg) {
+  const settings = cfg || getAudioSettings();
+  const sttEl = document.getElementById("setting-audio-stt-model");
+  const voiceEl = document.getElementById("setting-audio-tts-voice");
+  const speedEl = document.getElementById("setting-audio-tts-speed");
+  const autoEl = document.getElementById("setting-audio-auto-read");
+  if (sttEl && sttEl.value !== settings.sttModel) sttEl.value = settings.sttModel;
+  if (voiceEl) {
+    const hasOption = Array.from(voiceEl.options).some((opt) => opt.value === settings.ttsVoice);
+    if (hasOption) voiceEl.value = settings.ttsVoice;
+  }
+  if (speedEl) speedEl.value = String(settings.ttsSpeed);
+  if (autoEl) autoEl.checked = Boolean(settings.autoRead);
+}
+
+function formatAudioSpeedLabel(speed) {
+  const num = Number(speed);
+  if (!Number.isFinite(num)) return "1.0x";
+  return Number.isInteger(num) ? `${num.toFixed(1)}x` : `${num}x`;
+}
+
+function stripMarkdownForSpeech(text) {
+  if (!text) return "";
+  let cleaned = String(text);
+  cleaned = cleaned.replace(/<think>[\s\S]*?<\/think>/gi, " ");
+  cleaned = cleaned.replace(/```[\s\S]*?```/g, " code block omitted. ");
+  cleaned = cleaned.replace(/~~~[\s\S]*?~~~/g, " code block omitted. ");
+  cleaned = cleaned.replace(/<[^>]+>/g, " ");
+  cleaned = cleaned.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+  cleaned = cleaned.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  cleaned = cleaned.replace(/https?:\/\/\S+/g, "");
+  cleaned = cleaned.replace(/`([^`]+)`/g, "$1");
+  cleaned = cleaned.replace(/^\s*\|?[\s:-]+\|[\s|:-]*$/gm, " ");
+  cleaned = cleaned.replace(/\|/g, ", ");
+  cleaned = cleaned.replace(/^\s{0,3}#{1,6}\s+/gm, "");
+  cleaned = cleaned.replace(/^\s*>\s?/gm, "");
+  cleaned = cleaned.replace(/^\s*([-*_]){3,}\s*$/gm, " ");
+  cleaned = cleaned.replace(/^\s*[-*+]\s+/gm, "");
+  cleaned = cleaned.replace(/^\s*\d+\.\s+/gm, "");
+  cleaned = cleaned.replace(/(\*\*|__|~~)/g, "");
+  cleaned = cleaned.replace(/(^|[^\w])[_*]+|[_*]+(?=$|[^\w])/g, "$1");
+  cleaned = cleaned.replace(/\*/g, "");
+  cleaned = cleaned.replace(/\s+/g, " ").trim();
+  return cleaned;
+}
+
+function showComposerAudioNotice(message, tone = "warn") {
+  const box = document.getElementById("composer-audio-notice");
+  const textEl = document.getElementById("composer-audio-notice-text");
+  if (!box || !textEl) return;
+  textEl.textContent = String(message || "");
+  box.classList.toggle("is-info", tone === "info");
+  box.classList.remove("hidden");
+}
+
+function hideComposerAudioNotice() {
+  const box = document.getElementById("composer-audio-notice");
+  if (box) box.classList.add("hidden");
+}
+
+function _setReadAloudButtonIdle(btnEl, speedSelectEl) {
+  if (btnEl) {
+    btnEl.classList.remove("is-playing", "is-loading");
+    btnEl.setAttribute("aria-pressed", "false");
+    btnEl.setAttribute("title", "Read this assistant reply aloud locally");
+    const labelSpan = btnEl.querySelector(".read-aloud-label");
+    if (labelSpan) labelSpan.textContent = "Read Aloud";
+  }
+  if (speedSelectEl) {
+    speedSelectEl.classList.add("hidden");
+  }
+}
+
+function stopActiveReadAloud() {
+  if (!_activeReadAloud) return;
+  const cur = _activeReadAloud;
+  _activeReadAloud = null;
+  try {
+    if (cur.abortController) cur.abortController.abort();
+  } catch (_) {}
+  try {
+    if (cur.audio) {
+      cur.audio.pause();
+      cur.audio.src = "";
+    }
+  } catch (_) {}
+  try {
+    if (cur.objectUrl) URL.revokeObjectURL(cur.objectUrl);
+  } catch (_) {}
+  _setReadAloudButtonIdle(cur.btnEl, cur.speedSelectEl);
+}
+
+async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
+  if (!btnEl) return;
+  if (_activeReadAloud && _activeReadAloud.btnEl === btnEl) {
+    stopActiveReadAloud();
+    return;
+  }
+
+  stopActiveReadAloud();
+
+  const spokenText = stripMarkdownForSpeech(rawText);
+  if (!spokenText) {
+    showComposerAudioNotice("This reply has no speakable text after removing code blocks.", "info");
+    return;
+  }
+
+  const settings = getAudioSettings();
+  const activeSpeed = speedSelectEl ? Number(speedSelectEl.value || settings.ttsSpeed || 1) : settings.ttsSpeed;
+  const abortController = new AbortController();
+  const state = {
+    msgEl,
+    btnEl,
+    speedSelectEl,
+    audio: null,
+    objectUrl: null,
+    abortController,
+    text: spokenText,
+  };
+  _activeReadAloud = state;
+
+  btnEl.classList.add("is-loading");
+  btnEl.setAttribute("aria-pressed", "true");
+  const labelSpan = btnEl.querySelector(".read-aloud-label");
+  if (labelSpan) labelSpan.textContent = "Synthesizing...";
+
+  try {
+    const res = await fetch(`${API_BASE}/api/audio/speech`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: abortController.signal,
+      body: JSON.stringify({
+        text: spokenText,
+        voice: settings.ttsVoice,
+        speed: activeSpeed,
+      }),
+    });
+
+    if (_activeReadAloud !== state) return;
+
+    if (!res.ok) {
+      let errMsg = `Local Read Aloud failed (HTTP ${res.status}).`;
+      try {
+        const errData = await res.json();
+        const detail = errData.setup_instructions
+          ? `${errData.error || errMsg} ${errData.setup_instructions}`
+          : (errData.error || errMsg);
+        errMsg = detail;
+      } catch (_) {}
+      stopActiveReadAloud();
+      showComposerAudioNotice(errMsg, "warn");
+      showToast(errMsg, "error", "Read Aloud Unavailable");
+      return;
+    }
+
+    const wavBlob = await res.blob();
+    if (_activeReadAloud !== state) return;
+
+    const objectUrl = URL.createObjectURL(wavBlob);
+    const audio = new Audio(objectUrl);
+    audio.playbackRate = Number.isFinite(activeSpeed) ? activeSpeed : 1.0;
+    state.audio = audio;
+    state.objectUrl = objectUrl;
+
+    btnEl.classList.remove("is-loading");
+    btnEl.classList.add("is-playing");
+    btnEl.setAttribute("aria-pressed", "true");
+    btnEl.setAttribute("title", "Stop Read Aloud playback");
+    if (labelSpan) labelSpan.textContent = `Stop (${formatAudioSpeedLabel(audio.playbackRate)})`;
+    if (speedSelectEl) {
+      speedSelectEl.value = String(audio.playbackRate);
+      speedSelectEl.classList.remove("hidden");
+    }
+    hideComposerAudioNotice();
+
+    audio.addEventListener("ended", () => {
+      if (_activeReadAloud === state) stopActiveReadAloud();
+    });
+    audio.addEventListener("error", () => {
+      if (_activeReadAloud === state) {
+        stopActiveReadAloud();
+        showComposerAudioNotice("Audio playback failed in the local WebView.", "warn");
+      }
+    });
+
+    await audio.play();
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    if (_activeReadAloud === state) {
+      stopActiveReadAloud();
+      const msg = `Local Read Aloud error: ${err && err.message ? err.message : String(err)}`;
+      showComposerAudioNotice(msg, "warn");
+    }
+  }
+}
+
+function maybeAutoReadAssistantMessage(botMsgId, rawText) {
+  const settings = getAudioSettings();
+  if (!settings.autoRead || !rawText) return;
+  const msgEl = document.getElementById(botMsgId);
+  if (!msgEl) return;
+  const btnRead = msgEl.querySelector(".btn-read-aloud-msg");
+  const speedSelect = msgEl.querySelector(".read-aloud-speed-select");
+  if (btnRead) {
+    toggleReadAloudForMessage(msgEl, rawText, btnRead, speedSelect);
+  }
+}
+
+function _formatElapsedSeconds(totalSeconds) {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = Math.floor(totalSeconds % 60);
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function _resetDictationUi() {
+  const form = document.getElementById("chat-form");
+  const recBar = document.getElementById("composer-recording-bar");
+  const btnDictate = document.getElementById("btn-dictate");
+  const btnConfirm = document.getElementById("btn-recording-confirm");
+  const btnSendEl = document.getElementById("btn-send");
+  const statusEl = document.getElementById("recording-status-text");
+  const meterEl = document.getElementById("recording-level-meter");
+
+  if (form) form.classList.remove("is-recording");
+  if (recBar) recBar.classList.add("hidden");
+  if (btnDictate) btnDictate.setAttribute("aria-pressed", "false");
+  if (btnConfirm) {
+    btnConfirm.disabled = false;
+    const span = btnConfirm.querySelector("span");
+    if (span) span.textContent = "Transcribe";
+  }
+  if (btnSendEl) btnSendEl.disabled = false;
+  if (statusEl) statusEl.textContent = "Recording locally · 0:00";
+  if (meterEl) {
+    meterEl.setAttribute("aria-valuenow", "0");
+    meterEl.querySelectorAll(".recording-level-bar").forEach((bar) => {
+      bar.style.height = "6px";
+      bar.classList.remove("is-active");
+    });
+  }
+}
+
+function _cleanupDictationResources(state) {
+  if (!state) return;
+  if (state.rafId) cancelAnimationFrame(state.rafId);
+  if (state.timerId) {
+    clearTimeout(state.timerId);
+    state.timerId = null;
+  }
+  try {
+    if (state.stream) {
+      state.stream.getTracks().forEach((track) => track.stop());
+    }
+  } catch (_) {}
+  try {
+    if (state.audioCtx && state.audioCtx.state !== "closed") {
+      state.audioCtx.close();
+    }
+  } catch (_) {}
+}
+
+function cancelLocalDictation() {
+  const state = _dictationState;
+  _dictationState = null;
+  if (state) {
+    state.cancelled = true;
+    try {
+      if (state.recorder && state.recorder.state !== "inactive") {
+        state.recorder.stop();
+      }
+    } catch (_) {}
+    _cleanupDictationResources(state);
+  }
+  _resetDictationUi();
+  if (chatInput) chatInput.focus();
+}
+
+function _blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error("Failed to read recorded audio."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function confirmLocalDictation() {
+  const state = _dictationState;
+  if (!state || state.confirming) return;
+  state.confirming = true;
+
+  const btnConfirm = document.getElementById("btn-recording-confirm");
+  const statusEl = document.getElementById("recording-status-text");
+  if (btnConfirm) {
+    btnConfirm.disabled = true;
+    const span = btnConfirm.querySelector("span");
+    if (span) span.textContent = "Transcribing...";
+  }
+  if (statusEl) statusEl.textContent = "Transcribing locally...";
+
+  try {
+    const audioBlob = await new Promise((resolve) => {
+      if (!state.recorder || state.recorder.state === "inactive") {
+        resolve(new Blob(state.chunks, { type: state.mimeType || "audio/webm" }));
+        return;
+      }
+      state.recorder.addEventListener(
+        "stop",
+        () => {
+          resolve(new Blob(state.chunks, { type: state.recorder.mimeType || state.mimeType || "audio/webm" }));
+        },
+        { once: true }
+      );
+      state.recorder.stop();
+    });
+
+    _cleanupDictationResources(state);
+    _dictationState = null;
+
+    if (state.cancelled) {
+      _resetDictationUi();
+      return;
+    }
+
+    const base64Audio = await _blobToBase64(audioBlob);
+    const settings = getAudioSettings();
+    const res = await fetch(`${API_BASE}/api/audio/transcriptions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        audio_base64: base64Audio,
+        mime_type: audioBlob.type || state.mimeType || "audio/webm",
+        model: settings.sttModel,
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    _resetDictationUi();
+
+    if (!res.ok || !data.success) {
+      const errMsg = data.setup_instructions
+        ? `${data.error || "Local transcription failed."} ${data.setup_instructions}`
+        : (data.error || `Local transcription failed (HTTP ${res.status}).`);
+      showComposerAudioNotice(errMsg, "warn");
+      showToast(errMsg, "error", "Local Dictation");
+      return;
+    }
+
+    const transcript = String(data.text || "").trim();
+    if (!transcript) {
+      showComposerAudioNotice("No speech was detected in the recording. Try speaking closer to the microphone.", "info");
+      return;
+    }
+
+    hideComposerAudioNotice();
+    if (chatInput) {
+      const existing = chatInput.value || "";
+      const separator = existing && !/\s$/.test(existing) ? " " : "";
+      chatInput.value = `${existing}${separator}${transcript}`;
+      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    }
+  } catch (err) {
+    _cleanupDictationResources(state);
+    _dictationState = null;
+    _resetDictationUi();
+    showComposerAudioNotice(`Local dictation failed: ${err && err.message ? err.message : String(err)}`, "warn");
+  }
+}
+
+async function startLocalDictation() {
+  if (_dictationState) {
+    cancelLocalDictation();
+    return;
+  }
+
+  hideComposerAudioNotice();
+
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    showComposerAudioNotice(
+      "Microphone capture is unavailable in this environment. Ensure microphone permissions are enabled in OS Privacy Settings.",
+      "warn"
+    );
+    return;
+  }
+  if (typeof MediaRecorder === "undefined") {
+    showComposerAudioNotice(
+      "MediaRecorder is not supported in this WebView runtime.",
+      "warn"
+    );
+    return;
+  }
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    const name = err && err.name ? err.name : "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      showComposerAudioNotice(
+        "Microphone permission was denied. Allow microphone access for HUGUR Studio in your OS Privacy Settings and try again.",
+        "warn"
+      );
+    } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      showComposerAudioNotice(
+        "No microphone input device was found. Connect a microphone and try again.",
+        "warn"
+      );
+    } else {
+      showComposerAudioNotice(
+        `Could not start microphone capture: ${err && err.message ? err.message : String(err)}`,
+        "warn"
+      );
+    }
+    return;
+  }
+
+  const candidateMimes = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/mp4",
+  ];
+  let chosenMime = "";
+  if (typeof MediaRecorder.isTypeSupported === "function") {
+    chosenMime = candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+  }
+
+  let recorder;
+  try {
+    recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    showComposerAudioNotice(`Could not initialize local audio recorder: ${err.message}`, "warn");
+    return;
+  }
+
+  const state = {
+    stream,
+    recorder,
+    mimeType: chosenMime || recorder.mimeType || "audio/webm",
+    chunks: [],
+    audioCtx: null,
+    analyser: null,
+    rafId: null,
+    timerId: null,
+    startMs: Date.now(),
+    cancelled: false,
+    confirming: false,
+  };
+  _dictationState = state;
+
+  recorder.addEventListener("dataavailable", (evt) => {
+    if (evt.data && evt.data.size > 0) {
+      state.chunks.push(evt.data);
+    }
+  });
+
+  // Setup live Web Audio RMS/frequency meter
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      const audioCtx = new AudioCtx();
+      const source = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 64;
+      source.connect(analyser);
+      state.audioCtx = audioCtx;
+      state.analyser = analyser;
+
+      const meterEl = document.getElementById("recording-level-meter");
+      const bars = meterEl ? Array.from(meterEl.querySelectorAll(".recording-level-bar")) : [];
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+
+      const updateMeter = () => {
+        if (_dictationState !== state || state.cancelled || state.confirming) return;
+        analyser.getByteFrequencyData(freqData);
+        let sum = 0;
+        for (let i = 0; i < freqData.length; i++) sum += freqData[i];
+        const avgPct = Math.min(100, Math.round((sum / Math.max(1, freqData.length) / 255) * 140));
+        if (meterEl) meterEl.setAttribute("aria-valuenow", String(avgPct));
+        for (let i = 0; i < bars.length; i++) {
+          const binIdx = Math.min(freqData.length - 1, Math.floor((i / Math.max(1, bars.length)) * freqData.length));
+          const val = freqData[binIdx] || 0;
+          const heightPx = Math.max(4, Math.min(24, Math.round(4 + (val / 255) * 20)));
+          bars[i].style.height = `${heightPx}px`;
+          bars[i].classList.toggle("is-active", val > 40);
+        }
+        state.rafId = requestAnimationFrame(updateMeter);
+      };
+      state.rafId = requestAnimationFrame(updateMeter);
+    }
+  } catch (_) {
+    // Web Audio meter is optional; recording continues cleanly without it
+  }
+
+  // Elapsed timer (uses chained setTimeout rather than raw setInterval per lifecycle policy)
+  const statusEl = document.getElementById("recording-status-text");
+  const scheduleElapsedTick = () => {
+    if (_dictationState !== state || state.cancelled || state.confirming) {
+      state.timerId = null;
+      return;
+    }
+    state.timerId = setTimeout(() => {
+      state.timerId = null;
+      if (_dictationState !== state || state.cancelled || state.confirming) return;
+      const elapsedSec = Math.floor((Date.now() - state.startMs) / 1000);
+      if (statusEl) statusEl.textContent = `Recording locally · ${_formatElapsedSeconds(elapsedSec)}`;
+      scheduleElapsedTick();
+    }, 500);
+  };
+  scheduleElapsedTick();
+
+  // Switch composer into inline recording mode
+  const form = document.getElementById("chat-form");
+  const recBar = document.getElementById("composer-recording-bar");
+  const btnDictate = document.getElementById("btn-dictate");
+  const btnSendEl = document.getElementById("btn-send");
+  if (form) form.classList.add("is-recording");
+  if (recBar) recBar.classList.remove("hidden");
+  if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
+  if (btnSendEl) btnSendEl.disabled = true;
+  if (statusEl) statusEl.textContent = "Recording locally · 0:00";
+
+  recorder.start(250);
+}
+
+function initLocalVoiceDictation() {
+  const btnDictate = document.getElementById("btn-dictate");
+  const btnCancel = document.getElementById("btn-recording-cancel");
+  const btnConfirm = document.getElementById("btn-recording-confirm");
+  const btnDismissNotice = document.getElementById("btn-dismiss-audio-notice");
+
+  if (btnDictate && !btnDictate.dataset.boundAudio) {
+    btnDictate.dataset.boundAudio = "1";
+    btnDictate.addEventListener("click", () => startLocalDictation());
+  }
+  if (btnCancel && !btnCancel.dataset.boundAudio) {
+    btnCancel.dataset.boundAudio = "1";
+    btnCancel.addEventListener("click", () => cancelLocalDictation());
+  }
+  if (btnConfirm && !btnConfirm.dataset.boundAudio) {
+    btnConfirm.dataset.boundAudio = "1";
+    btnConfirm.addEventListener("click", () => confirmLocalDictation());
+  }
+  if (btnDismissNotice && !btnDismissNotice.dataset.boundAudio) {
+    btnDismissNotice.dataset.boundAudio = "1";
+    btnDismissNotice.addEventListener("click", () => hideComposerAudioNotice());
+  }
+}
+
+async function loadAudioRuntimeStatus() {
+  const statusEl = document.getElementById("audio-runtime-status");
+  const voiceSelect = document.getElementById("setting-audio-tts-voice");
+  try {
+    const res = await fetch(`${API_BASE}/api/audio/status`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    _audioCapabilitiesCache = data;
+
+    if (voiceSelect && data.tts && Array.isArray(data.tts.voices) && data.tts.voices.length > 0) {
+      const currentSettings = getAudioSettings();
+      voiceSelect.innerHTML = "";
+      data.tts.voices.forEach((v) => {
+        const opt = document.createElement("option");
+        opt.value = String(v.id || "system:default");
+        opt.textContent = String(v.label || v.id || "System Default");
+        voiceSelect.appendChild(opt);
+      });
+      const validIds = data.tts.voices.map((v) => v.id);
+      voiceSelect.value = validIds.includes(currentSettings.ttsVoice)
+        ? currentSettings.ttsVoice
+        : (data.tts.default_voice || validIds[0]);
+    }
+
+    if (statusEl) {
+      const sttText = data.stt && data.stt.available
+        ? `STT Ready (${data.stt.engine})`
+        : `STT Missing — ${data.stt?.setup_instructions || "Install faster-whisper"}`;
+      const ttsText = data.tts && data.tts.available
+        ? `TTS Ready (${data.tts.engine})`
+        : `TTS Missing — ${data.tts?.setup_instructions || "Install piper-tts or espeak-ng"}`;
+      statusEl.textContent = `Local-Only Audio · ${sttText} | ${ttsText}`;
+    }
+  } catch (_) {
+    if (statusEl) {
+      statusEl.textContent = "Local-Only Audio · Bridge status unavailable (will retry when connected).";
+    }
+  }
+}
+
+function initAudioSettings() {
+  syncAudioSettingsControls(getAudioSettings());
+
+  const sttEl = document.getElementById("setting-audio-stt-model");
+  const voiceEl = document.getElementById("setting-audio-tts-voice");
+  const speedEl = document.getElementById("setting-audio-tts-speed");
+  const autoEl = document.getElementById("setting-audio-auto-read");
+  const btnRefresh = document.getElementById("btn-refresh-audio-status");
+
+  if (sttEl && !sttEl.dataset.boundAudio) {
+    sttEl.dataset.boundAudio = "1";
+    sttEl.addEventListener("change", () => saveAudioSettings({ sttModel: sttEl.value }));
+  }
+  if (voiceEl && !voiceEl.dataset.boundAudio) {
+    voiceEl.dataset.boundAudio = "1";
+    voiceEl.addEventListener("change", () => saveAudioSettings({ ttsVoice: voiceEl.value }));
+  }
+  if (speedEl && !speedEl.dataset.boundAudio) {
+    speedEl.dataset.boundAudio = "1";
+    speedEl.addEventListener("change", () => {
+      const nextSpeed = Number(speedEl.value || 1);
+      saveAudioSettings({ ttsSpeed: nextSpeed });
+      if (_activeReadAloud && _activeReadAloud.audio) {
+        _activeReadAloud.audio.playbackRate = nextSpeed;
+        const lbl = _activeReadAloud.btnEl?.querySelector(".read-aloud-label");
+        if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
+        if (_activeReadAloud.speedSelectEl) _activeReadAloud.speedSelectEl.value = String(nextSpeed);
+      }
+    });
+  }
+  if (autoEl && !autoEl.dataset.boundAudio) {
+    autoEl.dataset.boundAudio = "1";
+    autoEl.addEventListener("change", () => saveAudioSettings({ autoRead: autoEl.checked }));
+  }
+  if (btnRefresh && !btnRefresh.dataset.boundAudio) {
+    btnRefresh.dataset.boundAudio = "1";
+    btnRefresh.addEventListener("click", () => {
+      loadAudioRuntimeStatus();
+      showToast("Refreshed local STT & TTS runtime status.", "info");
+    });
+  }
+
+  loadAudioRuntimeStatus();
+}
+
 function setupChat() {
   initChatHistory();
   initChatParamsInspector();
+  initLocalVoiceDictation();
+  initAudioSettings();
   setupSlashCommands();
   setupMentionAutocomplete();
   setupPcControlBar();
@@ -11616,6 +12307,9 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           preserveScroll: isRegenerate,
           turnMeta: assistantTurnMeta,
         });
+        if (!data.is_image && typeof maybeAutoReadAssistantMessage === "function") {
+          maybeAutoReadAssistantMessage(botMsgId, storedRecord?.content || data.response || "");
+        }
         if (data.is_team && activeProjectPath) {
           loadProjectFiles(activeProjectPath);
         }
@@ -14708,6 +15402,17 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
             <span>Save Skill</span>
           </button>
         ` : ""}
+        <button type="button" class="btn-msg-action btn-read-aloud-msg" aria-pressed="false" title="Read this assistant reply aloud locally">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+          <span class="read-aloud-label">Read Aloud</span>
+        </button>
+        <select class="read-aloud-speed-select hidden" aria-label="Read aloud playback speed" title="Playback speed">
+          <option value="0.75">0.75x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.25">1.25x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
       </div>
       ${telemetryHtml}
     </div>
@@ -14918,6 +15623,26 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     });
   }
 
+  const btnReadAloud = body.querySelector(".btn-read-aloud-msg");
+  const readAloudSpeedSelect = body.querySelector(".read-aloud-speed-select");
+  if (readAloudSpeedSelect) {
+    readAloudSpeedSelect.value = String(getAudioSettings().ttsSpeed);
+    readAloudSpeedSelect.addEventListener("change", () => {
+      const nextSpeed = Number(readAloudSpeedSelect.value || 1);
+      saveAudioSettings({ ttsSpeed: nextSpeed });
+      if (_activeReadAloud && _activeReadAloud.btnEl === btnReadAloud && _activeReadAloud.audio) {
+        _activeReadAloud.audio.playbackRate = nextSpeed;
+        const lbl = btnReadAloud?.querySelector(".read-aloud-label");
+        if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
+      }
+    });
+  }
+  if (btnReadAloud) {
+    btnReadAloud.addEventListener("click", () => {
+      toggleReadAloudForMessage(msg, text, btnReadAloud, readAloudSpeedSelect);
+    });
+  }
+
   if (!(extra && (extra.preserveScroll || extra.skipScroll)) && messagesList) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
@@ -14964,22 +15689,35 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
       ${filesHtml ? `<div class="mt-2"><strong>Saved Code Files (Click to inspect):</strong>${filesHtml}</div>` : ""}
       <div class="msg-footer-actions">
         ${versionSwitcherHtml}
-        <button type="button" class="btn-msg-action btn-copy-msg" title="Copy team summary">
-          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-          <span>Copy</span>
-        </button>
-        ${promptForRetry ? `
-          <button type="button" class="btn-msg-action btn-regenerate-msg" title="Re-run collaborative team workflow">
-            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-            <span>Regenerate</span>
+        <div class="msg-footer-right msg-footer-btn-group">
+          <button type="button" class="btn-msg-action btn-copy-msg" title="Copy team summary">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            <span>Copy</span>
           </button>
-        ` : ""}
-        ${showTeamSaveSkill ? `
-          <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill team workflow into a reusable Skill">
-            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-            <span>Save Skill</span>
+          ${promptForRetry ? `
+            <button type="button" class="btn-msg-action btn-regenerate-msg" title="Re-run collaborative team workflow">
+              <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+              <span>Regenerate</span>
+            </button>
+          ` : ""}
+          ${showTeamSaveSkill ? `
+            <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill team workflow into a reusable Skill">
+              <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+              <span>Save Skill</span>
+            </button>
+          ` : ""}
+          <button type="button" class="btn-msg-action btn-read-aloud-msg" aria-pressed="false" title="Read this team summary aloud locally">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+            <span class="read-aloud-label">Read Aloud</span>
           </button>
-        ` : ""}
+          <select class="read-aloud-speed-select hidden" aria-label="Read aloud playback speed" title="Playback speed">
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+        </div>
       </div>
     </div>
   `;
@@ -15020,6 +15758,26 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
         project_path: activeProjectPath || "",
         sourceBtn: btnSaveSkill,
       });
+    });
+  }
+
+  const btnTeamReadAloud = body.querySelector(".btn-read-aloud-msg");
+  const teamSpeedSelect = body.querySelector(".read-aloud-speed-select");
+  if (teamSpeedSelect) {
+    teamSpeedSelect.value = String(getAudioSettings().ttsSpeed);
+    teamSpeedSelect.addEventListener("change", () => {
+      const nextSpeed = Number(teamSpeedSelect.value || 1);
+      saveAudioSettings({ ttsSpeed: nextSpeed });
+      if (_activeReadAloud && _activeReadAloud.btnEl === btnTeamReadAloud && _activeReadAloud.audio) {
+        _activeReadAloud.audio.playbackRate = nextSpeed;
+        const lbl = btnTeamReadAloud?.querySelector(".read-aloud-label");
+        if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
+      }
+    });
+  }
+  if (btnTeamReadAloud) {
+    btnTeamReadAloud.addEventListener("click", () => {
+      toggleReadAloudForMessage(msg, data.response || "", btnTeamReadAloud, teamSpeedSelect);
     });
   }
 
@@ -29484,6 +30242,8 @@ function setupSettings() {
     localStorage.removeItem("pai_settings");
     localStorage.removeItem("pai_color_mode");
     localStorage.removeItem("pai_reduced_motion");
+    localStorage.removeItem(AUDIO_SETTINGS_STORAGE_KEY);
+    syncAudioSettingsControls(DEFAULT_AUDIO_SETTINGS);
     showToast("Settings reset to defaults", "info");
   });
 
@@ -29494,10 +30254,15 @@ function setupSettings() {
     const motionMode = document.querySelector('input[name="setting-motion-mode"]:checked')?.value || currentMotionMode;
     const closeBehavior = document.querySelector('input[name="setting-close-behavior"]:checked')?.value || "tray";
     const notifyComplete = document.getElementById("setting-notify-complete") ? document.getElementById("setting-notify-complete").checked : true;
+    const sttModel = document.getElementById("setting-audio-stt-model")?.value || DEFAULT_AUDIO_SETTINGS.sttModel;
+    const ttsVoice = document.getElementById("setting-audio-tts-voice")?.value || DEFAULT_AUDIO_SETTINGS.ttsVoice;
+    const ttsSpeed = Number(document.getElementById("setting-audio-tts-speed")?.value || DEFAULT_AUDIO_SETTINGS.ttsSpeed);
+    const autoRead = Boolean(document.getElementById("setting-audio-auto-read")?.checked);
 
     setColorMode(colorMode);
     setMotionMode(motionMode);
     applySettings({ font, size });
+    saveAudioSettings({ sttModel, ttsVoice, ttsSpeed, autoRead });
     localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
     localStorage.setItem("pai_close_behavior", closeBehavior);
     localStorage.setItem("pai_notify_complete", notifyComplete ? "true" : "false");

@@ -742,6 +742,14 @@
                 </div>
               </div>
 
+              <!-- Inline Local Audio Status / Error Notice (Mic Denied / Missing Runtime) -->
+              <div id="composer-audio-notice" class="composer-audio-notice hidden" role="status" aria-live="polite" aria-atomic="true">
+                <div class="composer-audio-notice-body">
+                  <span id="composer-audio-notice-text" class="composer-audio-notice-text"></span>
+                </div>
+                <button type="button" id="btn-dismiss-audio-notice" class="composer-audio-notice-dismiss" aria-label="Dismiss audio notice" title="Dismiss">&times;</button>
+              </div>
+
               <form id="chat-form" class="chat-form">
                 <button type="button" id="btn-attach-file" class="btn-attach-file" title="Attach images, documents, spreadsheets, PDFs, or code files (or paste with Ctrl+V)" aria-label="Attach files">
                   <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
@@ -759,6 +767,47 @@
                   placeholder="Ask anything, paste images (Ctrl+V), drop large files to auto-chunk, or type @ /..."
                   rows="1"
                 ></textarea>
+                <!-- Inline Local Dictation Recording Bar (shown while recording) -->
+                <div id="composer-recording-bar" class="composer-recording-bar hidden" role="region" aria-label="Local voice dictation controls">
+                  <div class="recording-status-group">
+                    <span class="recording-dot" aria-hidden="true"></span>
+                    <span id="recording-status-text" class="recording-status-text" aria-live="polite">Recording locally · 0:00</span>
+                  </div>
+                  <div id="recording-level-meter" class="recording-level-meter" role="meter" aria-label="Microphone audio input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                  </div>
+                  <div class="recording-actions-group">
+                    <button type="button" id="btn-recording-cancel" class="btn-recording-cancel" title="Cancel recording and discard audio">Cancel</button>
+                    <button type="button" id="btn-recording-confirm" class="btn-recording-confirm" title="Stop recording and transcribe locally">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                      <span>Transcribe</span>
+                    </button>
+                  </div>
+                </div>
+                <button type="button" id="btn-dictate" class="btn-dictate" title="Dictate message locally (offline microphone STT)" aria-label="Dictate message locally" aria-pressed="false">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="23"></line>
+                    <line x1="8" y1="23" x2="16" y2="23"></line>
+                  </svg>
+                </button>
                 <button type="submit" id="btn-send" class="btn-send" title="Send message" aria-label="Send message">
                   <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <line x1="12" y1="19" x2="12" y2="5"></line>
@@ -2250,6 +2299,73 @@
                 <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
                 <span>Save & Apply Settings</span>
               </button>
+            </div>
+          </div>
+
+          <!-- Audio & Voice (Local-Only STT & TTS) Settings Card -->
+          <div class="glass-card mb-4" id="audio-voice-settings-card">
+            <div class="flex-between mb-3">
+              <h3 class="card-title flex-center-gap">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" y1="19" x2="12" y2="23"></line>
+                  <line x1="8" y1="23" x2="16" y2="23"></line>
+                </svg>
+                <span>Audio &amp; Voice (Local-Only)</span>
+              </h3>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-audio-status" title="Re-check local STT and TTS runtimes">Refresh Runtimes</button>
+            </div>
+            <p class="field-hint mb-3">
+              All voice dictation and Read Aloud synthesis run strictly offline on 127.0.0.1 with zero cloud audio uploads.
+            </p>
+
+            <div class="grid-2-cols mb-3">
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-stt-model">Local STT Model Size</label>
+                <select id="setting-audio-stt-model" class="input-text">
+                  <option value="tiny">tiny (Fastest, lowest RAM)</option>
+                  <option value="base" selected>base (Balanced local dictation)</option>
+                  <option value="small">small (Higher accuracy)</option>
+                  <option value="medium">medium (Best accuracy, more RAM)</option>
+                </select>
+                <span class="field-hint">Used by local faster-whisper / whisper-cli when transcribing microphone audio.</span>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-tts-voice">Local TTS Voice</label>
+                <select id="setting-audio-tts-voice" class="input-text">
+                  <option value="system:default" selected>System Default (Offline)</option>
+                </select>
+                <span class="field-hint">Selects Piper, Kokoro, or OS-native offline speech synthesis voice.</span>
+              </div>
+            </div>
+
+            <div class="grid-2-cols mb-3">
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-tts-speed">Read Aloud Playback Speed</label>
+                <select id="setting-audio-tts-speed" class="input-text">
+                  <option value="0.75">0.75x (Slow)</option>
+                  <option value="1" selected>1.0x (Normal)</option>
+                  <option value="1.25">1.25x (Brisk)</option>
+                  <option value="1.5">1.5x (Fast)</option>
+                  <option value="2">2.0x (Very Fast)</option>
+                </select>
+                <span class="field-hint">Default speed for per-message Read Aloud audio playback.</span>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-auto-read">Auto-Read Replies</label>
+                <label class="audio-settings-toggle-row">
+                  <input type="checkbox" id="setting-audio-auto-read" />
+                  <span>Automatically read new assistant replies aloud</span>
+                </label>
+                <span class="field-hint">Plays synthesized audio when an assistant reply completes in the active chat.</span>
+              </div>
+            </div>
+
+            <div id="audio-runtime-status" class="audio-runtime-status" role="status" aria-live="polite">
+              Checking local STT &amp; TTS runtimes...
             </div>
           </div>
 

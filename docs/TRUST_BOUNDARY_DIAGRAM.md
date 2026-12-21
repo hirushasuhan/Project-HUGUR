@@ -233,6 +233,8 @@ Office status updates that omit ticket/routine/memory snapshots now reuse the la
 
 At B1/B5, preload errors are sanitized and published through the bounded runtime broadcaster; model ejection reports verified counts and applies `:latest` normalization across preservation filters (T131). Per-client SSE and VRAM polling remain bounded as recorded in `research/tests/test_vram_preload_eject.py` and `research/tests/test_memory_popover_and_eject.py`.
 
+At B1, local-first offline voice dictation (`POST /api/audio/transcriptions`), per-message TTS Read Aloud (`POST /api/audio/speech`), and runtime probing (`GET /api/audio/status`) enforce loopback `127.0.0.1` binding, `Host`/`Origin` validation, `X-HUGUR-Token`/`X-PAI-Token` (`hmac.compare_digest`), `_MAX_REQUEST_BODY` / `12 MiB` decoded audio and `10,000`-char TTS caps, Markdown/code-block stripping, `shell=False` local subprocess execution (`local_files_only=True` for `faster-whisper`, OS-native offline TTS fallback), strict CSP `media-src 'self' blob: http://127.0.0.1:*` without relaxing `script-src 'self'`, and origin-gated Windows WebView2 / Linux WebKitGTK microphone permissions (`is_allowed_local_media_origin`, T132).
+
 ## 3. Trust Boundary Inventory
 
 At B1, Virtual Office ticket and Agency Directory updates reconcile existing DOM nodes so keyboard focus is preserved and live state changes are announced through ARIA status regions (T129). User-provided labels remain text content; roster and hire mutations still pass through the authenticated bridge.
