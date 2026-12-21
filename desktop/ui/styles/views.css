@@ -7697,7 +7697,8 @@
     .top-nav { padding: 6px 10px; gap: 8px; }
     .view-crumb { max-width: 130px; }
     .custom-model-trigger { max-width: 250px; min-width: 96px; }
-    .custom-model-trigger .cmd-trigger-text { min-width: 0; }
+    .custom-model-trigger .cmd-trigger-summary { gap: 3px; }
+    .custom-model-trigger .cmd-trigger-text { min-width: 24px; }
     .custom-model-trigger .cmd-trigger-warn-detail { display: none; }
     .nav-control-select { max-width: 165px; min-width: 84px; }
   }

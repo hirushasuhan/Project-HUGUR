@@ -705,6 +705,470 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         finally:
             preload_gate.set()
             bridge_server._clear_loading_model()
+            bridge_server._clear_preload_error()
+            server.shutdown()
+            server.server_close()
+
+    def test_preload_failure_records_sanitized_error_publishes_sse_and_clears_on_retry_or_eject(
+        self,
+    ) -> None:
+        """Failed preloads record sanitized preload_error, emit immediate memory SSE events,
+        expose preload_error in HTTP & SSE payloads, and clear on retry or eject.
+        """
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        server = bridge_server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+
+        headers = {
+            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+            "Content-Type": "application/json",
+        }
+
+        def _req(method: str, path: str, body: dict | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+            return resp.status, json.loads(raw)
+
+        fake_mgr = local_sidecars.SidecarRuntimeManager()
+        bs_mem = bridge_server.memory_optimizer
+        published_events: list[tuple[str, dict]] = []
+        fail_done = threading.Event()
+        real_publish = bridge_server._bridge_event_bus.publish
+
+        def _capture_publish(ev_type: str, payload: dict, **kwargs):
+            published_events.append((ev_type, dict(payload)))
+            if ev_type == "memory" and payload.get("preload_error"):
+                fail_done.set()
+            return real_publish(ev_type, payload, **kwargs)
+
+        mem_stub = {
+            "total_ram_mb": 32768.0,
+            "avail_ram_mb": 14540.0,
+            "vram_mb": 8192.0,
+            "vram_total_mb": 8192.0,
+            "vram_used_mb": 1843.0,
+            "vram_free_mb": 6349.0,
+            "llama_running": False,
+            "ollama_loaded_models": [],
+            "ollama_models_detail": [],
+            "resident_models": [],
+            "active_engines": [],
+        }
+
+        try:
+            bridge_server._clear_loading_model()
+            bridge_server._clear_preload_error()
+
+            # Negative control: traceback details are stripped by sanitizer
+            tb_msg = (
+                "Traceback (most recent call last):\n"
+                '  File "/internal/bridge.py", line 42, in run\n'
+                "RuntimeError: Out of memory allocating KV cache"
+            )
+            sanitized = bridge_server._sanitize_preload_error_message(
+                tb_msg, runtime="ollama"
+            )
+            self.assertNotIn("Traceback", sanitized)
+            self.assertNotIn("/internal/bridge.py", sanitized)
+            self.assertIn("VRAM", sanitized)
+
+            with (
+                patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=fake_mgr
+                ),
+                patch.object(
+                    bridge_server.net_guard,
+                    "guarded_urlopen",
+                    side_effect=OSError("[Errno 111] Connection refused"),
+                ),
+                patch.object(bs_mem, "prepare_memory_for_engine", return_value=None),
+                patch.object(
+                    bs_mem,
+                    "get_memory_optimizer_status",
+                    side_effect=lambda **kwargs: dict(mem_stub),
+                ),
+                patch.object(
+                    bridge_server._bridge_event_bus,
+                    "publish",
+                    side_effect=_capture_publish,
+                ),
+            ):
+                st, body = _req(
+                    "POST",
+                    "/api/models/switch",
+                    {"model": "qwen2.5:latest", "preload": True},
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(body["preloading"])
+                self.assertTrue(
+                    fail_done.wait(timeout=3.0),
+                    "Expected immediate SSE memory event with preload_error on failure",
+                )
+
+                # Verify both start (loading_model set) and failure (preload_error set) events were published
+                mem_events = [p for et, p in published_events if et == "memory"]
+                self.assertTrue(
+                    any(
+                        ev.get("loading_model") == "qwen2.5:latest" for ev in mem_events
+                    )
+                )
+                err_events = [ev for ev in mem_events if ev.get("preload_error")]
+                self.assertGreaterEqual(len(err_events), 1)
+                err_obj = err_events[-1]["preload_error"]
+                self.assertEqual(err_obj["model"], "qwen2.5:latest")
+                self.assertEqual(err_obj["runtime"], "ollama")
+                self.assertIn("unreachable", err_obj["message"].lower())
+                self.assertIsInstance(err_obj["timestamp"], float)
+
+                # Verify HTTP /api/system/memory_status and SSE payload helper match
+                st_http, http_mem = _req("GET", "/api/system/memory_status")
+                self.assertEqual(st_http, 200)
+                self.assertIsNone(http_mem["loading_model"])
+                self.assertEqual(http_mem["preload_error"]["model"], "qwen2.5:latest")
+
+                sse_payload = bridge_server._build_memory_status_payload_dict(
+                    include_apps=False
+                )
+                self.assertEqual(
+                    sse_payload["preload_error"], http_mem["preload_error"]
+                )
+                self.assertEqual(
+                    sse_payload["loading_model"], http_mem["loading_model"]
+                )
+
+                # Verify eject clears preload_error
+                with patch.object(
+                    bs_mem,
+                    "eject_resident_model",
+                    return_value={
+                        "evicted_models": [],
+                        "stopped_llama": False,
+                        "evicted_count": 0,
+                        "nothing_evicted": True,
+                        "status": dict(mem_stub),
+                    },
+                ):
+                    st_ej, ej_body = _req(
+                        "POST",
+                        "/api/models/eject",
+                        {"engine": "ollama", "model": "qwen2.5"},
+                    )
+                    self.assertEqual(st_ej, 200)
+                    self.assertIsNone(ej_body["status"]["preload_error"])
+                    self.assertIsNone(bridge_server._get_preload_error())
+        finally:
+            bridge_server._clear_loading_model()
+            bridge_server._clear_preload_error()
+            server.shutdown()
+            server.server_close()
+
+    def test_sse_memory_event_key_tracks_vram_used_buckets_loading_model_and_preload_error(
+        self,
+    ) -> None:
+        """SSE m_key changes when vram_used_mb shifts by >= 64 MB, loading_model changes,
+        or preload_error timestamp changes, while staying bounded against small GPU jitter.
+        """
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        base = {
+            "avail_ram_mb": 14500.0,
+            "vram_mb": 8192.0,
+            "vram_total_mb": 8192.0,
+            "vram_used_mb": 1024.0,
+            "active_engines": ["Ollama (qwen2.5:latest)"],
+            "loading_model": None,
+            "preload_error": None,
+        }
+        k_base = bridge_server._compute_memory_event_key(base)
+
+        # Minor 8 MB GPU jitter stays in the same 64 MB bucket
+        k_jitter = bridge_server._compute_memory_event_key(
+            {**base, "vram_used_mb": 1032.0}
+        )
+        self.assertEqual(k_base, k_jitter)
+
+        # >= 64 MB VRAM shift changes m_key even though avail_ram_mb and active_engines are constant
+        k_vram_shift = bridge_server._compute_memory_event_key(
+            {**base, "vram_used_mb": 1088.0}
+        )
+        self.assertNotEqual(k_base, k_vram_shift)
+
+        # loading_model transition changes m_key
+        k_loading = bridge_server._compute_memory_event_key(
+            {**base, "loading_model": "qwen2.5:latest"}
+        )
+        self.assertNotEqual(k_base, k_loading)
+
+        # preload_error timestamp transition changes m_key
+        k_err = bridge_server._compute_memory_event_key(
+            {
+                **base,
+                "preload_error": {
+                    "model": "qwen2.5:latest",
+                    "runtime": "ollama",
+                    "message": "Ollama runtime unreachable on localhost.",
+                    "timestamp": 1700000000.123,
+                },
+            }
+        )
+        self.assertNotEqual(k_base, k_err)
+
+    def test_runtime_stream_broadcaster_includes_preload_error_eject_and_stays_nonblocking(
+        self,
+    ) -> None:
+        """Negative control (T125): /api/system/runtime_stream uses the shared
+        RuntimeTelemetryBroadcaster (O(1) snapshots, nonblocking across clients)
+        to surface preload_error and post-eject state, and /api/events keeps
+        allow_blocking_ollama_probe=False so SSE clients never block on Ollama probes.
+        """
+        import http.client
+        import socket
+        from http.server import ThreadingHTTPServer
+        from unittest.mock import MagicMock
+
+        repo_root = str(Path(__file__).resolve().parent.parent.parent)
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        bridge_server._clear_loading_model()
+        bridge_server._clear_preload_error()
+        bridge_server._runtime_lifecycle_mgr.mark_idle(message="Ready")
+        fresh_broadcaster = bridge_server.RuntimeTelemetryBroadcaster()
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        port = server.server_address[1]
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+
+        fake_ram = {
+            "total_ram_mb": 16384.0,
+            "avail_ram_mb": 9600.0,
+            "memory_load_pct": 41.0,
+            "page_avail_mb": 12000.0,
+        }
+        fake_vram = {
+            "vram_total_mb": 8192,
+            "vram_used_mb": 1024,
+            "vram_free_mb": 7168,
+            "vram_used_pct": 12.5,
+        }
+        fake_sidecar = MagicMock()
+        fake_sidecar.is_llama_server_running.return_value = False
+        fake_sidecar._llama_proc = None
+        fake_sidecar._sd_proc = None
+
+        mo = bridge_server.memory_optimizer
+        ls = mo.local_sidecars
+        orig_get_snapshot = bridge_server._runtime_lifecycle_mgr.get_snapshot
+        snap_calls = {"n": 0}
+        snap_lock = threading.Lock()
+
+        def _counting_get_snapshot(*args, **kwargs):
+            with snap_lock:
+                snap_calls["n"] += 1
+            return orig_get_snapshot(*args, **kwargs)
+
+        def _read_sse_event(resp):
+            ev_name = None
+            data_lines = []
+            while True:
+                line = resp.readline().decode("utf-8")
+                if not line:
+                    break
+                stripped = line.strip()
+                if not stripped:
+                    if data_lines:
+                        return ev_name, json.loads("\n".join(data_lines))
+                    continue
+                if stripped.startswith(":"):
+                    continue
+                if stripped.startswith("event:"):
+                    ev_name = stripped[6:].strip()
+                elif stripped.startswith("data:"):
+                    data_lines.append(stripped[5:].strip())
+            return ev_name, None
+
+        def _close_conn(conn, resp):
+            raw_sock = conn.sock
+            if raw_sock is None and resp is not None:
+                raw_sock = getattr(getattr(resp.fp, "raw", None), "_sock", None)
+            if raw_sock is not None:
+                try:
+                    raw_sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            if resp is not None:
+                resp.close()
+            conn.close()
+
+        conns = []
+        try:
+            with (
+                patch.object(
+                    bridge_server,
+                    "_runtime_telemetry_broadcaster",
+                    fresh_broadcaster,
+                ),
+                patch.object(mo, "get_host_ram_stats", return_value=fake_ram),
+                patch.object(ls, "detect_nvidia_vram_metrics", return_value=fake_vram),
+                patch.object(
+                    bridge_server,
+                    "_get_active_sidecar_manager",
+                    return_value=fake_sidecar,
+                ),
+                patch.object(mo, "list_loaded_ollama_models_detailed", return_value=[]),
+                patch.object(
+                    bridge_server._runtime_lifecycle_mgr,
+                    "get_snapshot",
+                    side_effect=_counting_get_snapshot,
+                ),
+            ):
+                # Open two simultaneous runtime_stream clients; client 1 stops reading
+                # after the initial frame to verify it never blocks client 2.
+                for _ in range(2):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+                    conn.request(
+                        "GET",
+                        "/api/system/runtime_stream",
+                        headers={
+                            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                            "Accept": "text/event-stream",
+                        },
+                    )
+                    resp = conn.getresponse()
+                    self.assertEqual(resp.status, 200)
+                    conns.append((conn, resp))
+
+                for _, resp in conns:
+                    ev, snap = _read_sse_event(resp)
+                    self.assertEqual(ev, "telemetry")
+                    self.assertEqual(snap["state"], "IDLE")
+                    self.assertIsNone(snap["preload_error"])
+
+                # Both clients share a single O(1) initial broadcaster snapshot
+                with snap_lock:
+                    self.assertEqual(snap_calls["n"], 1)
+
+                # Record a preload failure; active client 2 receives it promptly even
+                # though client 1 is not draining its socket.
+                bridge_server._record_preload_error(
+                    "qwen2.5:latest",
+                    "ollama",
+                    "Ollama runtime unreachable on localhost.",
+                )
+                ev_err, snap_err = _read_sse_event(conns[1][1])
+                self.assertEqual(ev_err, "telemetry")
+                self.assertIsNotNone(snap_err["preload_error"])
+                self.assertEqual(snap_err["preload_error"]["model"], "qwen2.5:latest")
+                self.assertEqual(snap_err["preload_error"]["runtime"], "ollama")
+                self.assertIn(
+                    "unreachable", snap_err["preload_error"]["message"].lower()
+                )
+
+                # Triggering /api/models/eject clears preload_error and streams IDLE status
+                with patch.object(
+                    mo,
+                    "eject_resident_model",
+                    return_value={
+                        "evicted_models": ["qwen2.5:latest"],
+                        "stopped_llama": False,
+                        "evicted_count": 1,
+                        "nothing_evicted": False,
+                        "status": {"vram_used_mb": 0, "resident_models": []},
+                    },
+                ):
+                    ej_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+                    ej_body = json.dumps(
+                        {"engine": "ollama", "model": "qwen2.5"}
+                    ).encode("utf-8")
+                    ej_conn.request(
+                        "POST",
+                        "/api/models/eject",
+                        body=ej_body,
+                        headers={
+                            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                            "Content-Type": "application/json",
+                            "Content-Length": str(len(ej_body)),
+                        },
+                    )
+                    ej_resp = ej_conn.getresponse()
+                    self.assertEqual(ej_resp.status, 200)
+                    ej_resp.read()
+                    ej_conn.close()
+
+                # Drain until the post-eject IDLE frame with cleared preload_error arrives
+                cleared_snap = None
+                for _ in range(4):
+                    ev_ej, snap_ej = _read_sse_event(conns[1][1])
+                    if (
+                        ev_ej == "telemetry"
+                        and snap_ej.get("preload_error") is None
+                        and snap_ej.get("state") == "IDLE"
+                    ):
+                        cleared_snap = snap_ej
+                        break
+                self.assertIsNotNone(
+                    cleared_snap,
+                    "Expected broadcaster telemetry frame with cleared preload_error and IDLE state after eject",
+                )
+
+                # Verify /api/events/stream keeps allow_blocking_ollama_probe=False (nonblocking)
+                probe_flags = []
+                orig_status_payload = (
+                    bridge_server.PAIBridgeHandler._build_status_payload
+                )
+
+                def _spy_status_payload(handler_self, allow_blocking_ollama_probe=True):
+                    probe_flags.append(allow_blocking_ollama_probe)
+                    return {"ok": True, "ollama_running": False}
+
+                with patch.object(
+                    bridge_server.PAIBridgeHandler,
+                    "_build_status_payload",
+                    new=_spy_status_payload,
+                ):
+                    ev_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+                    ev_conn.request(
+                        "GET",
+                        "/api/events/stream?mode=foreground",
+                        headers={
+                            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                            "Accept": "text/event-stream",
+                        },
+                    )
+                    ev_resp = ev_conn.getresponse()
+                    self.assertEqual(ev_resp.status, 200)
+                    ev_name, ev_snap = _read_sse_event(ev_resp)
+                    _close_conn(ev_conn, ev_resp)
+                    self.assertEqual(ev_name, "snapshot")
+                    self.assertIsInstance(ev_snap, dict)
+                    self.assertTrue(
+                        probe_flags and all(flag is False for flag in probe_flags),
+                        f"Expected allow_blocking_ollama_probe=False on /api/events, got {probe_flags}",
+                    )
+                    _ = orig_status_payload
+        finally:
+            for conn, resp in conns:
+                _close_conn(conn, resp)
+            fresh_broadcaster.shutdown(wait_timeout=1.0)
+            bridge_server._clear_loading_model()
+            bridge_server._clear_preload_error()
             server.shutdown()
             server.server_close()
 

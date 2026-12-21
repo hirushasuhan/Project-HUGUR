@@ -675,6 +675,18 @@ Residual: complex or adversarial Mermaid graphs still consume main-thread SVG la
 
 **T129 Office status reconciliation:** A status response without ticket, routine, or memory fields falls back to the latest authenticated control-plane snapshot; this avoids a display denial of service from a narrower response while leaving mutations on authenticated bridge routes. Verified by `tests/test_office_plain_copy_and_bridge.py` browser recovery and mutation negative controls.
 
+### T131 — Preload error traceback disclosure, blocking SSE telemetry regression, and multi-model `:latest` eviction mismatch (B1 / B5)
+
+- **Spoofing:** Swallowed preload exceptions and false-positive eviction toasts previously misrepresented failed model loads or zero-eviction requests as ready or successfully freed. `_preload_coordinator_loop` records structured `preload_error` (`{model, runtime, message, timestamp}`) and broadcasts it via `_bridge_event_bus` and `RuntimeTelemetryBroadcaster`, while `eject_resident_model`, `evict_engine`, and `POST /api/models/eject` return `evicted_count` and `nothing_evicted` so Studio distinguishes real evictions from zero-resident no-ops.
+- **Tampering:** Untrusted model names or error messages rendered inside `#popover-mem-advisory` or the header status badge could attempt DOM injection, and tag-unnormalized eviction could accidentally evict preserved co-resident models. `renderUnifiedMemoryPane` and `updateModelTriggerStatusBadge` build `#popover-mem-advisory` and the `Retry Load` control strictly via `document.createElement` and `textContent` under `script-src 'self'` CSP, and `evict_ollama_loaded_models` applies `_model_names_match` (`:latest` normalization) consistently across `target_model`, `only_model`, `except_model`, and `except_models` while retaining `preserve_embedding_models` and `preserve_all_loaded`.
+- **Repudiation:** Preload failures and eviction counts are logged via `append_log` and surfaced in authenticated telemetry, though client-side toast/advisory state is not a tamper-proof audit log (accepted residual).
+- **Information disclosure:** Raw Python tracebacks or internal filesystem paths from preload worker failures could leak host internals to the WebView. `_sanitize_preload_error_message` maps common connection/timeout/OOM/404 errors to plain language, strips `Traceback`/`File "` lines, and caps message length at 180 characters before exposing `preload_error` on authenticated `B1` routes.
+- **Denial of service:** Restoring per-client blocking snapshot loops in `/api/system/runtime_stream` or unquantized VRAM polling in `/api/events` could exhaust bridge threads or flood SSE frames. `_handle_runtime_stream` stays strictly subscribed to bounded `RuntimeTelemetryBroadcaster` frames (which attach `loading_model` and `preload_error` inside the single producer loop), `_handle_events_stream` retains `allow_blocking_ollama_probe=False` and quantizes `vram_used_mb` to 64 MB buckets in `_compute_memory_event_key`; verified by negative-control tests in `research/tests/test_vram_preload_eject.py` and `research/tests/test_memory_popover_and_eject.py`.
+- **Elevation of privilege:** All telemetry, switch, and eject routes retain `X-PAI-Token`/`X-HUGUR-Token` (`B1`) + loopback `Host`/`Origin` enforcement and `_validate_model_name_param` bounds; `Retry Load` reuses authenticated `POST /api/models/switch`.
+
+Residual: authenticated local processes holding the per-launch `X-PAI-Token` can still trigger model preloads or evictions, and `_sanitize_preload_error_message` preserves the first non-traceback summary line (up to 180 chars) for unrecognized local runtime errors.
+
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

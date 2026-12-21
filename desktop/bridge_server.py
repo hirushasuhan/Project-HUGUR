@@ -4129,6 +4129,14 @@ class RuntimeTelemetryBroadcaster:
                     time.sleep(0.25)
                     continue
 
+                snap["loading_model"] = _get_loading_model()
+                snap["preload_error"] = _get_preload_error()
+                preload_err = snap.get("preload_error")
+                preload_err_ts = (
+                    preload_err.get("timestamp")
+                    if isinstance(preload_err, dict)
+                    else None
+                )
                 snap_ver = int(snap.get("version") or 0)
                 cur_sig = (
                     snap.get("state"),
@@ -4138,6 +4146,8 @@ class RuntimeTelemetryBroadcaster:
                     snap.get("vram_total_mb"),
                     round(float(snap.get("avail_ram_mb") or 0.0) / 64.0),
                     tuple(snap.get("active_engines") or ()),
+                    snap.get("loading_model"),
+                    preload_err_ts,
                 )
                 telemetry_frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
                 emit_telemetry = (
@@ -5406,6 +5416,153 @@ _LOADING_MODEL_GENERATION: int = 0
 _PRELOAD_WORKER_ACTIVE: bool = False
 _PRELOAD_WORKER_THREAD: Optional[threading.Thread] = None
 _PENDING_PRELOAD_REQUEST: Optional[Tuple[int, str, str, Optional[Path]]] = None
+_PRELOAD_ERROR_STATE: Optional[Dict[str, Any]] = None
+
+
+def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
+    """Convert raw preload exceptions into concise, user-friendly plain language."""
+    raw = str(exc or "").strip()
+    low = raw.lower()
+    rt_label = "Ollama" if runtime == "ollama" else (runtime or "Local runtime")
+
+    if any(
+        tok in low
+        for tok in (
+            "connection refused",
+            "winerror 10061",
+            "failed to establish a new connection",
+            "cannot assign requested address",
+            "remotedisconnected",
+            "connection reset",
+        )
+    ):
+        return f"{rt_label} runtime unreachable on localhost."
+    if any(tok in low for tok in ("timed out", "timeout")):
+        return f"Timed out waiting for {rt_label} to warm model weights."
+    if any(
+        tok in low
+        for tok in (
+            "out of memory",
+            "cuda error",
+            "insufficient memory",
+            "requires more system memory",
+            "not enough memory",
+            "vram",
+        )
+    ):
+        return "Not enough GPU VRAM or system RAM to load this model."
+    if "404" in low or "not found" in low:
+        return f"Model not found in {rt_label}. Re-install or verify the model tag."
+
+    # Strip traceback frames and internal paths, keeping only a clean first line.
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    clean = ""
+    for ln in lines:
+        if ln.startswith(("Traceback ", 'File "', "During handling of")):
+            continue
+        clean = ln
+        break
+    if not clean:
+        return f"Failed to warm model in {rt_label}."
+    if len(clean) > 180:
+        clean = clean[:177].rstrip() + "..."
+    return clean
+
+
+def _record_preload_error(
+    model_name: str, runtime: str, error_message: str
+) -> Dict[str, Any]:
+    """Store structured preload failure state under _MODEL_PRELOAD_LOCK."""
+    global _PRELOAD_ERROR_STATE
+    entry = {
+        "model": model_name,
+        "runtime": runtime,
+        "message": _sanitize_preload_error_message(error_message, runtime=runtime),
+        "timestamp": round(time.time(), 3),
+    }
+    with _MODEL_PRELOAD_LOCK:
+        _PRELOAD_ERROR_STATE = entry
+    _wake_runtime_lifecycle_waiters()
+    return dict(entry)
+
+
+def _get_preload_error() -> Optional[Dict[str, Any]]:
+    """Return the latest structured preload error, or None."""
+    with _MODEL_PRELOAD_LOCK:
+        return dict(_PRELOAD_ERROR_STATE) if _PRELOAD_ERROR_STATE is not None else None
+
+
+def _clear_preload_error(
+    expected_model: Optional[str] = None,
+    expected_runtime: Optional[str] = None,
+) -> bool:
+    """Clear stored preload error unconditionally or when model/runtime matches."""
+    global _PRELOAD_ERROR_STATE
+    cleared = False
+    with _MODEL_PRELOAD_LOCK:
+        if _PRELOAD_ERROR_STATE is None:
+            return False
+        if expected_model is None and expected_runtime is None:
+            _PRELOAD_ERROR_STATE = None
+            cleared = True
+        elif expected_model is not None:
+            if _model_names_match(
+                str(_PRELOAD_ERROR_STATE.get("model") or ""), expected_model
+            ):
+                _PRELOAD_ERROR_STATE = None
+                cleared = True
+        elif str(_PRELOAD_ERROR_STATE.get("runtime") or "") == expected_runtime:
+            _PRELOAD_ERROR_STATE = None
+            cleared = True
+    if cleared:
+        _wake_runtime_lifecycle_waiters()
+    return cleared
+
+
+def _build_memory_status_payload_dict(
+    include_apps: bool = False,
+    use_broadcaster_cache: bool = False,
+) -> Dict[str, Any]:
+    """Build unified memory status payload shared by HTTP and SSE endpoints."""
+    if not include_apps and use_broadcaster_cache:
+        cached_snap = _runtime_telemetry_broadcaster.get_fresh_snapshot()
+        if cached_snap is not None:
+            cached_snap["loading_model"] = _get_loading_model()
+            cached_snap["preload_error"] = _get_preload_error()
+            return {"success": True, **cached_snap}
+    st_mem = memory_optimizer.get_memory_optimizer_status(
+        sidecar_mgr=_get_active_sidecar_manager(),
+        include_top_apps=include_apps,
+    )
+    st_mem["loading_model"] = _get_loading_model()
+    st_mem["preload_error"] = _get_preload_error()
+    return {"success": True, **st_mem}
+
+
+def _compute_memory_event_key(memory_payload: Dict[str, Any]) -> Tuple[Any, ...]:
+    """Compute bounded change-detection key for SSE memory updates."""
+    vram_used = memory_payload.get("vram_used_mb")
+    vram_used_bucket = round(float(vram_used) / 64.0) if vram_used is not None else None
+    preload_err = memory_payload.get("preload_error")
+    preload_err_ts = (
+        preload_err.get("timestamp") if isinstance(preload_err, dict) else None
+    )
+    return (
+        round(float(memory_payload.get("avail_ram_mb") or 0) / 100.0),
+        vram_used_bucket,
+        tuple(memory_payload.get("active_engines") or ()),
+        memory_payload.get("loading_model"),
+        preload_err_ts,
+    )
+
+
+def _publish_memory_status_event() -> None:
+    """Publish an immediate memory status event on _bridge_event_bus."""
+    try:
+        payload = _build_memory_status_payload_dict(include_apps=False)
+        _bridge_event_bus.publish("memory", payload)
+    except Exception:
+        _log.debug("_publish_memory_status_event suppressed", exc_info=True)
 
 
 def _model_names_match(a: str, b: str) -> bool:
@@ -5536,6 +5693,7 @@ def _preload_local_model_worker(
                 pass
     except Exception as exc:
         append_log(f"[Preload] Failed to warm model '{model_name}' ({runtime}): {exc}")
+        raise
 
 
 def _preload_coordinator_loop() -> None:
@@ -5551,24 +5709,29 @@ def _preload_coordinator_loop() -> None:
                     _PRELOAD_WORKER_THREAD = None
                     return
                 gen, model_name, runtime, gguf_path = req
+            _publish_memory_status_event()
+            _wake_runtime_lifecycle_waiters()
             preload_failed = False
             preload_err = ""
             try:
                 _preload_local_model_worker(model_name, runtime, gguf_path)
             except Exception as exc:
                 preload_failed = True
-                preload_err = str(exc)
+                preload_err = _sanitize_preload_error_message(exc, runtime=runtime)
                 append_log(
                     f"[Preload] Coordinator error for '{model_name}' ({runtime}): {exc}"
                 )
             finally:
                 if _clear_loading_model(expected_generation=gen):
                     if preload_failed:
+                        _record_preload_error(model_name, runtime, preload_err)
                         _runtime_lifecycle_mgr.mark_error(
                             f"Preload failed: {preload_err}", model_name=model_name
                         )
                     else:
+                        _clear_preload_error()
                         _runtime_lifecycle_mgr.mark_resident(model_name, engine=runtime)
+                    _publish_memory_status_event()
     finally:
         with _MODEL_PRELOAD_LOCK:
             _PRELOAD_WORKER_ACTIVE = False
@@ -5578,13 +5741,14 @@ def _preload_coordinator_loop() -> None:
 def _start_async_model_preload(model_name: str) -> bool:
     """Starts bounded single-flight async weight warming for a local Ollama or llama.cpp model."""
     global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
-    global _LOADING_MODEL_GENERATION
+    global _LOADING_MODEL_GENERATION, _PRELOAD_ERROR_STATE
     global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
     runtime, gguf_path = _resolve_local_model_runtime(model_name)
     if runtime == "non_local":
         return False
     spawn_thread: Optional[threading.Thread] = None
     with _MODEL_PRELOAD_LOCK:
+        _PRELOAD_ERROR_STATE = None
         if (
             _PRELOAD_WORKER_ACTIVE
             and _LOADING_MODEL_NAME
@@ -15317,12 +15481,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_diagnostics_export()
         elif path == "/api/system/memory_status":
             inc_apps = query_params.get("apps", ["0"])[0] == "1"
-            st_mem = memory_optimizer.get_memory_optimizer_status(
-                sidecar_mgr=_get_active_sidecar_manager(),
-                include_top_apps=inc_apps,
-            )
-            st_mem["loading_model"] = _get_loading_model()
-            self._send_json({"success": True, **st_mem})
+            self._send_json(_build_memory_status_payload_dict(include_apps=inc_apps))
         elif path == "/api/system/runtime_stream":
             self._handle_runtime_stream()
         # 11b. Model Storage Path & Telemetry
@@ -16537,10 +16696,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         if eject_all or target_engine == "all":
                             _clear_loading_model()
+                            _clear_preload_error()
                         elif target_model:
                             _clear_loading_model(expected_model=target_model)
+                            _clear_preload_error(expected_model=target_model)
                         else:
                             _clear_loading_model(expected_runtime=target_engine)
+                            _clear_preload_error(expected_runtime=target_engine)
                         evicted_models = list(
                             res_eject.get("evicted_models")
                             or res_eject.get("evicted")
@@ -16573,6 +16735,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                         )
                                 setattr(active_sc, "_sd_proc", None)
                                 evicted.append("sd.cpp")
+                        evicted_count = len(evicted)
+                        nothing_evicted = evicted_count == 0
                         status_snap = (
                             res_eject.get("status")
                             if isinstance(res_eject.get("status"), dict)
@@ -16580,6 +16744,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         if isinstance(status_snap, dict) and status_snap:
                             status_snap["loading_model"] = _get_loading_model()
+                            status_snap["preload_error"] = _get_preload_error()
                         if status_snap.get("ollama_loaded_models"):
                             _runtime_lifecycle_mgr.mark_resident(
                                 status_snap["ollama_loaded_models"][0],
@@ -16607,6 +16772,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                                 "evicted": evicted,
                                 "snapshot": status_snap,
                                 **res_eject,
+                                "evicted_count": evicted_count,
+                                "nothing_evicted": nothing_evicted,
                             }
                         )
                     else:
@@ -16618,13 +16785,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         if target_engine == "all":
                             _clear_loading_model()
+                            _clear_preload_error()
                         elif target_model:
                             _clear_loading_model(expected_model=target_model)
+                            _clear_preload_error(expected_model=target_model)
                         else:
                             _clear_loading_model(expected_runtime=target_engine)
+                            _clear_preload_error(expected_runtime=target_engine)
                         snap = res_ej.get("snapshot")
                         if isinstance(snap, dict):
                             snap["loading_model"] = _get_loading_model()
+                            snap["preload_error"] = _get_preload_error()
                             _bridge_event_bus.publish(
                                 "memory", {"success": True, **snap}
                             )
@@ -19345,6 +19516,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             res_opt["snapshot"] = _runtime_lifecycle_mgr.get_snapshot(
                 sidecar_mgr=_get_active_sidecar_manager()
             )
+            res_opt["loading_model"] = _get_loading_model()
+            res_opt["preload_error"] = _get_preload_error()
             _bridge_event_bus.publish("memory", {"success": True, **res_opt})
             self._send_json({"success": True, **res_opt})
         # 19. Cowork Tasks Create
@@ -20174,15 +20347,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def _build_memory_status_payload(
         self, include_apps: bool = False
     ) -> Dict[str, Any]:
-        if not include_apps:
-            cached_snap = _runtime_telemetry_broadcaster.get_fresh_snapshot()
-            if cached_snap is not None:
-                return {"success": True, **cached_snap}
-        st_mem = memory_optimizer.get_memory_optimizer_status(
-            sidecar_mgr=_get_active_sidecar_manager(),
-            include_top_apps=include_apps,
+        return _build_memory_status_payload_dict(
+            include_apps=include_apps, use_broadcaster_cache=True
         )
-        return {"success": True, **st_mem}
 
     def _build_team_status_payload(
         self, run_id: str = "", task_id: str = ""
@@ -20266,11 +20433,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 last_health_json = json.dumps(
                     health_payload, sort_keys=True, ensure_ascii=False
                 )
-                last_memory_key = (
-                    round(float(memory_payload.get("avail_ram_mb") or 0) / 100.0),
-                    memory_payload.get("vram_mb"),
-                    tuple(memory_payload.get("active_engines") or ()),
-                )
+                last_memory_key = _compute_memory_event_key(memory_payload)
                 frame = f"id: {cursor}\nevent: snapshot\ndata: {json.dumps(snapshot_payload, ensure_ascii=False)}\n\n".encode()
                 self.wfile.write(frame)
                 self.wfile.flush()
@@ -20328,11 +20491,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     memory_payload = self._build_memory_status_payload(
                         include_apps=False
                     )
-                    m_key = (
-                        round(float(memory_payload.get("avail_ram_mb") or 0) / 100.0),
-                        memory_payload.get("vram_mb"),
-                        tuple(memory_payload.get("active_engines") or ()),
-                    )
+                    m_key = _compute_memory_event_key(memory_payload)
                     if m_key != last_memory_key:
                         last_memory_key = m_key
                         m_json = json.dumps(memory_payload, ensure_ascii=False)
