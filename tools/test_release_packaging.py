@@ -172,7 +172,7 @@ class TestSharedArtifactManifest(unittest.TestCase):
 
         research_files = data["research_data_files"]
         self.assertIn("openui_spec.json", research_files)
-        self.assertEqual(len(research_files), 7)
+        self.assertEqual(len(research_files), 12)
         for fname in research_files:
             self.assertTrue(
                 (REPO_ROOT / "research" / fname).is_file(),
@@ -190,6 +190,25 @@ class TestSharedArtifactManifest(unittest.TestCase):
 
 
 class TestPackageReleaseFailClosed(unittest.TestCase):
+    def test_missing_conformance_vector_blocks_release(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td) / "repo"
+            out_dir = Path(td) / "dist"
+            _create_fake_repo(fake_repo)
+            (
+                fake_repo / "research" / "conformance" / "tier_policy_vectors.json"
+            ).unlink()
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                with self.assertRaisesRegex(
+                    FileNotFoundError, "tier_policy_vectors.json"
+                ):
+                    pkg_mod.package_release(
+                        "1.5.2", "stable", out_dir, repo_root=fake_repo
+                    )
+
     def test_missing_attachment_vault_blocks_release(self):
         with tempfile.TemporaryDirectory() as td:
             fake_repo = Path(td) / "repo"
