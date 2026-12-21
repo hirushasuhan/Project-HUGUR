@@ -71,7 +71,7 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
-pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, and core/ Rust hooks
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, check_unsafe_isolation, validate_tauri_config, and core/ + desktop/src-tauri/ Rust hooks
 ```
 
 ### Python Research & Policy Suites (run from `research/` unless noted)
