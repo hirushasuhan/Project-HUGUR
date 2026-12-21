@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.4-beta.7] — 2026-12-21 — Local Ollama Signature Verifier Recovery
+
+- Invoke the System32 PowerShell Security module for Ollama Authenticode checks without inheriting an unrelated `PSModulePath`. Keep the pinned publisher subject and thumbprint checks and fail closed if the verifier cannot initialize.
+- Distinguish verifier initialization failures from certificate mismatches and cover module-path contamination with a Windows negative-control test (T109).
+- Keep the published beta.6 signed release immutable. Beta.7 requires its own offline `rel-1` manifest signature before publication and desktop installation.
+
 ## [1.5.4-beta.6] — 2026-12-21 — Desktop Rust Handshake Packaging Candidate
 
 - Ship the five conformance JSON files used by the installed Rust core handshake and require them in release verification. Beta.5's installed desktop fell back to Python because those files were omitted.
