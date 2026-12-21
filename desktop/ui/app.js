@@ -34127,6 +34127,8 @@ function setupModalAccessibilityController() {
       const topModal = openStack[openStack.length - 1].modal;
       if (topModal && isModalVisible(topModal)) {
         const toastContainer = document.getElementById("toast-container");
+        const livePolite = document.getElementById("hugur-a11y-live-polite");
+        const liveAssertive = document.getElementById("hugur-a11y-live-assertive");
         const ancestors = new Set();
 
         let cur = topModal;
@@ -34143,6 +34145,8 @@ function setupModalAccessibilityController() {
             if (SKIP_INERT_TAGS.has(sibling.tagName)) continue;
             if (isInertExempt(sibling)) continue;
             if (toastContainer && (sibling === toastContainer || sibling.contains(toastContainer))) continue;
+            if (livePolite && (sibling === livePolite || sibling.contains(livePolite))) continue;
+            if (liveAssertive && (sibling === liveAssertive || sibling.contains(liveAssertive))) continue;
             desiredInert.add(sibling);
           }
         }
@@ -34203,6 +34207,7 @@ function setupModalAccessibilityController() {
     const nodes = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR));
     const visible = nodes.filter((el) => {
       if (!el || !el.isConnected) return false;
+      if (el.getAttribute("tabindex") === "-1" || el.tabIndex < 0) return false;
       if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
       if (el.closest(".hidden") || el.closest("[hidden]")) return false;
       if (el.closest("[inert]")) return false;
@@ -34325,16 +34330,32 @@ function setupModalAccessibilityController() {
     }
   }
 
-  function onModalClosed(modal) {
+  function onModalClosed(modal, options = {}) {
     if (modal.classList.contains("hidden") && modal.style && modal.style.display) {
       modal.style.display = "";
     }
     const idx = openStack.findIndex((entry) => entry.modal === modal);
-    if (idx === -1) return;
+    if (idx === -1) return null;
     const [entry] = openStack.splice(idx, 1);
     syncInertState();
-    restoreFocus(entry.previousFocus);
+    if (!options.skipRestoreFocus) {
+      restoreFocus(entry.previousFocus);
+    }
+    return entry.previousFocus || null;
   }
+
+  function closeModalSync(modal, options = {}) {
+    if (!modal) return null;
+    return onModalClosed(modal, options);
+  }
+
+  _modalA11yController = {
+    closeModalSync,
+    restoreFocus,
+    hasOpenModal: () =>
+      openStack.length > 0 ||
+      Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR)).some(isModalVisible),
+  };
 
   function syncOpenModals() {
     const allModals = Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR));
@@ -34463,6 +34484,18 @@ function setupModalAccessibilityController() {
       case "attachment-preview-modal":
         if (typeof closeAttachmentPreviewModal === "function") {
           closeAttachmentPreviewModal();
+          return;
+        }
+        break;
+      case "command-palette-modal":
+        if (typeof closeCommandPalette === "function") {
+          closeCommandPalette();
+          return;
+        }
+        break;
+      case "shortcuts-help-modal":
+        if (typeof closeShortcutsHelpModal === "function") {
+          closeShortcutsHelpModal();
           return;
         }
         break;
@@ -34661,6 +34694,7 @@ function shouldBlockGlobalShortcutForModal(e) {
 
 let _paletteFlatItems = [];
 let _paletteActiveIndex = 0;
+let _paletteLastAnnouncedCount = null;
 
 function isEditableKeyboardTarget(target) {
   if (!target || !(target instanceof Element)) return false;
@@ -34880,17 +34914,30 @@ function buildCommandPaletteGroups(rawQuery) {
 
 function updateCommandPaletteSelection(nextIndex) {
   const listEl = document.getElementById("command-palette-list");
-  if (!listEl || !_paletteFlatItems.length) return;
+  const input = document.getElementById("command-palette-input");
+  if (!listEl || !_paletteFlatItems.length) {
+    input?.removeAttribute("aria-activedescendant");
+    return;
+  }
   _paletteActiveIndex = ((nextIndex % _paletteFlatItems.length) + _paletteFlatItems.length) % _paletteFlatItems.length;
   const buttons = listEl.querySelectorAll(".command-palette-item");
+  let activeOptionId = "";
   buttons.forEach((btn, idx) => {
     const isAct = idx === _paletteActiveIndex;
     btn.classList.toggle("active", isAct);
     btn.setAttribute("aria-selected", isAct ? "true" : "false");
     if (isAct) {
+      activeOptionId = btn.id || "";
       btn.scrollIntoView({ block: "nearest" });
     }
   });
+  if (input) {
+    if (activeOptionId) {
+      input.setAttribute("aria-activedescendant", activeOptionId);
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
 }
 
 function executeCommandPaletteItem(item) {
@@ -34917,8 +34964,9 @@ function executeCommandPaletteItem(item) {
   }
 }
 
-function renderCommandPalette(rawQuery = "") {
+function renderCommandPalette(rawQuery = "", opts = {}) {
   const listEl = document.getElementById("command-palette-list");
+  const input = document.getElementById("command-palette-input");
   if (!listEl) return;
 
   const trimmedQuery = String(rawQuery || "").trim();
@@ -34972,25 +35020,32 @@ function renderCommandPalette(rawQuery = "") {
       return;
     }
     listEl.innerHTML = `<div class="command-palette-empty">No matching actions, chats, models, or commands.</div>`;
+    input?.removeAttribute("aria-activedescendant");
+    if (opts.announce !== false && _paletteLastAnnouncedCount !== 0) {
+      window.HugurA11y?.announceStatus("No matching commands found.");
+    }
+    _paletteLastAnnouncedCount = 0;
     return;
   }
 
   let html = statusBannerHtml;
   let flatIdx = 0;
-  groups.forEach((group) => {
-    html += `<div class="command-palette-group">`;
-    html += `<div class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
+  groups.forEach((group, groupIdx) => {
+    const groupTitleId = `command-palette-group-title-${groupIdx}`;
+    html += `<div class="command-palette-group" role="group" aria-labelledby="${groupTitleId}">`;
+    html += `<div id="${groupTitleId}" class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
     html += `<div class="command-palette-items">`;
     group.items.forEach((item) => {
       const idx = flatIdx++;
       _paletteFlatItems.push(item);
       const isAct = idx === 0;
+      const optionId = `command-palette-option-${idx}`;
       const rightHtml = item.shortcut
         ? `<kbd class="command-palette-kbd">${escapeHtml(item.shortcut)}</kbd>`
         : (item.meta ? `<span class="command-palette-item-meta">${escapeHtml(item.meta)}</span>` : "");
       const subHtml = item.sub ? `<span class="command-palette-item-sub">${escapeHtml(item.sub)}</span>` : "";
       html += `
-        <button type="button" class="command-palette-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" data-palette-idx="${idx}">
+        <button type="button" id="${optionId}" class="command-palette-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" tabindex="-1" data-palette-idx="${idx}">
           <span class="command-palette-item-main">
             <span class="command-palette-item-label">${escapeHtml(item.label)}</span>
             ${subHtml}
@@ -35007,6 +35062,14 @@ function renderCommandPalette(rawQuery = "") {
   retryBtn?.addEventListener("click", () => {
     chatHistoryStore.ensureSearchIndexBackfill(rerunPalette, { forceRetry: true });
   });
+  input?.setAttribute("aria-activedescendant", "command-palette-option-0");
+  const count = _paletteFlatItems.length;
+  if (opts.announce !== false && count !== _paletteLastAnnouncedCount) {
+    const msg = count === 1 ? "1 matching command available." : `${count} matching commands available.`;
+    window.HugurA11y?.announceStatus(msg);
+  }
+  _paletteLastAnnouncedCount = count;
+
   listEl.querySelectorAll(".command-palette-item").forEach((btn) => {
     const idx = parseInt(btn.getAttribute("data-palette-idx"), 10);
     btn.addEventListener("mouseenter", () => updateCommandPaletteSelection(idx));
@@ -35018,20 +35081,28 @@ function openCommandPalette() {
   const modal = document.getElementById("command-palette-modal");
   const input = document.getElementById("command-palette-input");
   if (!modal) return;
-  closeShortcutsHelpModal();
+  closeShortcutsHelpModal({ skipRestoreFocus: true });
   if (activeSessionId && chatInput) {
     setChatDraft(activeSessionId, chatInput.value);
   }
   modal.classList.remove("hidden");
+  _paletteLastAnnouncedCount = null;
   if (input) {
     input.value = "";
-    renderCommandPalette("");
+    input.setAttribute("aria-expanded", "true");
+    renderCommandPalette("", { announce: false });
     input.focus();
   }
 }
 
 function closeCommandPalette(options = {}) {
   const modal = document.getElementById("command-palette-modal");
+  const input = document.getElementById("command-palette-input");
+  if (input) {
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  _paletteLastAnnouncedCount = null;
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
   if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
@@ -35082,7 +35153,7 @@ function renderShortcutsHelpModal() {
 function openShortcutsHelpModal() {
   const modal = document.getElementById("shortcuts-help-modal");
   if (!modal) return;
-  closeCommandPalette();
+  closeCommandPalette({ skipRestoreFocus: true });
   renderShortcutsHelpModal();
   modal.classList.remove("hidden");
 }
@@ -35132,6 +35203,16 @@ function setupCommandPaletteAndShortcuts() {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       updateCommandPaletteSelection(_paletteActiveIndex - 1);
+    } else if (e.key === "Home") {
+      if (_paletteFlatItems.length > 0) {
+        e.preventDefault();
+        updateCommandPaletteSelection(0);
+      }
+    } else if (e.key === "End") {
+      if (_paletteFlatItems.length > 0) {
+        e.preventDefault();
+        updateCommandPaletteSelection(_paletteFlatItems.length - 1);
+      }
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (_paletteFlatItems[_paletteActiveIndex]) {

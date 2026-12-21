@@ -44,6 +44,7 @@ class _DesktopHtmlInspector(HTMLParser):
     def __init__(self):
         super().__init__()
         self.ids = []
+        self.elements_by_id = {}
         self.modals = []
         self.buttons = []
         self._cur_btn = None
@@ -54,6 +55,7 @@ class _DesktopHtmlInspector(HTMLParser):
         line = self.getpos()[0]
         if "id" in d:
             self.ids.append((d["id"], tag, line))
+            self.elements_by_id[d["id"]] = (tag, d, line)
         cls = d.get("class", "")
         if "modal-backdrop" in cls.split():
             self.modals.append((line, d))
@@ -240,6 +242,18 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
         tag = m.group(0)
         self.assertNotIn('role="tablist"', tag)
         self.assertNotIn('aria-label="Configured MCP Servers"', tag)
+    def test_command_palette_combobox_and_listbox_aria_attributes(self):
+        self.assertIn("command-palette-input", self.inspector.elements_by_id)
+        self.assertIn("command-palette-list", self.inspector.elements_by_id)
+        _, input_attrs, _ = self.inspector.elements_by_id["command-palette-input"]
+        _, list_attrs, _ = self.inspector.elements_by_id["command-palette-list"]
+        self.assertEqual(input_attrs.get("role"), "combobox")
+        self.assertEqual(input_attrs.get("aria-autocomplete"), "list")
+        self.assertEqual(input_attrs.get("aria-expanded"), "false")
+        self.assertEqual(input_attrs.get("aria-controls"), "command-palette-list")
+        self.assertTrue((input_attrs.get("aria-label") or "").strip())
+        self.assertEqual(list_attrs.get("role"), "listbox")
+        self.assertTrue((list_attrs.get("aria-label") or "").strip())
 
 
 class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
@@ -1647,6 +1661,228 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertIsNone(res["afterReturnEmpty"]["stripRole"])
         self.assertIsNone(res["afterReturnEmpty"]["toolsRole"])
         self.assertIsNone(res["afterReturnEmpty"]["toolsLabelledBy"])
+    def test_command_palette_combobox_aria_keyboard_live_region_and_focus_handoff(self):
+        # 1. Open Command Palette from a known trigger (#btn-new-chat) and inspect
+        #    combobox/listbox ARIA, groups, option IDs/tabindex, and live-region inert exemption.
+        open_state = self.page.evaluate(
+            """async () => {
+                const trigger = document.getElementById('btn-new-chat');
+                trigger.focus();
+                openCommandPalette();
+                await new Promise(r => setTimeout(r, 40));
+
+                const input = document.getElementById('command-palette-input');
+                const list = document.getElementById('command-palette-list');
+                const groups = Array.from(list.querySelectorAll('.command-palette-group'));
+                const options = Array.from(list.querySelectorAll('[role="option"]'));
+                const livePolite = document.getElementById('hugur-a11y-live-polite');
+                const liveAssertive = document.getElementById('hugur-a11y-live-assertive');
+                const appContainer = document.querySelector('.app-container');
+
+                const groupChecks = groups.map((g) => {
+                    const labelledBy = g.getAttribute('aria-labelledby');
+                    const titleEl = labelledBy ? document.getElementById(labelledBy) : null;
+                    return {
+                        role: g.getAttribute('role'),
+                        labelledBy,
+                        titleExists: Boolean(titleEl && titleEl.classList.contains('command-palette-group-title')),
+                    };
+                });
+                const optionIds = options.map((o) => o.id);
+                const uniqueOptionIds = new Set(optionIds.filter(Boolean));
+                const allTabindexNegOne = options.every((o) => o.getAttribute('tabindex') === '-1');
+
+                return {
+                    activeId: document.activeElement ? document.activeElement.id : null,
+                    role: input.getAttribute('role'),
+                    ariaAutocomplete: input.getAttribute('aria-autocomplete'),
+                    ariaExpanded: input.getAttribute('aria-expanded'),
+                    ariaControls: input.getAttribute('aria-controls'),
+                    ariaActiveDescendant: input.getAttribute('aria-activedescendant'),
+                    listRole: list.getAttribute('role'),
+                    groupCount: groups.length,
+                    groupChecks,
+                    optionCount: options.length,
+                    uniqueOptionIdCount: uniqueOptionIds.size,
+                    firstOptionId: optionIds[0] || null,
+                    lastOptionId: optionIds[optionIds.length - 1] || null,
+                    firstSelected: options[0]?.getAttribute('aria-selected'),
+                    allTabindexNegOne,
+                    appInert: Boolean(appContainer && appContainer.inert),
+                    livePoliteInert: Boolean(livePolite && (livePolite.inert || livePolite.hasAttribute('inert'))),
+                    liveAssertiveInert: Boolean(liveAssertive && (liveAssertive.inert || liveAssertive.hasAttribute('inert'))),
+                };
+            }"""
+        )
+        self.assertEqual(open_state["activeId"], "command-palette-input")
+        self.assertEqual(open_state["role"], "combobox")
+        self.assertEqual(open_state["ariaAutocomplete"], "list")
+        self.assertEqual(open_state["ariaExpanded"], "true")
+        self.assertEqual(open_state["ariaControls"], "command-palette-list")
+        self.assertEqual(open_state["listRole"], "listbox")
+        self.assertGreater(open_state["groupCount"], 0)
+        for grp in open_state["groupChecks"]:
+            self.assertEqual(grp["role"], "group")
+            self.assertTrue(grp["titleExists"])
+        self.assertGreater(open_state["optionCount"], 2)
+        self.assertEqual(open_state["uniqueOptionIdCount"], open_state["optionCount"])
+        self.assertEqual(
+            open_state["ariaActiveDescendant"], open_state["firstOptionId"]
+        )
+        self.assertEqual(open_state["firstSelected"], "true")
+        self.assertTrue(open_state["allTabindexNegOne"])
+        self.assertTrue(open_state["appInert"])
+        self.assertFalse(open_state["livePoliteInert"])
+        self.assertFalse(open_state["liveAssertiveInert"])
+
+        # 2. Keyboard navigation: ArrowDown, End, Home, and Tab skipping options to shortcuts button
+        self.page.keyboard.press("ArrowDown")
+        after_down = self.page.evaluate(
+            "() => document.getElementById('command-palette-input').getAttribute('aria-activedescendant')"
+        )
+        self.assertEqual(after_down, "command-palette-option-1")
+
+        self.page.keyboard.press("End")
+        after_end = self.page.evaluate(
+            "() => document.getElementById('command-palette-input').getAttribute('aria-activedescendant')"
+        )
+        self.assertEqual(after_end, open_state["lastOptionId"])
+
+        self.page.keyboard.press("Home")
+        after_home = self.page.evaluate(
+            "() => document.getElementById('command-palette-input').getAttribute('aria-activedescendant')"
+        )
+        self.assertEqual(after_home, open_state["firstOptionId"])
+
+        self.page.keyboard.press("Tab")
+        tab_target = self.page.evaluate(
+            "() => document.activeElement ? document.activeElement.id : null"
+        )
+        self.assertEqual(tab_target, "btn-palette-open-shortcuts")
+
+        self.page.keyboard.press("Shift+Tab")
+        shift_tab_target = self.page.evaluate(
+            "() => document.activeElement ? document.activeElement.id : null"
+        )
+        self.assertEqual(shift_tab_target, "command-palette-input")
+
+        # 3. Filtering announces result count and empty state via #hugur-a11y-live-polite,
+        #    clears aria-activedescendant when empty, and keeps Enter a no-op on empty list.
+        self.page.fill("#command-palette-input", "Toggle Dark / Light Theme")
+        self.page.wait_for_function(
+            "() => (document.getElementById('hugur-a11y-live-polite')?.textContent || '').includes('1 matching command')",
+            timeout=3000,
+        )
+        self.page.fill("#command-palette-input", "zzzz-no-match-999")
+        self.page.wait_for_function(
+            "() => (document.getElementById('hugur-a11y-live-polite')?.textContent || '').includes('No matching commands')",
+            timeout=3000,
+        )
+        empty_state = self.page.evaluate(
+            """() => {
+                const input = document.getElementById('command-palette-input');
+                return {
+                    hasActiveDescendant: input.hasAttribute('aria-activedescendant'),
+                    liveText: document.getElementById('hugur-a11y-live-polite')?.textContent || '',
+                };
+            }"""
+        )
+        self.assertFalse(empty_state["hasActiveDescendant"])
+        self.assertIn("No matching commands", empty_state["liveText"])
+
+        self.page.keyboard.press("Enter")
+        self.assertFalse(self._is_hidden("command-palette-modal"))
+
+        # 4. Escape closes palette, resets combobox ARIA, and restores trigger focus (#btn-new-chat)
+        self.page.keyboard.press("Escape")
+        esc_state = self.page.evaluate(
+            """async () => {
+                await new Promise(r => setTimeout(r, 40));
+                const input = document.getElementById('command-palette-input');
+                return {
+                    hidden: document.getElementById('command-palette-modal').classList.contains('hidden'),
+                    ariaExpanded: input.getAttribute('aria-expanded'),
+                    hasActiveDescendant: input.hasAttribute('aria-activedescendant'),
+                    activeId: document.activeElement ? document.activeElement.id : null,
+                };
+            }"""
+        )
+        self.assertTrue(esc_state["hidden"])
+        self.assertEqual(esc_state["ariaExpanded"], "false")
+        self.assertFalse(esc_state["hasActiveDescendant"])
+        self.assertEqual(esc_state["activeId"], "btn-new-chat")
+
+        # 5. Executing a slash command preserves focus on #chat-input (not stolen back to #btn-new-chat)
+        self.page.evaluate(
+            """async () => {
+                document.getElementById('btn-new-chat').focus();
+                openCommandPalette();
+                await new Promise(r => setTimeout(r, 40));
+            }"""
+        )
+        self.page.fill("#command-palette-input", "/help")
+        self.page.keyboard.press("Enter")
+        slash_focus = self.page.evaluate(
+            """async () => {
+                await new Promise(r => setTimeout(r, 60));
+                return {
+                    hidden: document.getElementById('command-palette-modal').classList.contains('hidden'),
+                    appInert: Boolean(document.querySelector('.app-container')?.inert),
+                    activeId: document.activeElement ? document.activeElement.id : null,
+                };
+            }"""
+        )
+        self.assertTrue(slash_focus["hidden"])
+        self.assertFalse(slash_focus["appInert"])
+        self.assertEqual(slash_focus["activeId"], "chat-input")
+
+        # 6. Executing a non-focusing command restores trigger focus instead of dropping to BODY
+        self.page.evaluate(
+            """async () => {
+                document.getElementById('btn-new-chat').focus();
+                openCommandPalette();
+                await new Promise(r => setTimeout(r, 40));
+            }"""
+        )
+        self.page.fill("#command-palette-input", "Toggle Dark / Light Theme")
+        self.page.keyboard.press("Enter")
+        theme_focus = self.page.evaluate(
+            """async () => {
+                await new Promise(r => setTimeout(r, 60));
+                return {
+                    hidden: document.getElementById('command-palette-modal').classList.contains('hidden'),
+                    activeId: document.activeElement ? document.activeElement.id : null,
+                };
+            }"""
+        )
+        self.assertTrue(theme_focus["hidden"])
+        self.assertEqual(theme_focus["activeId"], "btn-new-chat")
+
+        # 7. Modal-to-modal handoff to #shortcuts-help-modal focuses inside shortcuts modal cleanly
+        self.page.evaluate(
+            """async () => {
+                document.getElementById('btn-new-chat').focus();
+                openCommandPalette();
+                await new Promise(r => setTimeout(r, 40));
+            }"""
+        )
+        self.page.click("#btn-palette-open-shortcuts")
+        handoff_state = self.page.evaluate(
+            """async () => {
+                await new Promise(r => setTimeout(r, 60));
+                const shortcuts = document.getElementById('shortcuts-help-modal');
+                return {
+                    paletteHidden: document.getElementById('command-palette-modal').classList.contains('hidden'),
+                    shortcutsVisible: !shortcuts.classList.contains('hidden'),
+                    focusInShortcuts: shortcuts.contains(document.activeElement),
+                };
+            }"""
+        )
+        self.assertTrue(handoff_state["paletteHidden"])
+        self.assertTrue(handoff_state["shortcutsVisible"])
+        self.assertTrue(handoff_state["focusInShortcuts"])
+        self.page.keyboard.press("Escape")
+        self.assertTrue(self._is_hidden("shortcuts-help-modal"))
 
 
 if __name__ == "__main__":
