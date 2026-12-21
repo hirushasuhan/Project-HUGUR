@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T127`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T128`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -626,7 +626,7 @@ Verified by `tests/test_office_catalog_picker_a11y.py`, including negative contr
 
 Verified by `research/tests/test_multi_model_compare.py`. Residual: VRAM headroom estimation uses heuristic sizing when Ollama tags/GGUF metadata are unavailable, and cloud models selected in Online Mode transmit prompts to configured providers (`T23`).
 
-### 3.x Sandboxed HTML/SVG Side Preview Drawer (`desktop/ui/assets/artifact_preview_host.js`, `desktop/ui/markdown_core.js`, `desktop/ui/index.html`, `desktop/ui/app.js`, `T109`)
+### 3.x Sandboxed HTML/SVG Side Preview Drawer (`desktop/ui/assets/artifact_preview_host.js`, `desktop/ui/markdown_core.js`, `desktop/ui/index.html`, `desktop/ui/app.js`, `T128`)
 
 - **Spoofing:** Model-generated HTML/SVG previews are visually separated inside `#artifact-preview-drawer` with a `Sandboxed · Local-only` footer and cannot navigate or impersonate the top-level Studio window (`allow-top-navigation` is omitted).
 - **Tampering:** Every `srcdoc` payload passes through `_injectCspMeta` (DOMParser + tokenizer fallback) which strips untrusted `meta[http-equiv*="content-security-policy"]` tags and prepends the strict local-only CSP policy. Source view renders via `textContent` and delegated click handlers avoid inline event attributes under `script-src 'self'`.

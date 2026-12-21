@@ -227,6 +227,8 @@ At B1, all desktop right-side drawers (`#security-verification-drawer`, `#branch
 
 ## 3. Trust Boundary Inventory
 
+At B1, model-generated HTML/SVG code previews open in a sandboxed side drawer with a restrictive iframe policy and explicit version switching; host DOM and bridge token access remain outside preview content (T128). `tests/test_artifact_preview_drawer.py` covers the negative control for untrusted preview content.
+
 At B1/B5/B7, inline multi-model comparison starts bounded sibling runs, reports per-model telemetry, and records the selected result through the existing ConversationDAG and Council path. Task-scoped cancellation and turn persistence guards remain authoritative; selected merge requests cannot bypass the existing bridge token or local model admission checks (T127).
 
 At B1, the Office specialist picker keeps listbox options, disclosure state, live status, and keyboard focus synchronized while maintaining 320px reflow; `/api/team/hire` remains the authenticated enforcement point (T126).
