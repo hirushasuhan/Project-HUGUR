@@ -327,6 +327,42 @@ ctypes.string_at(0)
         self.assertIn(res.status, ("crash", "error"))
         self.assertNotEqual(res.exit_code, 0)
 
+    def test_child_does_not_inherit_host_env_and_receives_extra_env(self):
+        """Windows integration: AppContainer child must not see host env markers and must receive extra_env."""
+        from unittest import mock
+
+        canary_key = f"HUGUR_HOST_ENV_CANARY_{uuid.uuid4().hex[:8]}"
+        canary_val = f"CANARY_SECRET_{uuid.uuid4().hex[:8]}"
+        nonce_val = f"nonce_{uuid.uuid4().hex[:8]}"
+
+        script = self._write_script(f"""
+import json, os
+data = {{
+    "canary_present": {repr(canary_key)} in os.environ,
+    "nonce": os.environ.get("PAI_SESSION_NONCE"),
+    "encoding": os.environ.get("PYTHONIOENCODING"),
+}}
+with open("std_output.txt", "w", encoding="utf-8") as f:
+    json.dump(data, f)
+""")
+        with mock.patch.dict(os.environ, {canary_key: canary_val}):
+            res = self.sandbox.execute(
+                script, extra_env={"PAI_SESSION_NONCE": nonce_val}
+            )
+            self.assertNotIn("PAI_SESSION_NONCE", os.environ)
+            self.assertEqual(os.environ.get(canary_key), canary_val)
+
+        import json
+
+        self.assertEqual(res.status, "ok", f"Unexpected sandbox failure: {res.stderr}")
+        parsed = json.loads(res.stdout.strip())
+        self.assertFalse(
+            parsed["canary_present"],
+            "Host environment canary leaked into AppContainer child",
+        )
+        self.assertEqual(parsed["nonce"], nonce_val)
+        self.assertEqual(parsed["encoding"], "utf-8")
+
 
 class TestPaiDirResolution(unittest.TestCase):
     """Slice 4/5: Tests for _get_pai_dir resolution, PAI_DIR override, and fail-closed security across platforms."""
@@ -1048,6 +1084,200 @@ class TestWin32SandboxHardening(unittest.TestCase):
             self.assertEqual(res.status, "ok")
             self.assertNotIn("WIN32_HOST_SECRET", res.stdout)
             self.assertNotIn("WIN32_HOST_SECRET", res.stderr)
+
+    @staticmethod
+    def _decode_unicode_env_block(buf) -> tuple[list[tuple[str, str]], dict[str, str]]:
+        raw = buf.raw
+        if len(raw) % 2 != 0:
+            raise AssertionError(
+                f"UTF-16LE env block must have even length, got {len(raw)}"
+            )
+        if not raw.endswith(b"\x00\x00\x00\x00"):
+            raise AssertionError("UTF-16LE env block must be double-NUL terminated")
+        text = raw.decode("utf-16-le")
+        body = text[:-2]
+        if not body:
+            return [], {}
+        pairs: list[tuple[str, str]] = []
+        mapping: dict[str, str] = {}
+        for entry in body.split("\x00"):
+            key, sep, val = entry.partition("=")
+            if not sep:
+                raise AssertionError(f"Malformed env entry without '=': {entry!r}")
+            pairs.append((key, val))
+            mapping[key] = val
+        return pairs, mapping
+
+    def test_unicode_env_block_helper_allowlist_sorting_and_validation(self):
+        """Environment helper builds allowlisted, case-insensitively sorted UTF-16LE block and rejects bad entries."""
+        from unittest import mock
+
+        import sandbox_win32
+
+        host_env = {
+            "SystemRoot": r"D:\Windows",
+            "SystemDrive": "D:",
+            "HUGUR_HOST_CANARY": "SHOULD_NOT_LEAK",
+            "CUSTOM_SECRET_TOKEN": "TOP_SECRET_VALUE",
+        }
+        with mock.patch.dict(os.environ, host_env, clear=True):
+            env_dict = sandbox_win32._build_sandbox_env_dict(
+                runtime_py=r"C:\sandbox_runtime\python.exe",
+                scratch_dir=r"C:\scratch\box1",
+                extra_env={
+                    "PAI_SESSION_NONCE": "nonce-123",
+                    "PAI_HMAC_KEY": "hmac==base64==",
+                    "pythonioencoding": "utf-8",
+                },
+            )
+            buf = sandbox_win32._build_unicode_env_block(env_dict)
+
+        pairs, decoded = self._decode_unicode_env_block(buf)
+        keys = [k for k, _ in pairs]
+        self.assertEqual(keys, sorted(keys, key=str.upper))
+        self.assertEqual(
+            {k.upper() for k in decoded},
+            {
+                "SYSTEMROOT",
+                "SYSTEMDRIVE",
+                "PATH",
+                "TEMP",
+                "TMP",
+                "PYTHONIOENCODING",
+                "PAI_SESSION_NONCE",
+                "PAI_HMAC_KEY",
+            },
+        )
+        self.assertEqual(decoded["SYSTEMROOT"], r"D:\Windows")
+        self.assertEqual(decoded["SYSTEMDRIVE"], "D:")
+        self.assertEqual(decoded["PATH"], r"C:\sandbox_runtime")
+        self.assertEqual(decoded["TEMP"], r"C:\scratch\box1")
+        self.assertEqual(decoded["TMP"], r"C:\scratch\box1")
+        self.assertEqual(decoded["PAI_SESSION_NONCE"], "nonce-123")
+        self.assertEqual(decoded["PAI_HMAC_KEY"], "hmac==base64==")
+        self.assertNotIn("HUGUR_HOST_CANARY", decoded)
+        self.assertNotIn("CUSTOM_SECRET_TOKEN", decoded)
+
+        # Negative controls: reject '=' in keys, NUL in keys/values, and empty keys
+        for bad_extra in (
+            {"BAD=KEY": "1"},
+            {"BAD\x00KEY": "1"},
+            {"GOOD_KEY": "BAD\x00VAL"},
+            {"": "empty"},
+        ):
+            with self.subTest(bad_extra=bad_extra):
+                with self.assertRaises(ValueError):
+                    sandbox_win32._build_sandbox_env_dict(
+                        runtime_py=r"C:\sandbox_runtime\python.exe",
+                        scratch_dir=r"C:\scratch\box1",
+                        extra_env=bad_extra,
+                    )
+
+    def test_execute_passes_explicit_unicode_env_block_without_mutating_os_environ(
+        self,
+    ):
+        """execute() must set CREATE_UNICODE_ENVIRONMENT, pass allowlisted UTF-16LE lpEnvironment, and never mutate os.environ."""
+        from unittest import mock
+
+        import sandbox_win32
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_env_") as td:
+            script = os.path.join(td, "ok.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            k32, adv, _ = self._make_tracking_harness()
+            captured = {}
+            orig_create = k32.CreateProcessW
+
+            def spy_create_process(*args):
+                captured["flags"] = args[5]
+                captured["lpEnvironment"] = args[6]
+                captured["os_environ_during_call"] = dict(os.environ)
+                return orig_create(*args)
+
+            k32.CreateProcessW = spy_create_process
+            sb = self._build_sandbox(td, k32, adv)
+
+            host_env = {
+                "SystemRoot": r"C:\Windows",
+                "SystemDrive": "C:",
+                "HUGUR_HOST_CANARY_SECRET": "DO_NOT_LEAK_TO_CHILD",
+            }
+            runtime_py = os.path.join(td, "sandbox_runtime", "python.exe")
+            with (
+                mock.patch.dict(os.environ, host_env, clear=True),
+                mock.patch(
+                    "sandbox_win32.ensure_sandbox_runtime", return_value=runtime_py
+                ),
+            ):
+                res = sb.execute(
+                    script,
+                    extra_env={
+                        "PAI_SESSION_NONCE": "nonce-xyz",
+                        "PAI_HMAC_KEY": "hmac-secret-123",
+                    },
+                )
+                env_after_call = dict(os.environ)
+
+            self.assertEqual(res.status, "ok")
+            self.assertTrue(
+                captured["flags"] & sandbox_win32.CREATE_UNICODE_ENVIRONMENT,
+                "CREATE_UNICODE_ENVIRONMENT must be set in dwCreationFlags",
+            )
+            self.assertIsNotNone(captured["lpEnvironment"])
+
+            pairs, decoded = self._decode_unicode_env_block(captured["lpEnvironment"])
+            keys = [k for k, _ in pairs]
+            self.assertEqual(keys, sorted(keys, key=str.upper))
+            self.assertEqual(
+                decoded,
+                {
+                    "PAI_HMAC_KEY": "hmac-secret-123",
+                    "PAI_SESSION_NONCE": "nonce-xyz",
+                    "PATH": os.path.dirname(runtime_py),
+                    "PYTHONIOENCODING": "utf-8",
+                    "SYSTEMDRIVE": "C:",
+                    "SYSTEMROOT": r"C:\Windows",
+                    "TEMP": td,
+                    "TMP": td,
+                },
+            )
+            self.assertNotIn("HUGUR_HOST_CANARY_SECRET", decoded)
+
+            # Host os.environ must never be mutated during or after CreateProcessW
+            self.assertEqual(captured["os_environ_during_call"], host_env)
+            self.assertEqual(env_after_call, host_env)
+
+    def test_execute_rejects_invalid_extra_env_before_create_process(self):
+        """Negative control: invalid extra_env raises ValueError without calling CreateProcessW or mutating os.environ."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_bad_env_") as td:
+            script = os.path.join(td, "ok.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            k32, adv, events = self._make_tracking_harness()
+            create_calls = []
+            k32.CreateProcessW = lambda *args: create_calls.append(args) or 1
+            sb = self._build_sandbox(td, k32, adv)
+
+            host_env = {"SystemRoot": r"C:\Windows", "SystemDrive": "C:"}
+            with (
+                mock.patch.dict(os.environ, host_env, clear=True),
+                mock.patch(
+                    "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
+                ),
+            ):
+                with self.assertRaises(ValueError):
+                    sb.execute(script, extra_env={"BAD=KEY": "1"})
+                with self.assertRaises(ValueError):
+                    sb.execute(script, extra_env={"KEY": "bad\x00value"})
+                self.assertEqual(dict(os.environ), host_env)
+
+            self.assertEqual(create_calls, [])
+            self.assertEqual(events["closed_handles"], 0)
 
 
 if __name__ == "__main__":

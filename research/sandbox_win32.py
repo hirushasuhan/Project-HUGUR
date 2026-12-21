@@ -144,6 +144,7 @@ PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x20009
 PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 CREATE_SUSPENDED = 0x00000004
+CREATE_UNICODE_ENVIRONMENT = 0x00000400
 CREATE_NO_WINDOW = 0x08000000
 STARTF_USESTDHANDLES = 0x00000100
 
@@ -390,6 +391,90 @@ def _read_regular_scratch_file(path: str, max_bytes: int) -> Optional[str]:
         return None
     finally:
         os.close(fd)
+
+
+def _get_host_env_ci(name: str, default: str) -> str:
+    """Case-insensitive lookup in host os.environ with a safe fallback."""
+    target = name.upper()
+    for k, v in os.environ.items():
+        if k.upper() == target and v:
+            return v
+    return default
+
+
+def _resolve_runtime_dir(runtime_py: str) -> str:
+    """Resolve the directory containing the sandbox Python runtime executable."""
+    runtime_dir = os.path.dirname(runtime_py)
+    if not runtime_dir and "\\" in runtime_py:
+        runtime_dir = runtime_py.rsplit("\\", 1)[0]
+    if not runtime_dir:
+        runtime_dir = os.path.dirname(os.path.abspath(runtime_py))
+    return runtime_dir
+
+
+def _validate_env_entry(key: object, value: object) -> Tuple[str, str]:
+    """Validate an environment key/value pair for a Win32 Unicode environment block."""
+    if not isinstance(key, str) or not key:
+        raise ValueError("Environment variable key must be a non-empty string")
+    if "\x00" in key or "=" in key:
+        raise ValueError(f"Invalid environment variable key: {key!r}")
+    val_str = str(value)
+    if "\x00" in val_str:
+        raise ValueError(
+            f"Environment variable value for {key!r} must not contain NUL characters"
+        )
+    return key, val_str
+
+
+def _build_sandbox_env_dict(
+    runtime_py: str,
+    scratch_dir: str,
+    extra_env: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """Build a minimal allowlisted environment dictionary for an AppContainer child."""
+    env: Dict[str, str] = {
+        "SYSTEMROOT": _get_host_env_ci("SYSTEMROOT", r"C:\Windows"),
+        "SYSTEMDRIVE": _get_host_env_ci("SYSTEMDRIVE", "C:"),
+        "PATH": _resolve_runtime_dir(runtime_py),
+        "TEMP": scratch_dir,
+        "TMP": scratch_dir,
+        "PYTHONIOENCODING": "utf-8",
+    }
+    if extra_env:
+        existing_by_upper = {k.upper(): k for k in env}
+        for raw_k, raw_v in extra_env.items():
+            k, v = _validate_env_entry(raw_k, raw_v)
+            prev_key = existing_by_upper.get(k.upper())
+            if prev_key is not None and prev_key != k:
+                env.pop(prev_key, None)
+            env[k] = v
+            existing_by_upper[k.upper()] = k
+    return env
+
+
+def _build_unicode_env_block(env: Dict[str, str]) -> ctypes.Array:
+    """
+    Encode an environment mapping as a case-insensitively sorted, double-NUL-terminated
+    UTF-16LE buffer suitable for CreateProcessW with CREATE_UNICODE_ENVIRONMENT.
+    """
+    validated: Dict[str, str] = {}
+    seen_upper: Dict[str, str] = {}
+    for raw_k, raw_v in env.items():
+        k, v = _validate_env_entry(raw_k, raw_v)
+        prev_key = seen_upper.get(k.upper())
+        if prev_key is not None and prev_key != k:
+            validated.pop(prev_key, None)
+        validated[k] = v
+        seen_upper[k.upper()] = k
+
+    sorted_items = sorted(validated.items(), key=lambda item: item[0].upper())
+    if not sorted_items:
+        encoded = "\x00\x00".encode("utf-16-le")
+    else:
+        encoded = ("".join(f"{k}={v}\x00" for k, v in sorted_items) + "\x00").encode(
+            "utf-16-le"
+        )
+    return ctypes.create_string_buffer(encoded, len(encoded))
 
 
 def _get_icacls_bin() -> str:
@@ -655,6 +740,12 @@ class Win32Sandbox:
         else:
             target_script = script_path
 
+        # Build an explicit minimal UTF-16LE environment block so the child never
+        # inherits host environment secrets and process-global os.environ is never mutated.
+        env_buf = _build_unicode_env_block(
+            _build_sandbox_env_dict(runtime_py, self.scratch_dir, extra_env)
+        )
+
         # Setup anonymous pipe with SDDL granting full control to AppContainer
         pSD = ctypes.c_void_p()
         sd_allocated = False
@@ -777,36 +868,26 @@ class Win32Sandbox:
             cmd = f'"{runtime_py}" -I -B -s -S "{target_script}"'
             if args:
                 cmd += " " + " ".join(f'"{a}"' for a in args)
-            flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
-
-            # Inject extra environment variables into process environment block if provided
-            old_env_vals = {}
-            if extra_env:
-                for k, v in extra_env.items():
-                    old_env_vals[k] = os.environ.get(k)
-                    os.environ[k] = str(v)
+            flags = (
+                EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_SUSPENDED
+                | CREATE_UNICODE_ENVIRONMENT
+                | CREATE_NO_WINDOW
+            )
 
             t0 = time.time()
-            try:
-                created = self.k32.CreateProcessW(
-                    None,
-                    cmd,
-                    None,
-                    None,
-                    True,  # bInheritHandles = True so hWriteOut is inherited
-                    flags,
-                    None,
-                    self.scratch_dir,
-                    ctypes.byref(si),
-                    ctypes.byref(pi),
-                )
-            finally:
-                if extra_env:
-                    for k, v in extra_env.items():
-                        if old_env_vals[k] is None:
-                            os.environ.pop(k, None)
-                        else:
-                            os.environ[k] = old_env_vals[k]
+            created = self.k32.CreateProcessW(
+                None,
+                cmd,
+                None,
+                None,
+                True,  # bInheritHandles = True so hWriteOut is inherited
+                flags,
+                env_buf,
+                self.scratch_dir,
+                ctypes.byref(si),
+                ctypes.byref(pi),
+            )
 
             if not created:
                 err = _get_last_error()
