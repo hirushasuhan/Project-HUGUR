@@ -286,6 +286,64 @@ def _resolve_provider_endpoint(
     return clean, None
 
 
+def _effective_url_port(parts: urllib.parse.SplitResult) -> Optional[int]:
+    """Return explicit port or default HTTP/HTTPS port for a parsed URL."""
+    try:
+        if parts.port is not None:
+            return parts.port
+    except ValueError:
+        return None
+    scheme = (parts.scheme or "").lower()
+    if scheme == "https":
+        return 443
+    if scheme == "http":
+        return 80
+    return None
+
+
+def _endpoint_matches_canonical_provider(ep: str, prov: str) -> bool:
+    """Return True only when ep strictly matches the canonical scheme, host, and port of prov."""
+    prov_id = (prov or "").strip().lower()
+    if not prov_id or prov_id == "custom" or prov_id not in CLOUD_PROVIDERS:
+        return False
+
+    canonical_raw = (CLOUD_PROVIDERS[prov_id].get("endpoint") or "").strip()
+    if not canonical_raw:
+        return False
+
+    canonical_ep, ep_err = _resolve_provider_endpoint(canonical_raw, provider=prov_id)
+    if ep_err or not canonical_ep:
+        return False
+
+    try:
+        ep_parts = urlsplit((ep or "").strip())
+        can_parts = urlsplit(canonical_ep)
+    except ValueError:
+        return False
+
+    if ep_parts.username is not None or ep_parts.password is not None:
+        return False
+
+    ep_scheme = (ep_parts.scheme or "").lower()
+    can_scheme = (can_parts.scheme or "").lower()
+    ep_host = (ep_parts.hostname or "").lower()
+    can_host = (can_parts.hostname or "").lower()
+    ep_port = _effective_url_port(ep_parts)
+    can_port = _effective_url_port(can_parts)
+
+    return bool(
+        ep_scheme
+        and can_scheme
+        and ep_host
+        and can_host
+        and ep_port is not None
+        and can_port is not None
+        and ep_scheme == can_scheme
+        and ep_host == can_host
+        and ep_port == can_port
+    )
+
+
 CLOUD_PROVIDERS: Dict[str, Dict[str, Any]] = {
     "gemini": {
         "display_name": "Google Gemini",
@@ -1416,11 +1474,15 @@ def generate_image_cloud(
 
     if not key:
         if "imagen" in target_model.lower() or "gemini" in target_model.lower():
-            key = get_provider_key("gemini")
-            endpoint = endpoint or "https://generativelanguage.googleapis.com/v1beta"
+            if not endpoint or _endpoint_matches_canonical_provider(endpoint, "gemini"):
+                key = get_provider_key("gemini")
+                endpoint = (
+                    endpoint or "https://generativelanguage.googleapis.com/v1beta"
+                )
         elif "dall-e" in target_model.lower() or "openai" in target_model.lower():
-            key = get_provider_key("openai")
-            endpoint = endpoint or "https://api.openai.com/v1/images/generations"
+            if not endpoint or _endpoint_matches_canonical_provider(endpoint, "openai"):
+                key = get_provider_key("openai")
+                endpoint = endpoint or "https://api.openai.com/v1/images/generations"
 
     # Never send a text/chat Gemini model name (e.g. gemini-3.8-flash) to :predict
     imagen_model = (
@@ -2704,20 +2766,43 @@ def test_provider_connection(
             prov = inferred if inferred != "custom" else "custom"
 
     meta = CLOUD_PROVIDERS.get(prov, {})
+    is_canonical_endpoint = (not raw_url) or _endpoint_matches_canonical_provider(
+        ep, prov
+    )
+    effective_meta = meta if is_canonical_endpoint else {}
     disp = (
-        meta.get("display_name")
+        effective_meta.get("display_name")
         or (urlsplit(ep).hostname if ep else "")
-        or (prov.title() if prov else "Custom Endpoint")
+        or (prov.title() if prov and is_canonical_endpoint else "Custom Endpoint")
     )
 
     is_loopback_gateway = _is_vetted_loopback_candidate(ep)
-    k = (key or "").strip() or (
-        get_provider_key(prov) if prov in CLOUD_PROVIDERS else None
+    explicit_key = (key or "").strip()
+    can_use_stored_key = (
+        not explicit_key
+        and not is_loopback_gateway
+        and is_canonical_endpoint
+        and prov in CLOUD_PROVIDERS
     )
+    k = explicit_key or (get_provider_key(prov) if can_use_stored_key else None)
     is_zero_key = (
-        bool(meta.get("zero_key", False)) or k == "zero-key-open" or is_loopback_gateway
+        bool(effective_meta.get("zero_key", False))
+        or k == "zero-key-open"
+        or is_loopback_gateway
     )
     if not k and not is_zero_key:
+        if (
+            raw_url
+            and not is_canonical_endpoint
+            and prov in CLOUD_PROVIDERS
+            and prov != "custom"
+        ):
+            return (
+                False,
+                f"Refusing to send stored '{prov}' API key to non-canonical endpoint '{ep}'. "
+                "Provide an explicit API key to test a custom endpoint.",
+                0.0,
+            )
         return (
             False,
             f"No API key configured for {disp}. Please add an API key first.",
@@ -2734,13 +2819,13 @@ def test_provider_connection(
         except UrlRejected as exc:
             return False, f"URL rejected by outbound policy: {exc}", 0.0
 
-    req_type = (model_type or meta.get("type") or "chat").strip().lower()
+    req_type = (model_type or effective_meta.get("type") or "chat").strip().lower()
     if req_type == "image" or _is_openai_image_endpoint(ep):
         return _probe_image_or_models_endpoint(ep, k, disp, allow_private=allow_private)
 
-    m = (model_name or "").strip() or meta.get("default_model") or "test"
+    m = (model_name or "").strip() or effective_meta.get("default_model") or "test"
     models_to_try = [m]
-    if prov == "gemini" and not (model_name or "").strip():
+    if prov == "gemini" and is_canonical_endpoint and not (model_name or "").strip():
         for alt_m in [
             "gemini-3.1-flash-lite",
             "gemini-3-flash-preview",
@@ -2752,16 +2837,17 @@ def test_provider_connection(
     t0 = time.time()
     last_reply = ""
     last_status = 0
-    ping_tokens = max(16, int(meta.get("min_max_tokens", 16) or 16))
+    ping_tokens = max(16, int(effective_meta.get("min_max_tokens", 16) or 16))
+    effective_prov = (prov if is_canonical_endpoint else "custom") or "custom"
     for try_model in models_to_try:
         cand = {
-            "provider": prov or "custom",
+            "provider": effective_prov,
             "model": try_model,
             "endpoint": ep,
             "key": k,
             "allow_private": allow_private,
-            "extra_headers": meta.get("extra_headers"),
-            "anon_bearer": meta.get("anon_bearer"),
+            "extra_headers": effective_meta.get("extra_headers"),
+            "anon_bearer": effective_meta.get("anon_bearer"),
             "min_max_tokens": ping_tokens,
         }
         ok, reply, status_code = _execute_single_cloud_request(
