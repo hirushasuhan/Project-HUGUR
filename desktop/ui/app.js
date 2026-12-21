@@ -1958,6 +1958,7 @@ async function applyChatJobLifecycleEvent(payload) {
     }
     return;
   }
+  if (jobInfo.isCompareChild) return;
 
   if (status === "completed") {
     if (jobInfo._finalizing) return;
@@ -8226,6 +8227,8 @@ async function reconcileBackendChatJobs() {
     for (const job of jobsOldestFirst) {
       if (!job || !job.task_id || !job.session_id) continue;
       const taskId = job.task_id;
+      const existingJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
+      if (job.compare_group_id || (existingJob && existingJob.isCompareChild)) continue;
       const sessionId = job.session_id;
       const promptText = String(job.prompt || (job.user_record && job.user_record.text) || "").trim();
       const userRecord = job.user_record || {
