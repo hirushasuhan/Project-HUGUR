@@ -14749,10 +14749,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/traces/recent":
             cap_q = query_params.get("capability_id", [""])[0]
             conv_q = query_params.get("conversation_id", [""])[0]
-            spans = _trace_collector.query_recent_spans(
-                limit=60, capability_id=cap_q, conversation_id=conv_q
+            summary_mode = query_params.get("summary", [""])[0].strip().lower() in (
+                "1",
+                "true",
+                "yes",
             )
-            self._send_json({"success": True, "spans": spans})
+            if summary_mode:
+                summary = _trace_collector.summarize_recent_spans(
+                    limit=60, capability_id=cap_q, conversation_id=conv_q
+                )
+                self._send_json({"success": True, "summary": summary, **summary})
+            else:
+                spans = _trace_collector.query_recent_spans(
+                    limit=60, capability_id=cap_q, conversation_id=conv_q
+                )
+                self._send_json({"success": True, "spans": spans})
         elif path == "/api/traces/detail":
             tid = query_params.get("trace_id", [""])[0].strip()
             spans = _trace_collector.get_trace_spans(tid) if tid else []
