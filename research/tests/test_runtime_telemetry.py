@@ -70,6 +70,212 @@ class TestNvidiaVramMetrics(unittest.TestCase):
         self.assertIsNone(m["vram_free_mb"])
         self.assertEqual(m["vram_used_pct"], 0.0)
 
+    def test_vram_probe_shares_positive_ttl_across_all_helpers_and_resets(self):
+        mono = [1000.0]
+        fake_proc = MagicMock(returncode=0, stdout="4915, 3277, 8192\n")
+        local_sidecars.reset_nvidia_vram_probe_cache()
+        with (
+            patch.object(local_sidecars.sys, "platform", "linux"),
+            patch.object(local_sidecars.time, "monotonic", side_effect=lambda: mono[0]),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpu_vram_via_nvml",
+                return_value=None,
+            ) as mock_nvml,
+            patch.object(
+                local_sidecars,
+                "_find_nvidia_smi_binary",
+                return_value=Path("/usr/bin/nvidia-smi"),
+            ),
+            patch.object(
+                local_sidecars.subprocess, "run", return_value=fake_proc
+            ) as mock_run,
+        ):
+            m = local_sidecars.detect_nvidia_vram_metrics()
+            s = local_sidecars._detect_nvidia_vram_stats()
+            mb = local_sidecars._detect_nvidia_vram_mb()
+            # All 3 helpers within 1.5s positive TTL share 1 subprocess & 1 NVML attempt
+            self.assertEqual(m["vram_total_mb"], 8192)
+            self.assertEqual(m["vram_used_mb"], 4915)
+            self.assertEqual(m["vram_free_mb"], 3277)
+            self.assertAlmostEqual(m["vram_used_pct"], 60.0, places=1)
+            self.assertEqual(
+                s, {"vram_used_mb": 4915, "vram_free_mb": 3277, "vram_total_mb": 8192}
+            )
+            self.assertEqual(mb, 8192)
+            self.assertEqual(mock_run.call_count, 1)
+            self.assertEqual(mock_nvml.call_count, 1)
+
+            # Still within TTL -> 0 new subprocesses
+            mono[0] += 0.5
+            self.assertEqual(local_sidecars._detect_nvidia_vram_mb(), 8192)
+            self.assertEqual(mock_run.call_count, 1)
+
+            # Explicit reset forces fresh probe even without advancing clock
+            local_sidecars.reset_nvidia_vram_probe_cache()
+            self.assertEqual(local_sidecars._detect_nvidia_vram_mb(), 8192)
+            self.assertEqual(mock_run.call_count, 2)
+
+            # Advancing past positive TTL refreshes cache
+            mono[0] += local_sidecars._VRAM_PROBE_POSITIVE_TTL_SEC + 0.1
+            self.assertEqual(
+                local_sidecars.detect_nvidia_vram_metrics()["vram_total_mb"], 8192
+            )
+            self.assertEqual(mock_run.call_count, 3)
+
+    def test_vram_probe_negative_backoff_and_single_flight_coalescing(self):
+        mono = [2000.0]
+        fail_proc = MagicMock(returncode=1, stdout="", stderr="driver error")
+        local_sidecars.reset_nvidia_vram_probe_cache()
+
+        # 1. Negative backoff caps failing probes to 1 subprocess until negative TTL expires
+        with (
+            patch.object(local_sidecars.sys, "platform", "linux"),
+            patch.object(local_sidecars.time, "monotonic", side_effect=lambda: mono[0]),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpu_vram_via_nvml",
+                return_value=None,
+            ),
+            patch.object(
+                local_sidecars,
+                "_find_nvidia_smi_binary",
+                return_value=Path("/usr/bin/nvidia-smi"),
+            ),
+            patch.object(
+                local_sidecars.subprocess, "run", return_value=fail_proc
+            ) as mock_run,
+        ):
+            self.assertIsNone(local_sidecars._detect_nvidia_vram_stats())
+            self.assertIsNone(local_sidecars._detect_nvidia_vram_mb())
+            self.assertIsNone(
+                local_sidecars.detect_nvidia_vram_metrics()["vram_total_mb"]
+            )
+            self.assertEqual(mock_run.call_count, 1)
+
+            # Advance past positive TTL but still within negative backoff TTL -> still cached
+            mono[0] += local_sidecars._VRAM_PROBE_POSITIVE_TTL_SEC + 0.5
+            self.assertIsNone(local_sidecars._detect_nvidia_vram_stats())
+            self.assertEqual(mock_run.call_count, 1)
+
+            # Advance past negative backoff TTL -> re-probes once
+            mono[0] += local_sidecars._VRAM_PROBE_NEGATIVE_TTL_SEC + 0.1
+            self.assertIsNone(local_sidecars._detect_nvidia_vram_stats())
+            self.assertEqual(mock_run.call_count, 2)
+
+        # 2. Single-flight coalescing across concurrent threads
+        local_sidecars.reset_nvidia_vram_probe_cache()
+        entered = threading.Event()
+        release = threading.Event()
+        ok_proc = MagicMock(returncode=0, stdout="2048, 6144, 8192\n")
+
+        def _gated_run(*_args, **_kwargs):
+            entered.set()
+            release.wait(timeout=2.0)
+            return ok_proc
+
+        results: list = []
+        errors: list = []
+
+        with (
+            patch.object(local_sidecars.sys, "platform", "linux"),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "_query_gpu_vram_via_nvml",
+                return_value=None,
+            ),
+            patch.object(
+                local_sidecars,
+                "_find_nvidia_smi_binary",
+                return_value=Path("/usr/bin/nvidia-smi"),
+            ),
+            patch.object(
+                local_sidecars.subprocess, "run", side_effect=_gated_run
+            ) as mock_run,
+        ):
+            threads = [
+                threading.Thread(
+                    target=lambda: results.append(
+                        local_sidecars.detect_nvidia_vram_metrics()
+                    ),
+                    daemon=True,
+                )
+                for _ in range(4)
+            ]
+            try:
+                threads[0].start()
+                self.assertTrue(entered.wait(timeout=2.0))
+                for t in threads[1:]:
+                    t.start()
+                # Give follower threads a moment to attach to the in-flight Event
+                time.sleep(0.05)
+                release.set()
+            finally:
+                release.set()
+                for t in threads:
+                    t.join(timeout=2.0)
+
+            self.assertFalse(errors)
+            self.assertEqual(len(results), 4)
+            self.assertEqual(mock_run.call_count, 1)
+            for item in results:
+                self.assertEqual(item["vram_total_mb"], 8192)
+                self.assertEqual(item["vram_used_mb"], 2048)
+
+    def test_query_gpu_vram_via_nvml_memory_only_skips_heavy_telemetry(self):
+        hdp = local_sidecars.hardware_deep_probe
+
+        class _FakeNvmlLib:
+            def __init__(self):
+                self.calls = []
+
+            def nvmlDeviceGetCount_v2(self, count_ptr):
+                self.calls.append("count")
+                count_ptr._obj.value = 1
+                return 0
+
+            def nvmlDeviceGetHandleByIndex_v2(self, idx, handle_ptr):
+                self.calls.append(f"handle:{idx}")
+                handle_ptr._obj.value = 0x100 + idx
+                return 0
+
+            def nvmlDeviceGetMemoryInfo(self, _handle, mem_ptr):
+                self.calls.append("memory")
+                mem_ptr._obj.total = 8192 * hdp.MiB
+                mem_ptr._obj.used = 2048 * hdp.MiB
+                mem_ptr._obj.free = 6144 * hdp.MiB
+                return 0
+
+            def nvmlDeviceGetUtilizationRates(self, *_args):
+                raise AssertionError("Utilization query should not be called")
+
+            def nvmlDeviceGetTemperature(self, *_args):
+                raise AssertionError("Temperature query should not be called")
+
+            def nvmlDeviceGetPowerUsage(self, *_args):
+                raise AssertionError("Power query should not be called")
+
+            def nvmlDeviceGetClockInfo(self, *_args):
+                raise AssertionError("Clock query should not be called")
+
+            def nvmlDeviceGetComputeRunningProcesses_v3(self, *_args):
+                raise AssertionError("Per-PID process query should not be called")
+
+            def nvmlSystemGetProcessName(self, *_args):
+                raise AssertionError("Process name query should not be called")
+
+        fake_lib = _FakeNvmlLib()
+        with patch.object(hdp, "_load_nvml_dll", return_value=(fake_lib, "")):
+            res = hdp._query_gpu_vram_via_nvml()
+
+        self.assertIsNotNone(res)
+        self.assertTrue(res["available"])
+        self.assertEqual(len(res["gpus"]), 1)
+        self.assertEqual(res["gpus"][0]["vram_total_mb"], 8192.0)
+        self.assertEqual(res["gpus"][0]["vram_used_mb"], 2048.0)
+        self.assertEqual(res["gpus"][0]["vram_free_mb"], 6144.0)
+        self.assertEqual(fake_lib.calls, ["count", "handle:0", "memory"])
+
 
 class TestRuntimeLifecycleManager(unittest.TestCase):
     def test_explicit_state_transitions_and_wakeup(self):
