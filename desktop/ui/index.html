@@ -1784,37 +1784,70 @@
                 <button type="button" class="preset-pill" data-name="Meta-Llama-3_3-70B-Instruct" data-url="https://oai.endpoints.kepler.ai.cloud.ovh.net/v1" data-type="chat" data-prov="ovh" data-zero="true">OVH AI (Zero-Key)</button>
                 <button type="button" class="preset-pill" data-name="koboldcpp/Mixtral-8x7B-Instruct-v0.1" data-url="https://oai.aihorde.net/v1" data-type="chat" data-prov="aihorde" data-zero="true">AI Horde (Zero-Key)</button>
                 <button type="button" class="preset-pill" data-name="openai" data-url="https://text.pollinations.ai/openai" data-type="chat" data-prov="pollinations" data-zero="true">Pollinations (Zero-Key)</button>
-                <button type="button" class="preset-pill" data-name="auto" data-url="http://127.0.0.1:3001/v1" data-type="chat" data-prov="custom" data-zero="true">FreeLLMAPI Local (:3001)</button>
-                <button type="button" class="preset-pill" data-name="imagen-3.0-generate-002" data-url="https://generativelanguage.googleapis.com/v1beta" data-type="image" data-prov="gemini">Google Imagen 3</button>
-                <button type="button" class="preset-pill" data-name="dall-e-3" data-url="https://api.openai.com/v1" data-type="image" data-prov="openai">DALL-E 3</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:1234/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">LM Studio (:1234)</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:8000/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">vLLM (:8000)</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:8080/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">llama-server (:8080)</button>
+                <button type="button" class="preset-pill" data-name="auto" data-url="http://127.0.0.1:3001/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">FreeLLMAPI Local (:3001)</button>
+                <button type="button" class="preset-pill" data-name="imagen-3.0-generate-002" data-url="https://generativelanguage.googleapis.com/v1beta" data-type="image" data-prov="gemini" aria-pressed="false">Google Imagen 3</button>
+                <button type="button" class="preset-pill" data-name="dall-e-3" data-url="https://api.openai.com/v1" data-type="image" data-prov="openai" aria-pressed="false">DALL-E 3</button>
               </div>
             </div>
 
             <form id="cloud-model-form" class="cloud-form">
-              <!-- 1. Model Name -->
+              <!-- 1. Provider / Base URL + Fetch Models -->
+              <div class="form-group mb-3">
+                <div class="cloud-field-header">
+                  <label for="cfg-provider-url" class="form-label">Provider / Base URL <span class="req">*</span></label>
+                  <span id="cloud-discover-status" class="cloud-discover-status" role="status" aria-live="polite"></span>
+                </div>
+                <div class="cloud-url-fetch-row">
+                  <input type="text" id="cfg-provider-url" class="input-text" placeholder="e.g. http://127.0.0.1:1234/v1 or https://api.openai.com/v1" required />
+                  <button type="button" class="btn btn-secondary btn-fetch-models" id="btn-fetch-cloud-models" title="Query GET /models to discover available models">
+                    <span id="btn-fetch-cloud-models-label">Fetch Models</span>
+                  </button>
+                </div>
+                <span class="field-hint">Base endpoint URL of the API service or local OpenAI-compatible server (Ollama, LM Studio, vLLM, llama-server).</span>
+              </div>
+
+              <!-- 2. Model Name + Inline Searchable Discovered Picker -->
               <div class="form-group mb-3">
                 <label for="cfg-model-name" class="form-label">Model Name <span class="req">*</span></label>
-                <input type="text" id="cfg-model-name" class="input-text" placeholder="e.g. gemini-2.0-flash, imagen-3.0-generate-002, gpt-4o, deepseek-chat" required />
-                <span class="field-hint">The exact model name or ID as recognized by the provider API.</span>
+                <div class="cloud-model-picker-shell">
+                  <div class="cloud-model-input-wrap">
+                    <input type="text" id="cfg-model-name" class="input-text cloud-model-name-input" placeholder="Click Fetch Models or type exact model ID (e.g. gemini-2.5-flash)" required />
+                    <button type="button" class="btn btn-secondary btn-model-picker-toggle" id="btn-toggle-model-picker" aria-label="Toggle discovered models list" aria-expanded="false" hidden>
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                  </div>
+                  <div id="cloud-model-picker" class="cloud-model-picker" hidden>
+                    <div class="cloud-model-search-row">
+                      <svg class="cloud-model-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                      <input type="text" id="cfg-model-search" class="cloud-model-search-input" placeholder="Filter discovered models..." aria-label="Filter discovered models" />
+                    </div>
+                    <ul id="cloud-discovered-models-list" class="cloud-model-picker-list" role="listbox" aria-label="Discovered models"></ul>
+                  </div>
+                </div>
+                <div id="cloud-discover-notice" class="cloud-discover-notice" role="status" aria-live="polite" hidden></div>
+                <span class="field-hint">Select a discovered model above or type an exact provider model ID manually.</span>
               </div>
 
-              <!-- 2. Provider / Base URL -->
-              <div class="form-group mb-3">
-                <label for="cfg-provider-url" class="form-label">Provider / Base URL <span class="req">*</span></label>
-                <input type="text" id="cfg-provider-url" class="input-text" placeholder="e.g. https://generativelanguage.googleapis.com/v1beta/openai/ or https://api.openai.com/v1" required />
-                <span class="field-hint">Base endpoint URL of the API service or proxy.</span>
-              </div>
-
-              <!-- 3. API Key -->
+              <!-- 3. API Key + Custom Localhost Port Trust -->
               <div class="form-group mb-3">
                 <label for="cfg-api-key" class="form-label">API Key</label>
                 <div class="input-pw-wrap">
-                  <input type="password" id="cfg-api-key" class="input-text" placeholder="Enter API Key (or leave blank for Zero-Key / FreeLLMAPI local :3001)" />
+                  <input type="password" id="cfg-api-key" class="input-text" placeholder="Optional for keyless local servers or Zero-Key presets" />
                   <button type="button" class="btn btn-secondary btn-pw-toggle" id="btn-toggle-key-visibility" title="Toggle visibility" aria-label="Show API key" aria-pressed="false">
                     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                   </button>
                 </div>
-                <span class="field-hint">Your secret key (optional for Zero-Key presets or local proxy :3001). Saved only in local app data on this device.</span>
+                <div id="cloud-trust-port-row" class="cloud-trust-port-row" hidden>
+                  <label class="cloud-trust-port-label" for="cfg-trust-loopback-port">
+                    <input type="checkbox" id="cfg-trust-loopback-port" class="cloud-trust-port-checkbox" />
+                    <span id="cloud-trust-port-text">Trust custom localhost port</span>
+                  </label>
+                  <span id="cloud-trust-port-hint" class="field-hint">Saves this non-privileged localhost port to local trusted ports. Privileged ports (&lt;1024) and HUGUR's bridge port remain blocked.</span>
+                </div>
+                <span class="field-hint">Optional for keyless local servers (:1234, :1337, :3001, :8000, :8080, :10000, :11434) or Zero-Key presets. Saved only in local app data on this device.</span>
                 <details class="tech-details-disclosure mt-2">
                   <summary>Technical details (Local storage path)</summary>
                   <div class="tech-details-body">

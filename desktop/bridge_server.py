@@ -917,14 +917,24 @@ CLOUD_PROVIDERS = _LazySymbolProxy(_cloud_ai_mod, "CLOUD_PROVIDERS")
 VIRTUAL_MODELS = _LazySymbolProxy(_cloud_ai_mod, "VIRTUAL_MODELS")
 add_configured_model = _LazySymbolProxy(_cloud_ai_mod, "add_configured_model")
 add_provider_key = _LazySymbolProxy(_cloud_ai_mod, "add_provider_key")
+discover_provider_models = _LazySymbolProxy(_cloud_ai_mod, "discover_provider_models")
 generate_image_cloud = _LazySymbolProxy(_cloud_ai_mod, "generate_image_cloud")
 get_active_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "get_active_cloud_model")
 get_active_cloud_provider = _LazySymbolProxy(_cloud_ai_mod, "get_active_cloud_provider")
+get_allowed_loopback_ports = _LazySymbolProxy(
+    _cloud_ai_mod, "get_allowed_loopback_ports"
+)
 get_configured_models = _LazySymbolProxy(_cloud_ai_mod, "get_configured_models")
 get_provider_key = _LazySymbolProxy(_cloud_ai_mod, "get_provider_key")
 get_provider_keys = _LazySymbolProxy(_cloud_ai_mod, "get_provider_keys")
+get_trusted_loopback_ports = _LazySymbolProxy(
+    _cloud_ai_mod, "get_trusted_loopback_ports"
+)
 has_usable_cloud_keys = _LazySymbolProxy(_cloud_ai_mod, "has_usable_cloud_keys")
 is_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "is_cloud_model")
+is_forbidden_loopback_port = _LazySymbolProxy(
+    _cloud_ai_mod, "is_forbidden_loopback_port"
+)
 list_available_cloud_models = _LazySymbolProxy(
     _cloud_ai_mod, "list_available_cloud_models"
 )
@@ -4479,6 +4489,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/remove_key"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/test_connection"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cloud/discover_models"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/image/generate"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/image/save_as"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/projects/delete"): _WORKSPACE_FREE_POLICY,
@@ -16323,6 +16334,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             key = body.get("api_key", "").strip()
             m_type = body.get("model_type", "chat").strip()
             prov = (body.get("provider") or "").strip().lower()
+            trust_loopback_port = body.get("trust_loopback_port") is True
             if not prov or prov == "custom":
                 try:
                     from research.cloud_ai import _infer_provider_from_url
@@ -16339,25 +16351,44 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             is_zero = bool(CLOUD_PROVIDERS.get(prov, {}).get("zero_key", False))
             if not key and is_zero:
                 key = "zero-key-open"
-            if not key and p_url:
+            if p_url:
                 try:
                     from urllib.parse import urlsplit as _usplit
 
                     _up = _usplit(p_url)
-                    if _up.hostname in (
-                        "127.0.0.1",
-                        "localhost",
-                        "::1",
-                    ) and _up.port in (11434, 3001):
-                        key = "zero-key-open"
+                    if _up.hostname in ("127.0.0.1", "localhost", "::1"):
+                        _lport = (
+                            _up.port
+                            if _up.port is not None
+                            else (443 if (_up.scheme or "").lower() == "https" else 80)
+                        )
+                        _forbid, _forbid_reason = is_forbidden_loopback_port(_lport)
+                        if _forbid:
+                            self._send_json(
+                                {"success": False, "error": _forbid_reason},
+                                status=403,
+                            )
+                            return
+                        if not key and (
+                            _lport in get_allowed_loopback_ports()
+                            or trust_loopback_port
+                        ):
+                            key = "zero-key-open"
                 except Exception:
                     _log.debug(
-                        "PAIBridgeHandler.do_POST (line 4983) suppressed exception",
+                        "PAIBridgeHandler.do_POST /api/cloud/save_model loopback check suppressed exception",
                         exc_info=True,
                     )
             if m_name and p_url and key:
                 try:
-                    saved = add_configured_model(m_name, p_url, key, m_type, prov)
+                    saved = add_configured_model(
+                        m_name,
+                        p_url,
+                        key,
+                        m_type,
+                        prov,
+                        trust_loopback_port=trust_loopback_port,
+                    )
                     safe_model = {k: v for k, v in saved.items() if k != "api_key"}
                     safe_model["has_key"] = bool(saved.get("api_key"))
                     self._send_json({"success": True, "model": safe_model})
@@ -16481,12 +16512,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             provider_url = (body.get("provider_url") or "").strip() or None
             model_name = (body.get("model_name") or "").strip() or None
             model_type = (body.get("model_type") or "chat").strip().lower()
+            trust_loopback_port = body.get("trust_loopback_port") is True
             ok_test, test_msg, test_sec = test_provider_connection(
                 prov,
                 key,
                 provider_url=provider_url,
                 model_name=model_name,
                 model_type=model_type,
+                trust_loopback_port=trust_loopback_port,
             )
             self._send_json(
                 {
@@ -16497,6 +16530,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "provider": prov or "custom",
                 }
             )
+        # 5e. Discover models from an OpenAI-compatible or Gemini /models endpoint
+        elif path == "/api/cloud/discover_models":
+            provider_url = (body.get("provider_url") or "").strip()
+            key = (body.get("api_key") or body.get("key") or "").strip() or None
+            prov = (body.get("provider") or "").strip().lower()
+            trust_loopback_port = body.get("trust_loopback_port") is True
+            disc = discover_provider_models(
+                provider_url=provider_url,
+                api_key=key,
+                provider=prov,
+                trust_loopback_port=trust_loopback_port,
+            )
+            status_code = 403 if disc.get("code") == "forbidden_port" else 200
+            self._send_json(disc, status=status_code)
         # 6. Generate Image Endpoint (Offline local sd.cpp when installed, else fail-closed online check)
         elif path == "/api/image/generate":
             prompt = body.get("prompt", "").strip()
@@ -20027,6 +20074,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     for cm in configured_models
                 ],
                 "virtual_models": VIRTUAL_MODELS,
+                "trusted_loopback_ports": get_trusted_loopback_ports(cfg=cfg),
+                "allowed_loopback_ports": list(get_allowed_loopback_ports(cfg=cfg)),
             }
         )
 
