@@ -1,8 +1,8 @@
 # Release N+1 Freeze Checklist & Evaluation Window Guide
 
-## Post-v1.5.4-beta.5 Candidate Pins (2026-12-21)
+## v1.5.4-beta.6 Candidate Pins (2026-12-21)
 
-These are candidate pins for the next prerelease after beta.5. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; the published beta.5 tag must not be moved.
+These are candidate pins for beta.6. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; the published beta.5 tag must not be moved.
 
 - `core/` tree ID: `73992e8cf06b4cb42bf55184c05a29ae4a5b751a`
 - `research/` tree ID: `7cf63c533e423fe8e3c3766c4845a835e5df3d2e`

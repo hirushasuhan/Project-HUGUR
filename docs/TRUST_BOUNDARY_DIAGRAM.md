@@ -205,7 +205,7 @@ Adaptive streaming and OpenUI fallback reuse at `B1` are documented by `T80`; ve
 
 At B8, a signed release must include the desktop bridge's runtime imports as well as valid signatures. Beta.4 omitted `attachment_vault.py`; after supplying it in an isolated copy, an older root `desktop.apply_pending_update` also shadowed the slot helper. Both failures prevented B1 loopback readiness despite a successful updater state record (T107). Python bytecode cache writes inside the signed slot also make later B8 verification reject unlisted files; Tauri and Python launch paths now disable bytecode writes. The package inventory now requires the module; the existing beta.4 signed slot must not be edited in place.
 
-At B8/B2, the signed beta.5 desktop archive included the Rust core binary but omitted the five `research/conformance/*.json` inputs that its bridge handshake hashes. In an installed slot this produced the empty SHA-256 hash and silently selected Python reference mode (T108). The release inventory now requires and copies those five vector files into `research/conformance/`; installed-slot Rust handshake verification remains a release smoke test. Beta.5 is immutable and retains this limitation.
+At B8/B2, the signed beta.5 desktop archive included the Rust core binary but omitted the five `research/conformance/*.json` inputs that its bridge handshake hashes. In an installed slot this produced the empty SHA-256 hash and silently selected Python reference mode (T108). The release inventory now requires and copies those five vector files into `research/conformance/`; installed-slot Rust handshake verification remains a release smoke test for the beta.6 candidate. Beta.5 is immutable and retains this limitation.
 
 ## 3. Trust Boundary Inventory
 
