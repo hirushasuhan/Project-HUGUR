@@ -33,6 +33,7 @@ import secrets
 import select
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1784,6 +1785,362 @@ _cowork_orchestrator = _LazySingletonProxy(lambda: CoworkOrchestrator())
 _connected_folders_mgr = _LazySingletonProxy(lambda: ConnectedFoldersManager())
 _auto_memory_mgr = _LazySingletonProxy(lambda: AutoMemoryManager())
 _local_rag_store = _LazySingletonProxy(lambda: LocalRAGStore())
+
+
+_PRESET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
+
+
+def _parse_preset_id_from_path(path: str) -> Optional[str]:
+    """Safely extract and validate `<id>` from `/api/presets/<id>`."""
+    raw = (path or "").strip()
+    if not raw.startswith("/api/presets/"):
+        return None
+    tail = raw[len("/api/presets/") :]
+    if not tail or "/" in tail:
+        return None
+    decoded = urllib.parse.unquote(tail).strip()
+    if (
+        not decoded
+        or ".." in decoded
+        or "/" in decoded
+        or "\\" in decoded
+        or "\x00" in decoded
+        or not _PRESET_ID_RE.match(decoded)
+    ):
+        return None
+    return decoded
+
+
+class AssistantPresetStore:
+    """Thread-safe SQLite store for user-defined Custom Assistant Presets."""
+
+    MAX_NAME_LEN = 80
+    MAX_DESC_LEN = 500
+    MAX_MODEL_LEN = 160
+    MAX_PROMPT_LEN = 8000
+    MAX_AGENCY_ID_LEN = 120
+    MAX_LIST_ITEMS = 64
+    MAX_ITEM_LEN = 120
+
+    def __init__(self, db_path: Optional[Path] = None) -> None:
+        if db_path is not None:
+            self.db_path = Path(db_path)
+        else:
+            env_path = os.environ.get("HUGUR_PRESETS_DB_PATH", "").strip()
+            self.db_path = (
+                Path(env_path)
+                if env_path
+                else (Path.home() / ".pai" / "assistant_presets.db")
+            )
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS assistant_presets (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        base_model TEXT NOT NULL DEFAULT 'auto',
+                        system_prompt TEXT NOT NULL DEFAULT '',
+                        temperature REAL NOT NULL DEFAULT 0.3,
+                        top_p REAL NOT NULL DEFAULT 0.9,
+                        max_tokens INTEGER,
+                        collection_ids TEXT NOT NULL DEFAULT '[]',
+                        mcp_server_names TEXT NOT NULL DEFAULT '[]',
+                        source_agency_id TEXT NOT NULL DEFAULT '',
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_assistant_presets_updated
+                        ON assistant_presets(updated_at DESC);
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    @classmethod
+    def _clean_str_list(cls, raw: Any) -> List[str]:
+        if not isinstance(raw, (list, tuple)):
+            return []
+        out: List[str] = []
+        seen: Set[str] = set()
+        for item in raw:
+            val = str(item or "").strip()[: cls.MAX_ITEM_LEN]
+            if val and val not in seen:
+                seen.add(val)
+                out.append(val)
+            if len(out) >= cls.MAX_LIST_ITEMS:
+                break
+        return out
+
+    @classmethod
+    def _row_to_dict(cls, row: sqlite3.Row) -> Dict[str, Any]:
+        try:
+            col_ids = json.loads(row["collection_ids"] or "[]")
+            if not isinstance(col_ids, list):
+                col_ids = []
+        except Exception:
+            col_ids = []
+        try:
+            mcp_names = json.loads(row["mcp_server_names"] or "[]")
+            if not isinstance(mcp_names, list):
+                mcp_names = []
+        except Exception:
+            mcp_names = []
+        return {
+            "id": str(row["id"]),
+            "name": str(row["name"]),
+            "description": str(row["description"] or ""),
+            "base_model": str(row["base_model"] or "auto"),
+            "system_prompt": str(row["system_prompt"] or ""),
+            "temperature": float(row["temperature"])
+            if row["temperature"] is not None
+            else 0.3,
+            "top_p": float(row["top_p"]) if row["top_p"] is not None else 0.9,
+            "max_tokens": int(row["max_tokens"])
+            if row["max_tokens"] is not None
+            else None,
+            "collection_ids": [str(x) for x in col_ids if str(x).strip()],
+            "mcp_server_names": [str(x) for x in mcp_names if str(x).strip()],
+            "source_agency_id": str(row["source_agency_id"] or ""),
+            "created_at": float(row["created_at"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    @classmethod
+    def _normalize_fields(
+        cls,
+        payload: Dict[str, Any],
+        *,
+        existing: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Preset payload must be a JSON object.")
+        base = existing or {}
+        raw_name = payload.get("name") if "name" in payload else base.get("name", "")
+        name = str(raw_name or "").strip()[: cls.MAX_NAME_LEN]
+        if not name:
+            raise ValueError("Preset name is required.")
+
+        raw_desc = (
+            payload.get("description")
+            if "description" in payload
+            else base.get("description", "")
+        )
+        description = str(raw_desc or "").strip()[: cls.MAX_DESC_LEN]
+
+        raw_model = (
+            payload.get("base_model")
+            if "base_model" in payload
+            else base.get("base_model", "auto")
+        )
+        base_model = str(raw_model or "").strip()[: cls.MAX_MODEL_LEN] or "auto"
+
+        raw_prompt = (
+            payload.get("system_prompt")
+            if "system_prompt" in payload
+            else base.get("system_prompt", "")
+        )
+        system_prompt = str(raw_prompt or "").strip()[: cls.MAX_PROMPT_LEN]
+
+        raw_temp = (
+            payload.get("temperature")
+            if "temperature" in payload
+            else base.get("temperature", 0.3)
+        )
+        temperature = _sanitize_temperature(raw_temp, default=0.3)
+
+        raw_top_p = (
+            payload.get("top_p") if "top_p" in payload else base.get("top_p", 0.9)
+        )
+        top_p = _sanitize_top_p(raw_top_p, default=0.9)
+        if top_p is None:
+            top_p = 0.9
+
+        raw_max_tokens = (
+            payload.get("max_tokens")
+            if "max_tokens" in payload
+            else base.get("max_tokens", None)
+        )
+        max_tokens = _sanitize_bounded_int(raw_max_tokens, cap=131072, default=None)
+
+        raw_cols = (
+            payload.get("collection_ids")
+            if "collection_ids" in payload
+            else base.get("collection_ids", [])
+        )
+        collection_ids = cls._clean_str_list(raw_cols)
+
+        raw_mcps = (
+            payload.get("mcp_server_names")
+            if "mcp_server_names" in payload
+            else base.get("mcp_server_names", [])
+        )
+        mcp_server_names = cls._clean_str_list(raw_mcps)
+
+        raw_agency = (
+            payload.get("source_agency_id")
+            if "source_agency_id" in payload
+            else base.get("source_agency_id", "")
+        )
+        source_agency_id = str(raw_agency or "").strip()[: cls.MAX_AGENCY_ID_LEN]
+
+        return {
+            "name": name,
+            "description": description,
+            "base_model": base_model,
+            "system_prompt": system_prompt,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_tokens,
+            "collection_ids": collection_ids,
+            "mcp_server_names": mcp_server_names,
+            "source_agency_id": source_agency_id,
+        }
+
+    def list_presets(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM assistant_presets ORDER BY updated_at DESC, name ASC"
+                ).fetchall()
+                return [self._row_to_dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_preset(self, preset_id: str) -> Optional[Dict[str, Any]]:
+        pid = str(preset_id or "").strip()
+        if not pid or not _PRESET_ID_RE.match(pid):
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM assistant_presets WHERE id = ?", (pid,)
+                ).fetchone()
+                return self._row_to_dict(row) if row is not None else None
+            finally:
+                conn.close()
+
+    def create_preset(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        fields = self._normalize_fields(payload)
+        now = time.time()
+        preset_id = f"preset_{uuid.uuid4().hex[:12]}"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO assistant_presets (
+                        id, name, description, base_model, system_prompt,
+                        temperature, top_p, max_tokens, collection_ids,
+                        mcp_server_names, source_agency_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        preset_id,
+                        fields["name"],
+                        fields["description"],
+                        fields["base_model"],
+                        fields["system_prompt"],
+                        fields["temperature"],
+                        fields["top_p"],
+                        fields["max_tokens"],
+                        json.dumps(fields["collection_ids"]),
+                        json.dumps(fields["mcp_server_names"]),
+                        fields["source_agency_id"],
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "id": preset_id,
+            **fields,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def update_preset(
+        self, preset_id: str, payload: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        pid = str(preset_id or "").strip()
+        if not pid or not _PRESET_ID_RE.match(pid):
+            raise ValueError("Invalid preset id.")
+        with self._lock:
+            existing = self.get_preset(pid)
+            if existing is None:
+                return None
+            fields = self._normalize_fields(payload, existing=existing)
+            now = time.time()
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE assistant_presets
+                    SET name = ?, description = ?, base_model = ?, system_prompt = ?,
+                        temperature = ?, top_p = ?, max_tokens = ?, collection_ids = ?,
+                        mcp_server_names = ?, source_agency_id = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        fields["name"],
+                        fields["description"],
+                        fields["base_model"],
+                        fields["system_prompt"],
+                        fields["temperature"],
+                        fields["top_p"],
+                        fields["max_tokens"],
+                        json.dumps(fields["collection_ids"]),
+                        json.dumps(fields["mcp_server_names"]),
+                        fields["source_agency_id"],
+                        now,
+                        pid,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            return {
+                "id": pid,
+                **fields,
+                "created_at": existing["created_at"],
+                "updated_at": now,
+            }
+
+    def delete_preset(self, preset_id: str) -> bool:
+        pid = str(preset_id or "").strip()
+        if not pid or not _PRESET_ID_RE.match(pid):
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "DELETE FROM assistant_presets WHERE id = ?", (pid,)
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+
+_assistant_preset_store = _LazySingletonProxy(lambda: AssistantPresetStore())
 _stylometry_analyzer = _LazySingletonProxy(lambda: StylometryAnalyzer())
 _council_runner = _LazySingletonProxy(lambda: ModelCouncilRunner())
 _mcp_vault = _LazySingletonProxy(lambda: MCPVaultManager())
@@ -4042,6 +4399,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/local-server/logs"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/presets"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/search"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/model_detail"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/watch_folders"): _WORKSPACE_FREE_POLICY,
@@ -4221,6 +4579,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/rag/documents/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/reindex"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/queue"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/presets"): _WORKSPACE_FREE_POLICY,
 }
 
 BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
@@ -4229,6 +4588,9 @@ BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
     ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
     ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
     ("GET", "/api/chat/attachments/", _WORKSPACE_FREE_POLICY),
+    ("GET", "/api/presets/", _WORKSPACE_FREE_POLICY),
+    ("PUT", "/api/presets/", _WORKSPACE_FREE_POLICY),
+    ("DELETE", "/api/presets/", _WORKSPACE_FREE_POLICY),
 )
 
 
@@ -13072,7 +13434,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             # Same-origin request — no ACAO header needed
             pass
         self.send_header(
-            "Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS"
+            "Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS"
         )
         self.send_header(
             "Access-Control-Allow-Headers",
@@ -14332,6 +14694,62 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "db_path": str(_local_rag_store.db_path),
                 }
             )
+        elif path == "/api/presets":
+            self._send_json(
+                {
+                    "success": True,
+                    "presets": _assistant_preset_store.list_presets(),
+                }
+            )
+        elif path.startswith("/api/presets/"):
+            preset_id = _parse_preset_id_from_path(path)
+            if not preset_id:
+                self._send_json(
+                    {"success": False, "error": "Invalid preset id."}, status=400
+                )
+            else:
+                preset = _assistant_preset_store.get_preset(preset_id)
+                if preset is None:
+                    self._send_json(
+                        {"success": False, "error": f"Preset not found: {preset_id}"},
+                        status=404,
+                    )
+                else:
+                    self._send_json({"success": True, "preset": preset})
+        else:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    def do_PUT(self) -> None:
+        if not self._validate_request():
+            return
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
+            if not self._validate_api_token():
+                return
+        body = self._read_json_body()
+        if body is None:
+            return
+        if path.startswith("/api/presets/"):
+            preset_id = _parse_preset_id_from_path(path)
+            if not preset_id:
+                self._send_json(
+                    {"success": False, "error": "Invalid preset id."}, status=400
+                )
+                return
+            try:
+                updated = _assistant_preset_store.update_preset(preset_id, body)
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+            if updated is None:
+                self._send_json(
+                    {"success": False, "error": f"Preset not found: {preset_id}"},
+                    status=404,
+                )
+            else:
+                self._send_json({"success": True, "preset": updated})
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -14387,6 +14805,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     {
                         "success": ok_del,
                         "error": None if ok_del else f"Collection not found: {col_id}",
+                    },
+                    status=200 if ok_del else 404,
+                )
+        elif path.startswith("/api/presets/"):
+            preset_id = _parse_preset_id_from_path(path)
+            if not preset_id:
+                self._send_json(
+                    {"success": False, "error": "Invalid preset id."}, status=400
+                )
+            else:
+                ok_del = _assistant_preset_store.delete_preset(preset_id)
+                self._send_json(
+                    {
+                        "success": ok_del,
+                        "error": None if ok_del else f"Preset not found: {preset_id}",
                     },
                     status=200 if ok_del else 404,
                 )
@@ -18062,6 +18495,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/local-server/logs/clear":
             self._send_json(_openai_local_server.clear_logs())
         # 19. Local SQLite RAG Collections & Document Indexing
+        elif path == "/api/presets":
+            try:
+                created = _assistant_preset_store.create_preset(body)
+                self._send_json({"success": True, "preset": created}, status=201)
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
         elif path == "/api/rag/collections":
             col_name = str(body.get("name") or "").strip()
             col_desc = str(body.get("description") or "").strip()
@@ -21680,6 +22119,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if str(cid).strip()
         ]
 
+        # Resolve optional Custom Assistant Preset (Requirement 3)
+        req_preset_id = str(body.get("preset_id") or "").strip()
+        active_preset: Optional[Dict[str, Any]] = None
+        preset_warnings: List[str] = []
+        preset_mcp_allowlist: Optional[Set[str]] = None
+        if req_preset_id:
+            active_preset = _assistant_preset_store.get_preset(req_preset_id)
+            if active_preset is None:
+                preset_warnings.append(
+                    f"Assistant preset '{req_preset_id}' was not found; using standard routing."
+                )
+            else:
+                if active_preset.get("base_model"):
+                    model = str(active_preset["base_model"]).strip() or model
+                preset_col_ids = active_preset.get("collection_ids") or []
+                if preset_col_ids:
+                    existing_col_ids: Optional[Set[str]] = None
+                    try:
+                        existing_col_ids = {
+                            str(c.get("id") or "").strip()
+                            for c in _local_rag_store.list_collections()
+                            if isinstance(c, dict)
+                        }
+                    except Exception:
+                        existing_col_ids = None
+                    for cid in preset_col_ids:
+                        if existing_col_ids is not None and cid not in existing_col_ids:
+                            preset_warnings.append(
+                                f"Bound RAG collection '{cid}' is missing and was skipped."
+                            )
+                        elif cid not in active_collection_ids:
+                            active_collection_ids.append(cid)
+                preset_mcp_names = active_preset.get("mcp_server_names") or []
+                if preset_mcp_names:
+                    # Guardrail: MCP allowlists may only restrict already-enabled servers
+                    # in ~/.pai/mcp_servers.json and never bypass global lockdown/HITL.
+                    enabled_mcp_names = {
+                        str(s.get("name") or "").strip()
+                        for s in load_mcp_servers()
+                        if isinstance(s, dict) and bool(s.get("enabled"))
+                    }
+                    preset_mcp_allowlist = {
+                        name for name in preset_mcp_names if name in enabled_mcp_names
+                    }
+
         if not raw_prompt and not body.get("attachments") and not active_collection_ids:
             return {"success": False, "error": "Prompt or attachment required"}
         if not raw_prompt:
@@ -22957,6 +23441,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 },
             )
         tool_idx_ctx = _mcp_hub.tool_index.compact_index_prompt()
+        if preset_mcp_allowlist is not None:
+            effective_live_mcp_for_idx = {
+                k: v
+                for k, v in _mcp_hub.get_live_clients().items()
+                if k in preset_mcp_allowlist
+            }
+            if not effective_live_mcp_for_idx:
+                tool_idx_ctx = ""
+            else:
+                allowed_list_str = ", ".join(sorted(effective_live_mcp_for_idx.keys()))
+                tool_idx_ctx = (
+                    f"[Preset MCP Allowlist: only tools from {allowed_list_str} are permitted]\n"
+                    f"{tool_idx_ctx}"
+                )
 
         def _is_job_aborted() -> bool:
             if task_id:
@@ -22982,6 +23480,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         is_virtual = req_model_lower in ("auto", "auto:fast", "auto:smart", "fusion")
         has_keys = has_usable_cloud_keys()
         can_use_cloud = _can_route_model_via_cloud(model)
+        if (
+            active_preset is not None
+            and not is_virtual
+            and not is_direct_local
+            and not can_use_cloud
+        ):
+            preset_warnings.append(
+                f"Bound model '{model}' is not installed or available; fell back to Auto routing."
+            )
+            model = "auto"
+            req_model_lower = "auto"
+            is_virtual = True
+            can_use_cloud = _can_route_model_via_cloud(model)
         actual_model_used = model
         if is_direct_local:
             station_active_model_label = (
@@ -22999,7 +23510,36 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         else:
             station_active_model_label = f"{model} (HUGUR Multi-Model Router)"
 
-        inf_params = _parse_inference_params(body)
+        effective_inf_body = dict(body) if isinstance(body, dict) else {}
+        if active_preset is not None:
+            if (
+                "temperature" not in effective_inf_body
+                or effective_inf_body.get("temperature") is None
+            ):
+                effective_inf_body["temperature"] = active_preset.get(
+                    "temperature", 0.3
+                )
+            if (
+                "top_p" not in effective_inf_body
+                or effective_inf_body.get("top_p") is None
+            ):
+                effective_inf_body["top_p"] = active_preset.get("top_p", 0.9)
+            if (
+                "max_tokens" not in effective_inf_body
+                or effective_inf_body.get("max_tokens") is None
+            ):
+                effective_inf_body["max_tokens"] = active_preset.get("max_tokens")
+            preset_sys = str(active_preset.get("system_prompt") or "").strip()
+            req_sys = str(effective_inf_body.get("custom_system_prompt") or "").strip()
+            if preset_sys:
+                if req_sys and req_sys != preset_sys:
+                    effective_inf_body["custom_system_prompt"] = (
+                        f"{preset_sys}\n\n{req_sys}"
+                    )
+                else:
+                    effective_inf_body["custom_system_prompt"] = preset_sys
+
+        inf_params = _parse_inference_params(effective_inf_body)
         temp_val = inf_params["temperature"]
         top_p_val = inf_params["top_p"]
         max_tokens_override = inf_params["max_tokens"]
@@ -23483,8 +24023,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     reply_text = loop_fb_txt
                 else:
                     error_msg = "Failed to execute multi-agent panel."
-        elif _mcp_hub.get_live_clients() and (
-            is_direct_local or installed_names or can_use_cloud
+        elif (
+            (
+                {
+                    k: v
+                    for k, v in _mcp_hub.get_live_clients().items()
+                    if k in preset_mcp_allowlist
+                }
+                if preset_mcp_allowlist is not None
+                else _mcp_hub.get_live_clients()
+            )
+            and (is_direct_local or installed_names or can_use_cloud)
         ):
             loop_turns = (
                 8
@@ -23492,7 +24041,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 else (5 if ctx_budget.tier == "BALANCED" else 3)
             )
             loop = AgentToolLoop(
-                hub=_mcp_hub, llm_fn=_invoke_active_llm, max_turns=loop_turns
+                hub=_mcp_hub,
+                llm_fn=_invoke_active_llm,
+                max_turns=loop_turns,
+                allowed_servers=preset_mcp_allowlist,
             )
             loop_sys = (
                 f"{cognitive_system_prompt}\n\n{openui_guidance}".strip()
@@ -24313,6 +24865,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "visual_data": visual_data_out,
             "pending_question": pending_question,
             "model": actual_model_used,
+            "preset_id": active_preset["id"]
+            if active_preset is not None
+            else (req_preset_id or None),
+            "preset_name": active_preset["name"] if active_preset is not None else None,
+            "preset_warnings": preset_warnings,
             "openui_profile": openui_decision.profile,
             "project_path": project_path,
             "grounding": grounding_citations,

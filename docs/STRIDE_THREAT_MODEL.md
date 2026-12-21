@@ -406,6 +406,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
 
+### T109 — Custom Assistant Presets store, CRUD routes & MCP allowlist scoping (B1 / B6 / B7)
+
+- **Spoofing:** Preset CRUD endpoints (`GET/POST /api/presets`, `GET/PUT/DELETE /api/presets/{id}`) require loopback `Host`/origin validation and `X-PAI-Token`/`X-HUGUR-Token` (`_validate_request()` + `_validate_api_token()`), and preset IDs are validated against `^[a-zA-Z0-9_-]{1,64}$` before SQLite lookup.
+- **Tampering:** `AssistantPresetStore` uses parameterized SQLite queries in WAL mode under `~/.pai/assistant_presets.db`, clamps sampling parameters (`temperature`, `top_p`, `max_tokens`), caps field sizes, and rejects invalid IDs or malformed JSON payloads with HTTP `400`. Preset display fields in `#custom-model-menu`, `#preset-editor-drawer`, and `#chat-active-preset-badge` are rendered via `textContent` or `escapeHtml` under `script-src 'self'` CSP.
+- **Repudiation:** Chat responses include resolved `preset_id`, `preset_name`, and `preset_warnings` (such as missing bound model fallback to `"auto"` or missing knowledge collections) so callers and UI banners surface which preset configuration actually ran.
+- **Information disclosure:** Preset definitions are scoped to the local OS user profile in `~/.pai/assistant_presets.db` and never include credentials or API keys; RAG collection binding validates requested `collection_ids` against `_local_rag_store` and retains existing `DataVerifier` and nonce-envelope controls.
+- **Denial of service:** Field lengths, sampling ranges, and collection/server lists are bounded server-side; missing bound models fall back safely to `"auto"` with a non-blocking warning instead of failing chat submission, and SQLite WAL mode with per-store `RLock` prevents concurrent writer lock errors.
+- **Elevation of privilege:** Preset `mcp_server_names` is intersected with already-enabled servers from `load_mcp_servers()` and enforced fail-closed inside `AgentToolLoop(allowed_servers=...)` across `live_clients`, `pai_search_tools`, `pai_describe_tool`, `pai_read_resource`, and `pai_call_tool`. A preset can only narrow MCP access to a subset of enabled servers and cannot enable disabled servers, bypass global MCP lockdown, or skip HITL confirmation. Verified by `research/tests/test_assistant_presets.py` (including unauthenticated `403`, invalid-ID `400`, missing-model fallback, and non-allowlisted MCP server blocking negative controls).
+
+Residual: preset prompts and metadata are stored in plaintext under the active user's `~/.pai/` directory, and any local caller holding the bridge API token can create, edit, or delete presets.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

@@ -2491,6 +2491,9 @@ function setupNavigation() {
 
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
+    if (typeof clearActivePreset === "function") {
+      clearActivePreset({ skipRepopulate: true });
+    }
     const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
     const selectedOpt = Array.from(headerModelSelect.options || []).find((opt) => opt.value === selected);
     const cloudProviders = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];
@@ -2517,6 +2520,9 @@ function setupNavigation() {
       });
       const data = await res.json();
       if (data.success) {
+        if (typeof clearActivePreset === "function") {
+          clearActivePreset({ skipRepopulate: true });
+        }
         if (typeof syncActiveModelAcrossViews === "function") {
           syncActiveModelAcrossViews(selected);
         } else {
@@ -5134,6 +5140,9 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
     if (typeof toggleBranchesDrawer === "function") {
       toggleBranchesDrawer(false);
     }
+    if (typeof closePresetEditorDrawer === "function") {
+      closePresetEditorDrawer({ restoreFocus: false });
+    }
     drawer.classList.remove("collapsed");
     drawer.removeAttribute("inert");
     drawer.setAttribute("aria-hidden", "false");
@@ -5516,6 +5525,742 @@ function initDocumentsDrawer() {
 
   // Hydrate saved collections asynchronously on startup so active chips render immediately
   fetchRagCollections();
+  if (typeof initAssistantPresets === "function") {
+    initAssistantPresets();
+  }
+}
+
+// ==========================================================================
+// Custom Assistant Presets Store, Editor Drawer & Agency Clone Controller
+// ==========================================================================
+const ACTIVE_PRESET_STORAGE_KEY = "hugur_active_preset_id";
+let assistantPresets = [];
+let activePresetId = localStorage.getItem(ACTIVE_PRESET_STORAGE_KEY) || "";
+let presetMcpServersCache = [];
+let _presetDrawerReturnFocusEl = null;
+let _presetWarningDismissedForKey = "";
+
+function getActivePresetObject() {
+  if (!activePresetId) return null;
+  return assistantPresets.find((p) => p && p.id === activePresetId) || null;
+}
+
+function isModelAvailableForPreset(modelName) {
+  const m = String(modelName || "").trim();
+  if (!m) return true;
+  const low = m.toLowerCase();
+  if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
+    return true;
+  }
+  if (Array.isArray(availableModels) && availableModels.some((item) => item && item.name && item.name.toLowerCase() === low)) {
+    return true;
+  }
+  const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
+  if (!isOffline) {
+    const cloudProviders = window.__cloudProviders || [];
+    for (const prov of cloudProviders) {
+      const hasKeys = (prov.key_count && prov.key_count > 0) || Boolean(prov.zero_key) || Boolean(prov.has_key);
+      if (hasKeys && Array.isArray(prov.models) && prov.models.some((cm) => String(cm).toLowerCase() === low)) {
+        return true;
+      }
+    }
+    const customCloud = window.__configuredCloudModels || [];
+    if (customCloud.some((cm) => cm && String(cm.model_name || "").toLowerCase() === low)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getResolvedModelForPreset(preset) {
+  if (!preset) return activeModel || "auto";
+  const bound = String(preset.base_model || "auto").trim() || "auto";
+  if (isModelAvailableForPreset(bound)) {
+    return bound;
+  }
+  return "auto";
+}
+
+function validateActivePresetResources() {
+  const banner = document.getElementById("chat-preset-warning-banner");
+  const textEl = document.getElementById("chat-preset-warning-text");
+  if (!banner || !textEl) return [];
+
+  const preset = getActivePresetObject();
+  if (!preset) {
+    banner.classList.add("hidden");
+    return [];
+  }
+
+  const warnings = [];
+  const boundModel = String(preset.base_model || "auto").trim() || "auto";
+  const modelsLoaded = Array.isArray(availableModels) && (availableModels.length > 0 || window.__modelsHydratedOnce);
+  if (modelsLoaded && !isModelAvailableForPreset(boundModel)) {
+    warnings.push(`Bound model "${boundModel}" is not installed or available — falling back to Auto routing.`);
+    if (activeModel !== "auto") {
+      activeModel = "auto";
+      if (headerModelSelect) headerModelSelect.value = "auto";
+    }
+  }
+
+  const boundCols = Array.isArray(preset.collection_ids) ? preset.collection_ids : [];
+  if (boundCols.length > 0 && Array.isArray(ragCollections)) {
+    const validColIds = new Set(ragCollections.map((c) => c && c.id).filter(Boolean));
+    const missingCols = boundCols.filter((cid) => !validColIds.has(cid));
+    if (missingCols.length > 0) {
+      warnings.push(`Missing RAG collection${missingCols.length > 1 ? "s" : ""}: ${missingCols.join(", ")}.`);
+    }
+  }
+
+  const warnKey = `${preset.id}|${warnings.join("|")}`;
+  if (warnings.length > 0 && _presetWarningDismissedForKey !== warnKey) {
+    textEl.textContent = warnings.join(" ");
+    banner.classList.remove("hidden");
+  } else {
+    banner.classList.add("hidden");
+  }
+  return warnings;
+}
+
+function updateActivePresetBadge() {
+  const badgeWrap = document.getElementById("chat-active-preset-badge");
+  const badgeText = document.getElementById("chat-engine-badge-text");
+  const preset = getActivePresetObject();
+  if (!badgeWrap || !badgeText) return;
+  if (!preset) {
+    badgeWrap.classList.add("hidden");
+    badgeText.textContent = "";
+    return;
+  }
+  const resolvedModel = getResolvedModelForPreset(preset);
+  badgeText.textContent = `Preset: ${preset.name} · ${resolvedModel}`;
+  badgeWrap.classList.remove("hidden");
+}
+
+function clearActivePreset(options = {}) {
+  if (!activePresetId) return;
+  activePresetId = "";
+  _presetWarningDismissedForKey = "";
+  try {
+    localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
+  } catch (_) {}
+  updateActivePresetBadge();
+  validateActivePresetResources();
+  if (!options.skipRepopulate && typeof populateModelSelectors === "function") {
+    populateModelSelectors(availableModels || []);
+  }
+}
+
+function selectAssistantPreset(presetId, options = {}) {
+  const preset = assistantPresets.find((p) => p && p.id === presetId);
+  if (!preset) return;
+  activePresetId = preset.id;
+  _presetWarningDismissedForKey = "";
+  try {
+    localStorage.setItem(ACTIVE_PRESET_STORAGE_KEY, activePresetId);
+  } catch (_) {}
+
+  const resolvedModel = getResolvedModelForPreset(preset);
+  activeModel = resolvedModel;
+  if (headerModelSelect) {
+    const hasOpt = Array.from(headerModelSelect.options).some((o) => o.value === resolvedModel);
+    if (hasOpt) {
+      headerModelSelect.value = resolvedModel;
+    }
+  }
+  if (typeof closeCustomModelMenu === "function") {
+    closeCustomModelMenu({ restoreFocus: options.restoreFocus !== false });
+  }
+  updateActivePresetBadge();
+  validateActivePresetResources();
+  if (typeof populateModelSelectors === "function") {
+    populateModelSelectors(availableModels || []);
+  }
+  if (!options.silent && typeof showToast === "function") {
+    showToast(`Switched to assistant preset "${preset.name}" (${resolvedModel}).`, "info", "Assistant Preset Active");
+  }
+}
+
+async function fetchAssistantPresets() {
+  try {
+    const res = await fetch(`${API_BASE}/api/presets`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data.success) return;
+    assistantPresets = Array.isArray(data.presets) ? data.presets : [];
+    if (activePresetId && !assistantPresets.some((p) => p && p.id === activePresetId)) {
+      activePresetId = "";
+      try {
+        localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
+      } catch (_) {}
+    } else if (activePresetId) {
+      const activePreset = getActivePresetObject();
+      if (activePreset) {
+        activeModel = getResolvedModelForPreset(activePreset);
+      }
+    }
+    updateActivePresetBadge();
+    validateActivePresetResources();
+    if (typeof populateModelSelectors === "function") {
+      populateModelSelectors(availableModels || []);
+    }
+  } catch (_) {}
+}
+
+async function fetchPresetMcpServers() {
+  try {
+    const res = await fetch(`${API_BASE}/api/mcp/list`);
+    if (!res.ok) return presetMcpServersCache;
+    const data = await res.json();
+    const list = Array.isArray(data.servers) ? data.servers : (Array.isArray(data) ? data : []);
+    presetMcpServersCache = list;
+  } catch (_) {}
+  return presetMcpServersCache;
+}
+
+function populatePresetModelSelect(selectedModel) {
+  const sel = document.getElementById("preset-field-model");
+  if (!sel) return;
+  const target = String(selectedModel || "auto").trim() || "auto";
+  sel.innerHTML = "";
+
+  const grpStrat = document.createElement("optgroup");
+  grpStrat.label = "Routing Strategies";
+  [
+    { value: "auto", label: "Auto (Balanced Routing)" },
+    { value: "auto:fast", label: "Fast (Speed Optimized)" },
+    { value: "auto:smart", label: "Smart (Deep Reasoning)" },
+    { value: "fusion", label: "Fusion (Multi-Model Synthesis)" },
+  ].forEach((s) => {
+    const opt = document.createElement("option");
+    opt.value = s.value;
+    opt.textContent = s.label;
+    grpStrat.appendChild(opt);
+  });
+  sel.appendChild(grpStrat);
+
+  if (Array.isArray(availableModels) && availableModels.length > 0) {
+    const grpLocal = document.createElement("optgroup");
+    grpLocal.label = "Local Models (Ollama / GGUF)";
+    availableModels.forEach((m) => {
+      if (!m || !m.name) return;
+      const opt = document.createElement("option");
+      opt.value = m.name;
+      opt.textContent = `${m.name} (Local)`;
+      grpLocal.appendChild(opt);
+    });
+    sel.appendChild(grpLocal);
+  }
+
+  const cloudProviders = window.__cloudProviders || [];
+  const cloudOpts = [];
+  cloudProviders.forEach((prov) => {
+    const hasKeys = (prov.key_count && prov.key_count > 0) || Boolean(prov.zero_key) || Boolean(prov.has_key);
+    if (hasKeys && Array.isArray(prov.models)) {
+      prov.models.forEach((cm) => {
+        cloudOpts.push({ value: cm, label: `${cm} (${prov.name || prov.id})` });
+      });
+    }
+  });
+  (window.__configuredCloudModels || []).forEach((cm) => {
+    if (cm && cm.model_name) {
+      cloudOpts.push({ value: cm.model_name, label: `${cm.model_name} (Custom Cloud)` });
+    }
+  });
+  if (cloudOpts.length > 0) {
+    const grpCloud = document.createElement("optgroup");
+    grpCloud.label = "Cloud Models";
+    cloudOpts.forEach((c) => {
+      const opt = document.createElement("option");
+      opt.value = c.value;
+      opt.textContent = c.label;
+      grpCloud.appendChild(opt);
+    });
+    sel.appendChild(grpCloud);
+  }
+
+  const allVals = Array.from(sel.options).map((o) => o.value);
+  if (!allVals.includes(target)) {
+    const missingOpt = document.createElement("option");
+    missingOpt.value = target;
+    missingOpt.textContent = `${target} (Unavailable — falls back to Auto)`;
+    sel.insertBefore(missingOpt, sel.firstChild);
+  }
+  sel.value = target;
+}
+
+function renderPresetCollectionsChecklist(selectedIds = []) {
+  const box = document.getElementById("preset-collections-list");
+  if (!box) return;
+  const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds : []);
+  const cols = Array.isArray(ragCollections) ? ragCollections : [];
+  if (cols.length === 0 && selectedSet.size === 0) {
+    box.innerHTML = `<div class="preset-checklist-empty">No RAG collections created yet. Create one in Docs drawer.</div>`;
+    return;
+  }
+  let html = "";
+  const seen = new Set();
+  cols.forEach((c) => {
+    if (!c || !c.id) return;
+    seen.add(c.id);
+    const checked = selectedSet.has(c.id) ? "checked" : "";
+    html += `
+      <label class="preset-check-item">
+        <input type="checkbox" name="preset_collection_ids" value="${escapeHtml(c.id)}" ${checked} />
+        <span>${escapeHtml(c.name || c.id)}</span>
+      </label>
+    `;
+  });
+  selectedSet.forEach((cid) => {
+    if (!seen.has(cid)) {
+      html += `
+        <label class="preset-check-item is-disabled-server">
+          <input type="checkbox" name="preset_collection_ids" value="${escapeHtml(cid)}" checked />
+          <span>${escapeHtml(cid)} (deleted)</span>
+        </label>
+      `;
+    }
+  });
+  box.innerHTML = html;
+}
+
+function renderPresetMcpChecklist(selectedNames = []) {
+  const box = document.getElementById("preset-mcp-list");
+  if (!box) return;
+  const selectedSet = new Set(Array.isArray(selectedNames) ? selectedNames : []);
+  const servers = Array.isArray(presetMcpServersCache) ? presetMcpServersCache : [];
+  if (servers.length === 0 && selectedSet.size === 0) {
+    box.innerHTML = `<div class="preset-checklist-empty">No MCP servers configured.</div>`;
+    return;
+  }
+  let html = "";
+  const seen = new Set();
+  servers.forEach((srv) => {
+    const name = String(srv?.name || "").trim();
+    if (!name) return;
+    seen.add(name);
+    const enabled = Boolean(srv.enabled);
+    const checked = selectedSet.has(name) ? "checked" : "";
+    const statusSuffix = enabled ? "" : " (disabled globally)";
+    html += `
+      <label class="preset-check-item ${enabled ? "" : "is-disabled-server"}">
+        <input type="checkbox" name="preset_mcp_server_names" value="${escapeHtml(name)}" ${checked} />
+        <span>${escapeHtml(name + statusSuffix)}</span>
+      </label>
+    `;
+  });
+  selectedSet.forEach((name) => {
+    if (!seen.has(name)) {
+      html += `
+        <label class="preset-check-item is-disabled-server">
+          <input type="checkbox" name="preset_mcp_server_names" value="${escapeHtml(name)}" checked />
+          <span>${escapeHtml(name)} (not configured)</span>
+        </label>
+      `;
+    }
+  });
+  box.innerHTML = html;
+}
+
+async function openPresetEditorDrawer(preset = null, options = {}) {
+  const drawer = document.getElementById("preset-editor-drawer");
+  if (!drawer) return;
+
+  _presetDrawerReturnFocusEl = options.returnFocusEl || document.activeElement || document.getElementById("btn-new-preset-header");
+
+  if (typeof setDocumentsDrawerOpen === "function") {
+    setDocumentsDrawerOpen(false, { restoreFocus: false });
+  }
+  if (typeof toggleBranchesDrawer === "function") {
+    toggleBranchesDrawer(false);
+  }
+  if (typeof closeCustomModelMenu === "function") {
+    closeCustomModelMenu({ restoreFocus: false });
+  }
+
+  const isEdit = Boolean(preset && preset.id);
+  const titleEl = document.getElementById("preset-editor-title");
+  if (titleEl) {
+    titleEl.textContent = isEdit ? "Edit Assistant Preset" : "New Assistant Preset";
+  }
+
+  const errEl = document.getElementById("preset-editor-error");
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+
+  const picker = document.getElementById("preset-agency-picker");
+  const cloneBtn = document.getElementById("btn-preset-clone-agency");
+  if (picker) picker.classList.add("hidden");
+  if (cloneBtn) cloneBtn.setAttribute("aria-expanded", "false");
+
+  const data = preset || {};
+  const idInput = document.getElementById("preset-field-id");
+  const agencyInput = document.getElementById("preset-field-source-agency-id");
+  const nameInput = document.getElementById("preset-field-name");
+  const descInput = document.getElementById("preset-field-description");
+  const promptInput = document.getElementById("preset-field-system-prompt");
+  const tempInput = document.getElementById("preset-field-temperature");
+  const topPInput = document.getElementById("preset-field-top-p");
+  const maxTokInput = document.getElementById("preset-field-max-tokens");
+  const delBtn = document.getElementById("btn-preset-delete");
+  const dupBtn = document.getElementById("btn-preset-duplicate");
+
+  if (idInput) idInput.value = isEdit ? preset.id : "";
+  if (agencyInput) agencyInput.value = String(data.source_agency_id || "");
+  if (nameInput) nameInput.value = String(data.name || "");
+  if (descInput) descInput.value = String(data.description || "");
+  if (promptInput) promptInput.value = String(data.system_prompt || "");
+  if (tempInput) tempInput.value = data.temperature !== undefined && data.temperature !== null ? String(data.temperature) : "0.3";
+  if (topPInput) topPInput.value = data.top_p !== undefined && data.top_p !== null ? String(data.top_p) : "0.9";
+  if (maxTokInput) maxTokInput.value = data.max_tokens !== undefined && data.max_tokens !== null ? String(data.max_tokens) : "";
+  if (delBtn) delBtn.classList.toggle("hidden", !isEdit);
+  if (dupBtn) dupBtn.classList.toggle("hidden", !isEdit);
+
+  populatePresetModelSelect(data.base_model || "auto");
+  renderPresetCollectionsChecklist(data.collection_ids || []);
+  renderPresetMcpChecklist(data.mcp_server_names || []);
+
+  drawer.classList.remove("collapsed");
+  drawer.removeAttribute("inert");
+  drawer.setAttribute("aria-hidden", "false");
+  const headerNewBtn = document.getElementById("btn-new-preset-header");
+  if (headerNewBtn) headerNewBtn.setAttribute("aria-expanded", "true");
+
+  // Refresh collections & MCP servers asynchronously so checklists are always fresh
+  Promise.all([
+    fetchRagCollections().catch(() => {}),
+    fetchPresetMcpServers().catch(() => {}),
+  ]).then(() => {
+    if (!drawer.classList.contains("collapsed")) {
+      renderPresetCollectionsChecklist(data.collection_ids || []);
+      renderPresetMcpChecklist(data.mcp_server_names || []);
+    }
+  });
+
+  if (nameInput && typeof nameInput.focus === "function") {
+    setTimeout(() => nameInput.focus(), 20);
+  }
+}
+
+function closePresetEditorDrawer(options = {}) {
+  const drawer = document.getElementById("preset-editor-drawer");
+  if (!drawer) return;
+  const hadFocusInside = drawer.contains(document.activeElement);
+  drawer.classList.add("collapsed");
+  drawer.setAttribute("inert", "");
+  drawer.setAttribute("aria-hidden", "true");
+  const picker = document.getElementById("preset-agency-picker");
+  const cloneBtn = document.getElementById("btn-preset-clone-agency");
+  if (picker) picker.classList.add("hidden");
+  if (cloneBtn) cloneBtn.setAttribute("aria-expanded", "false");
+  const headerNewBtn = document.getElementById("btn-new-preset-header");
+  if (headerNewBtn) headerNewBtn.setAttribute("aria-expanded", "false");
+  if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside)) {
+    const target = (_presetDrawerReturnFocusEl && document.contains(_presetDrawerReturnFocusEl))
+      ? _presetDrawerReturnFocusEl
+      : headerNewBtn;
+    if (target && typeof target.focus === "function") {
+      target.focus();
+    }
+  }
+}
+
+function collectPresetFormPayload() {
+  const name = (document.getElementById("preset-field-name")?.value || "").trim();
+  const description = (document.getElementById("preset-field-description")?.value || "").trim();
+  const base_model = (document.getElementById("preset-field-model")?.value || "auto").trim() || "auto";
+  const system_prompt = (document.getElementById("preset-field-system-prompt")?.value || "").trim();
+  const rawTemp = document.getElementById("preset-field-temperature")?.value;
+  const rawTopP = document.getElementById("preset-field-top-p")?.value;
+  const rawMaxTok = (document.getElementById("preset-field-max-tokens")?.value || "").trim();
+  const source_agency_id = (document.getElementById("preset-field-source-agency-id")?.value || "").trim();
+
+  const collection_ids = Array.from(
+    document.querySelectorAll('#preset-collections-list input[name="preset_collection_ids"]:checked')
+  ).map((el) => el.value);
+  const mcp_server_names = Array.from(
+    document.querySelectorAll('#preset-mcp-list input[name="preset_mcp_server_names"]:checked')
+  ).map((el) => el.value);
+
+  return {
+    name,
+    description,
+    base_model,
+    system_prompt,
+    temperature: rawTemp !== "" && rawTemp !== undefined ? Number(rawTemp) : 0.3,
+    top_p: rawTopP !== "" && rawTopP !== undefined ? Number(rawTopP) : 0.9,
+    max_tokens: rawMaxTok !== "" ? Number(rawMaxTok) : null,
+    collection_ids,
+    mcp_server_names,
+    source_agency_id,
+  };
+}
+
+async function savePresetFromEditor(e) {
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
+  const errEl = document.getElementById("preset-editor-error");
+  const saveBtn = document.getElementById("btn-preset-save");
+  const payload = collectPresetFormPayload();
+  if (!payload.name) {
+    if (errEl) {
+      errEl.textContent = "Preset name is required.";
+      errEl.classList.remove("hidden");
+    }
+    document.getElementById("preset-field-name")?.focus();
+    return;
+  }
+  if (errEl) errEl.classList.add("hidden");
+
+  const editId = (document.getElementById("preset-field-id")?.value || "").trim();
+  const url = editId ? `${API_BASE}/api/presets/${encodeURIComponent(editId)}` : `${API_BASE}/api/presets`;
+  const method = editId ? "PUT" : "POST";
+
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+  }
+  try {
+    const res = await fetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.preset) {
+      throw new Error(data.error || `Failed to save preset (HTTP ${res.status}).`);
+    }
+    await fetchAssistantPresets();
+    selectAssistantPreset(data.preset.id, { silent: true, restoreFocus: false });
+    closePresetEditorDrawer({ restoreFocus: true });
+    if (typeof showToast === "function") {
+      showToast(
+        editId ? `Updated preset "${data.preset.name}".` : `Saved preset "${data.preset.name}".`,
+        "success",
+        "Assistant Preset Saved"
+      );
+    }
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message || "Failed to save preset.";
+      errEl.classList.remove("hidden");
+    }
+  } finally {
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save Preset";
+    }
+  }
+}
+
+async function duplicatePresetFromEditor() {
+  const payload = collectPresetFormPayload();
+  if (!payload.name) return;
+  payload.name = `${payload.name} (Copy)`.slice(0, 80);
+  try {
+    const res = await fetch(`${API_BASE}/api/presets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.preset) {
+      throw new Error(data.error || "Failed to duplicate preset.");
+    }
+    await fetchAssistantPresets();
+    openPresetEditorDrawer(data.preset);
+    if (typeof showToast === "function") {
+      showToast(`Duplicated preset as "${data.preset.name}".`, "success", "Preset Duplicated");
+    }
+  } catch (err) {
+    const errEl = document.getElementById("preset-editor-error");
+    if (errEl) {
+      errEl.textContent = err.message || "Failed to duplicate preset.";
+      errEl.classList.remove("hidden");
+    }
+  }
+}
+
+async function deletePresetFromEditor() {
+  const editId = (document.getElementById("preset-field-id")?.value || "").trim();
+  if (!editId) return;
+  const preset = assistantPresets.find((p) => p && p.id === editId);
+  try {
+    const res = await fetch(`${API_BASE}/api/presets/${encodeURIComponent(editId)}`, {
+      method: "DELETE",
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || "Failed to delete preset.");
+    }
+    if (activePresetId === editId) {
+      clearActivePreset({ skipRepopulate: true });
+    }
+    await fetchAssistantPresets();
+    closePresetEditorDrawer({ restoreFocus: true });
+    if (typeof showToast === "function") {
+      showToast(`Deleted preset "${preset?.name || editId}".`, "info", "Preset Deleted");
+    }
+  } catch (err) {
+    const errEl = document.getElementById("preset-editor-error");
+    if (errEl) {
+      errEl.textContent = err.message || "Failed to delete preset.";
+      errEl.classList.remove("hidden");
+    }
+  }
+}
+
+async function cloneAgencyRoleIntoPresetDrawer(agentId, options = {}) {
+  const id = String(agentId || "").trim();
+  if (!id) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/agents/catalog?id=${encodeURIComponent(id)}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.agent) {
+      throw new Error(data.error || `Could not load Agency role "${id}".`);
+    }
+    const ag = data.agent;
+    if (options.switchToChat !== false && typeof switchTab === "function") {
+      switchTab("chat");
+    }
+    if (options.fillInPlace) {
+      const nameInput = document.getElementById("preset-field-name");
+      const descInput = document.getElementById("preset-field-description");
+      const promptInput = document.getElementById("preset-field-system-prompt");
+      const agencyInput = document.getElementById("preset-field-source-agency-id");
+      if (nameInput) nameInput.value = String(ag.name || "").slice(0, 80);
+      if (descInput) descInput.value = String(ag.description || "").slice(0, 500);
+      if (promptInput) promptInput.value = String(ag.system_prompt || ag.prompt || ag.description || "").slice(0, 8000);
+      if (agencyInput) agencyInput.value = String(ag.id || id);
+      const picker = document.getElementById("preset-agency-picker");
+      const cloneBtn = document.getElementById("btn-preset-clone-agency");
+      if (picker) picker.classList.add("hidden");
+      if (cloneBtn) cloneBtn.setAttribute("aria-expanded", "false");
+      if (nameInput) nameInput.focus();
+    } else {
+      await openPresetEditorDrawer({
+        name: String(ag.name || "").slice(0, 80),
+        description: String(ag.description || "").slice(0, 500),
+        base_model: "auto",
+        system_prompt: String(ag.system_prompt || ag.prompt || ag.description || "").slice(0, 8000),
+        temperature: 0.3,
+        top_p: 0.9,
+        max_tokens: null,
+        collection_ids: [],
+        mcp_server_names: [],
+        source_agency_id: String(ag.id || id),
+      });
+    }
+    if (typeof showToast === "function") {
+      showToast(`Loaded "${ag.name}" into Preset Editor. Choose a model and save.`, "info", "Cloned from Agency");
+    }
+  } catch (err) {
+    if (typeof showToast === "function") {
+      showToast(err.message || "Failed to clone Agency role.", "error");
+    }
+  }
+}
+
+async function renderPresetAgencyPickerList(query = "") {
+  const listEl = document.getElementById("preset-agency-picker-list");
+  if (!listEl) return;
+  let items = [];
+  if (typeof getFilteredAgencyAgents === "function" && Array.isArray(agencyCatalogCache) && agencyCatalogCache.length > 0) {
+    items = getFilteredAgencyAgents(query, "all", 25);
+  } else {
+    try {
+      const res = await fetch(`${API_BASE}/api/agents/catalog?q=${encodeURIComponent(query)}&limit=25`);
+      const data = await res.json().catch(() => ({}));
+      if (data.success && Array.isArray(data.agents)) {
+        items = data.agents;
+      }
+    } catch (_) {}
+  }
+  if (!items.length) {
+    listEl.innerHTML = `<div class="preset-checklist-empty">No matching Agency roles found.</div>`;
+    return;
+  }
+  listEl.innerHTML = items.map((ag) => `
+    <button type="button" class="preset-agency-option" role="option" data-agency-id="${escapeHtml(ag.id)}">
+      <span>${escapeHtml(ag.name)}</span>
+      <span class="preset-agency-option-sub">@${escapeHtml(ag.short_alias || ag.id)} · ${escapeHtml(ag.division || "")}</span>
+    </button>
+  `).join("");
+  listEl.querySelectorAll(".preset-agency-option").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      cloneAgencyRoleIntoPresetDrawer(btn.getAttribute("data-agency-id"), {
+        switchToChat: false,
+        fillInPlace: true,
+      });
+    });
+  });
+}
+
+function initAssistantPresets() {
+  const drawer = document.getElementById("preset-editor-drawer");
+  if (!drawer || drawer._wiredPresets) return;
+  drawer._wiredPresets = true;
+
+  document.getElementById("btn-new-preset-header")?.addEventListener("click", (e) => {
+    openPresetEditorDrawer(null, { returnFocusEl: e.currentTarget });
+  });
+  document.getElementById("btn-close-preset-drawer")?.addEventListener("click", () => {
+    closePresetEditorDrawer({ restoreFocus: true });
+  });
+  document.getElementById("btn-edit-active-preset")?.addEventListener("click", (e) => {
+    const preset = getActivePresetObject();
+    if (preset) openPresetEditorDrawer(preset, { returnFocusEl: e.currentTarget });
+  });
+  document.getElementById("btn-clear-active-preset")?.addEventListener("click", () => {
+    clearActivePreset();
+  });
+  document.getElementById("btn-preset-warning-edit")?.addEventListener("click", (e) => {
+    const preset = getActivePresetObject();
+    if (preset) openPresetEditorDrawer(preset, { returnFocusEl: e.currentTarget });
+  });
+  document.getElementById("btn-preset-warning-dismiss")?.addEventListener("click", () => {
+    const preset = getActivePresetObject();
+    const textEl = document.getElementById("chat-preset-warning-text");
+    if (preset && textEl) {
+      _presetWarningDismissedForKey = `${preset.id}|${textEl.textContent}`;
+    }
+    document.getElementById("chat-preset-warning-banner")?.classList.add("hidden");
+  });
+  document.getElementById("preset-editor-form")?.addEventListener("submit", savePresetFromEditor);
+  document.getElementById("btn-preset-delete")?.addEventListener("click", deletePresetFromEditor);
+  document.getElementById("btn-preset-duplicate")?.addEventListener("click", duplicatePresetFromEditor);
+
+  const cloneAgencyBtn = document.getElementById("btn-preset-clone-agency");
+  const agencyPicker = document.getElementById("preset-agency-picker");
+  const agencySearch = document.getElementById("preset-agency-picker-search");
+  if (cloneAgencyBtn && agencyPicker) {
+    cloneAgencyBtn.addEventListener("click", () => {
+      const willOpen = agencyPicker.classList.contains("hidden");
+      agencyPicker.classList.toggle("hidden", !willOpen);
+      cloneAgencyBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      if (willOpen) {
+        if (agencySearch) agencySearch.value = "";
+        renderPresetAgencyPickerList("");
+        agencySearch?.focus();
+      }
+    });
+  }
+  if (agencySearch) {
+    agencySearch.addEventListener("input", () => {
+      renderPresetAgencyPickerList(agencySearch.value);
+    });
+  }
+
+  drawer.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !drawer.classList.contains("collapsed")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closePresetEditorDrawer({ restoreFocus: true });
+    }
+  });
+
+  fetchAssistantPresets();
 }
 
 // ==========================================================================
@@ -6498,6 +7243,9 @@ function toggleBranchesDrawer(forceOpen) {
   if (shouldOpen) {
     if (typeof setDocumentsDrawerOpen === "function") {
       setDocumentsDrawerOpen(false);
+    }
+    if (typeof closePresetEditorDrawer === "function") {
+      closePresetEditorDrawer({ restoreFocus: false });
     }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
@@ -9635,6 +10383,24 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       custom_system_prompt: activeInfParams.custom_system_prompt,
       collection_ids: [...activeRagCollectionIds],
     };
+    if (activePresetId) {
+      payload.preset_id = activePresetId;
+      const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+      if (presetObj) {
+        const defaultParams = typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object" && DEFAULT_CHAT_INFERENCE_PARAMS
+          ? DEFAULT_CHAT_INFERENCE_PARAMS
+          : { temperature: 0.3, top_p: 0.9, max_tokens: null };
+        if (payload.temperature === defaultParams.temperature && presetObj.temperature !== undefined && presetObj.temperature !== null) {
+          payload.temperature = presetObj.temperature;
+        }
+        if (payload.top_p === defaultParams.top_p && presetObj.top_p !== undefined && presetObj.top_p !== null) {
+          payload.top_p = presetObj.top_p;
+        }
+        if ((payload.max_tokens === null || payload.max_tokens === undefined) && presetObj.max_tokens !== undefined && presetObj.max_tokens !== null) {
+          payload.max_tokens = presetObj.max_tokens;
+        }
+      }
+    }
     if (dagOptions.hasExplicitParent) {
       payload.parent_turn_id = dagOptions.parentTurnId ?? null;
     }
@@ -17542,6 +18308,7 @@ function renderAgencyDirectory() {
       <div class="skill-desc">${escapeHtml(ag.description || "")}</div>
       <div class="agency-role-actions">
         <button type="button" class="btn btn-primary btn-sm btn-use-agency-chat">@ Use in Chat</button>
+        <button type="button" class="btn btn-secondary btn-sm btn-clone-agency-preset">Clone as Preset</button>
         <button type="button" class="btn btn-secondary btn-sm btn-activate-agency-skill">Activate as Skill</button>
         <button type="button" class="btn btn-secondary btn-sm btn-hire-agency-office" ${staffed ? "disabled" : ""}>${staffed ? "Staffed in Office" : "Hire to Office"}</button>
       </div>
@@ -17555,6 +18322,11 @@ function renderAgencyDirectory() {
         chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
       }
       showToast(`Inserted @${handle} into Chat. Add your prompt or mention additional agents.`, "info");
+    });
+    card.querySelector(".btn-clone-agency-preset").addEventListener("click", () => {
+      if (typeof cloneAgencyRoleIntoPresetDrawer === "function") {
+        cloneAgencyRoleIntoPresetDrawer(ag.id);
+      }
     });
     card.querySelector(".btn-activate-agency-skill").addEventListener("click", async (e) => {
       const btn = e.currentTarget;
@@ -21296,6 +22068,11 @@ function activateCustomModelOption(optEl) {
     showToast("Cloud model is disabled in complete Offline Air-Gap mode. Enable Internet to use this model.", "warning", "Offline Mode");
     return;
   }
+  const presetId = optEl.getAttribute("data-preset-id");
+  if (presetId && typeof selectAssistantPreset === "function") {
+    selectAssistantPreset(presetId, { restoreFocus: true });
+    return;
+  }
   const val = optEl.getAttribute("data-value");
   if (val) {
     selectCustomModel(val, { restoreFocus: true });
@@ -21689,6 +22466,9 @@ function selectCustomModel(modelValue, options = {}) {
       return;
     }
   }
+  if (!options.keepPreset && typeof clearActivePreset === "function") {
+    clearActivePreset({ skipRepopulate: true });
+  }
   headerModelSelect.value = modelValue;
   activeModel = modelValue;
   headerModelSelect.dispatchEvent(new Event("change"));
@@ -21697,6 +22477,7 @@ function selectCustomModel(modelValue, options = {}) {
 }
 
 function populateModelSelectors(models) {
+  window.__modelsHydratedOnce = true;
   const isOffline = (toggleInternet && !toggleInternet.checked);
   let currentVal = activeModel || (headerModelSelect ? headerModelSelect.value : "auto");
   if (isOffline) {
@@ -21965,9 +22746,37 @@ function populateModelSelectors(models) {
     localHtml = `<div class="cmd-group"><div class="cmd-group-title">Local Installed Models (Ollama)</div><div class="cmd-empty-local-hint" id="cmd-no-local-models-hint">No local models installed — using Auto routing fallback.</div></div>`;
   }
 
-  // Assemble left column of unified popover (Local Models first, then Routing Strategies & Cloud Providers)
+  // 0. Custom Assistants Group (Top of #custom-model-menu)
+  const presetsList = (typeof assistantPresets !== "undefined" && Array.isArray(assistantPresets))
+    ? assistantPresets
+    : [];
+  const activePresetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+  let presetsHtml = `<div class="cmd-group" role="group" aria-label="Custom Assistants"><div class="cmd-group-header-row"><div class="cmd-group-title" aria-hidden="true">Custom Assistants</div><button type="button" class="cmd-new-preset-btn" id="cmd-new-preset-btn">+ New Preset</button></div>`;
+  if (presetsList.length > 0) {
+    presetsList.forEach((p) => {
+      const isPresetAct = Boolean(activePresetObj && activePresetObj.id === p.id);
+      const subModel = p.base_model || "auto";
+      presetsHtml += `
+        <div class="cmd-preset-row">
+          <div class="cmd-option is-preset-option ${isPresetAct ? "is-active" : ""}" role="menuitemradio" aria-checked="${isPresetAct ? "true" : "false"}" tabindex="-1" data-preset-id="${escapeHtml(p.id)}">
+            <div class="cmd-opt-main">
+              <span class="cmd-opt-name">${escapeHtml(p.name)}</span>
+              <span class="cmd-opt-sub">${escapeHtml(subModel)}</span>
+            </div>
+            ${isPresetAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ""}
+          </div>
+          <button type="button" class="cmd-preset-edit-btn" data-edit-preset-id="${escapeHtml(p.id)}" aria-label="Edit preset ${escapeHtml(p.name)}">Edit</button>
+        </div>
+      `;
+    });
+  } else {
+    presetsHtml += `<div class="cmd-presets-empty">No saved presets yet. Click + New Preset to bundle model, prompt &amp; tools.</div>`;
+  }
+  presetsHtml += `</div>`;
+
+  // Assemble left column of unified popover (Custom Assistants first, then Local Models, Routing Strategies & Cloud Providers)
   if (modelsColEl) {
-    let fullMenuHtml = "";
+    let fullMenuHtml = `${presetsHtml}<div class="cmd-divider" role="separator"></div>`;
     if (localHtml) {
       fullMenuHtml += `${localHtml}<div class="cmd-divider" role="separator"></div>`;
     }
@@ -21994,6 +22803,26 @@ function populateModelSelectors(models) {
       </div>
     `;
     modelsColEl.innerHTML = fullMenuHtml;
+
+    const menuNewPresetBtn = modelsColEl.querySelector("#cmd-new-preset-btn");
+    if (menuNewPresetBtn) {
+      menuNewPresetBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (typeof openPresetEditorDrawer === "function") {
+          openPresetEditorDrawer(null, { returnFocusEl: document.getElementById("custom-model-trigger") });
+        }
+      });
+    }
+    modelsColEl.querySelectorAll(".cmd-preset-edit-btn").forEach((editBtn) => {
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const pid = editBtn.getAttribute("data-edit-preset-id");
+        const targetPreset = presetsList.find((p) => p && p.id === pid);
+        if (targetPreset && typeof openPresetEditorDrawer === "function") {
+          openPresetEditorDrawer(targetPreset, { returnFocusEl: document.getElementById("custom-model-trigger") });
+        }
+      });
+    });
 
     const footerOptBtn = modelsColEl.querySelector("#cmd-footer-optimize-btn");
     if (footerOptBtn) {
@@ -22117,7 +22946,21 @@ function populateModelSelectors(models) {
     activeDisplayLabel = headerModelSelect.options[0].textContent;
   }
 
-  updateTriggerLabel(activeDisplayLabel || currentVal || "Auto (Balanced Routing)");
+  const activePresetForLabel = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+  if (activePresetForLabel) {
+    const resolvedModelLabel = typeof getResolvedModelForPreset === "function"
+      ? getResolvedModelForPreset(activePresetForLabel)
+      : (activeDisplayLabel || currentVal || "auto");
+    updateTriggerLabel(`${activePresetForLabel.name} · ${resolvedModelLabel}`);
+  } else {
+    updateTriggerLabel(activeDisplayLabel || currentVal || "Auto (Balanced Routing)");
+  }
+  if (typeof updateActivePresetBadge === "function") {
+    updateActivePresetBadge();
+  }
+  if (typeof validateActivePresetResources === "function") {
+    validateActivePresetResources();
+  }
   updateChatPlaceholderForActiveModel();
   updateVirtualModelsBarActive(activeModel);
 }
