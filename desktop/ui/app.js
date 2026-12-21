@@ -18032,23 +18032,33 @@ function renderAgencyDirectory() {
   });
 
   const seenIds = new Set();
+  const frag = document.createDocumentFragment();
+  const orderedCards = [];
   matches.forEach((ag, idx) => {
     const agId = String(ag.id || ag.short_alias || idx);
     seenIds.add(agId);
     let card = existingById.get(agId);
     if (!card) {
       card = createAgencyDirectoryCard(ag);
-      grid.appendChild(card);
+      frag.appendChild(card);
     } else {
       patchAgencyDirectoryCard(card, ag);
     }
-    if (grid.children[idx] !== card) {
-      grid.insertBefore(card, grid.children[idx] || null);
-    }
+    orderedCards.push(card);
   });
 
   existingById.forEach((el, aid) => {
     if (!seenIds.has(aid)) el.remove();
+  });
+
+  if (frag.children && frag.children.length > 0) {
+    grid.appendChild(frag);
+  }
+
+  orderedCards.forEach((card, idx) => {
+    if (grid.children[idx] !== card) {
+      grid.insertBefore(card, grid.children[idx] || null);
+    }
   });
 
   if (focusedEl) {
