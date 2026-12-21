@@ -47,8 +47,10 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import (  # noqa: E402
+    MAX_PDF_TOTAL_DECOMP_BYTES,
     AttachmentVault,
     VaultSecurityError,
+    _parse_pdf_structured,
     parse_document_full,
 )
 from desktop.bridge_server import (  # noqa: E402
@@ -465,6 +467,90 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         )
         self.assertTrue(any("APPENDIX_B_RTO_42_MINUTES" in c["text"] for c in chunks))
 
+    def test_negative_control_pdf_cumulative_decompression_budget_and_cleanup(self):
+        """Multi-stream PDF bomb exceeding cumulative decompression budget raises VaultSecurityError and leaves no partial vault files."""
+        chunk = zlib.compress(b"(" + b"A" * (1024 * 1024) + b") Tj", level=9)
+        bomb_pdf = b"%PDF-1.4\n" + (b"stream\n" + chunk + b"\nendstream\n") * 20
+
+        with self.assertRaises(VaultSecurityError):
+            _parse_pdf_structured(bomb_pdf)
+
+        with self.assertRaises(VaultSecurityError):
+            parse_document_full("bomb.pdf", bomb_pdf)
+
+        with self.assertRaises(VaultSecurityError):
+            self.vault.save_attachment("s_pdf_bomb", "bomb.pdf", bomb_pdf)
+
+        # Verify save_attachment cleaned up the temporary attachment directory on failure
+        sess_dir = Path(self.tmp.name) / "s_pdf_bomb"
+        if sess_dir.exists():
+            self.assertEqual(list(sess_dir.iterdir()), [])
+
+        # parse_uploaded_file_content must also reject the bomb instead of silently returning > budget
+        res = bridge_server.parse_uploaded_file_content(
+            "bomb.pdf", bomb_pdf, max_chars=None
+        )
+        self.assertFalse(res["success"])
+        self.assertIn("cap", res["error"].lower())
+
+    def test_negative_control_pdf_exact_budget_unconsumed_tail_and_stream_count_cap(
+        self,
+    ):
+        """Single oversized stream (unconsumed_tail) and excessive stream count must raise VaultSecurityError while exact-budget streams succeed."""
+        payload = b"(" + b"B" * 100 + b") Tj"
+        compressed = zlib.compress(payload, level=9)
+        pdf_bytes = b"%PDF-1.4\nstream\n" + compressed + b"\nendstream\n%%EOF"
+
+        # Exact budget succeeds
+        text, sections, _pages = _parse_pdf_structured(
+            pdf_bytes, max_decomp_bytes=len(payload)
+        )
+        self.assertIn("B" * 100, text)
+        self.assertEqual(len(sections), 1)
+
+        # 1 byte smaller budget triggers unconsumed_tail / over-budget rejection
+        with self.assertRaises(VaultSecurityError):
+            _parse_pdf_structured(pdf_bytes, max_decomp_bytes=len(payload) - 1)
+
+        # Stream count cap enforced
+        tiny_stream = zlib.compress(b"(ok) Tj", level=9)
+        many_streams_pdf = (
+            b"%PDF-1.4\n" + (b"stream\n" + tiny_stream + b"\nendstream\n") * 6
+        )
+        with self.assertRaises(VaultSecurityError):
+            _parse_pdf_structured(
+                many_streams_pdf,
+                max_decomp_bytes=MAX_PDF_TOTAL_DECOMP_BYTES,
+                max_streams=5,
+            )
+
+    def test_negative_control_pdf_pypdf_path_enforces_cumulative_char_cap(self):
+        """Optional pypdf path must enforce cumulative extracted character cap and not swallow VaultSecurityError."""
+        import types
+
+        class _FakePage:
+            def __init__(self, text: str):
+                self._text = text
+
+            def extract_text(self) -> str:
+                return self._text
+
+        class _FakeReader:
+            def __init__(self, _stream):
+                self.pages = [_FakePage("X" * 600), _FakePage("Y" * 600)]
+
+        fake_pypdf = types.ModuleType("pypdf")
+        fake_pypdf.PdfReader = _FakeReader  # type: ignore[attr-defined]
+
+        with patch.dict(sys.modules, {"pypdf": fake_pypdf}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000)
+
+            with self.assertRaises(VaultSecurityError):
+                bridge_server._extract_pdf_text_structured(
+                    b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000
+                )
+
     def test_session_deletion_and_clear_all_removes_vault_files(self):
         png_bytes = _make_valid_png_bytes()
         m1 = self.vault.save_attachment("sess_del_1", "a.png", png_bytes)
@@ -636,6 +722,67 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 self.assertTrue(del_data["success"])
                 self.assertEqual(del_data["removed_attachments"], 1)
             self.assertIsNone(self.vault.get_metadata("http_sess_1", att_id))
+
+    def test_negative_control_http_parse_file_and_rag_upload_reject_pdf_bomb(self):
+        """POST /api/chat/parse_file and POST /api/rag/collections/upload must return HTTP 400 on multi-stream PDF decompression bombs."""
+        chunk = zlib.compress(b"(" + b"A" * (1024 * 1024) + b") Tj", level=9)
+        bomb_pdf = b"%PDF-1.4\n" + (b"stream\n" + chunk + b"\nendstream\n") * 20
+        b64_bomb = base64.b64encode(bomb_pdf).decode("ascii")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as iso_dir:
+            iso_vault = AttachmentVault(root_dir=Path(iso_dir))
+            with patch.object(
+                bridge_server, "get_attachment_vault", return_value=iso_vault
+            ):
+                req = urllib.request.Request(
+                    f"{self.base_url}/api/chat/parse_file",
+                    data=json.dumps(
+                        {
+                            "name": "bomb.pdf",
+                            "session_id": "http_pdf_bomb",
+                            "base64": b64_bomb,
+                        }
+                    ).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-HUGUR-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=15)
+                self.assertEqual(ctx.exception.code, 400)
+                err_body = json.loads(ctx.exception.read().decode("utf-8"))
+                self.assertFalse(err_body["success"])
+                self.assertIn("cap", err_body["error"].lower())
+
+                # No partial attachment directories left on disk
+                sess_dir = Path(iso_dir) / "http_pdf_bomb"
+                if sess_dir.exists():
+                    self.assertEqual(list(sess_dir.iterdir()), [])
+
+        # Also verify POST /api/rag/collections/upload returns HTTP 400 on the same PDF bomb
+        rag_req = urllib.request.Request(
+            f"{self.base_url}/api/rag/collections/upload",
+            data=json.dumps(
+                {
+                    "collection_id": "col_test",
+                    "name": "bomb.pdf",
+                    "base64": b64_bomb,
+                }
+            ).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-HUGUR-Token": PAI_BRIDGE_TOKEN,
+            },
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as rag_ctx:
+            urllib.request.urlopen(rag_req, timeout=15)
+        self.assertEqual(rag_ctx.exception.code, 400)
+        rag_err = json.loads(rag_ctx.exception.read().decode("utf-8"))
+        self.assertFalse(rag_err["success"])
+        self.assertIn("cap", rag_err["error"].lower())
 
     def test_negative_control_delete_clear_all_and_session_require_explicit_confirm(
         self,
