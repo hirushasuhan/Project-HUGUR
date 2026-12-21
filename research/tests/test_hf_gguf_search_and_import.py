@@ -730,6 +730,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             ),
             patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen),
             patch.object(local_sidecars.time, "sleep", return_value=None),
+            patch.object(mgr, "_start_idle_reaper", return_value=None),
         ):
             # 1. Start with model_a
             ok1, _ = mgr.ensure_llama_server(model_path=model_a)

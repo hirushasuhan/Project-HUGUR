@@ -1062,6 +1062,7 @@ class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
                     local_sidecars.subprocess, "Popen", side_effect=_fake_popen
                 ),
                 patch.object(sc, "is_llama_server_running", side_effect=_fake_health),
+                patch.object(sc, "_start_idle_reaper", return_value=None),
             ):
                 ok1, _msg1 = sc.ensure_llama_server(
                     model_path=m1, mmproj_path=mm, timeout=5.0
