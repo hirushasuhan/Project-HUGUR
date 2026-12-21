@@ -1179,6 +1179,12 @@
       }
       this._activeUri = uri;
       this._latestPayload = initialPayload || null;
+      if (
+        global.RightDrawerCoordinator &&
+        typeof global.RightDrawerCoordinator.beforeOpen === "function"
+      ) {
+        global.RightDrawerCoordinator.beforeOpen("mcp-app");
+      }
       drawer.style.display = "flex";
 
       if (String(uri).startsWith("ui://hugur/")) {
@@ -1228,7 +1234,7 @@
       );
     },
 
-    closePane() {
+    closePane(opts = {}) {
       const wasOpen = this._isOpen();
       if (this._panelEl) {
         this._panelEl.style.display = "none";
@@ -1238,7 +1244,7 @@
       const prev = this._previousFocus || this._openerEl;
       this._previousFocus = null;
       this._openerEl = null;
-      if (wasOpen) {
+      if (wasOpen && opts.restoreFocus !== false) {
         if (prev && prev.isConnected && typeof prev.focus === "function") {
           try { prev.focus(); } catch (_) {}
         } else if (document.body && typeof document.body.focus === "function") {

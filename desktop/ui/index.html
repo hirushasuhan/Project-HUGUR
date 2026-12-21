@@ -3163,17 +3163,17 @@
 
       </main>
       <!-- Persistent Collapsible Right-Side Security & Verification Drawer -->
-      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer">
+      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer" aria-hidden="true" inert>
         <div class="sd-header">
           <div class="sd-header-title">
-            <svg class="sd-shield-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="sd-shield-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"></path>
             </svg>
             <h2>Security &amp; Verification</h2>
           </div>
           <div class="sd-header-controls">
-            <span class="sd-mode-pill" id="sd-mode-pill">DOCKED</span>
-            <button type="button" id="btn-close-security-drawer" class="sd-close-btn" title="Collapse Security Drawer" aria-label="Collapse Security Drawer">&times;</button>
+            <kbd class="sd-esc-hint" aria-hidden="true">Esc</kbd>
+            <button type="button" id="btn-close-security-drawer" class="sd-close-btn" title="Collapse Security Drawer (Esc)" aria-label="Collapse Security Drawer">&times;</button>
           </div>
         </div>
 
@@ -3214,34 +3214,20 @@
             </div>
           </section>
 
-          <!-- Section 3: Interactive MCP Policy Matrix -->
+          <!-- Section 3: Read-Only MCP Policy Summary -->
           <section class="sd-section" id="sd-mcp-section">
             <div class="sd-section-head">
-              <h3 class="sd-section-title">MCP POLICY MATRIX</h3>
+              <h3 class="sd-section-title">MCP POLICY SUMMARY</h3>
             </div>
-            <div class="sd-mcp-table-wrap">
-              <table class="sd-mcp-table" aria-label="MCP Policy Matrix">
-                <thead>
-                  <tr>
-                    <th>SERVER</th>
-                    <th class="sd-col-center">ENABLED</th>
-                    <th class="sd-col-center">READ-ONLY</th>
-                    <th class="sd-col-center">LOCKDOWN</th>
-                  </tr>
-                </thead>
-                <tbody id="sd-mcp-matrix-body">
-                  <tr>
-                    <td colspan="4" class="sd-mcp-empty">No MCP servers configured.</td>
-                  </tr>
-                </tbody>
-              </table>
+            <div id="sd-mcp-matrix-body" class="sd-mcp-summary-list" role="list" aria-label="MCP Policy Summary">
+              <div class="sd-mcp-empty">No MCP servers configured.</div>
             </div>
           </section>
         </div>
       </aside>
 
       <!-- Collapsible Right-Side VRAM & Engine Inspector Drawer -->
-      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector">
+      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector" aria-hidden="true" inert>
         <div class="vram-drawer-scroll">
           <div class="vram-drawer-header">
             <h2 class="vram-drawer-title">VRAM &amp; Engine Inspector</h2>
@@ -3290,7 +3276,7 @@
       </div>
 
       <!-- Global Collapsible Bottom Developer Log Drawer -->
-      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer">
+      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer" aria-hidden="true" inert>
         <div class="log-drawer-toolbar">
           <div class="log-drawer-toolbar-left">
             <div class="log-drawer-title-group">
