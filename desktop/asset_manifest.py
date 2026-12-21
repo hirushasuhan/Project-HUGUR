@@ -24,6 +24,7 @@ UI_FILES: tuple[str, ...] = (
     "mcp_app_host.js",
     "openui_host.js",
     "openui_theme.css",
+    "rich_render.js",
     "VERSION",
 )
 

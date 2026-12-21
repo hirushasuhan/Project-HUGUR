@@ -660,6 +660,17 @@ Residual: initial row/card creation still builds escaped markup via `escapeHtml`
 Residual: initial row/card creation still builds escaped markup via `escapeHtml` under `script-src 'self'` CSP, and screen-reader utterance scheduling varies by OS/AT client.
 
 
+### T130 — Untrusted model output in rich Markdown rendering: Highlight.js, KaTeX, and Mermaid (B1)
+
+- **Spoofing:** No new identity or authentication boundary; all vendor assets (`desktop/ui/assets/vendor/*`) and `desktop/ui/rich_render.js` are served from `'self'` under Tauri CSP (`script-src 'self'; worker-src 'self'`) with zero external CDN requests.
+- **Tampering:** Untrusted model output containing malicious HTML, `javascript:` URIs, or SVG scripts inside fenced code blocks, LaTeX equations, or Mermaid diagrams could attempt DOM XSS. Mitigated via defense in depth: Highlight.js escapes raw code before token wrapping, KaTeX renders with `trust: false` (blocking `\href{javascript:...}` and raw HTML macros), Mermaid initializes with `securityLevel: "strict"`, `startOnLoad: false`, and `flowchart.htmlLabels: false`, and all existing `sanitizeUrl`, `escapeHtml`, and `stripScriptsMarker` guards remain enforced. Verified by negative-control tests in `research/tests/test_markdown_worker.mjs`.
+- **Repudiation:** No persistent privileged action is executed; copy actions use the existing clipboard helper and Mermaid parse errors surface an inline status banner with escaped raw source.
+- **Information disclosure:** All stylesheets, scripts, and KaTeX `.woff2` fonts load locally from `desktop/ui/assets/vendor/`, preventing third-party CDN tracking or prompt leakage over the network.
+- **Denial of service:** Mermaid SVG layout is never executed inside `markdown_worker.js` or on every streaming token; hydration runs only once a fence closes or streaming completes, and malformed Mermaid syntax falls back cleanly to escaped source without leaving stray error nodes in `document.body`.
+- **Elevation of privilege:** No new Tauri commands or bridge API routes are added; `desktop/bridge_server.py` only adds `/rich_render.js` (registered in `UI_FILES`) and static font MIME types under `/assets/`.
+
+Residual: complex or adversarial Mermaid graphs still consume main-thread SVG layout CPU after a fence closes, and vendored libraries must be updated via `desktop/rich_bundle/scripts/build.mjs` when upstream security patches release.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

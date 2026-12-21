@@ -11913,6 +11913,7 @@ function _createActiveMarkdownBlock(tailText) {
     wrapper.appendChild(preEl);
     return {
       type: "code",
+      rawLang,
       rootEl: wrapper,
       codeEl,
       previewNode: null,
@@ -12049,6 +12050,10 @@ function _updateActiveMarkdownBlock(active, tailText, tailEl) {
         _trimCodeElementWhitespace(active.codeEl);
         active.consumedPos += closeRel + 3;
         active.closed = true;
+        if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.onStreamingCodeBlockClosed === "function") {
+          const nextRoot = window.HugurRichRender.onStreamingCodeBlockClosed(active.rootEl, active.codeEl, active.rawLang);
+          if (nextRoot) active.rootEl = nextRoot;
+        }
       } else {
         const lastNl = tailText.lastIndexOf("\n");
         if (lastNl >= active.consumedPos) {
@@ -12300,6 +12305,9 @@ function _renderIncrementalMarkdown(containerEl, raw, opts = {}) {
       state.activeBlock = null;
       state.tailEl.innerHTML = "";
       state.lastTailText = "";
+      if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+        window.HugurRichRender.hydrateContainer(containerEl);
+      }
     } else if (newlyCommitted.trim()) {
       const workerClient = opts && opts.workerClient ? opts.workerClient : null;
       const workerThreshold =
@@ -12325,12 +12333,18 @@ function _renderIncrementalMarkdown(containerEl, raw, opts = {}) {
           if (placeholder.parentNode === containerEl) {
             containerEl.removeChild(placeholder);
           }
+          if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+            window.HugurRichRender.hydrateContainer(containerEl);
+          }
           if (typeof _scrollMessagesListIfSticky === "function") {
             _scrollMessagesListIfSticky();
           }
         });
       } else {
         _appendHtmlBefore(containerEl, formatMarkdown(newlyCommitted), state.tailEl);
+        if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+          window.HugurRichRender.hydrateContainer(containerEl);
+        }
       }
     }
   }
@@ -12422,6 +12436,9 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       containerEl.innerHTML = formatMarkdown(raw);
       containerEl._hugurLastMode = "plain";
       containerEl._hugurLastMdRaw = raw;
+      if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+        window.HugurRichRender.hydrateContainer(containerEl);
+      }
     }
     return false;
   }
@@ -12559,6 +12576,9 @@ function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       } else {
         resetStreamingContainerState(slot);
         slot.innerHTML = Array.isArray(seg.blocks) ? seg.blocks.join("\n") : formatMarkdown(seg.content);
+        if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+          window.HugurRichRender.hydrateContainer(slot);
+        }
       }
       _hybridSlotStates.set(slot, {
         type: "markdown",
@@ -14359,14 +14379,22 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     const budgetInfo = extra.context_budget
       ? ` · ctx ${extra.context_budget.num_ctx} (${extra.context_budget.tier || "BALANCED"})`
       : "";
+    const thoughtGraphSource = extra.thought_graph_mermaid.trim();
+    const thoughtGraphBody = (
+      typeof window !== "undefined" &&
+      window.HugurMarkdownCore &&
+      typeof window.HugurMarkdownCore._buildMermaidBlockHtml === "function"
+    )
+      ? window.HugurMarkdownCore._buildMermaidBlockHtml(thoughtGraphSource, true)
+      : `<pre>${escapeHtml(thoughtGraphSource)}</pre>`;
     html = `
       <details class="thinking-accordion deep-tree-accordion mb-2">
         <summary class="thinking-summary">
-          <svg class="thinking-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><line x1="11" y1="7.3" x2="7" y2="15.7"></line><line x1="13" y1="7.3" x2="17" y2="15.7"></line></svg>
+          <svg class="thinking-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="5" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><line x1="11" y1="7.3" x2="7" y2="15.7"></line><line x1="13" y1="7.3" x2="17" y2="15.7"></line></svg>
           <span>Deep Thought Graph${escapeHtml(budgetInfo)}</span>
         </summary>
         <div class="thinking-body">
-          <pre>${escapeHtml(extra.thought_graph_mermaid.trim())}</pre>
+          ${thoughtGraphBody}
         </div>
       </details>
     ` + html;
@@ -14689,6 +14717,10 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   `;
 
   body.innerHTML = html;
+
+  if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
+    window.HugurRichRender.hydrateContainer(body);
+  }
 
   if (extra && extra.context_telemetry && typeof extra.context_telemetry === "object") {
     updateComposerContextBar(extra.context_telemetry);
@@ -29369,6 +29401,10 @@ function setColorMode(mode, save = true) {
 
   invokeTauri("set_window_theme", { dark: effectiveMode !== "light" });
 
+  if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.rehydrateForTheme === "function") {
+    window.HugurRichRender.rehydrateForTheme(document);
+  }
+
   if (save) {
     localStorage.setItem("pai_color_mode", mode);
   }
@@ -31972,7 +32008,7 @@ function onCopySuccess(btnEl) {
 function copyCodeBlock(btn) {
   const wrapper = btn.closest(".code-block-wrapper");
   const codeEl = wrapper ? wrapper.querySelector("code") : null;
-  const text = codeEl ? codeEl.innerText : "";
+  const text = codeEl ? (codeEl.textContent || codeEl.innerText || "") : "";
   if (!text) return;
   copyToClipboard(text, btn);
 }
@@ -32017,6 +32053,15 @@ document.addEventListener("click", (e) => {
     if (att) {
       openAttachmentPreviewModal(att);
     }
+    return;
+  }
+
+  if (
+    typeof window !== "undefined" &&
+    window.HugurRichRender &&
+    typeof window.HugurRichRender.handleActionClick === "function" &&
+    window.HugurRichRender.handleActionClick(e.target, copyToClipboard)
+  ) {
     return;
   }
 

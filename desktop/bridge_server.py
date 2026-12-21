@@ -14760,6 +14760,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/markdown_core.js",
             "/markdown_worker.js",
             "/poller.js",
+            "/rich_render.js",
             "/splash.js",
             "/theme_init.js",
         ):
@@ -14821,6 +14822,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     ctype = "image/png"
                 elif low_name.endswith(".svg"):
                     ctype = "image/svg+xml"
+                elif low_name.endswith(".woff2"):
+                    ctype = "font/woff2"
+                elif low_name.endswith(".woff"):
+                    ctype = "font/woff"
+                elif low_name.endswith(".ttf"):
+                    ctype = "font/ttf"
                 else:
                     ctype = "image/x-icon"
                 if self._serve_static_file(
