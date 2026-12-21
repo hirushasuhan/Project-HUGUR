@@ -564,6 +564,60 @@ except Exception as e:
         finally:
             listener.close()
 
+    def test_multi_process_sandbox_allows_subprocess_and_thread_for_non_root(self):
+        """
+        Regression test: under max_processes=8 (as used by VerifyLoop and eval_harness),
+        a non-root user with >=8 active host tasks can spawn a child subprocess and a
+        worker thread inside the bubblewrap sandbox without hitting RLIMIT_NPROC.
+        """
+        import threading
+
+        release_threads = threading.Event()
+        host_threads = []
+        for _ in range(10):
+            t = threading.Thread(target=release_threads.wait, daemon=True)
+            t.start()
+            host_threads.append(t)
+
+        sb = LinuxSandbox(memory_mb=512.0, timeout_sec=5.0, max_processes=8)
+        sb.setup()
+        try:
+            script = os.path.join(sb.scratch_dir, "driver_sim.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(
+                    """import subprocess, sys, threading
+
+out = []
+proc = subprocess.Popen(
+    [sys.executable, "-c", "import sys; print('CHILD_OK'); print('ERR_OK', file=sys.stderr)"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+err_buf = []
+def _drain(pipe):
+    err_buf.append(pipe.read().strip())
+t = threading.Thread(target=_drain, args=(proc.stderr,), daemon=True)
+t.start()
+stdout_line = proc.stdout.read().strip()
+t.join(timeout=2.0)
+rc = proc.wait(timeout=2.0)
+print(f"RC={rc} STDOUT={stdout_line} STDERR={''.join(err_buf)}")
+"""
+                )
+
+            res = sb.execute(script)
+            self.assertEqual(
+                res.status, "ok", f"Multi-process sandbox failed: {res.stderr}"
+            )
+            self.assertEqual(res.exit_code, 0, f"Unexpected stderr: {res.stderr}")
+            self.assertIn("RC=0 STDOUT=CHILD_OK STDERR=ERR_OK", res.stdout)
+        finally:
+            sb.cleanup()
+            release_threads.set()
+            for t in host_threads:
+                t.join(timeout=1.0)
+
 
 @unittest.skipUnless(
     sys.platform.startswith("linux"), "Linux sandbox tests run only on Linux"
@@ -594,8 +648,11 @@ class TestLinuxSandboxUnit(unittest.TestCase):
             sb.cleanup()
 
     def test_get_sandbox_forwards_max_processes_and_launcher_applies_rlimit(self):
-        """get_sandbox(max_processes=8) forwards the limit to LinuxSandbox and _prepare_launcher emits (8, 8)."""
+        """get_sandbox(max_processes=8) forwards the limit to LinuxSandbox and _prepare_launcher emits UID-offset RLIMIT_NPROC."""
+        from unittest import mock
+
         from sandbox import get_sandbox
+        from sandbox_linux import _NPROC_HEADROOM_MARGIN
 
         sb = get_sandbox(max_processes=8)
         self.assertIsInstance(sb, LinuxSandbox)
@@ -606,16 +663,129 @@ class TestLinuxSandboxUnit(unittest.TestCase):
             with open(script, "w", encoding="utf-8") as f:
                 f.write("print('ok')\n")
 
-            launcher_path = sb._prepare_launcher(script)
+            expected = 20 + 8 + _NPROC_HEADROOM_MARGIN
+            with (
+                mock.patch("sandbox_linux._count_host_uid_tasks", return_value=20),
+                mock.patch("resource.getrlimit", return_value=(4096, 4096)),
+            ):
+                launcher_path = sb._prepare_launcher(script)
             with open(launcher_path, encoding="utf-8") as f:
                 launcher_src = f.read()
 
             self.assertIn("if os.getuid() != 0:", launcher_src)
             self.assertIn(
-                "resource.setrlimit(resource.RLIMIT_NPROC, (8, 8))", launcher_src
+                f"resource.setrlimit(resource.RLIMIT_NPROC, ({expected}, {expected}))",
+                launcher_src,
             )
         finally:
             sb.cleanup()
+
+    def test_count_host_uid_tasks_parses_proc_status_and_handles_errors(self):
+        """_count_host_uid_tasks sums Threads for matching real UID and returns None when /proc is unreadable."""
+        from sandbox_linux import _count_host_uid_tasks
+
+        with tempfile.TemporaryDirectory(prefix="pai_fake_proc_") as fake_proc:
+            # Matching UID with 3 threads
+            os.makedirs(os.path.join(fake_proc, "100"))
+            with open(
+                os.path.join(fake_proc, "100", "status"), "w", encoding="utf-8"
+            ) as f:
+                f.write("Name:\tpython3\nUid:\t1002\t1002\t1002\t1002\nThreads:\t3\n")
+
+            # Matching real UID (different effective UID) with 5 threads
+            os.makedirs(os.path.join(fake_proc, "101"))
+            with open(
+                os.path.join(fake_proc, "101", "status"), "w", encoding="utf-8"
+            ) as f:
+                f.write("Name:\tworker\nUid:\t1002\t0\t0\t0\nThreads:\t5\n")
+
+            # Different real UID (must be ignored even if effective UID matches)
+            os.makedirs(os.path.join(fake_proc, "102"))
+            with open(
+                os.path.join(fake_proc, "102", "status"), "w", encoding="utf-8"
+            ) as f:
+                f.write("Name:\tother\nUid:\t1003\t1002\t1002\t1002\nThreads:\t9\n")
+
+            # Non-numeric directory and vanished PID directory without status file
+            os.makedirs(os.path.join(fake_proc, "self"))
+            os.makedirs(os.path.join(fake_proc, "999"))
+
+            self.assertEqual(_count_host_uid_tasks(uid=1002, proc_root=fake_proc), 8)
+
+        # Non-existent /proc root returns None
+        self.assertIsNone(
+            _count_host_uid_tasks(uid=1002, proc_root="/nonexistent_proc_path_pai")
+        )
+
+        # Empty /proc root returns None
+        with tempfile.TemporaryDirectory(prefix="pai_empty_proc_") as empty_proc:
+            self.assertIsNone(_count_host_uid_tasks(uid=1002, proc_root=empty_proc))
+
+    def test_compute_rlimit_nproc_offset_clamping_and_fallback(self):
+        """_compute_rlimit_nproc offsets by UID tasks, clamps to hard limit, and preserves (1, 1) for single-process."""
+        import resource
+
+        from sandbox_linux import _NPROC_HEADROOM_MARGIN, _compute_rlimit_nproc
+
+        # Single-process sandbox always keeps 1 regardless of host task count
+        self.assertEqual(
+            _compute_rlimit_nproc(1, uid_tasks=50, current_rlimit=(4096, 4096)), 1
+        )
+        self.assertEqual(
+            _compute_rlimit_nproc(1, uid_tasks=None, current_rlimit=(4096, 4096)), 1
+        )
+
+        # Multi-process sandbox offsets by uid_tasks + max_processes + headroom
+        self.assertEqual(
+            _compute_rlimit_nproc(8, uid_tasks=15, current_rlimit=(4096, 4096)),
+            15 + 8 + _NPROC_HEADROOM_MARGIN,
+        )
+
+        # Clamps to inherited hard limit so setrlimit never raises ValueError/PermissionError
+        self.assertEqual(
+            _compute_rlimit_nproc(8, uid_tasks=100, current_rlimit=(64, 90)),
+            90,
+        )
+
+        # RLIM_INFINITY hard limit does not clamp
+        self.assertEqual(
+            _compute_rlimit_nproc(
+                8,
+                uid_tasks=25,
+                current_rlimit=(resource.RLIM_INFINITY, resource.RLIM_INFINITY),
+            ),
+            25 + 8 + _NPROC_HEADROOM_MARGIN,
+        )
+
+    def test_launcher_skips_rlimit_nproc_when_proc_unavailable_for_multiprocess(self):
+        """When host task count is unavailable, max_processes > 1 skips RLIMIT_NPROC while max_processes == 1 keeps (1, 1)."""
+        from unittest import mock
+
+        sb_multi = LinuxSandbox(max_processes=8)
+        sb_multi.setup()
+        sb_single = LinuxSandbox(max_processes=1)
+        sb_single.setup()
+        try:
+            with mock.patch("sandbox_linux._count_host_uid_tasks", return_value=None):
+                multi_launcher = sb_multi._prepare_launcher(
+                    os.path.join(sb_multi.scratch_dir, "w.py")
+                )
+                single_launcher = sb_single._prepare_launcher(
+                    os.path.join(sb_single.scratch_dir, "w.py")
+                )
+
+            with open(multi_launcher, encoding="utf-8") as f:
+                multi_src = f.read()
+            self.assertNotIn("resource.setrlimit(resource.RLIMIT_NPROC", multi_src)
+
+            with open(single_launcher, encoding="utf-8") as f:
+                single_src = f.read()
+            self.assertIn(
+                "resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))", single_src
+            )
+        finally:
+            sb_multi.cleanup()
+            sb_single.cleanup()
 
     def test_max_processes_default_and_clamping(self):
         """LinuxSandbox defaults max_processes to 1 and clamps non-positive values to 1."""
