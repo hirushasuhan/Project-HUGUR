@@ -4059,6 +4059,159 @@ class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
                 self.assertEqual(st_rt_none, 200)
                 self.assertTrue(d_rt_none.get("success"))
 
+    def test_required_workspace_params_rejected_in_central_dispatch(self):
+        """Missing or blank required query/body workspace params return HTTP 400 before route logic."""
+        with (
+            patch.object(
+                bridge_server.github_tools, "get_git_status_report"
+            ) as mock_st,
+            patch.object(bridge_server.github_tools, "get_github_ci_report") as mock_ci,
+            patch.object(
+                bridge_server.github_tools, "get_github_prs_report"
+            ) as mock_prs,
+        ):
+            for ep in ("/api/github/status", "/api/github/ci", "/api/github/prs"):
+                for suffix in ("", "?project_path=", "?project_path=%20%20"):
+                    st, data = self._request_json("GET", f"{ep}{suffix}")
+                    self.assertEqual(st, 400, f"Expected 400 for {ep}{suffix}")
+                    self.assertFalse(data.get("success"))
+                    self.assertEqual(data.get("error"), "Path cannot be empty.")
+            mock_st.assert_not_called()
+            mock_ci.assert_not_called()
+            mock_prs.assert_not_called()
+
+        for bad_body in ({}, {"path": None}, {"path": ""}, {"path": "   "}):
+            st, data = self._request_json(
+                "POST", "/api/projects/validate_path", bad_body
+            )
+            self.assertEqual(st, 400, f"Expected 400 for validate_path {bad_body}")
+            self.assertFalse(data.get("success"))
+            self.assertEqual(data.get("error"), "Path cannot be empty.")
+
+        # Conditional project-scope skills endpoints return 400 when project_path is blank
+        for ep, payload in (
+            (
+                "/api/skills/save_distilled",
+                {
+                    "name": "Blank Project Skill",
+                    "slug": "blank-proj",
+                    "skill_md": "# Blank",
+                    "scope": "project",
+                    "project_path": "   ",
+                },
+            ),
+            (
+                "/api/skills/update",
+                {
+                    "id": "proj_blank",
+                    "skill_md": "# Updated",
+                    "scope": "project",
+                    "project_path": "",
+                },
+            ),
+        ):
+            st, data = self._request_json("POST", ep, payload)
+            self.assertEqual(st, 400, f"Expected 400 for {ep} with blank project_path")
+            self.assertFalse(data.get("success"))
+            self.assertEqual(data.get("error"), "Path cannot be empty.")
+
+    def test_project_files_fallback_rejection_preserves_files_key(self):
+        """GET /api/projects/files returns {'files': [], 'error': ...} on fallback workspace rejection."""
+        with tempfile.TemporaryDirectory() as td_unreg:
+            fake_projects = {
+                "active_project": "StaleApp",
+                "projects": [{"name": "StaleApp", "path": td_unreg}],
+            }
+            fake_cf = MagicMock()
+            fake_cf.list_folders.return_value = []
+            # Make projects.json claim active_project points to a symlink/unregistered path
+            link_dir = Path(td_unreg) / "link_ws"
+            try:
+                os.symlink(td_unreg, str(link_dir), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                return
+            fake_projects["projects"] = [{"name": "StaleApp", "path": str(link_dir)}]
+            with (
+                patch.object(
+                    bridge_server, "load_projects_data", return_value=fake_projects
+                ),
+                patch.object(bridge_server, "_connected_folders_mgr", fake_cf),
+            ):
+                st, data = self._request_json("GET", "/api/projects/files")
+                self.assertEqual(st, 403)
+                self.assertEqual(data.get("files"), [])
+                self.assertIn("error", data)
+
+    def test_validate_local_directory_path_and_bridge_helpers(self):
+        """workspace_guard.validate_local_directory_path, set_model_storage_path, and _validate_safe_cli_dir enforce shared guards."""
+        from desktop import workspace_guard
+
+        with tempfile.TemporaryDirectory() as td:
+            valid_dir = Path(td)
+            nonexistent_dir = valid_dir / "not_created_yet"
+            link_dir = valid_dir / "sym_dir"
+            symlink_supported = True
+            try:
+                os.symlink(str(valid_dir), str(link_dir), target_is_directory=True)
+            except (OSError, NotImplementedError):
+                symlink_supported = False
+
+            bad_inputs = [
+                None,
+                "",
+                "   ",
+                "C:\\models\ncmd.exe",
+                "C:\\models\r\ncalc.exe",
+                "C:\\models\x00evil",
+                r"\\evil-smb\share",
+                "//evil-smb/share",
+                str(valid_dir) + ":ads_stream",
+            ]
+            if symlink_supported:
+                bad_inputs.append(str(link_dir))
+
+            for bad in bad_inputs:
+                self.assertIsNone(
+                    workspace_guard.validate_local_directory_path(bad),
+                    f"validate_local_directory_path should reject {bad!r}",
+                )
+                if isinstance(bad, str):
+                    self.assertFalse(
+                        set_model_storage_path(bad),
+                        f"set_model_storage_path should reject {bad!r}",
+                    )
+                    if bad:
+                        self.assertIsNone(
+                            bridge_server._validate_safe_cli_dir(Path(bad)),
+                            f"_validate_safe_cli_dir should reject {bad!r}",
+                        )
+
+            # Valid existing directory passes both require_existing_dir=False and True
+            self.assertEqual(
+                workspace_guard.validate_local_directory_path(
+                    str(valid_dir), require_existing_dir=True
+                ),
+                valid_dir.resolve(),
+            )
+            self.assertEqual(
+                bridge_server._validate_safe_cli_dir(valid_dir),
+                valid_dir.resolve(),
+            )
+
+            # Non-existent directory: allowed when require_existing_dir=False, rejected when True
+            self.assertEqual(
+                workspace_guard.validate_local_directory_path(
+                    str(nonexistent_dir), require_existing_dir=False
+                ),
+                nonexistent_dir.resolve(),
+            )
+            self.assertIsNone(
+                workspace_guard.validate_local_directory_path(
+                    str(nonexistent_dir), require_existing_dir=True
+                )
+            )
+            self.assertIsNone(bridge_server._validate_safe_cli_dir(nonexistent_dir))
+
 
 class TestBridgeRouteSecurityAudit(unittest.TestCase):
     """CI route-coverage audit: ensures security-sensitive /api/* routes have auth and automated guard tests."""

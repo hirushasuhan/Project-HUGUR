@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 try:
     from research import ingest
@@ -287,3 +287,43 @@ def resolve_workspace_file(
         return base, None, 404, "File not found."
 
     return base, target, 200, None
+
+
+def validate_local_directory_path(
+    candidate_path: Union[str, os.PathLike[str], None],
+    *,
+    require_existing_dir: bool = False,
+    expand_user: bool = True,
+) -> Optional[Path]:
+    """Validate a local directory path (no empty, control chars, UNC, ADS colons, or symlinks).
+
+    Returns the resolved Path on success, or None if validation fails.
+    """
+    if candidate_path is None:
+        return None
+    try:
+        raw_obj = os.fspath(candidate_path)
+    except TypeError:
+        return None
+    if isinstance(raw_obj, bytes):
+        return None
+    raw_str = str(raw_obj)
+    if not raw_str or any(ord(c) < 32 for c in raw_str):
+        return None
+    clean = raw_str.strip()
+    if not clean:
+        return None
+    if clean.startswith("\\\\") or clean.startswith("//"):
+        return None
+    if ingest.has_ads_colon(clean):
+        return None
+    try:
+        p_raw = Path(clean).expanduser() if expand_user else Path(clean)
+        if os.path.lexists(str(p_raw)) and ingest._is_symlink_or_reparse(str(p_raw)):
+            return None
+        resolved = p_raw.resolve()
+        if require_existing_dir and not resolved.is_dir():
+            return None
+        return resolved
+    except OSError:
+        return None
