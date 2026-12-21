@@ -25393,8 +25393,11 @@ def _should_queue_local_compare_models(
                     sizes_map[str(item["name"]).strip().lower()] = float(
                         item["size"]
                     ) / (1024.0**3)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log.debug(
+                "Failed to fetch Ollama model sizes for compare VRAM estimate: %s",
+                exc,
+            )
 
     total_required_gb = (
         sum(_estimate_local_model_vram_gb(m, sizes_map) for m in local_models) + 1.5
@@ -25427,15 +25430,18 @@ def _persist_chat_turn_and_enrich(
         "topic_id": resolved_topic_id,
         "workspace_attached": bool(_tr_meta.get("attach_workspace", False)),
         "model": res.get("model", fallback_model),
-        "compare_group_id": str(
-            res.get("compare_group_id") or body.get("compare_group_id") or ""
-        ),
-        "compare_telemetry": res.get("compare_telemetry"),
         "openui_profile": res.get("openui_profile", "off"),
         "inference_telemetry": res.get("inference_telemetry"),
         "context_telemetry": res.get("context_telemetry"),
         "timestamp": time.strftime("%I:%M %p"),
     }
+    compare_group_id = str(
+        res.get("compare_group_id") or body.get("compare_group_id") or ""
+    ).strip()
+    if compare_group_id:
+        assistant_rec["compare_group_id"] = compare_group_id
+    if res.get("compare_telemetry") is not None:
+        assistant_rec["compare_telemetry"] = res.get("compare_telemetry")
     dag_parent = body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
     dag_meta = _chat_job_manager.save_turn_to_session_disk(
         session_id,

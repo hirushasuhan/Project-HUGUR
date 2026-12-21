@@ -21360,13 +21360,15 @@ function activateCustomModelOption(optEl) {
   }
   const val = optEl.getAttribute("data-value");
   if (!val) return;
-  if (compareMode) {
+  if (typeof compareMode !== "undefined" && compareMode) {
     const virtualSet = new Set(["auto", "auto:fast", "auto:smart", "fusion"]);
     if (virtualSet.has(val.toLowerCase())) {
       showToast("Select 2 to 4 concrete local or cloud models for side-by-side comparison.", "info", "Compare Mode");
       return;
     }
-    toggleCompareModelSelection(val);
+    if (typeof toggleCompareModelSelection === "function") {
+      toggleCompareModelSelection(val);
+    }
     return;
   }
   selectCustomModel(val, { restoreFocus: true });
@@ -21435,7 +21437,9 @@ function setupCustomModelDropdown() {
     }
   });
 
-  setupCompareModeToggle();
+  if (typeof setupCompareModeToggle === "function") {
+    setupCompareModeToggle();
+  }
 
   if (!customModelMenuController) {
     trigger.addEventListener("keydown", (e) => {
@@ -21875,18 +21879,20 @@ function populateModelSelectors(models) {
         }
         grpProv.appendChild(opt);
 
+        const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+        const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
         const optTitle = isOffline ? "Offline Mode: Cloud model disabled" : mName;
-        const isCmpChecked = compareMode && compareModels.includes(mName);
-        const optRole = compareMode ? "menuitemcheckbox" : "menuitemradio";
-        const optAriaChecked = compareMode ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
+        const isCmpChecked = isCompareActive && activeCompareModels.includes(mName);
+        const optRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+        const optAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
         subItemsHtml += `
           <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${optRole}" aria-checked="${optAriaChecked}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(mName)}" title="${escapeHtml(optTitle)}">
             <div class="cmd-opt-main">
-              ${compareMode ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>` : ''}
+              ${isCompareActive ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>` : ''}
               <span class="cmd-opt-name">${escapeHtml(mName)}</span>
               <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
             </div>
-            ${(!compareMode && isAct) ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+            ${(!isCompareActive && isAct) ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
           </div>
         `;
       });
@@ -21948,18 +21954,20 @@ function populateModelSelectors(models) {
       }
       grpCloud.appendChild(opt);
 
+      const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+      const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
       const customOptTitle = isOffline ? "Offline Mode: Custom endpoint disabled" : cm.model_name;
-      const isCmpChecked = compareMode && compareModels.includes(cm.model_name);
-      const optRole = compareMode ? "menuitemcheckbox" : "menuitemradio";
-      const optAriaChecked = compareMode ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
+      const isCmpChecked = isCompareActive && activeCompareModels.includes(cm.model_name);
+      const optRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+      const optAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
       customSubHtml += `
         <div class="cmd-option ${isOffline ? 'is-offline-disabled' : ''} ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${optRole}" aria-checked="${optAriaChecked}" ${isOffline ? 'aria-disabled="true"' : ''} tabindex="-1" data-value="${escapeHtml(cm.model_name)}" title="${escapeHtml(customOptTitle)}">
           <div class="cmd-opt-main">
-            ${compareMode ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>` : ''}
+            ${isCompareActive ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>` : ''}
             <span class="cmd-opt-name">${escapeHtml(cm.model_name)}</span>
             <span class="cmd-tier-pill ${badge.cssClass}">${badge.label}${isOffline ? ' (Offline)' : ''}</span>
           </div>
-          ${(!compareMode && isAct) ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
+          ${(!isCompareActive && isAct) ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}
         </div>
       `;
     });
@@ -22024,13 +22032,15 @@ function populateModelSelectors(models) {
         ? `<span class="cmd-fit-badge ${fitFmt.cssClass}" title="${escapeHtml(fitInfo.advisory || fitFmt.label)}">${escapeHtml(fitFmt.label)}</span>`
         : `<span class="cmd-fit-badge">${escapeHtml(badge.label)}</span>`;
 
-      const isCmpChecked = compareMode && compareModels.includes(m.name);
-      const localRole = compareMode ? "menuitemcheckbox" : "menuitemradio";
-      const localAriaChecked = compareMode ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
+      const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+      const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+      const isCmpChecked = isCompareActive && activeCompareModels.includes(m.name);
+      const localRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
+      const localAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
       localHtml += `
         <div class="cmd-option is-local-model ${isAct ? 'is-active' : ''} ${isCmpChecked ? 'is-compare-checked' : ''}" role="${localRole}" aria-checked="${localAriaChecked}" tabindex="-1" data-value="${escapeHtml(m.name)}">
           <div class="cmd-local-left">
-            ${compareMode
+            ${isCompareActive
               ? `<span class="cmd-compare-checkbox" aria-hidden="true">${isCmpChecked ? '✓' : ''}</span>`
               : `<span class="cmd-local-check-slot">${isAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ''}</span>`
             }
@@ -22052,10 +22062,13 @@ function populateModelSelectors(models) {
   // Assemble left column of unified popover (Local Models first, then Routing Strategies & Cloud Providers)
   if (modelsColEl) {
     let fullMenuHtml = "";
-    if (compareMode) {
+    const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+    const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+    const maxCompareModels = typeof COMPARE_MAX_MODELS !== "undefined" ? COMPARE_MAX_MODELS : 4;
+    if (isCompareActive) {
       fullMenuHtml += `
         <div class="cmd-compare-banner" id="cmd-compare-banner">
-          <span class="cmd-compare-banner-title">Compare (${compareModels.length}/${COMPARE_MAX_MODELS})</span>
+          <span class="cmd-compare-banner-title">Compare (${activeCompareModels.length}/${maxCompareModels})</span>
           <div class="cmd-compare-banner-actions">
             <button type="button" class="cmd-compare-banner-btn" id="cmd-compare-clear-btn">Clear</button>
             <button type="button" class="cmd-compare-banner-btn is-primary" id="cmd-compare-done-btn">Done</button>
@@ -22094,9 +22107,13 @@ function populateModelSelectors(models) {
     if (cmpClearBtn) {
       cmpClearBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        compareModels = [];
+        if (typeof compareModels !== "undefined") {
+          compareModels = [];
+        }
         try { localStorage.setItem("hugur_compare_models", "[]"); } catch (_) {}
-        syncCompareModeUi();
+        if (typeof syncCompareModeUi === "function") {
+          syncCompareModeUi();
+        }
         populateModelSelectors(availableModels);
       });
     }
@@ -30696,12 +30713,14 @@ function updateUnifiedHeaderTrigger() {
   const barFill = document.getElementById("header-vram-bar-fill");
 
   let displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
-  if (compareMode) {
-    if (compareModels.length >= 2) {
-      const head = compareModels.slice(0, 2).join(" + ");
-      displayName = compareModels.length > 2 ? `${head} (+${compareModels.length - 2})` : head;
-    } else if (compareModels.length === 1) {
-      displayName = `${compareModels[0]} + pick 1 more`;
+  const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
+  const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+  if (isCompareActive) {
+    if (activeCompareModels.length >= 2) {
+      const head = activeCompareModels.slice(0, 2).join(" + ");
+      displayName = activeCompareModels.length > 2 ? `${head} (+${activeCompareModels.length - 2})` : head;
+    } else if (activeCompareModels.length === 1) {
+      displayName = `${activeCompareModels[0]} + pick 1 more`;
     } else {
       displayName = "Select 2–4 models...";
     }
