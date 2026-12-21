@@ -27081,6 +27081,7 @@ function setupDeveloperLogsAndHealth() {
 
   // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS) & Escape for popover
   document.addEventListener("keydown", (e) => {
+    if (shouldBlockGlobalShortcutForModal(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
       e.preventDefault();
       closePopover();
@@ -28862,6 +28863,7 @@ function setupDesktopContextMenu() {
 
   // Desktop Global Shortcuts & Browser Interceptions
   window.addEventListener("keydown", (e) => {
+    if (shouldBlockGlobalShortcutForModal(e)) return;
     const modKey = e.ctrlKey || e.metaKey;
     const isEditableTarget = isEditableKeyboardTarget(e.target);
 
@@ -28923,10 +28925,9 @@ function setupDesktopContextMenu() {
       return;
     }
 
-    // 3. Tab switching shortcuts: Ctrl + 1..8 (when not typing in an input)
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "8") {
-      const isInput = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA");
-      if (!isInput) {
+    // 3. Tab switching shortcuts: Ctrl/Cmd + 1..8 (when not inside an editable target)
+    if (modKey && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "8") {
+      if (!isEditableTarget) {
         e.preventDefault();
         const tabs = ["chat", "cowork", "projects", "skills", "models", "cloud", "developer", "settings"];
         const idx = parseInt(e.key, 10) - 1;
@@ -31745,9 +31746,10 @@ function renderHubQueue(jobs) {
 }
 
 let _modalA11yInitialized = false;
+let _modalA11yController = null;
 
 function setupModalAccessibilityController() {
-  if (_modalA11yInitialized) return;
+  if (_modalA11yInitialized) return _modalA11yController;
   _modalA11yInitialized = true;
 
   const FOCUSABLE_SELECTOR = [
@@ -32231,6 +32233,97 @@ function setupModalAccessibilityController() {
       }
     }
   }, true);
+
+  function getTopModal() {
+    syncOpenModals();
+    if (openStack.length === 0) return null;
+    const topModal = openStack[openStack.length - 1].modal;
+    return topModal && isModalVisible(topModal) ? topModal : null;
+  }
+
+  function hasOpenModal() {
+    return getTopModal() !== null;
+  }
+
+  function closeModal(modal, options = {}) {
+    if (!modal) return { closed: false, previousFocus: null };
+    const skipRestoreFocus = Boolean(
+      options && typeof options === "object" && !(options instanceof Event) && options.skipRestoreFocus
+    );
+
+    let idx = openStack.findIndex((entry) => entry.modal === modal);
+    let wasOpen = idx !== -1;
+    let previousFocus = null;
+
+    if (!wasOpen && isModalVisible(modal)) {
+      wasOpen = true;
+      previousFocus = findPreviousFocusFor(modal);
+    }
+
+    modal.classList.add("hidden");
+    if (modal.style && modal.style.display) {
+      modal.style.display = "";
+    }
+
+    idx = openStack.findIndex((entry) => entry.modal === modal);
+    if (idx !== -1) {
+      const [entry] = openStack.splice(idx, 1);
+      previousFocus = entry.previousFocus || previousFocus;
+    }
+
+    if (wasOpen) {
+      syncInertState();
+      if (!skipRestoreFocus) {
+        restoreFocus(previousFocus);
+      }
+    }
+
+    return { closed: wasOpen, previousFocus };
+  }
+
+  _modalA11yController = {
+    hasOpenModal,
+    getTopModal,
+    closeModal,
+    restoreFocus,
+  };
+  return _modalA11yController;
+}
+
+function shouldBlockGlobalShortcutForModal(e) {
+  const topModal = _modalA11yController
+    ? _modalA11yController.getTopModal()
+    : Array.from(document.querySelectorAll(".modal-backdrop, #chat-interactive-dock"))
+        .filter(isElementVisibleOverlay)
+        .pop() || null;
+  if (!topModal) return false;
+
+  const modKey = Boolean(e && (e.ctrlKey || e.metaKey));
+  const key = String((e && e.key) || "");
+
+  // Allow Ctrl+K / Cmd+K to close Command Palette when it is topmost
+  if (
+    topModal.id === "command-palette-modal" &&
+    modKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    (key === "k" || key === "K")
+  ) {
+    return false;
+  }
+
+  // Allow Ctrl+/ / Cmd+/ to close Keyboard Shortcuts Help modal when it is topmost
+  if (
+    topModal.id === "shortcuts-help-modal" &&
+    modKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    (key === "/" || (e && e.code === "Slash"))
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 // ==========================================================================
@@ -32465,8 +32558,26 @@ function updateCommandPaletteSelection(nextIndex) {
 
 function executeCommandPaletteItem(item) {
   if (!item || typeof item.run !== "function") return;
-  closeCommandPalette();
+  const closeResult = closeCommandPalette({ skipRestoreFocus: true });
   item.run();
+
+  const hasOpenModal = Boolean(_modalA11yController && _modalA11yController.hasOpenModal());
+  const appContainer = document.querySelector(".app-container");
+  const active = document.activeElement;
+  const focusedInsideApp = Boolean(
+    appContainer &&
+    active &&
+    active !== document.body &&
+    appContainer.contains(active)
+  );
+
+  if (!hasOpenModal && !focusedInsideApp && closeResult && closeResult.previousFocus) {
+    if (_modalA11yController && typeof _modalA11yController.restoreFocus === "function") {
+      _modalA11yController.restoreFocus(closeResult.previousFocus);
+    } else if (typeof closeResult.previousFocus.focus === "function") {
+      try { closeResult.previousFocus.focus(); } catch (_) {}
+    }
+  }
 }
 
 function renderCommandPalette(rawQuery = "") {
@@ -32533,10 +32644,15 @@ function openCommandPalette() {
   }
 }
 
-function closeCommandPalette() {
+function closeCommandPalette(options = {}) {
   const modal = document.getElementById("command-palette-modal");
-  if (!modal) return;
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
   modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
 }
 
 function toggleCommandPalette() {
@@ -32585,10 +32701,15 @@ function openShortcutsHelpModal() {
   modal.classList.remove("hidden");
 }
 
-function closeShortcutsHelpModal() {
+function closeShortcutsHelpModal(options = {}) {
   const modal = document.getElementById("shortcuts-help-modal");
-  if (!modal) return;
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
   modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
 }
 
 function toggleShortcutsHelpModal() {
