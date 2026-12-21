@@ -227,6 +227,8 @@ At B1, all desktop right-side drawers (`#security-verification-drawer`, `#branch
 
 ## 3. Trust Boundary Inventory
 
+At B1, one right-side drawer coordinator keeps the Security, Branches, Documents, VRAM, and MCP App drawers mutually exclusive, synchronizes focus and ARIA state, and directs MCP policy edits through the confirmed MCP Studio control (T125). The vault badge uses the runtime storage summary instead of assuming DPAPI on every platform.
+
 At B1, the bare `?` global shortcut was removed; Keyboard Shortcuts remains available through Ctrl+/ without stealing focus from non-editable controls (T124).
 
 At B1, the MCP inspector and Model Hub use semantic controls, keyboard navigation, and text-only rendering for untrusted names (T114, T115). Native MCP App renderers and OpenUI slots keep generated content within the existing host boundary (T116); the removed inline terminal permission dock no longer supplies a second permission surface (T123). The remaining risk is that an authenticated local client can still submit misleading labels or content, so the bridge and ToolBroker remain the enforcement points.
