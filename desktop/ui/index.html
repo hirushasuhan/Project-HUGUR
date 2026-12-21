@@ -430,8 +430,12 @@
                   <span>Branches (<span id="branches-count-badge">0</span>)</span>
                 </button>
                 <button type="button" id="btn-toggle-documents-drawer" class="btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
                   <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
+                </button>
+                <button type="button" id="btn-toggle-prompts-drawer" class="btn-toggle-branches btn-toggle-prompts" aria-expanded="false" aria-controls="prompts-drawer" title="Toggle Prompt Templates Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                  <span>Prompts (<span id="prompts-count-badge">0</span>)</span>
                 </button>
                 <div class="chat-header-actions flex-center-gap">
                   <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
@@ -860,6 +864,130 @@
             </div>
             <div class="documents-drawer-footer">
               <span class="rag-footer-status" id="rag-footer-status">Local SQLite RAG · Offline</span>
+              <span class="rag-status-dot" aria-hidden="true"></span>
+            </div>
+          </aside>
+          <!-- Right-side Collapsible Prompt Templates Drawer -->
+          <aside class="prompts-drawer collapsed" id="prompts-drawer" aria-label="Prompt Templates" aria-hidden="true" inert>
+            <div class="prompts-drawer-header">
+              <div class="prompts-drawer-title-group">
+                <h2 class="prompts-drawer-title">Prompts</h2>
+              </div>
+              <div class="prompts-drawer-header-actions">
+                <button type="button" class="btn-prompt-icon-action" id="btn-import-prompts" title="Import JSON (Open WebUI compatible)" aria-label="Import prompt templates JSON">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                </button>
+                <button type="button" class="btn-prompt-icon-action" id="btn-export-prompts" title="Export JSON" aria-label="Export prompt templates JSON">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                </button>
+                <button type="button" class="btn btn-primary btn-xs btn-new-prompt" id="btn-new-prompt">+ New Prompt</button>
+                <button type="button" class="btn-close-prompts-drawer" id="btn-close-prompts-drawer" title="Collapse prompts drawer" aria-label="Collapse prompts drawer">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                </button>
+                <input type="file" id="prompts-import-file-input" class="hidden" accept=".json,application/json" aria-label="Select prompt templates JSON file to import" />
+              </div>
+            </div>
+            <div class="prompts-drawer-controls">
+              <div class="prompts-search-wrap">
+                <svg class="prompts-search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="text" id="prompts-search-input" class="prompts-search-input" placeholder="Search prompts or /commands..." aria-label="Search prompts or slash commands" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="prompts-filter-row">
+                <div class="prompts-scope-pills" id="prompts-scope-pills" role="group" aria-label="Prompt scope filter">
+                  <button type="button" class="prompt-scope-pill active" data-prompt-scope="all" aria-pressed="true">All</button>
+                  <button type="button" class="prompt-scope-pill" data-prompt-scope="global" aria-pressed="false">Global</button>
+                  <button type="button" class="prompt-scope-pill" data-prompt-scope="workspace" aria-pressed="false">Workspace</button>
+                </div>
+                <select id="prompts-category-filter" class="prompts-category-select" aria-label="Filter prompts by category">
+                  <option value="all">All Categories</option>
+                </select>
+              </div>
+            </div>
+            <div class="prompts-drawer-body">
+              <!-- Import Preview Panel -->
+              <div id="prompt-import-preview-panel" class="prompt-import-preview hidden" role="region" aria-label="Import prompt templates preview">
+                <div class="prompt-editor-header">
+                  <span class="prompt-editor-heading">Import Preview</span>
+                  <span class="prompt-import-summary" id="prompt-import-summary">0 templates</span>
+                </div>
+                <div class="prompt-import-list" id="prompt-import-list"></div>
+                <div class="prompt-editor-actions">
+                  <button type="button" class="btn btn-xs" id="btn-cancel-prompt-import">Cancel</button>
+                  <button type="button" class="btn btn-primary btn-xs" id="btn-confirm-prompt-import">Import Templates</button>
+                </div>
+              </div>
+
+              <!-- Create / Edit Prompt Form -->
+              <form id="prompt-editor-panel" class="prompt-editor-panel hidden" novalidate>
+                <div class="prompt-editor-header">
+                  <span class="prompt-editor-heading" id="prompt-editor-heading">New Prompt Template</span>
+                  <button type="button" class="btn-prompt-icon-action" id="btn-close-prompt-editor" title="Close editor" aria-label="Close prompt editor">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                  </button>
+                </div>
+                <input type="hidden" id="prompt-form-id" value="" />
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-command">Slash Trigger</label>
+                  <input type="text" id="prompt-form-command" class="form-input form-input-sm font-mono-target" placeholder="/review" maxlength="64" autocomplete="off" spellcheck="false" required />
+                  <div id="prompt-command-preview" class="prompt-form-hint">Normalized: /review</div>
+                  <div id="prompt-command-collision-warning" class="prompt-collision-warning hidden" role="alert"></div>
+                </div>
+                <div class="prompt-form-row">
+                  <div class="prompt-form-field">
+                    <label class="prompt-form-label" for="prompt-form-title">Title</label>
+                    <input type="text" id="prompt-form-title" class="form-input form-input-sm" placeholder="Code Review" maxlength="120" autocomplete="off" />
+                  </div>
+                  <div class="prompt-form-field">
+                    <label class="prompt-form-label" for="prompt-form-category">Category</label>
+                    <input type="text" id="prompt-form-category" class="form-input form-input-sm" placeholder="Engineering" maxlength="48" autocomplete="off" />
+                  </div>
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-scope">Scope</label>
+                  <select id="prompt-form-scope" class="form-input form-input-sm">
+                    <option value="global">Global (All Chats)</option>
+                    <option value="workspace">Workspace (Active Project)</option>
+                  </select>
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-description">Description</label>
+                  <input type="text" id="prompt-form-description" class="form-input form-input-sm" placeholder="Structured code review for correctness and edge cases" maxlength="400" autocomplete="off" />
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-content">Prompt Content</label>
+                  <textarea id="prompt-form-content" class="form-input form-input-sm prompt-form-textarea" rows="5" placeholder="Review this {{language | select:options=[&quot;Python&quot;,&quot;JavaScript&quot;,&quot;Rust&quot;]}} snippet ({{CURRENT_DATE}}):&#10;&#10;{{CLIPBOARD}}" required></textarea>
+                </div>
+                <div class="prompt-helper-chips-section">
+                  <span class="prompt-helper-label">Insert Variable</span>
+                  <div class="prompt-helper-chips" id="prompt-helper-chips">
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CLIPBOARD}}">{{CLIPBOARD}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CURRENT_DATE}}">{{CURRENT_DATE}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CURRENT_DATETIME}}">{{CURRENT_DATETIME}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{USER_NAME}}">{{USER_NAME}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{WORKSPACE_PATH}}">{{WORKSPACE_PATH}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{topic | text:required}}">{{text:required}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{focus | textarea}}">{{textarea}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var='{{language | select:options=["Python","JavaScript","Rust"]}}'>{{select}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{due_date | date}}">{{date}}</button>
+                  </div>
+                </div>
+                <div id="prompt-form-error" class="prompt-form-error hidden" role="alert"></div>
+                <div class="prompt-editor-actions">
+                  <button type="button" class="btn btn-xs btn-danger-outline hidden" id="btn-delete-prompt-editing">Delete</button>
+                  <div class="prompt-editor-actions-right">
+                    <button type="button" class="btn btn-xs" id="btn-cancel-prompt-editor">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-xs" id="btn-save-prompt">Save Prompt</button>
+                  </div>
+                </div>
+              </form>
+
+              <!-- Saved Prompt Cards -->
+              <div class="prompts-drawer-list" id="prompts-drawer-list" tabindex="0" role="region" aria-label="Saved prompt templates">
+                <div class="prompts-drawer-empty">No saved prompt templates yet. Click + New Prompt or Import JSON to build your library.</div>
+              </div>
+            </div>
+            <div class="prompts-drawer-footer">
+              <span class="prompts-footer-status" id="prompts-footer-status">Local Prompt Library · Offline</span>
               <span class="rag-status-dot" aria-hidden="true"></span>
             </div>
           </aside>
@@ -4005,6 +4133,34 @@
         <span class="text-xs text-muted">Press <kbd class="command-palette-kbd">Ctrl+K</kbd> anytime to open the Command Palette</span>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-done-shortcuts-modal">Close</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Fill Prompt Variables Modal -->
+  <div id="prompt-variables-modal" class="prompt-variables-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prompt-vars-modal-title">
+    <div class="prompt-variables-modal-card">
+      <div class="prompt-vars-modal-header">
+        <h2 class="prompt-vars-modal-title" id="prompt-vars-modal-title">
+          Fill Prompt Variables — <span class="prompt-vars-modal-cmd font-mono-target" id="prompt-vars-modal-cmd">/prompt</span>
+        </h2>
+        <button type="button" class="btn-close-modal" id="btn-close-prompt-vars-modal" title="Close" aria-label="Close Fill Prompt Variables modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="prompt-vars-form" class="prompt-vars-form" novalidate>
+        <div class="prompt-vars-modal-body">
+          <div id="prompt-vars-auto-chip" class="prompt-vars-auto-chip hidden" role="status">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="2" width="6" height="4" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path></svg>
+            <span id="prompt-vars-auto-chip-text" class="font-mono-target"></span>
+          </div>
+          <div id="prompt-vars-fields" class="prompt-vars-fields"></div>
+          <div id="prompt-vars-error" class="prompt-form-error hidden" role="alert"></div>
+        </div>
+        <div class="prompt-vars-modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-prompt-vars">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-insert-prompt-vars">Insert into Chat</button>
+        </div>
+      </form>
     </div>
   </div>
 

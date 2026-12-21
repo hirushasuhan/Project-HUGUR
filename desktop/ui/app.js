@@ -3383,30 +3383,33 @@ function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) {
   for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) {
     if (SLASH_COMMANDS[i]._dynamic) SLASH_COMMANDS.splice(i, 1);
   }
-  const existingSet = new Set(SLASH_COMMANDS.map((c) => c.cmd));
+  const existingSet = new Set(SLASH_COMMANDS.map((c) => c.cmd.toLowerCase()));
   (pluginCommands || []).forEach((pc) => {
-    if (pc && pc.cmd && !existingSet.has(pc.cmd)) {
+    if (pc && pc.cmd && !existingSet.has(String(pc.cmd).toLowerCase())) {
       SLASH_COMMANDS.push({
         cmd: pc.cmd,
         desc: pc.desc || "Workflow Skill",
         cat: pc.cat || "Workflow Skill",
         _dynamic: true,
       });
-      existingSet.add(pc.cmd);
+      existingSet.add(String(pc.cmd).toLowerCase());
     }
   });
   (mcpPrompts || []).forEach((p) => {
     const cmdStr = `/mcp:${p.server_name}:${p.name}`;
-    if (!existingSet.has(cmdStr)) {
+    if (!existingSet.has(cmdStr.toLowerCase())) {
       SLASH_COMMANDS.push({
         cmd: cmdStr,
         desc: p.description || "MCP Server Prompt",
         cat: "MCP Prompt",
         _dynamic: true,
       });
-      existingSet.add(cmdStr);
+      existingSet.add(cmdStr.toLowerCase());
     }
   });
+  if (typeof mergeUserPromptTemplatesIntoSlashCommands === "function") {
+    mergeUserPromptTemplatesIntoSlashCommands();
+  }
 }
 
 function setupPcControlBar() {
@@ -3806,7 +3809,18 @@ function setupSlashCommands() {
   }
 
   function applySlashCommand(cmd) {
-    const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(cmd || "").toLowerCase());
+    const lowerCmd = String(cmd || "").trim().toLowerCase();
+    const matchedEntry = SLASH_COMMANDS.find(
+      (c) => String(c.cmd || "").toLowerCase() === lowerCmd
+    );
+    if (matchedEntry && matchedEntry._isPromptTemplate && matchedEntry._template) {
+      chatAutocompleteController.close("slash", { restoreFocus: false });
+      if (typeof invokePromptTemplate === "function") {
+        invokePromptTemplate(matchedEntry._template, { fromSlash: true });
+        return;
+      }
+    }
+    const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(lowerCmd);
     chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
     chatAutocompleteController.close("slash", { restoreFocus: true });
     resizeChatInput();
@@ -5133,6 +5147,9 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
   if (open) {
     if (typeof toggleBranchesDrawer === "function") {
       toggleBranchesDrawer(false);
+    }
+    if (typeof setPromptsDrawerOpen === "function") {
+      setPromptsDrawerOpen(false);
     }
     drawer.classList.remove("collapsed");
     drawer.removeAttribute("inert");
@@ -6498,6 +6515,9 @@ function toggleBranchesDrawer(forceOpen) {
   if (shouldOpen) {
     if (typeof setDocumentsDrawerOpen === "function") {
       setDocumentsDrawerOpen(false);
+    }
+    if (typeof setPromptsDrawerOpen === "function") {
+      setPromptsDrawerOpen(false);
     }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
@@ -8906,6 +8926,7 @@ function setupChat() {
   initChatHistory();
   initChatParamsInspector();
   setupSlashCommands();
+  setupPromptsDrawer();
   setupMentionAutocomplete();
   setupPcControlBar();
   initSkillDistillModal();
@@ -13625,6 +13646,9 @@ async function loadProjects() {
 
     if (activeProjectPath) {
       loadProjectFiles(activeProjectPath);
+    }
+    if (typeof loadPromptTemplates === "function") {
+      loadPromptTemplates();
     }
     return;
   }
@@ -33525,4 +33549,1123 @@ function setupDeveloperLocalServer() {
   }
 
   _devRenderQuickConnectSnippet();
+}
+
+// ==========================================================================
+// Prompt Templates Drawer, Slash Expansion & Fill Prompt Variables Modal
+// ==========================================================================
+const PROMPT_SYSTEM_VARIABLES = new Set([
+  "CLIPBOARD",
+  "CURRENT_DATE",
+  "CURRENT_DATETIME",
+  "USER_NAME",
+  "WORKSPACE_PATH",
+]);
+
+let userPromptTemplates = [];
+let promptTemplateUserName = "User";
+const _promptDrawerState = {
+  search: "",
+  scope: "all",
+  category: "all",
+  editingId: "",
+  pendingImportItems: null,
+  wired: false,
+};
+let _promptVarsModalSession = null;
+
+function normalizePromptSlug(raw) {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+/, "")
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "");
+  if (!cleaned) return "";
+  return `/${cleaned.slice(0, 63)}`;
+}
+
+function isBuiltInSlashCommand(normalizedCmd) {
+  if (!normalizedCmd) return false;
+  const low = normalizedCmd.toLowerCase();
+  return SLASH_COMMANDS.some(
+    (entry) => !entry._dynamic && !entry._isPromptTemplate && String(entry.cmd || "").toLowerCase() === low
+  );
+}
+
+function parsePromptVariableOptions(rawSpec) {
+  const optMatch = rawSpec.match(/options\s*=\s*(\[[^\]]*\])/i);
+  if (!optMatch) return [];
+  const bracketStr = optMatch[1];
+  try {
+    const parsed = JSON.parse(bracketStr);
+    if (Array.isArray(parsed)) {
+      return parsed.map((v) => String(v)).filter((v) => v.length > 0);
+    }
+  } catch (_) {
+    // Fallback for single-quoted or unquoted comma-separated options
+    const inner = bracketStr.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner
+      .split(",")
+      .map((s) => s.trim().replace(/^['"]|['"]$/g, ""))
+      .filter((v) => v.length > 0);
+  }
+  return [];
+}
+
+function parsePromptVariableQuotedAttr(rawSpec, attrName) {
+  const re = new RegExp(`${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^:\\s]+))`, "i");
+  const m = rawSpec.match(re);
+  if (!m) return "";
+  return m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : (m[3] || "");
+}
+
+function parsePromptTemplateVariables(content) {
+  const text = String(content || "");
+  const tokenRe = /\{\{\s*([^{}]+?)\s*\}\}/g;
+  const systemVars = new Set();
+  const customMap = new Map();
+  const displayChips = [];
+  const seenChips = new Set();
+
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    const inner = String(match[1] || "").trim();
+    if (!inner) continue;
+    const pipeIdx = inner.indexOf("|");
+    const rawName = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+    const rawSpec = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : "";
+    if (!rawName) continue;
+
+    if (PROMPT_SYSTEM_VARIABLES.has(rawName)) {
+      systemVars.add(rawName);
+      const chip = `{{${rawName}}}`;
+      if (!seenChips.has(chip)) {
+        seenChips.add(chip);
+        displayChips.push(chip);
+      }
+      continue;
+    }
+
+    const chip = `{{${rawName}}}`;
+    if (!seenChips.has(chip)) {
+      seenChips.add(chip);
+      displayChips.push(chip);
+    }
+
+    let fieldType = "text";
+    let required = false;
+    let options = [];
+    let defaultVal = "";
+    let placeholder = "";
+
+    if (rawSpec) {
+      const lowerSpec = rawSpec.toLowerCase();
+      const headType = lowerSpec.split(":")[0].trim();
+      if (["text", "textarea", "select", "date"].includes(headType)) {
+        fieldType = headType;
+      }
+      if (/(^|:|\s)required($|:|\s)/i.test(rawSpec)) {
+        required = true;
+      }
+      options = parsePromptVariableOptions(rawSpec);
+      if (options.length > 0 && fieldType === "text") {
+        fieldType = "select";
+      }
+      defaultVal = parsePromptVariableQuotedAttr(rawSpec, "default");
+      placeholder = parsePromptVariableQuotedAttr(rawSpec, "placeholder");
+    }
+
+    const existing = customMap.get(rawName);
+    if (!existing) {
+      customMap.set(rawName, {
+        name: rawName,
+        label: rawName.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+        type: fieldType,
+        required,
+        options,
+        defaultValue: defaultVal,
+        placeholder,
+      });
+    } else {
+      if (required) existing.required = true;
+      if (existing.type === "text" && fieldType !== "text") existing.type = fieldType;
+      if (options.length > 0 && existing.options.length === 0) existing.options = options;
+      if (defaultVal && !existing.defaultValue) existing.defaultValue = defaultVal;
+      if (placeholder && !existing.placeholder) existing.placeholder = placeholder;
+    }
+  }
+
+  return {
+    systemVars,
+    customVars: Array.from(customMap.values()),
+    displayChips,
+  };
+}
+
+async function resolvePromptSystemVariables(systemVarsSet) {
+  const now = new Date();
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const dateStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const datetimeStr = `${dateStr} ${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+
+  const values = {
+    CURRENT_DATE: dateStr,
+    CURRENT_DATETIME: datetimeStr,
+    USER_NAME: promptTemplateUserName || "User",
+    WORKSPACE_PATH: activeProjectPath || "(no workspace attached)",
+    CLIPBOARD: "",
+  };
+  let clipboardStatus = "";
+
+  // Read clipboard strictly on explicit invocation of a template containing {{CLIPBOARD}}
+  if (systemVarsSet && systemVarsSet.has("CLIPBOARD")) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+        const clipText = await navigator.clipboard.readText();
+        values.CLIPBOARD = typeof clipText === "string" ? clipText : "";
+        if (values.CLIPBOARD) {
+          const lineCount = values.CLIPBOARD.split(/\r?\n/).length;
+          clipboardStatus = `Clipboard: ${lineCount} ${lineCount === 1 ? "line" : "lines"} attached`;
+        } else {
+          clipboardStatus = "Clipboard: empty";
+        }
+      } else {
+        clipboardStatus = "Clipboard: unavailable";
+      }
+    } catch (_) {
+      values.CLIPBOARD = "";
+      clipboardStatus = "Clipboard: unavailable";
+    }
+  }
+
+  return { values, clipboardStatus };
+}
+
+function substitutePromptTemplate(content, systemValues, customValues) {
+  return String(content || "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (full, inner) => {
+    const trimmed = String(inner || "").trim();
+    const pipeIdx = trimmed.indexOf("|");
+    const name = (pipeIdx >= 0 ? trimmed.slice(0, pipeIdx) : trimmed).trim();
+    if (!name) return full;
+    if (Object.prototype.hasOwnProperty.call(systemValues, name)) {
+      return systemValues[name];
+    }
+    if (Object.prototype.hasOwnProperty.call(customValues, name)) {
+      return customValues[name];
+    }
+    return full;
+  });
+}
+
+function mergeUserPromptTemplatesIntoSlashCommands() {
+  for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) {
+    if (SLASH_COMMANDS[i]._isPromptTemplate) SLASH_COMMANDS.splice(i, 1);
+  }
+  const existingSet = new Set(SLASH_COMMANDS.map((c) => String(c.cmd || "").toLowerCase()));
+  (userPromptTemplates || []).forEach((tpl) => {
+    const cmd = String(tpl && tpl.command ? tpl.command : "").trim();
+    if (!cmd) return;
+    const low = cmd.toLowerCase();
+    // Never overwrite built-in commands or earlier colliding entries
+    if (existingSet.has(low)) return;
+    SLASH_COMMANDS.push({
+      cmd,
+      desc: tpl.description || tpl.title || "Saved Prompt Template",
+      cat: tpl.scope === "workspace" ? "Prompt · Workspace" : "Prompt",
+      _dynamic: true,
+      _isPromptTemplate: true,
+      _template: tpl,
+    });
+    existingSet.add(low);
+  });
+}
+
+function insertExpandedPromptIntoComposer(expandedText, options = {}) {
+  if (!chatInput) return;
+  const text = String(expandedText || "");
+  if (options.fromSlash || !chatInput.value.trim() || chatInput.value.trim().startsWith("/")) {
+    chatInput.value = text;
+  } else {
+    const sep = chatInput.value.endsWith("\n") ? "\n" : "\n\n";
+    chatInput.value = `${chatInput.value}${sep}${text}`;
+  }
+  resizeChatInput();
+  setChatDraft(activeSessionId, chatInput.value);
+  chatInput.focus();
+  chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+}
+
+async function invokePromptTemplate(template, options = {}) {
+  if (!template || typeof template.content !== "string") return;
+  const priorDraft = chatInput ? chatInput.value : "";
+  const parsed = parsePromptTemplateVariables(template.content);
+  const { values: sysValues, clipboardStatus } = await resolvePromptSystemVariables(
+    parsed.systemVars
+  );
+
+  if (parsed.customVars.length === 0) {
+    const expanded = substitutePromptTemplate(template.content, sysValues, {});
+    insertExpandedPromptIntoComposer(expanded, { fromSlash: Boolean(options.fromSlash) });
+    return;
+  }
+
+  openPromptVariablesModal({
+    template,
+    parsed,
+    sysValues,
+    clipboardStatus,
+    priorDraft,
+    fromSlash: Boolean(options.fromSlash),
+  });
+}
+
+function openPromptVariablesModal(session) {
+  const modal = document.getElementById("prompt-variables-modal");
+  const cmdEl = document.getElementById("prompt-vars-modal-cmd");
+  const autoChip = document.getElementById("prompt-vars-auto-chip");
+  const autoChipText = document.getElementById("prompt-vars-auto-chip-text");
+  const fieldsContainer = document.getElementById("prompt-vars-fields");
+  const errorEl = document.getElementById("prompt-vars-error");
+  if (!modal || !fieldsContainer) return;
+
+  _promptVarsModalSession = session;
+  if (cmdEl) cmdEl.textContent = session.template.command || "/prompt";
+  if (errorEl) {
+    errorEl.textContent = "";
+    errorEl.classList.add("hidden");
+  }
+
+  // Auto-resolved system variables preview chip
+  const summaryParts = [];
+  if (session.parsed.systemVars.has("CLIPBOARD") && session.clipboardStatus) {
+    summaryParts.push(session.clipboardStatus);
+  }
+  if (session.parsed.systemVars.has("CURRENT_DATE")) {
+    summaryParts.push(`Date: ${session.sysValues.CURRENT_DATE}`);
+  }
+  if (session.parsed.systemVars.has("CURRENT_DATETIME")) {
+    summaryParts.push(`Time: ${session.sysValues.CURRENT_DATETIME}`);
+  }
+  if (session.parsed.systemVars.has("USER_NAME")) {
+    summaryParts.push(`User: ${session.sysValues.USER_NAME}`);
+  }
+  if (session.parsed.systemVars.has("WORKSPACE_PATH")) {
+    summaryParts.push(`Workspace: ${session.sysValues.WORKSPACE_PATH}`);
+  }
+  if (autoChip && autoChipText) {
+    if (summaryParts.length > 0) {
+      autoChipText.textContent = summaryParts.join(" · ");
+      autoChip.classList.remove("hidden");
+    } else {
+      autoChip.classList.add("hidden");
+    }
+  }
+
+  // Render typed custom variable fields
+  fieldsContainer.innerHTML = "";
+  let firstControl = null;
+
+  session.parsed.customVars.forEach((v, idx) => {
+    const group = document.createElement("div");
+    group.className = "prompt-var-field-group";
+
+    const fieldId = `prompt-var-input-${idx}`;
+    const label = document.createElement("label");
+    label.className = "prompt-var-field-label";
+    label.setAttribute("for", fieldId);
+    label.textContent = v.label;
+    if (v.required) {
+      const reqMark = document.createElement("span");
+      reqMark.className = "prompt-var-required-mark";
+      reqMark.textContent = "*";
+      reqMark.setAttribute("aria-hidden", "true");
+      label.appendChild(reqMark);
+    }
+    group.appendChild(label);
+
+    let control;
+    if (v.type === "select" && v.options.length > 0) {
+      control = document.createElement("select");
+      control.className = "prompt-var-control";
+      v.options.forEach((optVal) => {
+        const opt = document.createElement("option");
+        opt.value = optVal;
+        opt.textContent = optVal;
+        if (v.defaultValue && optVal === v.defaultValue) {
+          opt.selected = true;
+        }
+        control.appendChild(opt);
+      });
+    } else if (v.type === "textarea") {
+      control = document.createElement("textarea");
+      control.className = "prompt-var-control prompt-var-control-textarea";
+      control.rows = 3;
+      control.value = v.defaultValue || "";
+      if (v.placeholder) control.placeholder = v.placeholder;
+    } else if (v.type === "date") {
+      control = document.createElement("input");
+      control.type = "date";
+      control.className = "prompt-var-control";
+      control.value = v.defaultValue || session.sysValues.CURRENT_DATE || "";
+    } else {
+      control = document.createElement("input");
+      control.type = "text";
+      control.className = "prompt-var-control";
+      control.value = v.defaultValue || "";
+      if (v.placeholder) control.placeholder = v.placeholder;
+    }
+
+    control.id = fieldId;
+    control.dataset.varName = v.name;
+    control.dataset.varRequired = v.required ? "true" : "false";
+    if (v.required) {
+      control.required = true;
+      control.setAttribute("aria-required", "true");
+    }
+
+    if (!firstControl) firstControl = control;
+    group.appendChild(control);
+    fieldsContainer.appendChild(group);
+  });
+
+  modal.classList.remove("hidden");
+  if (firstControl && typeof firstControl.focus === "function") {
+    firstControl.focus();
+  }
+}
+
+function closePromptVariablesModal(options = {}) {
+  const modal = document.getElementById("prompt-variables-modal");
+  const session = _promptVarsModalSession;
+  _promptVarsModalSession = null;
+  if (modal) modal.classList.add("hidden");
+
+  if (options.cancelled && session && chatInput) {
+    // Preserve prior draft text untouched and restore keyboard focus to #chat-input
+    chatInput.value = session.priorDraft;
+    resizeChatInput();
+    setChatDraft(activeSessionId, chatInput.value);
+    chatInput.focus();
+    chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+  }
+}
+
+function setPromptsDrawerOpen(isOpen, options = {}) {
+  const drawer = document.getElementById("prompts-drawer");
+  const btn = document.getElementById("btn-toggle-prompts-drawer");
+  if (!drawer) return;
+  const open = Boolean(isOpen);
+  if (open) {
+    if (typeof toggleBranchesDrawer === "function") toggleBranchesDrawer(false);
+    if (typeof setDocumentsDrawerOpen === "function") setDocumentsDrawerOpen(false);
+    drawer.classList.remove("collapsed");
+    drawer.removeAttribute("inert");
+    drawer.setAttribute("aria-hidden", "false");
+    if (btn) {
+      btn.classList.add("active");
+      btn.setAttribute("aria-expanded", "true");
+    }
+    loadPromptTemplates();
+  } else {
+    const hadFocusInside = drawer.contains(document.activeElement);
+    drawer.classList.add("collapsed");
+    drawer.setAttribute("inert", "");
+    drawer.setAttribute("aria-hidden", "true");
+    if (btn) {
+      btn.classList.remove("active");
+      btn.setAttribute("aria-expanded", "false");
+    }
+    if ((options.restoreFocus || hadFocusInside) && btn && typeof btn.focus === "function") {
+      btn.focus();
+    }
+  }
+}
+
+async function loadPromptTemplates() {
+  try {
+    const pq = encodeURIComponent(activeProjectPath || "");
+    const res = await fetch(`${API_BASE}/api/prompts?project_path=${pq}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.success) return;
+    userPromptTemplates = Array.isArray(data.prompts) ? data.prompts : [];
+    if (data.user_name) promptTemplateUserName = String(data.user_name);
+    updatePromptsCountBadge();
+    renderPromptsCategoryFilter();
+    renderPromptsDrawerList();
+    mergeUserPromptTemplatesIntoSlashCommands();
+  } catch (_) {
+    // Non-fatal: bridge may still be starting up
+  }
+}
+
+function updatePromptsCountBadge() {
+  const badge = document.getElementById("prompts-count-badge");
+  if (badge) {
+    badge.textContent = String((userPromptTemplates || []).length);
+  }
+}
+
+function renderPromptsCategoryFilter() {
+  const selectEl = document.getElementById("prompts-category-filter");
+  if (!selectEl) return;
+  const prev = _promptDrawerState.category || "all";
+  const cats = Array.from(
+    new Set(
+      (userPromptTemplates || [])
+        .map((t) => String(t.category || "General").trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
+  selectEl.innerHTML = "";
+  const allOpt = document.createElement("option");
+  allOpt.value = "all";
+  allOpt.textContent = "All Categories";
+  selectEl.appendChild(allOpt);
+
+  cats.forEach((cat) => {
+    const opt = document.createElement("option");
+    opt.value = cat;
+    opt.textContent = cat;
+    selectEl.appendChild(opt);
+  });
+
+  if (prev !== "all" && cats.includes(prev)) {
+    selectEl.value = prev;
+  } else {
+    _promptDrawerState.category = "all";
+    selectEl.value = "all";
+  }
+}
+
+function renderPromptsDrawerList() {
+  const listEl = document.getElementById("prompts-drawer-list");
+  if (!listEl) return;
+
+  const q = String(_promptDrawerState.search || "").trim().toLowerCase();
+  const scopeFilter = _promptDrawerState.scope || "all";
+  const catFilter = _promptDrawerState.category || "all";
+
+  const filtered = (userPromptTemplates || []).filter((tpl) => {
+    if (scopeFilter !== "all" && tpl.scope !== scopeFilter) return false;
+    if (catFilter !== "all" && (tpl.category || "General") !== catFilter) return false;
+    if (!q) return true;
+    const hay = `${tpl.command || ""} ${tpl.title || ""} ${tpl.description || ""} ${tpl.category || ""} ${tpl.content || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  listEl.innerHTML = "";
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "prompts-drawer-empty";
+    empty.textContent = (userPromptTemplates || []).length === 0
+      ? "No saved prompt templates yet. Click + New Prompt or Import JSON to build your library."
+      : "No prompt templates match your current search or filter.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  filtered.forEach((tpl) => {
+    const card = document.createElement("div");
+    card.className = "prompt-card";
+    card.dataset.promptId = tpl.id || "";
+    card.dataset.promptCommand = tpl.command || "";
+
+    const top = document.createElement("div");
+    top.className = "prompt-card-top";
+
+    const cmdGroup = document.createElement("div");
+    cmdGroup.className = "prompt-card-cmd-group";
+
+    const cmdPill = document.createElement("span");
+    cmdPill.className = "prompt-card-cmd";
+    cmdPill.textContent = tpl.command || "/prompt";
+    cmdGroup.appendChild(cmdPill);
+
+    if (tpl.scope === "workspace") {
+      const wsBadge = document.createElement("span");
+      wsBadge.className = "prompt-card-scope-badge";
+      wsBadge.textContent = "Workspace";
+      cmdGroup.appendChild(wsBadge);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "prompt-card-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "prompt-card-action-btn";
+    editBtn.title = `Edit ${tpl.command}`;
+    editBtn.setAttribute("aria-label", `Edit ${tpl.command}`);
+    editBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`;
+    editBtn.addEventListener("click", () => openPromptEditor(tpl));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "prompt-card-action-btn";
+    delBtn.title = `Delete ${tpl.command}`;
+    delBtn.setAttribute("aria-label", `Delete ${tpl.command}`);
+    delBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
+    delBtn.addEventListener("click", () => deletePromptTemplate(tpl));
+
+    const runBtn = document.createElement("button");
+    runBtn.type = "button";
+    runBtn.className = "prompt-card-action-btn run-prompt-btn";
+    runBtn.title = `Run ${tpl.command}`;
+    runBtn.setAttribute("aria-label", `Run ${tpl.command}`);
+    runBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
+    runBtn.addEventListener("click", () => invokePromptTemplate(tpl, { fromSlash: false }));
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+    actions.appendChild(runBtn);
+
+    top.appendChild(cmdGroup);
+    top.appendChild(actions);
+    card.appendChild(top);
+
+    const desc = document.createElement("p");
+    desc.className = "prompt-card-desc";
+    desc.textContent = tpl.description || tpl.title || "";
+    if (desc.textContent) card.appendChild(desc);
+
+    const parsed = parsePromptTemplateVariables(tpl.content || "");
+    if (parsed.displayChips.length > 0) {
+      const varsWrap = document.createElement("div");
+      varsWrap.className = "prompt-card-vars";
+      parsed.displayChips.slice(0, 6).forEach((chipText) => {
+        const chip = document.createElement("span");
+        chip.className = "prompt-var-chip";
+        chip.textContent = chipText;
+        varsWrap.appendChild(chip);
+      });
+      card.appendChild(varsWrap);
+    }
+
+    listEl.appendChild(card);
+  });
+}
+
+function updatePromptCommandFeedback() {
+  const cmdInput = document.getElementById("prompt-form-command");
+  const previewEl = document.getElementById("prompt-command-preview");
+  const warnEl = document.getElementById("prompt-command-collision-warning");
+  if (!cmdInput) return;
+  const slug = normalizePromptSlug(cmdInput.value);
+  if (previewEl) {
+    previewEl.textContent = slug
+      ? `Normalized trigger: ${slug}`
+      : "Enter a slash trigger (lowercase letters, digits, '-' or '_')";
+  }
+  if (warnEl) {
+    if (slug && isBuiltInSlashCommand(slug)) {
+      warnEl.textContent = `Warning: "${slug}" collides with a built-in HUGUR command. Built-in commands take precedence in slash autocomplete—choose a unique trigger.`;
+      warnEl.classList.remove("hidden");
+    } else {
+      warnEl.textContent = "";
+      warnEl.classList.add("hidden");
+    }
+  }
+}
+
+function openPromptEditor(template = null) {
+  const panel = document.getElementById("prompt-editor-panel");
+  const importPanel = document.getElementById("prompt-import-preview-panel");
+  const heading = document.getElementById("prompt-editor-heading");
+  const idInput = document.getElementById("prompt-form-id");
+  const cmdInput = document.getElementById("prompt-form-command");
+  const titleInput = document.getElementById("prompt-form-title");
+  const catInput = document.getElementById("prompt-form-category");
+  const scopeSelect = document.getElementById("prompt-form-scope");
+  const descInput = document.getElementById("prompt-form-description");
+  const contentInput = document.getElementById("prompt-form-content");
+  const errEl = document.getElementById("prompt-form-error");
+  const delBtn = document.getElementById("btn-delete-prompt-editing");
+  if (!panel) return;
+
+  if (importPanel) importPanel.classList.add("hidden");
+  _promptDrawerState.pendingImportItems = null;
+
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+
+  const wsOpt = scopeSelect ? scopeSelect.querySelector('option[value="workspace"]') : null;
+  if (wsOpt) {
+    wsOpt.disabled = !activeProjectPath;
+    wsOpt.textContent = activeProjectPath
+      ? `Workspace (${activeProjectName || "Active Project"})`
+      : "Workspace (Attach a project first)";
+  }
+
+  if (template) {
+    _promptDrawerState.editingId = template.id || "";
+    if (heading) heading.textContent = `Edit ${template.command}`;
+    if (idInput) idInput.value = template.id || "";
+    if (cmdInput) cmdInput.value = template.command || "";
+    if (titleInput) titleInput.value = template.title || "";
+    if (catInput) catInput.value = template.category || "General";
+    if (scopeSelect) scopeSelect.value = template.scope === "workspace" && activeProjectPath ? "workspace" : "global";
+    if (descInput) descInput.value = template.description || "";
+    if (contentInput) contentInput.value = template.content || "";
+    if (delBtn) delBtn.classList.remove("hidden");
+  } else {
+    _promptDrawerState.editingId = "";
+    if (heading) heading.textContent = "New Prompt Template";
+    if (idInput) idInput.value = "";
+    if (cmdInput) cmdInput.value = "";
+    if (titleInput) titleInput.value = "";
+    if (catInput) catInput.value = "Engineering";
+    if (scopeSelect) scopeSelect.value = "global";
+    if (descInput) descInput.value = "";
+    if (contentInput) contentInput.value = "";
+    if (delBtn) delBtn.classList.add("hidden");
+  }
+
+  panel.classList.remove("hidden");
+  updatePromptCommandFeedback();
+  if (cmdInput) cmdInput.focus();
+}
+
+function closePromptEditor() {
+  const panel = document.getElementById("prompt-editor-panel");
+  if (panel) panel.classList.add("hidden");
+  _promptDrawerState.editingId = "";
+}
+
+async function deletePromptTemplate(template) {
+  if (!template) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/prompts/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: template.id || "",
+        command: template.command || "",
+        scope: template.scope || "global",
+        project_path: template.scope === "workspace" ? activeProjectPath || "" : "",
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || "Failed to delete prompt template.", "error", "Prompts");
+      return;
+    }
+    if (_promptDrawerState.editingId && _promptDrawerState.editingId === template.id) {
+      closePromptEditor();
+    }
+    showToast(`Deleted ${template.command}`, "info", "Prompts");
+    await loadPromptTemplates();
+  } catch (_) {
+    showToast("Failed to delete prompt template.", "error", "Prompts");
+  }
+}
+
+function exportPromptTemplatesJson() {
+  const exportPayload = (userPromptTemplates || []).map((tpl) => ({
+    command: tpl.command,
+    title: tpl.title || tpl.command,
+    description: tpl.description || "",
+    content: tpl.content || "",
+    category: tpl.category || "General",
+    scope: tpl.scope || "global",
+    tags: Array.isArray(tpl.tags) ? tpl.tags : [],
+  }));
+  const blob = new Blob([JSON.stringify(exportPayload, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `hugur-prompts-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`Exported ${exportPayload.length} prompt templates.`, "success", "Prompts");
+}
+
+function showPromptImportPreview(rawItems) {
+  const panel = document.getElementById("prompt-import-preview-panel");
+  const summaryEl = document.getElementById("prompt-import-summary");
+  const listEl = document.getElementById("prompt-import-list");
+  if (!panel || !listEl) return;
+  closePromptEditor();
+
+  const existingCmds = new Set(
+    (userPromptTemplates || [])
+      .filter((t) => t.scope === "global")
+      .map((t) => String(t.command || "").toLowerCase())
+  );
+
+  const normalizedPreview = [];
+  rawItems.forEach((entry) => {
+    if (!entry || typeof entry !== "object") return;
+    const cmd = normalizePromptSlug(entry.command || entry.trigger || "");
+    const content = String(entry.content || entry.prompt || "").trim();
+    if (!cmd || !content) return;
+    normalizedPreview.push({
+      command: cmd,
+      title: String(entry.title || entry.name || cmd).trim(),
+      description: String(entry.description || "").trim(),
+      content,
+      category: String(entry.category || "Imported").trim(),
+      tags: Array.isArray(entry.tags) ? entry.tags : [],
+      duplicate: existingCmds.has(cmd.toLowerCase()),
+    });
+  });
+
+  if (normalizedPreview.length === 0) {
+    showToast("No valid prompt templates found in the selected JSON file.", "warning", "Import Prompts");
+    return;
+  }
+
+  _promptDrawerState.pendingImportItems = normalizedPreview;
+  const newCount = normalizedPreview.filter((i) => !i.duplicate).length;
+  const dupCount = normalizedPreview.length - newCount;
+  if (summaryEl) {
+    summaryEl.textContent = `${newCount} new · ${dupCount} existing`;
+  }
+
+  listEl.innerHTML = "";
+  normalizedPreview.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "prompt-import-item";
+    const cmdSpan = document.createElement("span");
+    cmdSpan.className = "font-mono-target";
+    cmdSpan.textContent = item.command;
+    const statusSpan = document.createElement("span");
+    statusSpan.className = "prompt-import-item-status";
+    statusSpan.textContent = item.duplicate ? "Skip (exists)" : "Import";
+    row.appendChild(cmdSpan);
+    row.appendChild(statusSpan);
+    listEl.appendChild(row);
+  });
+
+  panel.classList.remove("hidden");
+}
+
+function setupPromptsDrawer() {
+  if (_promptDrawerState.wired) return;
+  _promptDrawerState.wired = true;
+
+  const btnToggle = document.getElementById("btn-toggle-prompts-drawer");
+  const btnClose = document.getElementById("btn-close-prompts-drawer");
+  const btnNew = document.getElementById("btn-new-prompt");
+  const btnImport = document.getElementById("btn-import-prompts");
+  const btnExport = document.getElementById("btn-export-prompts");
+  const fileInput = document.getElementById("prompts-import-file-input");
+  const searchInput = document.getElementById("prompts-search-input");
+  const catSelect = document.getElementById("prompts-category-filter");
+  const editorForm = document.getElementById("prompt-editor-panel");
+  const cmdInput = document.getElementById("prompt-form-command");
+  const contentInput = document.getElementById("prompt-form-content");
+  const btnCloseEditor = document.getElementById("btn-close-prompt-editor");
+  const btnCancelEditor = document.getElementById("btn-cancel-prompt-editor");
+  const btnDeleteEditing = document.getElementById("btn-delete-prompt-editing");
+  const btnCancelImport = document.getElementById("btn-cancel-prompt-import");
+  const btnConfirmImport = document.getElementById("btn-confirm-prompt-import");
+
+  if (btnToggle) {
+    btnToggle.addEventListener("click", () => {
+      const drawer = document.getElementById("prompts-drawer");
+      const isClosed = !drawer || drawer.classList.contains("collapsed");
+      setPromptsDrawerOpen(isClosed);
+    });
+  }
+  if (btnClose) {
+    btnClose.addEventListener("click", () => setPromptsDrawerOpen(false, { restoreFocus: true }));
+  }
+  if (btnNew) {
+    btnNew.addEventListener("click", () => openPromptEditor(null));
+  }
+  if (btnCloseEditor) btnCloseEditor.addEventListener("click", closePromptEditor);
+  if (btnCancelEditor) btnCancelEditor.addEventListener("click", closePromptEditor);
+
+  if (btnDeleteEditing) {
+    btnDeleteEditing.addEventListener("click", () => {
+      const tpl = (userPromptTemplates || []).find((t) => t.id === _promptDrawerState.editingId);
+      if (tpl) deletePromptTemplate(tpl);
+    });
+  }
+
+  if (cmdInput) {
+    cmdInput.addEventListener("input", updatePromptCommandFeedback);
+  }
+
+  // Variable helper chips insert placeholder at cursor position in #prompt-form-content
+  document.querySelectorAll("#prompt-helper-chips .prompt-helper-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      if (!contentInput) return;
+      const snippet = chip.getAttribute("data-insert-var") || "";
+      const start = contentInput.selectionStart ?? contentInput.value.length;
+      const end = contentInput.selectionEnd ?? contentInput.value.length;
+      contentInput.value =
+        contentInput.value.slice(0, start) + snippet + contentInput.value.slice(end);
+      const nextPos = start + snippet.length;
+      contentInput.focus();
+      contentInput.setSelectionRange(nextPos, nextPos);
+    });
+  });
+
+  if (editorForm) {
+    editorForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("prompt-form-error");
+      const setErr = (msg) => {
+        if (!errEl) return;
+        errEl.textContent = msg || "";
+        errEl.classList.toggle("hidden", !msg);
+      };
+      setErr("");
+
+      const rawCmd = (document.getElementById("prompt-form-command")?.value || "").trim();
+      const slug = normalizePromptSlug(rawCmd);
+      const content = document.getElementById("prompt-form-content")?.value || "";
+      const scope = document.getElementById("prompt-form-scope")?.value || "global";
+
+      if (!slug) {
+        setErr("Please enter a valid slash command trigger (e.g. /review).");
+        return;
+      }
+      if (!content.trim()) {
+        setErr("Prompt template content cannot be empty.");
+        return;
+      }
+      if (scope === "workspace" && !activeProjectPath) {
+        setErr("Attach an active project workspace before saving a workspace-scoped prompt.");
+        return;
+      }
+
+      const payload = {
+        id: document.getElementById("prompt-form-id")?.value || "",
+        command: slug,
+        title: (document.getElementById("prompt-form-title")?.value || "").trim(),
+        description: (document.getElementById("prompt-form-description")?.value || "").trim(),
+        category: (document.getElementById("prompt-form-category")?.value || "General").trim() || "General",
+        scope,
+        content,
+        project_path: scope === "workspace" ? activeProjectPath || "" : "",
+      };
+
+      try {
+        const res = await fetch(`${API_BASE}/api/prompts`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          setErr(data.error || "Failed to save prompt template.");
+          return;
+        }
+        closePromptEditor();
+        showToast(`Saved prompt ${data.prompt.command}`, "success", "Prompts");
+        await loadPromptTemplates();
+      } catch (_) {
+        setErr("Unable to reach bridge server to save prompt.");
+      }
+    });
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      _promptDrawerState.search = searchInput.value || "";
+      renderPromptsDrawerList();
+    });
+  }
+
+  document.querySelectorAll("#prompts-scope-pills .prompt-scope-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const nextScope = pill.getAttribute("data-prompt-scope") || "all";
+      _promptDrawerState.scope = nextScope;
+      document.querySelectorAll("#prompts-scope-pills .prompt-scope-pill").forEach((p) => {
+        const isActive = p === pill;
+        p.classList.toggle("active", isActive);
+        p.setAttribute("aria-pressed", isActive ? "true" : "false");
+      });
+      renderPromptsDrawerList();
+    });
+  });
+
+  if (catSelect) {
+    catSelect.addEventListener("change", () => {
+      _promptDrawerState.category = catSelect.value || "all";
+      renderPromptsDrawerList();
+    });
+  }
+
+  if (btnExport) {
+    btnExport.addEventListener("click", exportPromptTemplatesJson);
+  }
+
+  if (btnImport && fileInput) {
+    btnImport.addEventListener("click", () => {
+      fileInput.value = "";
+      fileInput.click();
+    });
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const list = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.prompts)
+            ? parsed.prompts
+            : Array.isArray(parsed?.templates)
+              ? parsed.templates
+              : Array.isArray(parsed?.data)
+                ? parsed.data
+                : null;
+        if (!list) {
+          showToast("Unsupported JSON format. Expected an array of prompt templates.", "error", "Import Prompts");
+          return;
+        }
+        showPromptImportPreview(list);
+      } catch (_) {
+        showToast("Invalid JSON file.", "error", "Import Prompts");
+      }
+    });
+  }
+
+  if (btnCancelImport) {
+    btnCancelImport.addEventListener("click", () => {
+      _promptDrawerState.pendingImportItems = null;
+      const panel = document.getElementById("prompt-import-preview-panel");
+      if (panel) panel.classList.add("hidden");
+    });
+  }
+
+  if (btnConfirmImport) {
+    btnConfirmImport.addEventListener("click", async () => {
+      const items = _promptDrawerState.pendingImportItems;
+      if (!Array.isArray(items) || items.length === 0) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/prompts/import`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompts: items,
+            scope: "global",
+            mode: "skip",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          showToast(data.error || "Import failed.", "error", "Import Prompts");
+          return;
+        }
+        _promptDrawerState.pendingImportItems = null;
+        const panel = document.getElementById("prompt-import-preview-panel");
+        if (panel) panel.classList.add("hidden");
+        showToast(
+          `Imported ${data.imported || 0} prompt(s)${data.skipped ? ` (${data.skipped} existing skipped)` : ""}.`,
+          "success",
+          "Import Prompts"
+        );
+        await loadPromptTemplates();
+      } catch (_) {
+        showToast("Failed to import prompt templates.", "error", "Import Prompts");
+      }
+    });
+  }
+
+  // Fill Prompt Variables Modal wiring
+  const varsModal = document.getElementById("prompt-variables-modal");
+  const varsForm = document.getElementById("prompt-vars-form");
+  const btnCloseVars = document.getElementById("btn-close-prompt-vars-modal");
+  const btnCancelVars = document.getElementById("btn-cancel-prompt-vars");
+
+  if (btnCloseVars) {
+    btnCloseVars.addEventListener("click", () => closePromptVariablesModal({ cancelled: true }));
+  }
+  if (btnCancelVars) {
+    btnCancelVars.addEventListener("click", () => closePromptVariablesModal({ cancelled: true }));
+  }
+  if (varsModal) {
+    varsModal.addEventListener("click", (e) => {
+      if (e.target === varsModal) {
+        closePromptVariablesModal({ cancelled: true });
+      }
+    });
+    varsModal.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closePromptVariablesModal({ cancelled: true });
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusables = Array.from(
+          varsModal.querySelectorAll(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    });
+  }
+
+  if (varsForm) {
+    varsForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!_promptVarsModalSession) return;
+      const errEl = document.getElementById("prompt-vars-error");
+      const controls = Array.from(varsForm.querySelectorAll("[data-var-name]"));
+      const customValues = {};
+      const missing = [];
+
+      controls.forEach((ctrl) => {
+        const name = ctrl.dataset.varName;
+        const req = ctrl.dataset.varRequired === "true";
+        const val = String(ctrl.value || "");
+        if (req && !val.trim()) {
+          missing.push(name);
+        }
+        customValues[name] = val;
+      });
+
+      if (missing.length > 0) {
+        if (errEl) {
+          errEl.textContent = `Please fill required field(s): ${missing.join(", ")}`;
+          errEl.classList.remove("hidden");
+        }
+        const firstMissing = controls.find(
+          (c) => c.dataset.varRequired === "true" && !String(c.value || "").trim()
+        );
+        if (firstMissing && typeof firstMissing.focus === "function") {
+          firstMissing.focus();
+        }
+        return;
+      }
+
+      const session = _promptVarsModalSession;
+      const expanded = substitutePromptTemplate(
+        session.template.content,
+        session.sysValues,
+        customValues
+      );
+      closePromptVariablesModal({ cancelled: false });
+      insertExpandedPromptIntoComposer(expanded, { fromSlash: session.fromSlash });
+    });
+  }
+
+  // Initial load so saved prompts appear in slash autocomplete immediately
+  loadPromptTemplates();
 }

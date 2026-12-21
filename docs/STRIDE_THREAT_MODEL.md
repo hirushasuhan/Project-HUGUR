@@ -406,6 +406,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
 
+### T109 — Prompt Template Drawer, Local/Workspace Storage, Clipboard Read & Variable Modal (B1 / B3)
+
+- **Spoofing:** A prompt template with a trigger matching a built-in slash command (e.g., `/clear`, `/reset`, `/new`) could shadow or spoof built-in commands. `desktop/ui/app.js` warns in the prompt editor when a command collides with `BUILTIN_SLASH_COMMANDS`, gives built-in slash commands precedence in autocomplete, and tags saved templates clearly as `Prompt` / `Prompt · Workspace`.
+- **Tampering:** Crafted template titles, descriptions, categories, command triggers, or imported JSON payloads could attempt DOM XSS (`innerHTML`) or write outside registered workspaces via path traversal or symlinks in `project_path` / `.hugur/prompt_templates.json`. `desktop/bridge_server.py` enforces `X-PAI-Token`, `BRIDGE_API_WORKSPACE_POLICIES` (`mode="workspace"`), `_resolve_registered_workspace`, symlink/reparse rejection, `is_relative_to` containment, command slug validation (`^[a-z0-9][a-z0-9_-]{0,47}$`), and atomic temp-file + `os.replace` writes. `desktop/ui/app.js` renders drawer cards, slash entries, and variable modal controls with `createElement`/`textContent`/`escapeHtml` and delegated `addEventListener` handlers under `script-src 'self'`.
+- **Repudiation:** Silent auto-submission of expanded prompts or silent clipboard reads could send unintended text to local or cloud models without user review. Template expansion never auto-submits; it always inserts into `#chat-input` and focuses the composer for review, and `{{CLIPBOARD}}` is read only when the user explicitly invokes a template containing that placeholder.
+- **Information disclosure:** Background clipboard polling or reading an unregistered workspace's `.hugur/prompt_templates.json` could expose sensitive clipboard or filesystem contents. Unregistered `project_path` values fail closed with HTTP `403`, clipboard access is strictly on-demand per explicit invocation, and user templates remain plain-text local JSON files under `~/.pai/prompt_templates.json` or registered `<workspace>/.hugur/prompt_templates.json`.
+- **Denial of service:** Oversized template bodies or bulk JSON imports could exhaust disk or WebView memory. `PromptTemplateStore` caps templates at 500 per scope and 64 KiB per template content, and `POST /api/prompts/import` deduplicates existing triggers without creating duplicates.
+- **Elevation of privilege:** User prompt templates are plain text inserted into the chat composer and never invoke shell commands, `PluginScanner` executable skills, or bridge tool execution.
+
+Residual: saved prompt templates are stored in plaintext JSON under the local OS user profile (`~/.pai/prompt_templates.json`) or registered workspace (`.hugur/prompt_templates.json`), and shared workspaces checked into git may contain team-authored templates that are displayed verbatim when inserted into `#chat-input`. Verified by `tests/test_prompt_templates_bridge.py` and `tests/test_prompt_templates_ui.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
