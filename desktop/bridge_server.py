@@ -1119,6 +1119,7 @@ try:
     )
     from desktop.attachment_vault import (
         SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
+        MAX_PDF_STREAM_COUNT as _VAULT_MAX_PDF_STREAM_COUNT,
     )
     from desktop.attachment_vault import (
         VaultSecurityError,
@@ -1139,6 +1140,7 @@ except ImportError:
     )
     from attachment_vault import (  # type: ignore
         SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
+        MAX_PDF_STREAM_COUNT as _VAULT_MAX_PDF_STREAM_COUNT,
     )
     from attachment_vault import (  # type: ignore
         VaultSecurityError,
@@ -9724,8 +9726,12 @@ def _estimate_text_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4)
 
 
-def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
-    """Try structured PDF parsers (pypdf, PyPDF2, fitz/PyMuPDF, pdfplumber) before regex fallback."""
+def _extract_pdf_text_structured(
+    raw_bytes: bytes,
+    max_decomp_bytes: int = _MAX_DECOMPRESSED_ARCHIVE_BYTES,
+    max_pages: int = _VAULT_MAX_PDF_STREAM_COUNT,
+) -> Optional[str]:
+    """Try structured PDF parsers (pypdf, PyPDF2, fitz/PyMuPDF, pdfplumber) within cumulative bounds."""
     import io
 
     # 1. pypdf / PyPDF2
@@ -9736,12 +9742,24 @@ def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
             if reader_cls is not None:
                 reader = reader_cls(io.BytesIO(raw_bytes))
                 pages = []
-                for page in getattr(reader, "pages", []):
+                total_chars = 0
+                for idx, page in enumerate(getattr(reader, "pages", []), start=1):
+                    if idx > max_pages:
+                        raise VaultSecurityError(
+                            f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                        )
                     extracted = (page.extract_text() or "").strip()
+                    total_chars += len(extracted)
+                    if total_chars > max_decomp_bytes:
+                        raise VaultSecurityError(
+                            f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                        )
                     if extracted:
                         pages.append(extracted)
                 if pages:
                     return "\n\n".join(pages)
+        except VaultSecurityError:
+            raise
         except Exception:
             _log.debug(
                 "_extract_pdf_text_structured: %s unavailable or failed",
@@ -9753,12 +9771,27 @@ def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
         fitz = __import__("fitz")
         doc = fitz.open(stream=raw_bytes, filetype="pdf")
         try:
-            pages = [(page.get_text("text") or "").strip() for page in doc]
-            pages = [p for p in pages if p]
+            pages = []
+            total_chars = 0
+            for idx, page in enumerate(doc, start=1):
+                if idx > max_pages:
+                    raise VaultSecurityError(
+                        f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                    )
+                extracted = (page.get_text("text") or "").strip()
+                total_chars += len(extracted)
+                if total_chars > max_decomp_bytes:
+                    raise VaultSecurityError(
+                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                    )
+                if extracted:
+                    pages.append(extracted)
             if pages:
                 return "\n\n".join(pages)
         finally:
             doc.close()
+    except VaultSecurityError:
+        raise
     except Exception:
         _log.debug(
             "_extract_pdf_text_structured: fitz unavailable or failed", exc_info=True
@@ -9767,10 +9800,25 @@ def _extract_pdf_text_structured(raw_bytes: bytes) -> Optional[str]:
     try:
         pdfplumber = __import__("pdfplumber")
         with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
-            pages = [(page.extract_text() or "").strip() for page in pdf.pages]
-            pages = [p for p in pages if p]
+            pages = []
+            total_chars = 0
+            for idx, page in enumerate(pdf.pages, start=1):
+                if idx > max_pages:
+                    raise VaultSecurityError(
+                        f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                    )
+                extracted = (page.extract_text() or "").strip()
+                total_chars += len(extracted)
+                if total_chars > max_decomp_bytes:
+                    raise VaultSecurityError(
+                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                    )
+                if extracted:
+                    pages.append(extracted)
             if pages:
                 return "\n\n".join(pages)
+    except VaultSecurityError:
+        raise
     except Exception:
         _log.debug(
             "_extract_pdf_text_structured: pdfplumber unavailable or failed",
@@ -9952,23 +10000,32 @@ def parse_uploaded_file_content(
                         return raw_s[2:].decode("utf-16-be", errors="replace")
                     return raw_s.decode("utf-8", errors="replace")
 
+                import zlib
+
                 text_pieces = []
                 streams = re.findall(
-                    rb"stream[\r\n]+([\s\S]*?)[\r\n]+endstream", raw_bytes
+                    rb"(?<!end)stream\r?\n([\s\S]*?)\r?\n?endstream", raw_bytes
                 )
-                remaining_pdf_decomp = 10 * 1024 * 1024
+                if len(streams) > _VAULT_MAX_PDF_STREAM_COUNT:
+                    raise VaultSecurityError(
+                        f"PDF stream count ({len(streams)}) exceeds maximum allowed limit of {_VAULT_MAX_PDF_STREAM_COUNT}."
+                    )
+                remaining_pdf_decomp = _MAX_DECOMPRESSED_ARCHIVE_BYTES
+                total_extracted_chars = 0
                 for s in streams:
-                    if remaining_pdf_decomp <= 0:
-                        break
                     try:
-                        import zlib
-
-                        decomp = zlib.decompressobj().decompress(
-                            s, remaining_pdf_decomp
-                        )
-                    except Exception:
-                        decomp = s[:remaining_pdf_decomp]
-                    remaining_pdf_decomp -= len(decomp)
+                        decomp_obj = zlib.decompressobj()
+                        decomp = decomp_obj.decompress(s, remaining_pdf_decomp + 1)
+                        if (
+                            len(decomp) > remaining_pdf_decomp
+                            or decomp_obj.unconsumed_tail
+                        ):
+                            raise VaultSecurityError(
+                                f"PDF cumulative decompressed size exceeds {_MAX_DECOMPRESSED_ARCHIVE_BYTES} byte cap."
+                            )
+                        remaining_pdf_decomp -= len(decomp)
+                    except zlib.error:
+                        decomp = s[:_MAX_DECOMPRESSED_ARCHIVE_BYTES]
                     # Match both (text) Tj and [(text) -15 (more)] TJ arrays
                     for tok in re.finditer(
                         rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])",
@@ -9978,6 +10035,11 @@ def parse_uploaded_file_content(
                         parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
                         joined = "".join(_decode_pdf_str(p) for p in parts).strip()
                         if joined:
+                            total_extracted_chars += len(joined)
+                            if total_extracted_chars > _MAX_DECOMPRESSED_ARCHIVE_BYTES:
+                                raise VaultSecurityError(
+                                    f"PDF extracted text exceeds cumulative {_MAX_DECOMPRESSED_ARCHIVE_BYTES} character cap."
+                                )
                             text_pieces.append(joined)
                 if text_pieces:
                     text = " ".join(text_pieces)
@@ -9989,6 +10051,10 @@ def parse_uploaded_file_content(
                         for r in runs
                         if not r.startswith(rb"%PDF") and not r.startswith(rb"/")
                     )
+                    if len(text) > _MAX_DECOMPRESSED_ARCHIVE_BYTES:
+                        raise VaultSecurityError(
+                            f"PDF extracted text exceeds cumulative {_MAX_DECOMPRESSED_ARCHIVE_BYTES} character cap."
+                        )
 
         # 5. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision
         elif ext in _VAULT_IMAGE_EXTENSIONS:
@@ -10045,6 +10111,8 @@ def parse_uploaded_file_content(
             )
             text = parsed["text"]
             page_count = int(parsed.get("page_count") or 0)
+    except VaultSecurityError as e:
+        return {"success": False, "error": str(e)}
     except Exception as e:
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
 

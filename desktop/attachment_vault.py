@@ -34,6 +34,10 @@ MAX_ARCHIVE_TOTAL_DECOMP_BYTES = (
     10 * 1024 * 1024
 )  # 10 MiB total uncompressed per archive
 MAX_PDF_STREAM_DECOMP_BYTES = 16 * 1024 * 1024
+MAX_PDF_TOTAL_DECOMP_BYTES = (
+    MAX_ARCHIVE_TOTAL_DECOMP_BYTES  # 10 MiB cumulative PDF decompression cap
+)
+MAX_PDF_STREAM_COUNT = 2000  # Maximum PDF streams / pages processed per document
 
 IMAGE_EXTENSIONS = frozenset({"png", "jpg", "jpeg", "webp", "gif", "bmp"})
 DOCUMENT_EXTENSIONS = frozenset(
@@ -539,8 +543,19 @@ def _decode_pdf_str(raw_s: bytes) -> str:
     return raw_s.decode("utf-8", errors="replace")
 
 
-def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], int]:
-    """Parse full PDF text into page-level structured sections without a 40,000-character cutoff."""
+def _parse_pdf_structured(
+    raw_bytes: bytes,
+    max_decomp_bytes: int = MAX_PDF_TOTAL_DECOMP_BYTES,
+    max_streams: int = MAX_PDF_STREAM_COUNT,
+) -> Tuple[str, List[Dict[str, Any]], int]:
+    """Parse full PDF text into page-level structured sections within cumulative decompression bounds."""
+    if max_decomp_bytes < 0:
+        raise VaultSecurityError(
+            "PDF decompression budget exhausted before parsing document."
+        )
+    if max_streams < 1:
+        raise VaultSecurityError("PDF stream count cap must be at least 1.")
+
     # 1. Optional pypdf if installed
     try:
         import pypdf  # type: ignore
@@ -548,27 +563,53 @@ def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], 
         reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
         sections: List[Dict[str, Any]] = []
         parts: List[str] = []
+        total_chars = 0
         for idx, page in enumerate(reader.pages, start=1):
+            if idx > max_streams:
+                raise VaultSecurityError(
+                    f"PDF page count exceeds maximum allowed limit of {max_streams}."
+                )
             p_text = (page.extract_text() or "").strip()
+            total_chars += len(p_text)
+            if total_chars > max_decomp_bytes:
+                raise VaultSecurityError(
+                    f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                )
             sections.append({"title": f"Page {idx}", "page": idx, "text": p_text})
             if p_text:
                 parts.append(f"=== Page {idx} ===\n{p_text}")
         if parts:
             return "\n\n".join(parts).strip(), sections, len(reader.pages)
+    except VaultSecurityError:
+        raise
     except Exception:
         pass
 
-    # 2. Pure-Python stream extraction preserving page/stream boundaries (no 40k cap)
+    # 2. Pure-Python stream extraction preserving page/stream boundaries within cumulative budget
     sections = []
     parts = []
     streams = re.findall(rb"(?<!end)stream\r?\n([\s\S]*?)\r?\n?endstream", raw_bytes)
+    if len(streams) > max_streams:
+        raise VaultSecurityError(
+            f"PDF stream count ({len(streams)}) exceeds maximum allowed limit of {max_streams}."
+        )
     page_marker_count = len(re.findall(rb"/Type\s*/Page\b", raw_bytes))
+    remaining_budget = max_decomp_bytes
+    total_extracted_chars = 0
 
     for s_idx, s in enumerate(streams, start=1):
+        stream_cap = min(MAX_PDF_STREAM_DECOMP_BYTES, remaining_budget)
         try:
-            decomp = zlib.decompressobj().decompress(s, MAX_PDF_STREAM_DECOMP_BYTES)
-        except Exception:
-            decomp = s[:MAX_PDF_STREAM_DECOMP_BYTES]
+            decomp_obj = zlib.decompressobj()
+            decomp = decomp_obj.decompress(s, stream_cap + 1)
+            if len(decomp) > stream_cap or decomp_obj.unconsumed_tail:
+                raise VaultSecurityError(
+                    f"PDF cumulative decompressed size exceeds {max_decomp_bytes} byte cap."
+                )
+            remaining_budget -= len(decomp)
+        except zlib.error:
+            # Non-zlib stream (e.g. uncompressed text or embedded image already bounded by file size cap)
+            decomp = s[: min(MAX_PDF_STREAM_DECOMP_BYTES, max_decomp_bytes)]
         text_pieces: List[str] = []
         for tok in re.finditer(
             rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])",
@@ -582,6 +623,11 @@ def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], 
         if text_pieces:
             page_text = re.sub(r"-\s+", "", " ".join(text_pieces)).strip()
             if page_text:
+                total_extracted_chars += len(page_text)
+                if total_extracted_chars > max_decomp_bytes:
+                    raise VaultSecurityError(
+                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                    )
                 page_num = len(sections) + 1
                 sections.append(
                     {"title": f"Page {page_num}", "page": page_num, "text": page_text}
@@ -599,6 +645,10 @@ def _parse_pdf_structured(raw_bytes: bytes) -> Tuple[str, List[Dict[str, Any]], 
         for r in runs
         if not r.startswith(rb"%PDF") and not r.startswith(rb"/")
     ).strip()
+    if len(fallback_text) > max_decomp_bytes:
+        raise VaultSecurityError(
+            f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+        )
     if fallback_text:
         sections.append({"title": "Page 1", "page": 1, "text": fallback_text})
     return fallback_text, sections, max(1, page_marker_count)
@@ -707,7 +757,9 @@ def parse_document_full(
             if text.strip():
                 sections = [{"title": safe_name, "text": text.strip()}]
     elif ext == "pdf":
-        text, sections, page_count = _parse_pdf_structured(raw_bytes)
+        text, sections, page_count = _parse_pdf_structured(
+            raw_bytes, max_decomp_bytes=max_decomp_bytes
+        )
     else:
         try:
             text = raw_bytes.decode("utf-8")
@@ -1110,94 +1162,99 @@ class AttachmentVault:
 
         is_image = ext in IMAGE_EXTENSIONS
         orig_filename = f"original.{ext}"
-        (att_dir / orig_filename).write_bytes(raw_bytes)
+        try:
+            (att_dir / orig_filename).write_bytes(raw_bytes)
 
-        eff_ctx = max(2048, int(context_window or 16384))
-        thumb_mime = ""
-        thumb_filename = ""
-        page_count = 0
-        sheet_count = 0
-        char_count = 0
-        chunk_count = 0
-        preview_text = ""
-        token_est = 0
-        exceeds_window = False
-        recommended_fit_mode = "inline"
-
-        if is_image:
-            thumb_bytes, thumb_mime = _generate_image_thumbnail(raw_bytes, ext)
-            thumb_ext = "png" if thumb_mime == "image/png" else ext
-            thumb_filename = f"thumb.{thumb_ext}"
-            (att_dir / thumb_filename).write_bytes(thumb_bytes)
-            token_est = estimate_tokens("", is_image=True, byte_size=len(raw_bytes))
-            char_count = len(raw_bytes)
-            preview_text = (
-                f"[Attached Image: {safe_name} - {round(len(raw_bytes) / 1024, 1)} KB]"
-            )
-            recommended_fit_mode = "inline"
+            eff_ctx = max(2048, int(context_window or 16384))
+            thumb_mime = ""
+            thumb_filename = ""
+            page_count = 0
+            sheet_count = 0
+            char_count = 0
+            chunk_count = 0
+            preview_text = ""
+            token_est = 0
             exceeds_window = False
-        else:
-            parsed = parse_document_full(safe_name, raw_bytes)
-            full_text = parsed["text"]
-            sections = parsed["sections"]
-            page_count = int(parsed.get("page_count") or 0)
-            sheet_count = int(parsed.get("sheet_count") or 0)
-            char_count = int(parsed.get("char_count") or len(full_text))
-            token_est = int(parsed.get("token_estimate") or estimate_tokens(full_text))
-            preview_text = full_text[:240] + ("..." if len(full_text) > 240 else "")
+            recommended_fit_mode = "inline"
 
-            (att_dir / "parsed.txt").write_text(full_text, encoding="utf-8")
-            chunks = build_document_chunks(sections, fallback_text=full_text)
-            chunk_count = len(chunks)
-            (att_dir / "chunks.json").write_text(
-                json.dumps(
-                    {"sections_count": len(sections), "chunks": chunks},
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
-
-            # Recommend auto_chunk when document exceeds 50% of active context window, exceeds window, or has >= 10 Excel sheets
-            chunk_threshold = max(2048, int(eff_ctx * 0.5))
-            exceeds_window = token_est > eff_ctx
-            if token_est > chunk_threshold or exceeds_window or sheet_count >= 10:
-                recommended_fit_mode = "auto_chunk"
-            else:
+            if is_image:
+                thumb_bytes, thumb_mime = _generate_image_thumbnail(raw_bytes, ext)
+                thumb_ext = "png" if thumb_mime == "image/png" else ext
+                thumb_filename = f"thumb.{thumb_ext}"
+                (att_dir / thumb_filename).write_bytes(thumb_bytes)
+                token_est = estimate_tokens("", is_image=True, byte_size=len(raw_bytes))
+                char_count = len(raw_bytes)
+                preview_text = f"[Attached Image: {safe_name} - {round(len(raw_bytes) / 1024, 1)} KB]"
                 recommended_fit_mode = "inline"
+                exceeds_window = False
+            else:
+                parsed = parse_document_full(safe_name, raw_bytes)
+                full_text = parsed["text"]
+                sections = parsed["sections"]
+                page_count = int(parsed.get("page_count") or 0)
+                sheet_count = int(parsed.get("sheet_count") or 0)
+                char_count = int(parsed.get("char_count") or len(full_text))
+                token_est = int(
+                    parsed.get("token_estimate") or estimate_tokens(full_text)
+                )
+                preview_text = full_text[:240] + ("..." if len(full_text) > 240 else "")
 
-        meta: Dict[str, Any] = {
-            "attachment_id": attachment_id,
-            "session_id": clean_sid,
-            "filename": safe_name,
-            "type": "image" if is_image else ext,
-            "ext": ext,
-            "mime_type": verified_mime,
-            "size": len(raw_bytes),
-            "char_count": char_count,
-            "token_estimate": token_est,
-            "page_count": page_count,
-            "sheet_count": sheet_count,
-            "chunk_count": chunk_count,
-            "fit_mode": recommended_fit_mode,
-            "recommended_fit_mode": recommended_fit_mode,
-            "exceeds_window": exceeds_window,
-            "context_window": eff_ctx,
-            "source": str(source or "picker"),
-            "original_file": orig_filename,
-            "thumb_file": thumb_filename,
-            "thumb_mime": thumb_mime,
-            "preview": preview_text,
-            "created_at": time.time(),
-            "thumbnail_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/thumbnail"
-            if is_image
-            else "",
-            "preview_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/preview",
-            "vault_saved": True,
-        }
-        (att_dir / "meta.json").write_text(
-            json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
-        return meta
+                (att_dir / "parsed.txt").write_text(full_text, encoding="utf-8")
+                chunks = build_document_chunks(sections, fallback_text=full_text)
+                chunk_count = len(chunks)
+                (att_dir / "chunks.json").write_text(
+                    json.dumps(
+                        {"sections_count": len(sections), "chunks": chunks},
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+
+                # Recommend auto_chunk when document exceeds 50% of active context window, exceeds window, or has >= 10 Excel sheets
+                chunk_threshold = max(2048, int(eff_ctx * 0.5))
+                exceeds_window = token_est > eff_ctx
+                if token_est > chunk_threshold or exceeds_window or sheet_count >= 10:
+                    recommended_fit_mode = "auto_chunk"
+                else:
+                    recommended_fit_mode = "inline"
+
+            meta: Dict[str, Any] = {
+                "attachment_id": attachment_id,
+                "session_id": clean_sid,
+                "filename": safe_name,
+                "type": "image" if is_image else ext,
+                "ext": ext,
+                "mime_type": verified_mime,
+                "size": len(raw_bytes),
+                "char_count": char_count,
+                "token_estimate": token_est,
+                "page_count": page_count,
+                "sheet_count": sheet_count,
+                "chunk_count": chunk_count,
+                "fit_mode": recommended_fit_mode,
+                "recommended_fit_mode": recommended_fit_mode,
+                "exceeds_window": exceeds_window,
+                "context_window": eff_ctx,
+                "source": str(source or "picker"),
+                "original_file": orig_filename,
+                "thumb_file": thumb_filename,
+                "thumb_mime": thumb_mime,
+                "preview": preview_text,
+                "created_at": time.time(),
+                "thumbnail_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/thumbnail"
+                if is_image
+                else "",
+                "preview_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/preview",
+                "vault_saved": True,
+            }
+            (att_dir / "meta.json").write_text(
+                json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            return meta
+        except Exception:
+            if not _is_symlink_or_reparse(att_dir):
+                shutil.rmtree(att_dir, ignore_errors=True)
+            raise
 
     def get_metadata(
         self, session_id: str, attachment_id: str
