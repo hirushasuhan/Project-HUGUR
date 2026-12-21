@@ -196,15 +196,44 @@ def resolve_registered_workspace(
     return resolved, 200, None
 
 
+def _has_symlink_or_reparse_ancestor(raw_path: Path) -> bool:
+    """Return True if raw_path or any existing ancestor component is a symlink or reparse point."""
+    candidates: List[Path] = []
+    seen: set[str] = set()
+
+    def _collect(p: Path) -> None:
+        for item in (p, *p.parents):
+            s = str(item)
+            if not s or s in seen:
+                continue
+            seen.add(s)
+            candidates.append(item)
+
+    _collect(raw_path)
+    if not raw_path.is_absolute():
+        _collect(Path.cwd() / raw_path)
+    _collect(Path(os.path.abspath(str(raw_path))))
+
+    for item in candidates:
+        try:
+            if item.is_symlink() or ingest._is_symlink_or_reparse(str(item)):
+                return True
+        except OSError:
+            return True
+    return False
+
+
 def validate_registration_workspace_path(
     candidate_path: str,
     *,
     require_existing_dir: bool = False,
+    require_absolute: bool = False,
 ) -> Tuple[Optional[Path], int, Optional[str]]:
     """Validate a workspace path submitted to an explicit registration endpoint.
 
-    Enforces path syntax checks (HTTP 400), rejects symlinks/junctions (HTTP 403),
-    and optionally requires an existing directory (HTTP 404).
+    Enforces path syntax checks (HTTP 400), optional absolute-path requirement (HTTP 400),
+    rejects leaf and ancestor symlinks/junctions (HTTP 403), and optionally requires an
+    existing directory (HTTP 404).
     """
     p_raw = str(candidate_path or "").strip()
     syntax_err = validate_path_syntax(p_raw)
@@ -212,7 +241,9 @@ def validate_registration_workspace_path(
         return None, 400, syntax_err
 
     raw_path = Path(os.path.expanduser(p_raw))
-    if os.path.lexists(str(raw_path)) and ingest._is_symlink_or_reparse(str(raw_path)):
+    if require_absolute and not raw_path.is_absolute():
+        return None, 400, "Workspace path must be an absolute path."
+    if _has_symlink_or_reparse_ancestor(raw_path):
         return None, 403, "Symlink or junction workspace path rejected."
 
     try:

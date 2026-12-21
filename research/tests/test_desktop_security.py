@@ -4795,5 +4795,289 @@ class TestBridgeStoreAndBoundedPollerJS(unittest.TestCase):
         self._run_node_case("office_sse_fallback_with_267_262_ui")
 
 
+class TestModelStoragePathHardening(unittest.TestCase):
+    """T109: Harden model storage path validation, symlink rejection, and confirmation gating."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = bridge_server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+
+    def _post(self, path: str, payload: dict):
+        import http.client
+
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                path,
+                body=json.dumps(payload),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                },
+            )
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                data = json.loads(raw)
+            except Exception:
+                data = {"raw": raw}
+            return resp.status, data
+        finally:
+            conn.close()
+
+    def test_set_model_storage_path_rejects_symlinks_relative_files_and_bad_syntax(
+        self,
+    ):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td, "PAI_DISABLE_WINREG": "1"}),
+        ):
+            root = Path(td)
+            # Relative path rejected
+            self.assertFalse(set_model_storage_path("relative/models"))
+            self.assertFalse(set_model_storage_path("../escape_models"))
+            # Reserved device name and ADS colon rejected; Windows drive-root syntax allowed
+            self.assertFalse(set_model_storage_path(str(root / "CON" / "models")))
+            self.assertFalse(set_model_storage_path(str(root / "NUL")))
+            self.assertFalse(set_model_storage_path(str(root / "models:stream")))
+            self.assertIsNone(
+                bridge_server.workspace_guard.validate_path_syntax(r"D:\Models")
+            )
+            # Existing regular file rejected
+            reg_file = root / "not_a_dir.txt"
+            reg_file.write_text("hello", encoding="utf-8")
+            self.assertFalse(set_model_storage_path(str(reg_file)))
+
+            # Ancestor symlink & dangling leaf symlink rejected
+            real_target = root / "real_target"
+            real_target.mkdir()
+            ancestor_link = root / "ancestor_link"
+            dangling_link = root / "dangling_leaf_link"
+            try:
+                ancestor_link.symlink_to(real_target, target_is_directory=True)
+                dangling_link.symlink_to(
+                    root / "missing_target", target_is_directory=True
+                )
+                self.assertFalse(
+                    set_model_storage_path(str(ancestor_link / "child_via_symlink"))
+                )
+                self.assertFalse((real_target / "child_via_symlink").exists())
+                self.assertFalse(set_model_storage_path(str(dangling_link)))
+                self.assertFalse((root / "missing_target").exists())
+            except OSError:
+                # Windows without symlink creation privilege: verify guard via reparse mock
+                with patch.object(
+                    bridge_server.ingest,
+                    "_is_symlink_or_reparse",
+                    side_effect=lambda p: (
+                        "ancestor_link" in str(p) or "dangling_leaf_link" in str(p)
+                    ),
+                ):
+                    self.assertFalse(
+                        set_model_storage_path(str(ancestor_link / "child_via_symlink"))
+                    )
+                    self.assertFalse(set_model_storage_path(str(dangling_link)))
+
+            # Valid existing directory succeeds and writes desktop_config.json atomically
+            valid_dir = root / "valid_models"
+            valid_dir.mkdir()
+            with patch.object(
+                bridge_server._atomic_io_mod,
+                "atomic_write_json",
+                wraps=bridge_server._atomic_io_mod.atomic_write_json,
+            ) as mock_atomic:
+                self.assertTrue(set_model_storage_path(str(valid_dir)))
+                mock_atomic.assert_called_once()
+                self.assertTrue((valid_dir / "manifests").is_dir())
+                self.assertTrue((valid_dir / "blobs").is_dir())
+
+    def test_post_models_storage_enforces_confirmation_symlinks_and_fail_closed(self):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td, "PAI_DISABLE_WINREG": "1"}),
+            patch("pathlib.Path.home", return_value=Path(td)),
+            patch.object(
+                bridge_server, "ensure_ollama_server", return_value=True
+            ) as mock_ollama,
+        ):
+            run_dir = Path(td)
+
+            # 1) Unregistered nested path without confirmation -> 403, no dirs created, no Ollama restart
+            nested_canary = run_dir / "outside_unregistered" / "nested_canary"
+            st1, body1 = self._post("/api/models/storage", {"path": str(nested_canary)})
+            self.assertEqual(st1, 403)
+            self.assertTrue(body1.get("needs_confirmation"))
+            self.assertFalse(nested_canary.exists())
+            self.assertFalse((nested_canary / "manifests").exists())
+            mock_ollama.assert_not_called()
+
+            # Existing unregistered dir without bool confirm: true (including string "true") -> 403
+            existing_dir = run_dir / "existing_models"
+            existing_dir.mkdir()
+            st_str_confirm, _ = self._post(
+                "/api/models/storage", {"path": str(existing_dir), "confirm": "true"}
+            )
+            self.assertEqual(st_str_confirm, 403)
+            self.assertFalse((existing_dir / "manifests").exists())
+            mock_ollama.assert_not_called()
+
+            # Non-existent dir even with confirm: true -> 400, no dirs created
+            st_missing, _ = self._post(
+                "/api/models/storage", {"path": str(nested_canary), "confirm": True}
+            )
+            self.assertEqual(st_missing, 400)
+            self.assertFalse(nested_canary.exists())
+            mock_ollama.assert_not_called()
+
+            # Relative path -> 400
+            st_rel, _ = self._post(
+                "/api/models/storage", {"path": "relative/models", "confirm": True}
+            )
+            self.assertEqual(st_rel, 400)
+            mock_ollama.assert_not_called()
+
+            # 2) Ancestor symlink traversal & 3) Dangling leaf symlink -> 403
+            real_target = run_dir / "real_target"
+            real_target.mkdir()
+            ancestor_link = run_dir / "ancestor_link"
+            dangling_link = run_dir / "dangling_leaf_link"
+            try:
+                ancestor_link.symlink_to(real_target, target_is_directory=True)
+                dangling_link.symlink_to(
+                    run_dir / "dangling_target", target_is_directory=True
+                )
+                st2, _ = self._post(
+                    "/api/models/storage",
+                    {
+                        "path": str(ancestor_link / "child_via_symlink"),
+                        "confirm": True,
+                    },
+                )
+                self.assertEqual(st2, 403)
+                self.assertFalse((real_target / "child_via_symlink").exists())
+
+                st3, _ = self._post(
+                    "/api/models/storage",
+                    {"path": str(dangling_link), "confirm": True},
+                )
+                self.assertEqual(st3, 403)
+                self.assertFalse((run_dir / "dangling_target").exists())
+            except OSError:
+                with patch.object(
+                    bridge_server.ingest,
+                    "_is_symlink_or_reparse",
+                    side_effect=lambda p: (
+                        "ancestor_link" in str(p) or "dangling_leaf_link" in str(p)
+                    ),
+                ):
+                    st2, _ = self._post(
+                        "/api/models/storage",
+                        {
+                            "path": str(ancestor_link / "child_via_symlink"),
+                            "confirm": True,
+                        },
+                    )
+                    self.assertEqual(st2, 403)
+                    st3, _ = self._post(
+                        "/api/models/storage",
+                        {"path": str(dangling_link), "confirm": True},
+                    )
+                    self.assertEqual(st3, 403)
+            mock_ollama.assert_not_called()
+
+            # Fail closed when set_model_storage_path returns False -> 400, no Ollama restart
+            with patch.object(
+                bridge_server, "set_model_storage_path", return_value=False
+            ):
+                st_fail, body_fail = self._post(
+                    "/api/models/storage",
+                    {"path": str(existing_dir), "confirm": True},
+                )
+                self.assertEqual(st_fail, 400)
+                self.assertFalse(body_fail.get("success"))
+                mock_ollama.assert_not_called()
+
+            # Positive control: existing dir with confirm: true -> 200 and Ollama restarted
+            st_ok, body_ok = self._post(
+                "/api/models/storage", {"path": str(existing_dir), "confirm": True}
+            )
+            self.assertEqual(st_ok, 200)
+            self.assertTrue(body_ok.get("success"))
+            self.assertTrue((existing_dir / "manifests").is_dir())
+            self.assertTrue((existing_dir / "blobs").is_dir())
+            mock_ollama.assert_called_once()
+
+            # Re-selecting an already-active storage root succeeds without confirm
+            mock_ollama.reset_mock()
+            st_known, body_known = self._post(
+                "/api/models/storage", {"path": str(existing_dir)}
+            )
+            self.assertEqual(st_known, 200)
+            self.assertTrue(body_known.get("success"))
+            mock_ollama.assert_called_once()
+
+    def test_post_models_pull_rejects_disallowed_custom_paths(self):
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td, "PAI_DISABLE_WINREG": "1"}),
+            patch("pathlib.Path.home", return_value=Path(td)),
+        ):
+            run_dir = Path(td)
+            # Relative path -> 400
+            st_rel, _ = self._post(
+                "/api/models/pull", {"model": "llama3.2:3b", "path": "relative/models"}
+            )
+            self.assertEqual(st_rel, 400)
+
+            # Non-existent path -> 400, not created
+            missing_dir = run_dir / "uncreated_pull_dir" / "nested"
+            st_miss, _ = self._post(
+                "/api/models/pull", {"model": "llama3.2:3b", "path": str(missing_dir)}
+            )
+            self.assertEqual(st_miss, 400)
+            self.assertFalse(missing_dir.exists())
+
+            # Dangling symlink -> 403
+            dangling = run_dir / "pull_dangling_link"
+            try:
+                dangling.symlink_to(
+                    run_dir / "pull_missing_target", target_is_directory=True
+                )
+                st_sym, _ = self._post(
+                    "/api/models/pull", {"model": "llama3.2:3b", "path": str(dangling)}
+                )
+                self.assertEqual(st_sym, 403)
+            except OSError:
+                with patch.object(
+                    bridge_server.ingest,
+                    "_is_symlink_or_reparse",
+                    side_effect=lambda p: "pull_dangling_link" in str(p),
+                ):
+                    st_sym, _ = self._post(
+                        "/api/models/pull",
+                        {"model": "llama3.2:3b", "path": str(dangling)},
+                    )
+                    self.assertEqual(st_sym, 403)
+
+    def test_ui_model_storage_pickers_send_confirm_true(self):
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertEqual(
+            app_js.count("body: JSON.stringify({ path: picked.path, confirm: true })"),
+            2,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

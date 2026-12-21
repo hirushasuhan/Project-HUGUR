@@ -439,6 +439,17 @@ Residual: the published beta.7 desktop slot retains the old interval until a lat
 
 Residual: Same-second filesystem edits on coarse-grained filesystems that preserve identical `st_size` could theoretically collide on `(st_mtime_ns, st_size)` until `mtime_ns` advances; immutable `?v=` sub-resources rely on bumping the query token in `index.html` / `openui_host.js` when shipped assets change.
 
+### T109 — Model storage path traversal, symlink bypass, and unconfirmed root reassignment (B1 / B7)
+
+- **Spoofing:** An authenticated local caller supplying a relative path, reserved Windows device name (`CON`/`NUL`), or ancestor/dangling symlink to `POST /api/models/storage` or `POST /api/models/pull` could redirect `OLLAMA_MODELS` to an unintended filesystem location. Both routes now enforce `BRIDGE_API_WORKSPACE_POLICIES` `mode="registration"` with `require_absolute=True` and full leaf+ancestor symlink/reparse rejection (`workspace_guard.validate_registration_workspace_path` and `set_model_storage_path`).
+- **Tampering:** Unconfirmed `POST /api/models/storage` requests could previously create arbitrary nested `manifests`/`blobs` directories, mutate `desktop_config.json` via non-atomic `write_text`, and write `HKCU\Environment\OLLAMA_MODELS`. `POST /api/models/storage` now requires explicit boolean `confirm: true` unless the target is already an active/known storage root or inside a registered workspace, requires an existing directory, and persists `desktop_config.json` via `atomic_io.atomic_write_json`.
+- **Repudiation:** Failing open into `ensure_ollama_server` with HTTP `200` when `set_model_storage_path` returned `False` masked rejected storage updates. `PAIBridgeHandler.do_POST` now returns HTTP `400`/`403` immediately before invoking `ensure_ollama_server`.
+- **Information disclosure:** No new data egress is introduced; rejecting non-directory files, UNC paths, ADS colons, and symlink traversal prevents pointing Ollama at unintended host directories or network shares.
+- **Denial of service:** Rejecting invalid storage paths before restarting Ollama prevents unnecessary daemon restarts or broken model storage state on malformed requests.
+- **Elevation of privilege:** `POST /api/models/storage` remains gated by loopback `X-PAI-Token`, `Host`/`Origin` validation, registration policy, and `confirm: true` (sent by both native folder picker callers in `desktop/ui/app.js`). Verified by `TestModelStoragePathHardening` in `research/tests/test_desktop_security.py`.
+
+Residual: `confirm: true` on `POST /api/models/storage` is a caller-supplied safety interlock rather than a separate server-issued native picker grant token, so a local process already holding `X-PAI-Token` can still select another existing non-symlink directory by passing `confirm: true`, and path-based symlink checks retain a same-user TOCTOU window.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
