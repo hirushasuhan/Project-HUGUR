@@ -3832,6 +3832,9 @@
   .mcp-tool-card-header:hover {
     background: var(--bg-base);
   }
+  .mcp-tool-card-header:focus-visible {
+    outline-offset: -2px;
+  }
   .mcp-tool-name-group {
     display: flex;
     align-items: center;

@@ -18016,6 +18016,27 @@ function wireMcpPolicyToggles(containerEl, selectedSrv) {
 
 function renderMcpInspector() {
   if (!mcpInspectorServerStrip || !mcpInspectorToolsList) return;
+
+  // Capture focus inside wiped containers before DOM updates (WCAG 2.2 SC 2.4.3)
+  const prevActiveEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadStripFocus = Boolean(
+    prevActiveEl &&
+    typeof mcpInspectorServerStrip.contains === "function" &&
+    mcpInspectorServerStrip.contains(prevActiveEl)
+  );
+  const hadToolsFocus = Boolean(
+    !hadStripFocus &&
+    prevActiveEl &&
+    typeof mcpInspectorToolsList.contains === "function" &&
+    mcpInspectorToolsList.contains(prevActiveEl)
+  );
+  const focusedServerName = hadStripFocus && prevActiveEl && prevActiveEl.dataset
+    ? (prevActiveEl.dataset.server || "")
+    : "";
+  const focusedToolKey = hadToolsFocus && prevActiveEl && prevActiveEl.dataset
+    ? (prevActiveEl.dataset.toolKey || "")
+    : "";
+
   const servers = getInspectorServerList();
   const enabledCount = _mcpStudioServers.filter((s) => s.enabled !== false).length;
   const liveCount = _mcpStudioServers.filter((s) => s.live_connected).length;
@@ -18048,18 +18069,36 @@ function renderMcpInspector() {
     mcpInspectorSummary.textContent = `${tLabel} · ${totalTools} tools total`;
   }
 
-  // Render server selector pills
+  // Render server selector pills and toggle tablist/tabpanel ARIA roles
   mcpInspectorServerStrip.innerHTML = "";
+  let activeTabId = "";
   if (servers.length === 0) {
+    if (typeof mcpInspectorServerStrip.removeAttribute === "function") {
+      mcpInspectorServerStrip.removeAttribute("role");
+      mcpInspectorServerStrip.removeAttribute("aria-label");
+    }
+    if (typeof mcpInspectorToolsList.removeAttribute === "function") {
+      mcpInspectorToolsList.removeAttribute("role");
+      mcpInspectorToolsList.removeAttribute("aria-labelledby");
+    }
     mcpInspectorServerStrip.innerHTML = `<div class="mcp-inspector-empty-inline">No MCP servers configured. Pick a preset or edit mcp.json.</div>`;
   } else {
-    servers.forEach((srv) => {
+    mcpInspectorServerStrip.setAttribute("role", "tablist");
+    mcpInspectorServerStrip.setAttribute("aria-label", "Configured MCP Servers");
+    servers.forEach((srv, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
       const isSelected = srv.name === _mcpSelectedServerName;
+      const tabId = `mcp-server-tab-${idx}`;
+      if (isSelected) {
+        activeTabId = tabId;
+      }
+      btn.id = tabId;
       btn.className = `mcp-server-pill ${isSelected ? "selected" : ""}`;
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+      btn.setAttribute("aria-controls", "mcp-inspector-tools-list");
+      btn.setAttribute("tabindex", isSelected ? "0" : "-1");
       btn.dataset.server = srv.name;
 
       const probe = _mcpStudioProbeCache[srv.name];
@@ -18078,10 +18117,49 @@ function renderMcpInspector() {
       btn.innerHTML = `<span>${escapeHtml(srv.name)}</span><span class="${badgeCls}">${escapeHtml(badgeTxt)}</span>`;
       btn.addEventListener("click", () => {
         _mcpSelectedServerName = srv.name;
+        if (
+          typeof document !== "undefined" &&
+          document.activeElement &&
+          typeof mcpInspectorServerStrip.contains === "function" &&
+          mcpInspectorServerStrip.contains(document.activeElement) &&
+          typeof btn.focus === "function"
+        ) {
+          btn.focus();
+        }
         renderMcpInspector();
       });
       mcpInspectorServerStrip.appendChild(btn);
     });
+
+    if (
+      typeof window !== "undefined" &&
+      window.HugurKeyboardMenu &&
+      typeof window.HugurKeyboardMenu.createRovingTablistController === "function"
+    ) {
+      if (!mcpInspectorServerStrip._rovingTablistController) {
+        mcpInspectorServerStrip._rovingTablistController =
+          window.HugurKeyboardMenu.createRovingTablistController({
+            tablist: mcpInspectorServerStrip,
+            tabSelector: '.mcp-server-pill[role="tab"]',
+            onSelectTab: (tabEl) => {
+              const nextServer = tabEl && tabEl.dataset ? tabEl.dataset.server : "";
+              if (nextServer) {
+                _mcpSelectedServerName = nextServer;
+                renderMcpInspector();
+              }
+            },
+          });
+      } else {
+        mcpInspectorServerStrip._rovingTablistController.sync();
+      }
+    }
+
+    mcpInspectorToolsList.setAttribute("role", "tabpanel");
+    if (activeTabId) {
+      mcpInspectorToolsList.setAttribute("aria-labelledby", activeTabId);
+    } else if (typeof mcpInspectorToolsList.removeAttribute === "function") {
+      mcpInspectorToolsList.removeAttribute("aria-labelledby");
+    }
   }
 
   // Render selected server bar
@@ -18158,9 +18236,7 @@ function renderMcpInspector() {
   mcpInspectorToolsList.innerHTML = "";
   if (!_mcpSelectedServerName) {
     mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">Add an MCP server in <code>mcp.json</code> to inspect its tools and JSON input schemas.</div>`;
-    return;
-  }
-  if (tools.length === 0) {
+  } else if (tools.length === 0) {
     const probe = _mcpStudioProbeCache[_mcpSelectedServerName];
     if (filterQ) {
       mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools matched "<code>${escapeHtml(filterQ)}</code>" on <strong>${escapeHtml(_mcpSelectedServerName)}</strong>.</div>`;
@@ -18171,58 +18247,94 @@ function renderMcpInspector() {
     } else {
       mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools exposed by <strong>${escapeHtml(_mcpSelectedServerName)}</strong> under the current toolset/policy filters.</div>`;
     }
-    return;
-  }
-
-  // Default expand first tool if none expanded for this server yet
-  const serverPrefix = `${_mcpSelectedServerName}::`;
-  const hasAnyExpanded = Array.from(_mcpExpandedToolKeys).some((k) => k.startsWith(serverPrefix));
-  if (!hasAnyExpanded && tools[0]) {
-    _mcpExpandedToolKeys.add(`${serverPrefix}${tools[0].tool}`);
-  }
-
-  tools.forEach((t) => {
-    const key = `${serverPrefix}${t.tool}`;
-    const isExpanded = _mcpExpandedToolKeys.has(key);
-    const riskRaw = String(t.risk || "READ").toUpperCase();
-    const riskLabel = riskRaw === "READ" ? "READ_ONLY" : riskRaw;
-    const riskCls = riskRaw === "DESTRUCTIVE" ? "destructive" : (riskRaw === "WRITE" ? "write" : "read");
-    const schemaObj = (t.input_schema && typeof t.input_schema === "object")
-      ? t.input_schema
-      : ((t.inputSchema && typeof t.inputSchema === "object") ? t.inputSchema : { type: "object", properties: {} });
-    const schemaStr = JSON.stringify(schemaObj, null, 2);
-
-    const card = document.createElement("div");
-    card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}`;
-    card.innerHTML = `
-      <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}">
-        <div class="mcp-tool-name-group">
-          <svg class="mcp-tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-          <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
-        </div>
-        <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
-      </button>
-      <div class="mcp-tool-card-body ${isExpanded ? "" : "hidden"}">
-        <p class="mcp-tool-desc">${escapeHtml(t.description || "No description provided by server.")}</p>
-        <div>
-          <div class="mcp-schema-label">Input Schema</div>
-          <pre class="mcp-schema-pre"><code>${escapeHtml(schemaStr)}</code></pre>
-        </div>
-      </div>
-    `;
-    const headerBtn = card.querySelector(".mcp-tool-card-header");
-    if (headerBtn) {
-      headerBtn.addEventListener("click", () => {
-        if (_mcpExpandedToolKeys.has(key)) {
-          _mcpExpandedToolKeys.delete(key);
-        } else {
-          _mcpExpandedToolKeys.add(key);
-        }
-        renderMcpInspector();
-      });
+  } else {
+    // Default expand first tool if none expanded for this server yet
+    const serverPrefix = `${_mcpSelectedServerName}::`;
+    const hasAnyExpanded = Array.from(_mcpExpandedToolKeys).some((k) => k.startsWith(serverPrefix));
+    if (!hasAnyExpanded && tools[0]) {
+      _mcpExpandedToolKeys.add(`${serverPrefix}${tools[0].tool}`);
     }
-    mcpInspectorToolsList.appendChild(card);
-  });
+
+    tools.forEach((t, idx) => {
+      const key = `${serverPrefix}${t.tool}`;
+      const isExpanded = _mcpExpandedToolKeys.has(key);
+      const bodyId = `mcp-tool-card-body-${idx}`;
+      const riskRaw = String(t.risk || "READ").toUpperCase();
+      const riskLabel = riskRaw === "READ" ? "READ_ONLY" : riskRaw;
+      const riskCls = riskRaw === "DESTRUCTIVE" ? "destructive" : (riskRaw === "WRITE" ? "write" : "read");
+      const schemaObj = (t.input_schema && typeof t.input_schema === "object")
+        ? t.input_schema
+        : ((t.inputSchema && typeof t.inputSchema === "object") ? t.inputSchema : { type: "object", properties: {} });
+      const schemaStr = JSON.stringify(schemaObj, null, 2);
+
+      const card = document.createElement("div");
+      card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}`;
+      card.innerHTML = `
+        <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}" aria-controls="${bodyId}">
+          <div class="mcp-tool-name-group">
+            <svg class="mcp-tool-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
+          </div>
+          <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
+        </button>
+        <div id="${bodyId}" class="mcp-tool-card-body ${isExpanded ? "" : "hidden"}">
+          <p class="mcp-tool-desc">${escapeHtml(t.description || "No description provided by server.")}</p>
+          <div>
+            <div class="mcp-schema-label">Input Schema</div>
+            <pre class="mcp-schema-pre"><code>${escapeHtml(schemaStr)}</code></pre>
+          </div>
+        </div>
+      `;
+      const headerBtn = card.querySelector(".mcp-tool-card-header");
+      const bodyEl = card.querySelector(".mcp-tool-card-body");
+      if (headerBtn) {
+        if (headerBtn.dataset) {
+          headerBtn.dataset.toolKey = key;
+        }
+        headerBtn.addEventListener("click", () => {
+          const nextExpanded = !_mcpExpandedToolKeys.has(key);
+          if (nextExpanded) {
+            _mcpExpandedToolKeys.add(key);
+          } else {
+            _mcpExpandedToolKeys.delete(key);
+          }
+          card.classList.toggle("expanded", nextExpanded);
+          headerBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+          if (bodyEl) {
+            bodyEl.classList.toggle("hidden", !nextExpanded);
+          }
+        });
+      }
+      mcpInspectorToolsList.appendChild(card);
+    });
+  }
+
+  // Restore focus only if focus was inside one of the wiped containers (WCAG 2.2 SC 2.4.3)
+  if (hadStripFocus && typeof mcpInspectorServerStrip.querySelectorAll === "function") {
+    const pills = Array.from(mcpInspectorServerStrip.querySelectorAll('.mcp-server-pill[role="tab"]'));
+    const targetPill =
+      pills.find((el) => el.dataset && el.dataset.server === focusedServerName) ||
+      pills.find((el) => el.getAttribute("aria-selected") === "true") ||
+      pills[0] ||
+      null;
+    if (targetPill && typeof targetPill.focus === "function") {
+      targetPill.focus();
+    }
+  } else if (hadToolsFocus && typeof mcpInspectorToolsList.querySelectorAll === "function") {
+    const toolBtns = Array.from(mcpInspectorToolsList.querySelectorAll(".mcp-tool-card-header"));
+    const targetToolBtn =
+      toolBtns.find((el) => el.dataset && el.dataset.toolKey === focusedToolKey) || null;
+    if (targetToolBtn && typeof targetToolBtn.focus === "function") {
+      targetToolBtn.focus();
+    } else if (typeof mcpInspectorServerStrip.querySelectorAll === "function") {
+      const pills = Array.from(mcpInspectorServerStrip.querySelectorAll('.mcp-server-pill[role="tab"]'));
+      const activePill =
+        pills.find((el) => el.getAttribute("aria-selected") === "true") || pills[0] || null;
+      if (activePill && typeof activePill.focus === "function") {
+        activePill.focus();
+      }
+    }
+  }
 }
 
 async function loadMcpServers(preserveEditorText = false) {
