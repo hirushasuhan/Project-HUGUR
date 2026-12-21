@@ -227,6 +227,20 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
                     f"Decorative <svg> inside icon-only button {btn_id} (L{btn['line']}) missing aria-hidden='true'",
                 )
 
+    def test_mcp_inspector_server_strip_omits_static_tablist_role(self):
+        # Empty/loading placeholder div inside #mcp-inspector-server-strip must not
+        # be wrapped in static role="tablist" (WCAG 2.2 SC 1.3.1 / aria-required-children).
+        import re
+
+        m = re.search(
+            r'<div[^>]*\bid="mcp-inspector-server-strip"[^>]*>',
+            self.html_text,
+        )
+        self.assertIsNotNone(m, "#mcp-inspector-server-strip not found in index.html")
+        tag = m.group(0)
+        self.assertNotIn('role="tablist"', tag)
+        self.assertNotIn('aria-label="Configured MCP Servers"', tag)
+
 
 class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
     @classmethod
@@ -1367,6 +1381,272 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(len(res["ariaLabel"]) > 0)
         self.assertGreater(res["listItemCount"], 0)
         self.assertEqual(res["bareListItems"], 0)
+
+    def test_mcp_inspector_tablist_aria_keyboard_and_focus_preservation(self):
+        # Make the Skills view visible so MCP inspector controls are focusable in Chromium
+        res = self.page.evaluate(
+            """async () => {
+                // Switch to skills view so #mcp-inspector-server-strip is rendered and focusable
+                const prevViews = Array.from(document.querySelectorAll('.view-panel')).map(v => ({
+                    el: v,
+                    wasActive: v.classList.contains('active'),
+                    prevDisplay: v.style.display,
+                }));
+                const skillsView = document.getElementById('view-skills');
+                if (skillsView) {
+                    skillsView.classList.add('active');
+                    skillsView.style.display = 'flex';
+                }
+
+                const strip = document.getElementById('mcp-inspector-server-strip');
+                const toolsList = document.getElementById('mcp-inspector-tools-list');
+                const filterInput = document.getElementById('mcp-tool-filter-input');
+
+                // Save original state
+                const origServers = _mcpStudioServers;
+                const origLiveTools = _mcpStudioLiveTools;
+                const origProbeCache = _mcpStudioProbeCache;
+                const origSelected = _mcpSelectedServerName;
+                const origExpanded = new Set(_mcpExpandedToolKeys);
+
+                try {
+                    // 1. Empty state: must omit role="tablist" and role="tabpanel"
+                    _mcpStudioServers = [];
+                    _mcpStudioLiveTools = [];
+                    _mcpStudioProbeCache = {};
+                    _mcpSelectedServerName = "";
+                    _mcpExpandedToolKeys.clear();
+                    renderMcpInspector();
+
+                    const emptyState = {
+                        stripRole: strip.getAttribute('role'),
+                        stripLabel: strip.getAttribute('aria-label'),
+                        toolsRole: toolsList.getAttribute('role'),
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                    };
+
+                    // 2. Populated state: 3 servers (alpha + beta have tools, gamma has 0 tools)
+                    _mcpStudioServers = [
+                        { name: 'alpha-srv', transport: 'stdio', live_connected: true, enabled: true, tools_count: 2 },
+                        { name: 'beta-srv', transport: 'sse', live_connected: true, enabled: true, tools_count: 1 },
+                        { name: 'gamma-srv', transport: 'stdio', live_connected: false, enabled: true, tools_count: 0 },
+                    ];
+                    _mcpStudioLiveTools = [
+                        { server: 'alpha-srv', tool: 'read_file', description: 'Read a file', risk: 'READ', input_schema: { type: 'object', properties: {} } },
+                        { server: 'alpha-srv', tool: 'list_files', description: 'List files', risk: 'READ', input_schema: { type: 'object', properties: {} } },
+                        { server: 'beta-srv', tool: 'query_db', description: 'Query DB', risk: 'WRITE', input_schema: { type: 'object', properties: {} } },
+                    ];
+                    _mcpSelectedServerName = 'alpha-srv';
+                    _mcpExpandedToolKeys.clear();
+                    renderMcpInspector();
+
+                    const tabs0 = Array.from(strip.querySelectorAll('.mcp-server-pill'));
+                    const populatedState = {
+                        stripRole: strip.getAttribute('role'),
+                        stripLabel: strip.getAttribute('aria-label'),
+                        toolsRole: toolsList.getAttribute('role'),
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                        tabIds: tabs0.map(t => t.id),
+                        tabRoles: tabs0.map(t => t.getAttribute('role')),
+                        tabControls: tabs0.map(t => t.getAttribute('aria-controls')),
+                        tabIndexes: tabs0.map(t => t.getAttribute('tabindex')),
+                        tabSelected: tabs0.map(t => t.getAttribute('aria-selected')),
+                    };
+
+                    // 3. Keyboard navigation: ArrowRight, End (to 0-tool server), ArrowRight (wrap), ArrowLeft (wrap), Home
+                    tabs0[0].focus();
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+                    const afterArrowRight = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                        tabIndexes: Array.from(strip.querySelectorAll('.mcp-server-pill')).map(t => t.getAttribute('tabindex')),
+                    };
+
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+                    const afterEnd = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                    };
+
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+                    const afterWrapRight = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+                    const afterWrapLeft = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+                    const afterHome = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    // 4. Tool card disclosure toggle in place (no DOM replacement, focus preserved)
+                    const firstHeader = toolsList.querySelector('.mcp-tool-card-header');
+                    const firstBodyId = firstHeader.getAttribute('aria-controls');
+                    const firstBody = document.getElementById(firstBodyId);
+                    const chevronAriaHidden = firstHeader.querySelector('.mcp-tool-chevron')?.getAttribute('aria-hidden');
+
+                    firstHeader.focus();
+                    firstHeader.click();
+                    const afterCollapse = {
+                        sameNodeFocused: document.activeElement === firstHeader,
+                        ariaExpanded: firstHeader.getAttribute('aria-expanded'),
+                        bodyHidden: firstBody ? firstBody.classList.contains('hidden') : null,
+                    };
+
+                    firstHeader.click();
+                    const afterExpand = {
+                        sameNodeFocused: document.activeElement === firstHeader,
+                        ariaExpanded: firstHeader.getAttribute('aria-expanded'),
+                        bodyHidden: firstBody ? firstBody.classList.contains('hidden') : null,
+                    };
+
+                    // 5. Focus restoration when tools list rebuilds during refresh
+                    const secondHeader = toolsList.querySelectorAll('.mcp-tool-card-header')[1];
+                    secondHeader.focus();
+                    renderMcpInspector();
+                    const afterRefreshSameTool = {
+                        activeToolKey: document.activeElement?.dataset?.toolKey || null,
+                    };
+
+                    // When focused tool disappears on refresh, fall back to active server tab
+                    _mcpStudioLiveTools = _mcpStudioLiveTools.filter(t => t.tool !== 'list_files');
+                    renderMcpInspector();
+                    const afterFocusedToolRemoved = {
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    // 6. Do not steal focus when typing in filter input
+                    filterInput.focus();
+                    filterInput.value = 'read';
+                    renderMcpInspector();
+                    const afterFilterInput = {
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+                    filterInput.value = '';
+
+                    // 7. Returning to empty state removes tablist/tabpanel roles again
+                    _mcpStudioServers = [];
+                    _mcpStudioLiveTools = [];
+                    renderMcpInspector();
+                    const afterReturnEmpty = {
+                        stripRole: strip.getAttribute('role'),
+                        toolsRole: toolsList.getAttribute('role'),
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                    };
+
+                    return {
+                        emptyState,
+                        populatedState,
+                        afterArrowRight,
+                        afterEnd,
+                        afterWrapRight,
+                        afterWrapLeft,
+                        afterHome,
+                        firstBodyId,
+                        chevronAriaHidden,
+                        afterCollapse,
+                        afterExpand,
+                        afterRefreshSameTool,
+                        afterFocusedToolRemoved,
+                        afterFilterInput,
+                        afterReturnEmpty,
+                    };
+                } finally {
+                    _mcpStudioServers = origServers;
+                    _mcpStudioLiveTools = origLiveTools;
+                    _mcpStudioProbeCache = origProbeCache;
+                    _mcpSelectedServerName = origSelected;
+                    _mcpExpandedToolKeys.clear();
+                    origExpanded.forEach(k => _mcpExpandedToolKeys.add(k));
+                    renderMcpInspector();
+                    prevViews.forEach(({ el, wasActive, prevDisplay }) => {
+                        el.classList.toggle('active', wasActive);
+                        el.style.display = prevDisplay;
+                    });
+                }
+            }"""
+        )
+
+        # 1. Empty state
+        self.assertIsNone(res["emptyState"]["stripRole"])
+        self.assertIsNone(res["emptyState"]["stripLabel"])
+        self.assertIsNone(res["emptyState"]["toolsRole"])
+        self.assertIsNone(res["emptyState"]["toolsLabelledBy"])
+
+        # 2. Populated state
+        self.assertEqual(res["populatedState"]["stripRole"], "tablist")
+        self.assertEqual(res["populatedState"]["stripLabel"], "Configured MCP Servers")
+        self.assertEqual(res["populatedState"]["toolsRole"], "tabpanel")
+        self.assertEqual(res["populatedState"]["toolsLabelledBy"], "mcp-server-tab-0")
+        self.assertEqual(
+            res["populatedState"]["tabIds"],
+            ["mcp-server-tab-0", "mcp-server-tab-1", "mcp-server-tab-2"],
+        )
+        self.assertEqual(res["populatedState"]["tabRoles"], ["tab", "tab", "tab"])
+        self.assertEqual(
+            res["populatedState"]["tabControls"],
+            [
+                "mcp-inspector-tools-list",
+                "mcp-inspector-tools-list",
+                "mcp-inspector-tools-list",
+            ],
+        )
+        self.assertEqual(res["populatedState"]["tabIndexes"], ["0", "-1", "-1"])
+        self.assertEqual(
+            res["populatedState"]["tabSelected"], ["true", "false", "false"]
+        )
+
+        # 3. Keyboard navigation & focus preservation across server switches
+        self.assertEqual(res["afterArrowRight"]["selected"], "beta-srv")
+        self.assertEqual(res["afterArrowRight"]["activeId"], "mcp-server-tab-1")
+        self.assertEqual(res["afterArrowRight"]["toolsLabelledBy"], "mcp-server-tab-1")
+        self.assertEqual(res["afterArrowRight"]["tabIndexes"], ["-1", "0", "-1"])
+
+        self.assertEqual(res["afterEnd"]["selected"], "gamma-srv")
+        self.assertEqual(res["afterEnd"]["activeId"], "mcp-server-tab-2")
+        self.assertEqual(res["afterEnd"]["toolsLabelledBy"], "mcp-server-tab-2")
+
+        self.assertEqual(res["afterWrapRight"]["selected"], "alpha-srv")
+        self.assertEqual(res["afterWrapRight"]["activeId"], "mcp-server-tab-0")
+
+        self.assertEqual(res["afterWrapLeft"]["selected"], "gamma-srv")
+        self.assertEqual(res["afterWrapLeft"]["activeId"], "mcp-server-tab-2")
+
+        self.assertEqual(res["afterHome"]["selected"], "alpha-srv")
+        self.assertEqual(res["afterHome"]["activeId"], "mcp-server-tab-0")
+
+        # 4. In-place tool card disclosure toggle
+        self.assertEqual(res["firstBodyId"], "mcp-tool-card-body-0")
+        self.assertEqual(res["chevronAriaHidden"], "true")
+        self.assertTrue(res["afterCollapse"]["sameNodeFocused"])
+        self.assertEqual(res["afterCollapse"]["ariaExpanded"], "false")
+        self.assertTrue(res["afterCollapse"]["bodyHidden"])
+        self.assertTrue(res["afterExpand"]["sameNodeFocused"])
+        self.assertEqual(res["afterExpand"]["ariaExpanded"], "true")
+        self.assertFalse(res["afterExpand"]["bodyHidden"])
+
+        # 5. Refresh focus restoration and fallback
+        self.assertEqual(
+            res["afterRefreshSameTool"]["activeToolKey"], "alpha-srv::list_files"
+        )
+        self.assertEqual(res["afterFocusedToolRemoved"]["activeId"], "mcp-server-tab-0")
+
+        # 6. No focus theft when filtering
+        self.assertEqual(res["afterFilterInput"]["activeId"], "mcp-tool-filter-input")
+
+        # 7. Returning to empty state clears roles
+        self.assertIsNone(res["afterReturnEmpty"]["stripRole"])
+        self.assertIsNone(res["afterReturnEmpty"]["toolsRole"])
+        self.assertIsNone(res["afterReturnEmpty"]["toolsLabelledBy"])
 
 
 if __name__ == "__main__":

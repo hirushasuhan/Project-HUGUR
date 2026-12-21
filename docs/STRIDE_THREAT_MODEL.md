@@ -472,6 +472,17 @@ Residual: client-side send guarding is a UX/defense-in-depth control; any direct
 
 Residual: `desktop/ui/app.js` remains a large zero-bundler frontend file (`withGlobalTauri: true` tracked under `T34`), and client-side `#chat-interactive-dock` keyboard/focus behavior remains verified by browser accessibility tests rather than server-side enforcement.
 
+### T109 — MCP Live Tool Inspector tablist ARIA, keyboard focus, and DOM integrity (B1)
+
+- **Spoofing:** Static `role="tablist"` around a non-tab placeholder `div` misrepresented inspector structure to assistive technologies; `renderMcpInspector()` now toggles `role="tablist"` / `aria-label` on `#mcp-inspector-server-strip` and `role="tabpanel"` / `aria-labelledby` on `#mcp-inspector-tools-list` strictly when `servers.length > 0`, while untrusted server names and tool schemas continue to be escaped via `escapeHtml`.
+- **Tampering:** Tool card headers store `data-tool-key` via `dataset.toolKey` rather than unescaped attribute interpolation, deterministic IDs (`mcp-server-tab-${idx}`, `mcp-tool-card-body-${idx}`) avoid untrusted server/tool string IDs, and `test_negative_control_untrusted_tool_schema_markup_escaped_in_inspector` verifies hostile payloads remain escaped under `script-src 'self'` CSP.
+- **Repudiation:** No backend policy or audit path is altered; MCP server connect, toggle, and probe actions remain gated by existing HITL confirmation modals and authenticated `B1`/`B6` handlers.
+- **Information disclosure:** No new data fields or network calls are introduced; switching tabs reads cached in-memory server/tool state already authorized for the local Studio session.
+- **Denial of service:** Rebuilding `#mcp-inspector-server-strip` and `#mcp-inspector-tools-list` via `innerHTML` previously dropped keyboard focus to `document.body` on every server switch or tool toggle, obstructing keyboard-only operators; `createRovingTablistController` (`desktop/ui/keyboard_menu_helper.js`), in-place `.mcp-tool-card` disclosure toggling, `.mcp-tool-card-header:focus-visible { outline-offset: -2px; }` (`desktop/ui/styles/views.css`), and container-scoped focus restoration preserve keyboard operability without stealing focus from external inputs (`tests/test_desktop_modal_a11y.py`).
+- **Elevation of privilege:** No new privilege or backend route is granted; keyboard navigation only switches inspected server metadata and expands/collapses local tool schema disclosures.
+
+Residual: client-side ARIA and focus controls do not validate the semantic trustworthiness of untrusted MCP server descriptions or schemas, and approved MCP servers still run under `B6` execution boundaries.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
