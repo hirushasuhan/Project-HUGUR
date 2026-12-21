@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -405,6 +405,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+
+### T109 — Per-model GGUF load settings, live VRAM fit preview, Idle TTL & Auto-Evict controls (B1 / B5 / B7)
+
+- **Spoofing:** Unauthenticated loopback callers or untrusted origins attempting to read or mutate `/api/models/load_config` are blocked at `B1` by `X-PAI-Token`/`X-HUGUR-Token` (`hmac.compare_digest`), loopback `Host`/`Origin` checks, and explicit `BRIDGE_API_WORKSPACE_POLICIES` registration (`GET`/`POST /api/models/load_config`).
+- **Tampering:** Crafted per-model override payloads attempting unknown keys (`T26`), secret injection (`T22`), arbitrary `llama-server` CLI flag injection via KV cache strings, boolean-as-integer coercion, or out-of-range `ctx_size`/`n_gpu_layers`/`idle_ttl_minutes` are rejected or clamped by `config.validate_model_load_config_entry` and `model_resource_manager.solve_optimal_runtime_profile` (`kv_cache_k`/`kv_cache_v` allowlisted strictly to `{"f16", "q8_0", "q4_0"}`, `ctx_size` clamped to `[512, arch.native_ctx]`, `n_gpu_layers` clamped to `[0, arch.num_layers]`, `idle_ttl_minutes` bounded to `0`–`1440`); `llama-server` arguments are passed as an argv list with `shell=False`. Model names rendered in `#model-load-settings-drawer` use `textContent` and card buttons use `escapeHtml` with delegated listeners under `script-src 'self'`.
+- **Repudiation:** Saved per-model overrides are persisted atomically in user config (`~/.hugur/config.json` / `~/.pai/config.json`), and effective runtime load parameters (`ctx_size`, `n_gpu_layers`, `kv_cache_k`, `kv_cache_v`, `flash_attention`, `offload_kv_cache_to_gpu`) are logged when spawning `llama-server` and surfaced on `GET /api/models/load_config`.
+- **Information disclosure:** `GET /api/models/load_config` exposes only local hardware fit estimates and non-secret per-model tuning fields (never cloud API keys or file contents); `config.scan_for_secrets` still scans all values and sub-keys under `model_load_configs` while allowing model-name map keys that contain substrings like `token` or `auth`.
+- **Denial of service:** Oversized `ctx_size` or `n_gpu_layers` values are clamped to model architecture limits before `llama-server` launch; live VRAM fit preview (`GET /api/models/load_config`) runs purely in-memory without restarting the running model until explicit `Save & Load` (`reload: true`); setting `idle_ttl_minutes: 0` (`Never`) or `auto_evict: false` intentionally keeps models resident in VRAM/RAM until manual eject, which remains available via `POST /api/models/eject` (`target_engine="manual"` / `stop_all_sidecars=True`).
+- **Elevation of privilege:** No new OS privileges or filesystem roots are introduced; GGUF metadata resolution only inspects already-installed or indexed local GGUF models.
+
+Verified by `research/tests/test_model_load_settings.py` (including unauthenticated `403`, invalid KV dtype `400`, unknown-key/secret rejection, GGUF clamping, dynamic Idle TTL reaping, and `auto_evict=False` vs manual eject negative controls) and `research/tests/test_desktop_security.py`. Residual: when a user explicitly configures `idle_ttl_minutes: 0` (`Never`) or `auto_evict: false`, resident models remain loaded in VRAM/RAM and may cause memory pressure until manually ejected (`T13`).
 
 ## 4. Feature-Change Sync Protocol
 

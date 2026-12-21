@@ -207,6 +207,8 @@ At B8, a signed release must include the desktop bridge's runtime imports as wel
 
 At B8/B2, the signed beta.5 desktop archive included the Rust core binary but omitted the five `research/conformance/*.json` inputs that its bridge handshake hashes. In an installed slot this produced the empty SHA-256 hash and silently selected Python reference mode (T108). The release inventory now requires and copies those five vector files into `research/conformance/`; installed-slot Rust handshake verification remains a release smoke test for the beta.6 candidate. Beta.5 is immutable and retains this limitation.
 
+At B1/B5/B7, per-model GGUF load settings (`GET/POST /api/models/load_config` registered in `BRIDGE_API_WORKSPACE_POLICIES`, persisted under `model_load_configs`, `default_idle_ttl_minutes`, and `default_auto_evict` in user config) enforce `X-PAI-Token`/`X-HUGUR-Token` authentication, `Host`/`Origin` checks, strict key and type validation (`config.validate_model_load_config_entry`), KV quantization allowlisting (`f16`, `q8_0`, `q4_0`), GGUF metadata clamping (`ctx_size` to `[512, native_ctx]` and `n_gpu_layers` to `[0, num_layers]`), bounded Idle TTL (`0`–`1440` minutes), and `textContent`/escaped drawer rendering. Dynamic Idle TTL reaping (`_reap_idle_llama_once`) disables reaping when TTL is `0` (`Never`), and `prepare_memory_for_engine` gates cross-engine eviction on `auto_evict` while keeping explicit manual eject (`target_engine="manual"` / `stop_all_sidecars=True`) available (`T109`).
+
 ## 3. Trust Boundary Inventory
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |

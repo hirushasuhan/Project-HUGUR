@@ -546,46 +546,75 @@ def prepare_memory_for_engine(
     target_model: str = "",
     stop_all_sidecars: bool = False,
     include_post_telemetry: bool = True,
+    auto_evict: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`)."""
     before = get_host_ram_stats()
     actions: List[str] = []
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
 
-    # 1. Mutual-exclusion swap between llama.cpp, stable-diffusion.cpp, and Ollama
-    need_llama_check = bool(
-        stop_all_sidecars
-        or target_engine in ("sd.cpp", "stable-diffusion.cpp", "ollama", "manual")
-    )
-    has_local_llama_proc = getattr(mgr, "_llama_proc", None) is not None
-    except_model = target_model if target_engine == "ollama" else None
-
-    def _run_ollama_evict() -> Tuple[List[str], bool]:
-        _OLLAMA_PROBE_STATE.online = None
-        evicted = evict_ollama_loaded_models(except_model=except_model)
-        return evicted, bool(getattr(_OLLAMA_PROBE_STATE, "online", False))
-
-    if need_llama_check and not has_local_llama_proc:
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=2,
-            thread_name_prefix="pai-mem-prep",
-        ) as pool:
-            f_llama = pool.submit(mgr.is_llama_server_running, timeout=0.4)
-            f_ollama = pool.submit(_run_ollama_evict)
-            llama_running = bool(_safe_future_result(f_llama, False))
-            evicted_ol, ollama_online = _safe_future_result(f_ollama, ([], False))
+    is_explicit_manual = bool(stop_all_sidecars or target_engine == "manual")
+    if is_explicit_manual:
+        effective_auto_evict = True
+    elif auto_evict is not None:
+        effective_auto_evict = bool(auto_evict)
     else:
-        llama_running = False
-        evicted_ol, ollama_online = _run_ollama_evict()
+        try:
+            try:
+                from research import config as _cfg_mod
+            except ModuleNotFoundError:
+                import config as _cfg_mod
+            effective_auto_evict = bool(
+                _cfg_mod.get_effective_auto_evict(target_model or None)
+            )
+        except Exception:
+            effective_auto_evict = True
 
+    auto_evict_skipped = False
+    evicted_ol: List[str] = []
+    ollama_online = False
     stopped_llama = False
-    if need_llama_check and (llama_running or has_local_llama_proc):
-        mgr.stop_llama_server()
-        actions.append("Stopped idle llama.cpp sidecar server")
-        stopped_llama = True
 
-    if evicted_ol:
-        actions.append(f"Evicted Ollama cached model(s): {', '.join(evicted_ol)}")
+    if not effective_auto_evict:
+        auto_evict_skipped = True
+        if before["avail_ram_mb"] < 1500.0:
+            actions.append(
+                "Auto-Evict disabled: competing engines kept resident (low host RAM headroom warning)"
+            )
+    else:
+        # 1. Mutual-exclusion swap between llama.cpp, stable-diffusion.cpp, and Ollama
+        need_llama_check = bool(
+            stop_all_sidecars
+            or target_engine in ("sd.cpp", "stable-diffusion.cpp", "ollama", "manual")
+        )
+        has_local_llama_proc = getattr(mgr, "_llama_proc", None) is not None
+        except_model = target_model if target_engine == "ollama" else None
+
+        def _run_ollama_evict() -> Tuple[List[str], bool]:
+            _OLLAMA_PROBE_STATE.online = None
+            evicted = evict_ollama_loaded_models(except_model=except_model)
+            return evicted, bool(getattr(_OLLAMA_PROBE_STATE, "online", False))
+
+        if need_llama_check and not has_local_llama_proc:
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=2,
+                thread_name_prefix="pai-mem-prep",
+            ) as pool:
+                f_llama = pool.submit(mgr.is_llama_server_running, timeout=0.4)
+                f_ollama = pool.submit(_run_ollama_evict)
+                llama_running = bool(_safe_future_result(f_llama, False))
+                evicted_ol, ollama_online = _safe_future_result(f_ollama, ([], False))
+        else:
+            llama_running = False
+            evicted_ol, ollama_online = _run_ollama_evict()
+
+        if need_llama_check and (llama_running or has_local_llama_proc):
+            mgr.stop_llama_server()
+            actions.append("Stopped idle llama.cpp sidecar server")
+            stopped_llama = True
+
+        if evicted_ol:
+            actions.append(f"Evicted Ollama cached model(s): {', '.join(evicted_ol)}")
 
     # 2. Safe working-set trim & Python garbage collection (only when needed)
     if (
@@ -645,6 +674,7 @@ def prepare_memory_for_engine(
         "actions": actions,
         "advisory": advisory,
         "ollama_online": ollama_online,
+        "auto_evict_skipped": auto_evict_skipped,
     }
 
 
