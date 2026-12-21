@@ -1,6 +1,6 @@
 # Trust Boundary Diagram & Inventory
 
-> **Living Security Architecture Document (synced 2026-12-20)**
+> **Living Security Architecture Document (synced 2026-12-21)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, HTTP route, Tauri command, CLI subcommand, IPC channel, network integration, model/cloud provider, MCP server/plugin, automation target, persistent store, or sandbox/updater path is added, modified, or removed, this document and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) **must be updated in the same change**.
 
@@ -190,7 +190,8 @@ flowchart LR
 
     REL_SIGN["Offline Signer (sign_release.py)"] -->|"Ed25519 Manifest + Constitution Hash"| REL_PKG["Release Bundle"]
     REPO_GOV["CODEOWNERS + CI/Release Guard (check_trust_root.py)"] -->|"PR Label Gate + SHA-256 Parity"| TRUST_JSON["research/trust.json + CONSTITUTION.md"]
-    REL_PKG -->|"Verify Signature, Anti-Rollback, TOCTOU"| UPD_CORE["updater.py / core/src/updater.rs"]
+    REL_PKG -->|"Verify Signature, Anti-Rollback, TOCTOU"| UPD_CORE
+    REL_PKG -->|"B8: required bridge module inventory"| DESKTOP_BRIDGE["Packaged bridge_server.py + attachment_vault.py"]["updater.py / core/src/updater.rs"]
     TRUST_JSON -->|"Pinned Key + Hash"| UPD_CORE
 ```
 
@@ -201,6 +202,8 @@ MCP catalog discovery across `B6` now uses per-server policy-filtered snapshots 
 Desktop `B1` sidebar focus, theme contrast, scrollable content, and lazy catalog state are documented by `T74`–`T77`. Ollama pre-inference admission at `B5` uses bounded probe work (`T78`). Local stores at `B7` and updater staging at `B8` use shared atomic writes where migrated (`T79`); path-based checks retain a same-user race.
 
 Adaptive streaming and OpenUI fallback reuse at `B1` are documented by `T80`; very large model outputs remain bounded by WebView resources.
+
+At B8, a signed release must include the desktop bridge's runtime imports as well as valid signatures. Beta.4 omitted `attachment_vault.py`, so the bridge failed before B1 loopback readiness despite a successful updater state record (T107). The package inventory now requires the module; the existing beta.4 signed slot must not be edited in place.
 
 ## 3. Trust Boundary Inventory
 

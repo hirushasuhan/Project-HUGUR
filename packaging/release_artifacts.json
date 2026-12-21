@@ -47,6 +47,9 @@
       "manifest.json",
       "docs/CONSTITUTION.md",
       "packaging/release_artifacts.json"
+    ],
+    "desktop_backend": [
+      "attachment_vault.py"
     ]
   },
   "forbidden_paths": [

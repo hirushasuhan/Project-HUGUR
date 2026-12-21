@@ -57,6 +57,7 @@ RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS: frozenset[str] = frozenset(
 # Canonical root desktop backend files shipped from desktop/
 DESKTOP_BACKEND_FILES: tuple[str, ...] = (
     "asset_manifest.py",
+    "attachment_vault.py",
     "bridge_server.py",
     "desktop_launcher.py",
     "apply_pending_update.py",
