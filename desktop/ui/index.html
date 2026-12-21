@@ -177,6 +177,10 @@
               <select id="header-model-select" class="nav-control-select hidden-accessible" aria-labelledby="header-model-select-label" aria-label="Select AI Model or Strategy" title="Select AI Model or Strategy">
                 <option value="">Loading installed models...</option>
               </select>
+              <button type="button" class="compare-mode-toggle" id="btn-compare-mode-toggle" aria-pressed="false" title="Compare 2 to 4 models side by side">
+                <svg class="compare-toggle-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1"></rect><rect x="14" y="4" width="7" height="16" rx="1"></rect></svg>
+                <span id="compare-mode-toggle-label">Compare</span>
+              </button>
               <div class="custom-model-dropdown" id="custom-model-dropdown">
                 <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="dialog" aria-controls="custom-model-menu" aria-expanded="false" title="Select AI model, inspect VRAM fit, switch KV profile, and optimize memory">
                   <span class="cmd-trigger-summary">

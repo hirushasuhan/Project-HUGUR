@@ -296,6 +296,9 @@ class ChatTurnNode:
     created_at: float = field(default_factory=time.time)
     updated_at: Optional[float] = None
     edited: bool = False
+    model: str = ""
+    compare_group_id: str = ""
+    compare_telemetry: Optional[Dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_dirty", True)
@@ -340,11 +343,13 @@ class ChatTurnNode:
             return
         if name in ("key_entities", "touched_files"):
             value = _TrackedList(value or (), self._mark_dirty)
+        elif name == "compare_telemetry" and isinstance(value, dict):
+            value = _TrackedDict(value, self._mark_dirty)
         object.__setattr__(self, name, value)
         self._mark_dirty()
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "turn_id": self.turn_id,
             "parent_turn_id": self.parent_turn_id,
             "topic_id": self.topic_id,
@@ -357,6 +362,13 @@ class ChatTurnNode:
             "updated_at": self.updated_at,
             "edited": self.edited,
         }
+        if self.model:
+            out["model"] = self.model
+        if self.compare_group_id:
+            out["compare_group_id"] = self.compare_group_id
+        if isinstance(self.compare_telemetry, dict) and self.compare_telemetry:
+            out["compare_telemetry"] = dict(self.compare_telemetry)
+        return out
 
 
 @dataclass
@@ -987,6 +999,10 @@ class ConversationDAG:
         key_entities: Optional[Sequence[str]] = None,
         uses_workspace: Optional[bool] = None,
         parent_turn_id: Any = _UNSET,
+        model: str = "",
+        compare_group_id: str = "",
+        compare_telemetry: Optional[Dict[str, Any]] = None,
+        select_as_active: bool = True,
     ) -> ChatTurnNode:
         role_norm = "user" if str(role).lower() == "user" else "assistant"
         safe_content = _sanitize_text_for_dag(content, max_len=16000)
@@ -1020,6 +1036,13 @@ class ConversationDAG:
             if key_entities
             else _extract_topic_salience_terms(safe_content, max_terms=6)
         )
+        safe_model = str(model or "").strip()[:128]
+        safe_compare_gid = str(compare_group_id or "").strip()[:128]
+        safe_compare_tel = (
+            dict(compare_telemetry)
+            if isinstance(compare_telemetry, dict) and compare_telemetry
+            else None
+        )
         turn = ChatTurnNode(
             turn_id=f"turn_{uuid.uuid4().hex[:10]}",
             parent_turn_id=resolved_parent_id,
@@ -1030,19 +1053,28 @@ class ConversationDAG:
             key_entities=entities[:8],
             touched_files=[str(f) for f in (touched_files or ())][:12],
             created_at=self._next_timestamp(),
+            model=safe_model,
+            compare_group_id=safe_compare_gid,
+            compare_telemetry=safe_compare_tel,
         )
         self.turns[turn.turn_id] = turn
         self._index_turn(turn.turn_id, resolved_parent_id)
-        can_fast_append = resolved_parent_id == prev_leaf_id and (
-            (
-                resolved_parent_id is not None
-                and bool(branch.turn_ids)
-                and branch.turn_ids[-1] == resolved_parent_id
+        can_fast_append = (
+            select_as_active
+            and resolved_parent_id == prev_leaf_id
+            and (
+                (
+                    resolved_parent_id is not None
+                    and bool(branch.turn_ids)
+                    and branch.turn_ids[-1] == resolved_parent_id
+                )
+                or (resolved_parent_id is None and not branch.turn_ids)
             )
-            or (resolved_parent_id is None and not branch.turn_ids)
         )
         parent_key = self._parent_key(resolved_parent_id)
-        if can_fast_append:
+        if not select_as_active:
+            object.__setattr__(self, "_cached_serialized_path", None)
+        elif can_fast_append:
             branch._set_scalar_preserving_wal_base("active_leaf_turn_id", turn.turn_id)
             branch._fast_append_turn_link(parent_key, turn.turn_id)
             object.__setattr__(branch, "_path_synced", True)
@@ -1301,6 +1333,11 @@ class ConversationDAG:
                     created_at=created_at,
                     updated_at=updated_at,
                     edited=bool(raw_t.get("edited", False)),
+                    model=str(raw_t.get("model") or ""),
+                    compare_group_id=str(raw_t.get("compare_group_id") or ""),
+                    compare_telemetry=dict(raw_t["compare_telemetry"])
+                    if isinstance(raw_t.get("compare_telemetry"), dict)
+                    else None,
                 )
                 dag.turns[tid] = node
                 dag._index_turn(tid, node.parent_turn_id)
@@ -1697,6 +1734,11 @@ class ConversationDAG:
                 created_at=created_at,
                 updated_at=updated_at,
                 edited=bool(raw_t.get("edited", False)),
+                model=str(raw_t.get("model") or ""),
+                compare_group_id=str(raw_t.get("compare_group_id") or ""),
+                compare_telemetry=dict(raw_t["compare_telemetry"])
+                if isinstance(raw_t.get("compare_telemetry"), dict)
+                else None,
             )
             if isinstance(self.turns, _RecordMap):
                 self.turns._set_clean_unchecked(tid_s, node)
