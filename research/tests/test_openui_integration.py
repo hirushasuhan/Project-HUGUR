@@ -690,6 +690,7 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         if not node:
             self.skipTest("node executable not available for JS runtime harness")
 
+        core_js_path = (REPO_ROOT / "desktop" / "ui" / "markdown_core.js").as_posix()
         host_js_path = (REPO_ROOT / "desktop" / "ui" / "openui_host.js").as_posix()
         harness = f"""
 const fs = require("fs");
@@ -820,6 +821,7 @@ function createMockEnv(mode) {{
   }};
   sandbox.window = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync({json.dumps(core_js_path)}, "utf8"), sandbox);
   vm.runInContext(fs.readFileSync({json.dumps(host_js_path)}, "utf8"), sandbox);
   return {{ sandbox, headChildren, created }};
 }}
@@ -1078,6 +1080,7 @@ const vm = require("node:vm");
 
 const repoRoot = process.argv[1];
 const appSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "app.js"), "utf8");
+const coreSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "markdown_core.js"), "utf8");
 const hostSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "openui_host.js"), "utf8");
 
 function extractFunction(src, name) {
@@ -1319,6 +1322,7 @@ sandbox.__HugurOpenUI = {
 };
 
 vm.createContext(sandbox);
+vm.runInContext(coreSource, sandbox);
 vm.runInContext(hostSource, sandbox);
 vm.runInContext(extractFunction(appSource, "resetStreamingContainerState"), sandbox);
 vm.runInContext(extractFunction(appSource, "_advanceMarkdownStreamBoundary"), sandbox);

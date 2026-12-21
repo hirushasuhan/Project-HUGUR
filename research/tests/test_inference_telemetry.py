@@ -492,8 +492,10 @@ class TestInferenceTelemetry(unittest.TestCase):
 
         js_probe = r"""
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const src = fs.readFileSync(process.argv[1], "utf8");
+const markdownCoreSrc = fs.readFileSync(path.join(path.dirname(process.argv[1]), "markdown_core.js"), "utf8");
 
 function extractFn(name) {
   const start = src.indexOf(`function ${name}(`);
@@ -558,6 +560,7 @@ const els = {
 };
 
 const ctx = vm.createContext({
+  window: {},
   composerContextBarEventsBound: false,
   document: {
     getElementById: (id) => els[id] || null,
@@ -566,6 +569,7 @@ const ctx = vm.createContext({
   },
 });
 
+vm.runInContext(markdownCoreSrc, ctx);
 vm.runInContext(
   [escapeHtmlSrc, fmtTelSrc, fmtSecSrc, setPopSrc, initEvSrc, updBarSrc].join("\n"),
   ctx

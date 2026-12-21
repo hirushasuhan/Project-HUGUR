@@ -64,6 +64,7 @@ def _run_app_js_eval(script_body: str) -> dict:
         const fs = require("fs");
         const vm = require("vm");
         const appSrc = fs.readFileSync({json.dumps(str(UI_DIR / "app.js"))}, "utf8");
+        const markdownCoreSrc = fs.readFileSync({json.dumps(str(UI_DIR / "markdown_core.js"))}, "utf8");
         const openuiSrc = fs.readFileSync({json.dumps(str(UI_DIR / "openui_host.js"))}, "utf8");
 
         function extractFunction(src, name) {{
@@ -100,6 +101,7 @@ def _run_app_js_eval(script_body: str) -> dict:
         const currentDeliverables = {{}};
         const SVG_ICONS = {{ dev: "<svg></svg>" }};
         const context = vm.createContext({{
+          window: {{}},
           console,
           Array,
           Object,
@@ -113,6 +115,7 @@ def _run_app_js_eval(script_body: str) -> dict:
           currentDeliverables,
           SVG_ICONS,
         }});
+        vm.runInContext(markdownCoreSrc, context);
         vm.runInContext(extracted, context);
         {script_body}
         """

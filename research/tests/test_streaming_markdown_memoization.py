@@ -22,6 +22,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
+MARKDOWN_CORE_JS = REPO_ROOT / "desktop" / "ui" / "markdown_core.js"
 OPENUI_HOST_JS = REPO_ROOT / "desktop" / "ui" / "openui_host.js"
 
 NODE_HARNESS = r"""
@@ -30,6 +31,7 @@ const vm = require("vm");
 const { performance } = require("perf_hooks");
 
 const appSrc = fs.readFileSync(process.env.APP_JS, "utf8");
+const coreSrc = fs.readFileSync(process.env.MARKDOWN_CORE_JS, "utf8");
 const hostSrc = fs.readFileSync(process.env.OPENUI_HOST_JS, "utf8");
 
 function extractFunction(src, name) {
@@ -395,6 +397,7 @@ function buildRuntime({ onDomWrite, onFormatMarkdown, onApplyInlineMd, onCopyToC
     ...(extraGlobals || {}),
   });
 
+  vm.runInContext(coreSrc, context);
   vm.runInContext(hostSrc, context);
   vm.runInContext(`
     const _streamContainerStates = new WeakMap();
@@ -1712,6 +1715,7 @@ class TestStreamingMarkdownMemoization(unittest.TestCase):
             raise unittest.SkipTest("node runtime is not available")
         env = os.environ.copy()
         env["APP_JS"] = str(APP_JS)
+        env["MARKDOWN_CORE_JS"] = str(MARKDOWN_CORE_JS)
         env["OPENUI_HOST_JS"] = str(OPENUI_HOST_JS)
         proc = subprocess.run(
             [node_bin, "-"],
