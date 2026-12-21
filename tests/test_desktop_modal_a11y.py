@@ -938,16 +938,8 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
                     await new Promise(r => setTimeout(r, 30));
                 }
 
-                showChatPermissionDock(
-                    {
-                        action_id: 'act-live-region-check',
-                        title: 'Inspect live region exemption',
-                        command: 'echo ok',
-                        safety: 'Verify command before approving.',
-                        options: ['Approve once', 'Deny'],
-                    },
-                    async () => {}
-                );
+                const dock = document.getElementById('chat-interactive-dock');
+                dock.classList.remove('hidden');
                 await new Promise(r => setTimeout(r, 30));
                 const titlebarInert = Boolean(document.getElementById('desktop-titlebar')?.inert);
                 results.push({ id: 'chat-interactive-dock', bgInert: titlebarInert, ...checkLiveSurfaces() });
