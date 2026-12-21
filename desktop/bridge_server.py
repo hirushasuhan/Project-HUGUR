@@ -2131,9 +2131,7 @@ class AssistantPresetStore:
         with self._lock:
             conn = self._connect()
             try:
-                cur = conn.execute(
-                    "DELETE FROM assistant_presets WHERE id = ?", (pid,)
-                )
+                cur = conn.execute("DELETE FROM assistant_presets WHERE id = ?", (pid,))
                 conn.commit()
                 return cur.rowcount > 0
             finally:
@@ -24024,17 +24022,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 else:
                     error_msg = "Failed to execute multi-agent panel."
         elif (
-            (
-                {
-                    k: v
-                    for k, v in _mcp_hub.get_live_clients().items()
-                    if k in preset_mcp_allowlist
-                }
-                if preset_mcp_allowlist is not None
-                else _mcp_hub.get_live_clients()
-            )
-            and (is_direct_local or installed_names or can_use_cloud)
-        ):
+            {
+                k: v
+                for k, v in _mcp_hub.get_live_clients().items()
+                if k in preset_mcp_allowlist
+            }
+            if preset_mcp_allowlist is not None
+            else _mcp_hub.get_live_clients()
+        ) and (is_direct_local or installed_names or can_use_cloud):
             loop_turns = (
                 8
                 if ctx_budget.tier == "HIGH"

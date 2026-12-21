@@ -991,10 +991,7 @@ class AgentToolLoop:
             elif meta_name == "pai_describe_tool":
                 srv = str(args.get("server", ""))
                 tname = str(args.get("tool_name") or args.get("tool") or "")
-                if (
-                    self.allowed_servers is not None
-                    and srv not in self.allowed_servers
-                ):
+                if self.allowed_servers is not None and srv not in self.allowed_servers:
                     schema = None
                     obs = f"Error: MCP server '{srv}' is not in the active preset allowlist."
                 else:
@@ -1063,10 +1060,7 @@ class AgentToolLoop:
                     if isinstance(args.get("arguments"), dict)
                     else {}
                 )
-                if (
-                    self.allowed_servers is not None
-                    and srv not in self.allowed_servers
-                ):
+                if self.allowed_servers is not None and srv not in self.allowed_servers:
                     obs = f"Error: MCP server '{srv}' is not permitted by the active assistant preset allowlist."
                     trace.append(
                         {
