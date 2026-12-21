@@ -258,9 +258,18 @@
     color: var(--status-success-fg);
   }
   .cmd-status-badge.is-loading {
+    gap: 4px;
     background: var(--status-warn-bg);
     border-color: var(--status-warn-border-strong);
     color: var(--accent-amber);
+  }
+  .cmd-status-badge.is-loading::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: var(--radius-full);
+    background: var(--accent-amber);
+    flex-shrink: 0;
     animation: cmd-status-pulse 1.2s ease-in-out infinite;
   }
   .cmd-status-badge.is-standby {
@@ -269,8 +278,33 @@
     color: var(--text-dim);
   }
   @keyframes cmd-status-pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.45; }
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.8); }
+  }
+  .cmd-trigger-warn {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    height: 16px;
+    border-radius: var(--radius-xs);
+    font-size: var(--text-2xs);
+    font-family: var(--font-mono);
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    line-height: 1;
+    white-space: nowrap;
+    flex-shrink: 0;
+    border: 1px solid var(--status-warn-border-strong);
+    background: var(--status-warn-bg);
+    color: var(--accent-amber);
+  }
+  .cmd-trigger-warn.is-crit {
+    border-color: var(--status-danger-border-strong);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+  }
+  .cmd-trigger-warn.hidden {
+    display: none;
   }
   .cmd-trigger-sep {
     color: var(--text-dim);
@@ -3095,7 +3129,9 @@
     .dot-flashing,
     .dot-flashing::before,
     .dot-flashing::after,
-    .conn-dot.testing {
+    .conn-dot.testing,
+    .cmd-status-badge.is-loading::before,
+    .rt-status-badge .rt-status-dot {
       animation: none;
       opacity: 1;
       transform: none;
@@ -3134,7 +3170,9 @@
   html[data-reduced-motion="true"] .dot-flashing,
   html[data-reduced-motion="true"] .dot-flashing::before,
   html[data-reduced-motion="true"] .dot-flashing::after,
-  html[data-reduced-motion="true"] .conn-dot.testing {
+  html[data-reduced-motion="true"] .conn-dot.testing,
+  html[data-reduced-motion="true"] .cmd-status-badge.is-loading::before,
+  html[data-reduced-motion="true"] .rt-status-badge .rt-status-dot {
     animation: none;
     opacity: 1;
     transform: none;

@@ -30243,6 +30243,7 @@ function renderRuntimeTelemetry(data) {
   const progressWrap = document.getElementById("rt-load-progress-wrap");
   const progressFill = document.getElementById("rt-load-progress-fill");
   const progressText = document.getElementById("rt-load-progress-text");
+  const vramGaugeBtn = document.getElementById("rt-vram-gauge-btn");
   const vramFill = document.getElementById("rt-vram-fill");
   const vramText = document.getElementById("rt-vram-text");
   const ramText = document.getElementById("rt-ram-text");
@@ -30306,16 +30307,40 @@ function renderRuntimeTelemetry(data) {
 
   if (vramFill && vramText) {
     vramFill.classList.remove("vram-warn", "vram-crit");
+    vramText.classList.remove("vram-warn", "vram-crit");
     if (vramTotalMb && vramTotalMb > 0) {
       const usedGbStr = vramUsedMb != null ? _formatGbFromMb(vramUsedMb) : "0.0";
       const totalGbStr = _formatGbFromMb(vramTotalMb);
       vramFill.style.width = `${vramPct}%`;
-      if (vramPct >= 90) vramFill.classList.add("vram-crit");
-      else if (vramPct >= 75) vramFill.classList.add("vram-warn");
-      vramText.textContent = `VRAM ${usedGbStr} / ${totalGbStr} GB (${vramPct}%)`;
+      let vramSuffix = "";
+      let vramAriaState = "";
+      if (vramPct >= 90) {
+        vramFill.classList.add("vram-crit");
+        vramText.classList.add("vram-crit");
+        vramSuffix = " \u26a0 (Critical)";
+        vramAriaState = ", Critical VRAM";
+      } else if (vramPct >= 75) {
+        vramFill.classList.add("vram-warn");
+        vramText.classList.add("vram-warn");
+        vramSuffix = " \u26a0 (High)";
+        vramAriaState = ", High VRAM";
+      }
+      vramText.textContent = `VRAM ${usedGbStr} / ${totalGbStr} GB (${vramPct}%)${vramSuffix}`;
+      if (vramGaugeBtn) {
+        vramGaugeBtn.setAttribute(
+          "aria-label",
+          `VRAM ${usedGbStr} of ${totalGbStr} GB used (${vramPct}%)${vramAriaState}. Toggle VRAM and Engine Inspector drawer`
+        );
+      }
     } else {
       vramFill.style.width = "0%";
       vramText.textContent = "VRAM N/A (CPU)";
+      if (vramGaugeBtn) {
+        vramGaugeBtn.setAttribute(
+          "aria-label",
+          "VRAM not available (CPU mode). Toggle VRAM and Engine Inspector drawer"
+        );
+      }
     }
   }
 
@@ -30332,23 +30357,67 @@ function renderRuntimeTelemetry(data) {
   // 2. Collapsible Right-Side VRAM & Engine Inspector Drawer
   const drawerBarFill = document.getElementById("vram-drawer-bar-fill");
   const drawerBreakdown = document.getElementById("vram-drawer-breakdown");
+  const drawerStatusNote = document.getElementById("vram-drawer-status-note");
   const drawerRam = document.getElementById("vram-drawer-ram");
   const enginesListEl = document.getElementById("vram-drawer-engines-list");
   const evictAllBtn = document.getElementById("btn-vram-evict-all");
 
   if (drawerBarFill && drawerBreakdown) {
     drawerBarFill.classList.remove("vram-warn", "vram-crit");
+    drawerBreakdown.classList.remove("vram-warn", "vram-crit");
     if (vramTotalMb && vramTotalMb > 0) {
       drawerBarFill.style.width = `${vramPct}%`;
-      if (vramPct >= 90) drawerBarFill.classList.add("vram-crit");
-      else if (vramPct >= 75) drawerBarFill.classList.add("vram-warn");
+      let drawerSuffix = "";
+      let nextLevel = "normal";
+      if (vramPct >= 90) {
+        drawerBarFill.classList.add("vram-crit");
+        drawerBreakdown.classList.add("vram-crit");
+        drawerSuffix = " \u26a0 (Critical)";
+        nextLevel = "crit";
+      } else if (vramPct >= 75) {
+        drawerBarFill.classList.add("vram-warn");
+        drawerBreakdown.classList.add("vram-warn");
+        drawerSuffix = " \u26a0 (High)";
+        nextLevel = "warn";
+      }
       const usedGbStr = vramUsedMb != null ? _formatGbFromMb(vramUsedMb) : "0.0";
       const freeGbStr = vramFreeMb != null ? _formatGbFromMb(vramFreeMb) : _formatGbFromMb(vramTotalMb);
       const totalGbStr = _formatGbFromMb(vramTotalMb);
-      drawerBreakdown.textContent = `${usedGbStr} GB Used · ${freeGbStr} GB Free · ${totalGbStr} GB Total`;
+      drawerBreakdown.textContent = `${usedGbStr} GB Used · ${freeGbStr} GB Free · ${totalGbStr} GB Total${drawerSuffix}`;
+      if (drawerStatusNote) {
+        const prevLevel = drawerStatusNote.dataset.vramLevel || "normal";
+        drawerStatusNote.classList.remove("vram-warn", "vram-crit");
+        if (nextLevel === "crit") {
+          drawerStatusNote.classList.add("vram-crit");
+          drawerStatusNote.classList.remove("hidden");
+          if (prevLevel !== nextLevel) {
+            drawerStatusNote.textContent = `\u26a0 Critical VRAM usage (${vramPct}%): unload or switch to a smaller model to avoid memory errors.`;
+          }
+        } else if (nextLevel === "warn") {
+          drawerStatusNote.classList.add("vram-warn");
+          drawerStatusNote.classList.remove("hidden");
+          if (prevLevel !== nextLevel) {
+            drawerStatusNote.textContent = `\u26a0 High VRAM usage (${vramPct}%): available GPU memory headroom is tight.`;
+          }
+        } else {
+          drawerStatusNote.classList.add("hidden");
+          if (prevLevel !== nextLevel) {
+            drawerStatusNote.textContent = "";
+          }
+        }
+        drawerStatusNote.dataset.vramLevel = nextLevel;
+      }
     } else {
       drawerBarFill.style.width = "0%";
       drawerBreakdown.textContent = "No dedicated NVIDIA GPU detected (CPU / Shared RAM)";
+      if (drawerStatusNote) {
+        drawerStatusNote.classList.remove("vram-warn", "vram-crit");
+        drawerStatusNote.classList.add("hidden");
+        if ((drawerStatusNote.dataset.vramLevel || "normal") !== "normal") {
+          drawerStatusNote.textContent = "";
+        }
+        drawerStatusNote.dataset.vramLevel = "normal";
+      }
     }
   }
 
@@ -30831,6 +30900,7 @@ function updateUnifiedHeaderTrigger() {
   const fitSep = document.getElementById("cmd-trigger-fit-sep");
   const fitEl = document.getElementById("cmd-trigger-fit");
   const memEl = document.getElementById("cmd-trigger-mem");
+  const warnEl = document.getElementById("cmd-trigger-warn");
   const barFill = document.getElementById("header-vram-bar-fill");
 
   const displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
@@ -30885,18 +30955,64 @@ function updateUnifiedHeaderTrigger() {
       pct = Math.max(0, Math.min(100, (usedRamMb / totalRamMb) * 100));
     }
     memEl.textContent = `${availGb}G RAM · ${vramStr}`;
+    const vramTight = hasVram && vramFreeMb != null && (vramFreeMb < 1024 || (vramFreeMb / vramTotalMb) < 0.15);
+    const isMemLow = Boolean(availMb < 1500 || vramTight);
+    const isVramCrit = Boolean(hasVram && pct >= 95);
+    const isVramWarn = Boolean(hasVram && pct >= 80 && pct < 95);
     if (trigger) {
-      const vramTight = hasVram && vramFreeMb != null && (vramFreeMb < 1024 || (vramFreeMb / vramTotalMb) < 0.15);
-      trigger.classList.toggle("mem-low", Boolean(availMb < 1500 || vramTight));
+      trigger.classList.toggle("mem-low", isMemLow);
     }
     if (barFill) {
       barFill.style.width = `${pct.toFixed(0)}%`;
-      barFill.classList.toggle("vram-crit", pct >= 95);
-      barFill.classList.toggle("vram-warn", pct >= 80 && pct < 95);
+      barFill.classList.toggle("vram-crit", isVramCrit);
+      barFill.classList.toggle("vram-warn", isVramWarn);
+    }
+    if (warnEl) {
+      warnEl.classList.remove("is-crit");
+      warnEl.textContent = "";
+      if (isVramCrit || isVramWarn || isMemLow) {
+        const shortText = isVramCrit ? "\u26a0 Crit" : (isVramWarn ? "\u26a0 High" : "\u26a0 Low");
+        const detailText = isVramCrit ? "ical VRAM" : (isVramWarn ? " VRAM" : " memory");
+        warnEl.appendChild(document.createTextNode(shortText));
+        const detailSpan = document.createElement("span");
+        detailSpan.className = "cmd-trigger-warn-detail";
+        detailSpan.textContent = detailText;
+        warnEl.appendChild(detailSpan);
+        if (isVramCrit) {
+          warnEl.classList.add("is-crit");
+        }
+        warnEl.classList.remove("hidden");
+      } else {
+        warnEl.classList.add("hidden");
+      }
     }
   }
 
   updateModelTriggerStatusBadge();
+
+  if (trigger) {
+    const ariaParts = [`Model: ${displayName}`];
+    const statusBadge = document.getElementById("cmd-model-status-badge");
+    if (statusBadge && !statusBadge.classList.contains("hidden") && statusBadge.textContent.trim()) {
+      ariaParts.push(statusBadge.textContent.trim());
+    }
+    if (memEl && memEl.textContent.trim()) {
+      ariaParts.push(memEl.textContent.trim());
+    }
+    const warningLabels = [];
+    if (barFill && barFill.classList.contains("vram-crit")) {
+      warningLabels.push("Critical VRAM");
+    } else if (barFill && barFill.classList.contains("vram-warn")) {
+      warningLabels.push("High VRAM");
+    }
+    if (trigger.classList.contains("mem-low")) {
+      warningLabels.push("Low memory");
+    }
+    if (warningLabels.length > 0) {
+      ariaParts.push(`Warning: ${warningLabels.join(", ")}`);
+    }
+    trigger.setAttribute("aria-label", ariaParts.join(" · "));
+  }
 }
 
 function renderUnifiedMemoryPane(data) {

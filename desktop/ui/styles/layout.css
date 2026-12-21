@@ -1144,6 +1144,14 @@
     white-space: nowrap;
     color: var(--text-secondary);
   }
+  .rt-vram-text.vram-warn {
+    color: var(--accent-amber);
+    font-weight: 600;
+  }
+  .rt-vram-text.vram-crit {
+    color: var(--status-danger-fg);
+    font-weight: 600;
+  }
 
   .rt-ram-text {
     color: var(--text-muted);
@@ -1350,6 +1358,31 @@
     font-size: var(--text-xs);
     color: var(--text-secondary);
     line-height: 1.4;
+  }
+  .vram-drawer-breakdown.vram-warn {
+    color: var(--accent-amber);
+    font-weight: 600;
+  }
+  .vram-drawer-breakdown.vram-crit {
+    color: var(--status-danger-fg);
+    font-weight: 600;
+  }
+  .vram-drawer-status-note {
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--status-warn-border);
+    background: var(--status-warn-bg);
+    color: var(--accent-amber);
+  }
+  .vram-drawer-status-note.vram-crit {
+    border-color: var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+  }
+  .vram-drawer-status-note.hidden {
+    display: none;
   }
 
   .vram-drawer-ram {
