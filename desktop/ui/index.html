@@ -2825,7 +2825,7 @@
             <div class="glass-card office-stage-card mb-4" id="virtual-office-card">
               <div class="office-topbar">
                 <div class="office-topbar-left">
-                  <span class="office-live-badge" id="office-overall-status">IDLE</span>
+                  <span class="office-live-badge" id="office-overall-status" role="status" aria-live="polite" aria-atomic="true">IDLE</span>
                   <span class="office-baton-label" id="office-baton-label">Ready — assign a goal above or pick a desk to inspect</span>
                 </div>
                 <div class="office-topbar-right">
@@ -2835,7 +2835,7 @@
                   </label>
                   <div class="office-overall-meter" title="Overall Sprint Completion">
                     <span class="font-mono text-xs" id="office-overall-pct">0%</span>
-                    <div class="office-progress-track">
+                    <div class="office-progress-track" id="office-overall-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Overall sprint completion">
                       <div class="office-progress-fill" id="office-overall-bar-fill" style="width: 0%;"></div>
                     </div>
                   </div>
@@ -2850,10 +2850,10 @@
                 <div class="office-budget-left">
                   <span class="office-budget-label">BUDGET</span>
                   <span class="font-mono text-xs" id="office-budget-text">0 / 28 calls · 0 / 120k est. tok</span>
-                  <div class="office-budget-track"><div class="office-budget-fill" id="office-budget-fill" style="width: 0%;"></div></div>
+                  <div class="office-budget-track" id="office-budget-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Sprint budget utilization"><div class="office-budget-fill" id="office-budget-fill" style="width: 0%;"></div></div>
                 </div>
                 <div class="office-budget-actions">
-                  <span class="office-budget-pill" id="office-budget-status">OK</span>
+                  <span class="office-budget-pill" id="office-budget-status" role="status" aria-live="polite" aria-atomic="true">OK</span>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-office-raise-budget" title="Raise sprint call & token guardrails">+ Cap</button>
                 </div>
               </div>
@@ -2928,7 +2928,7 @@
                   </div>
                   <div class="flex-center-gap">
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this desk (Paperclip lifecycle hold)">Pause Desk</button>
-                    <span class="office-role-status-pill" id="office-insp-status">WAITING</span>
+                    <span class="office-role-status-pill" id="office-insp-status" role="status" aria-live="polite" aria-atomic="true">WAITING</span>
                     <span class="font-mono text-xs" id="office-insp-pct">0%</span>
                   </div>
                 </div>

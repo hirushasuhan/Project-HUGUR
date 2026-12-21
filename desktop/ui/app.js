@@ -15091,15 +15091,38 @@ function ensureOfficeControlPaneListeners() {
   }
 }
 
+function _focusAdjacentOfficeControl(container, preferredIdx, selector, fallbackIds) {
+  if (container && typeof container.querySelectorAll === "function") {
+    const controls = Array.from(container.querySelectorAll(selector)).filter((el) => !el.disabled);
+    if (controls.length > 0) {
+      const idx = Math.max(0, Math.min(Number(preferredIdx) || 0, controls.length - 1));
+      if (typeof controls[idx].focus === "function") {
+        controls[idx].focus();
+        return controls[idx];
+      }
+    }
+  }
+  if (Array.isArray(fallbackIds)) {
+    for (let i = 0; i < fallbackIds.length; i += 1) {
+      const fb = document.getElementById(fallbackIds[i]);
+      if (fb && !fb.disabled && typeof fb.focus === "function") {
+        fb.focus();
+        return fb;
+      }
+    }
+  }
+  return null;
+}
+
 function buildOfficeTicketRowHtml(tk) {
   const st = String(tk.status || "todo");
   const blockers = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0
-    ? `<span class="office-skill-chip">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
+    ? `<span class="office-skill-chip" data-ticket-field="blockers">blocked by: ${escapeHtml(tk.blocked_by.join(", "))}</span>`
     : "";
   const ownerName = tk.checked_out_by || tk.checkout_owner || "";
   const ownerTag = ownerName
-    ? `<span class="office-skill-chip">lock: ${escapeHtml(ownerName)}</span>`
-    : `<span class="text-xs text-muted">${escapeHtml(tk.assignee_role || "")}</span>`;
+    ? `<span class="office-skill-chip" data-ticket-field="owner">lock: ${escapeHtml(ownerName)}</span>`
+    : `<span class="text-xs text-muted" data-ticket-field="owner">${escapeHtml(tk.assignee_role || "")}</span>`;
   const runBtn = st !== "done"
     ? `<button type="button" class="btn btn-secondary btn-xs" data-run-ticket="${escapeHtml(tk.ticket_id)}" data-ticket-title="${escapeHtml(tk.title || "")}">Run</button>`
     : "";
@@ -15108,13 +15131,173 @@ function buildOfficeTicketRowHtml(tk) {
       <div class="office-ticket-main">
         <span class="office-ticket-id">${escapeHtml(tk.ticket_id)}</span>
         <span class="office-ticket-status ${escapeHtml(st)}">${escapeHtml(st)}</span>
-        <span class="truncate" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
+        <span class="truncate" data-ticket-field="title" title="${escapeHtml(tk.title || "")}">${escapeHtml(tk.title || "")}</span>
         ${ownerTag}
         ${blockers}
       </div>
-      <div class="flex-center-gap">${runBtn}</div>
+      <div class="flex-center-gap" data-ticket-field="actions">${runBtn}</div>
     </div>
   `;
+}
+
+function patchOfficeTicketRow(rowEl, tk) {
+  const tid = String(tk.ticket_id || "");
+  const st = String(tk.status || "todo");
+  const title = String(tk.title || "");
+  const ownerName = tk.checked_out_by || tk.checkout_owner || "";
+  const blockersList = Array.isArray(tk.blocked_by) && tk.blocked_by.length > 0 ? tk.blocked_by : [];
+  let removedFocusedRunBtn = false;
+
+  if (rowEl.getAttribute("data-ticket-id") !== tid) {
+    rowEl.setAttribute("data-ticket-id", tid);
+  }
+  const mainEl = rowEl.querySelector(".office-ticket-main");
+  if (mainEl) {
+    const idEl = mainEl.querySelector(".office-ticket-id");
+    if (idEl && idEl.textContent !== tid) idEl.textContent = tid;
+
+    const statusEl = mainEl.querySelector(".office-ticket-status");
+    if (statusEl) {
+      const nextStatusCls = `office-ticket-status ${st}`;
+      if (statusEl.className !== nextStatusCls) statusEl.className = nextStatusCls;
+      if (statusEl.textContent !== st) statusEl.textContent = st;
+    }
+
+    const titleEl = mainEl.querySelector('[data-ticket-field="title"]') || mainEl.querySelector(".truncate");
+    if (titleEl) {
+      if (titleEl.textContent !== title) titleEl.textContent = title;
+      if (titleEl.title !== title) titleEl.title = title;
+    }
+
+    let ownerEl = mainEl.querySelector('[data-ticket-field="owner"]');
+    if (!ownerEl) {
+      ownerEl = document.createElement("span");
+      ownerEl.setAttribute("data-ticket-field", "owner");
+      mainEl.appendChild(ownerEl);
+    }
+    const nextOwnerCls = ownerName ? "office-skill-chip" : "text-xs text-muted";
+    const nextOwnerTxt = ownerName ? `lock: ${ownerName}` : String(tk.assignee_role || "");
+    if (ownerEl.className !== nextOwnerCls) ownerEl.className = nextOwnerCls;
+    if (ownerEl.textContent !== nextOwnerTxt) ownerEl.textContent = nextOwnerTxt;
+
+    let blockersEl = mainEl.querySelector('[data-ticket-field="blockers"]');
+    if (blockersList.length > 0) {
+      const nextBlockersTxt = `blocked by: ${blockersList.join(", ")}`;
+      if (!blockersEl) {
+        blockersEl = document.createElement("span");
+        blockersEl.className = "office-skill-chip";
+        blockersEl.setAttribute("data-ticket-field", "blockers");
+        mainEl.appendChild(blockersEl);
+      }
+      if (blockersEl.textContent !== nextBlockersTxt) blockersEl.textContent = nextBlockersTxt;
+    } else if (blockersEl) {
+      blockersEl.remove();
+    }
+  }
+
+  const actionsEl = rowEl.querySelector('[data-ticket-field="actions"]') || rowEl.querySelector(".flex-center-gap");
+  if (actionsEl) {
+    let runBtn = actionsEl.querySelector("[data-run-ticket]");
+    if (st !== "done") {
+      if (!runBtn) {
+        runBtn = document.createElement("button");
+        runBtn.type = "button";
+        runBtn.className = "btn btn-secondary btn-xs";
+        runBtn.textContent = "Run";
+        actionsEl.appendChild(runBtn);
+      }
+      if (runBtn.getAttribute("data-run-ticket") !== tid) runBtn.setAttribute("data-run-ticket", tid);
+      if (runBtn.getAttribute("data-ticket-title") !== title) runBtn.setAttribute("data-ticket-title", title);
+    } else if (runBtn) {
+      if (typeof document !== "undefined" && document.activeElement === runBtn) {
+        removedFocusedRunBtn = true;
+      }
+      runBtn.remove();
+    }
+  }
+
+  return { removedFocusedRunBtn };
+}
+
+function buildOfficeRoutineRowHtml(rt) {
+  const rid = String(rt.id || "");
+  const st = String(rt.status || "active");
+  const gateTag = (rt.activity_gated || rt.require_workspace_activity)
+    ? `<span class="office-skill-chip" data-routine-field="gate">activity-gated</span>`
+    : "";
+  return `
+    <div class="office-ticket-row" data-routine-id="${escapeHtml(rid)}">
+      <div class="office-ticket-main">
+        <span class="office-ticket-id">${escapeHtml(rid)}</span>
+        <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
+        <span data-routine-field="title">${escapeHtml(rt.title || "")}</span>
+        <span class="text-xs text-muted" data-routine-field="meta">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
+        ${gateTag}
+      </div>
+      <div class="flex-center-gap">
+        <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rid)}">Check</button>
+        <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rid)}">${st === "active" ? "Pause" : "Activate"}</button>
+      </div>
+    </div>
+  `;
+}
+
+function patchOfficeRoutineRow(rowEl, rt) {
+  const rid = String(rt.id || "");
+  const st = String(rt.status || "active");
+  const title = String(rt.title || "");
+  const metaText = `${rt.assignee_role || ""} · ${rt.cadence || "daily"}`;
+  const isGated = Boolean(rt.activity_gated || rt.require_workspace_activity);
+
+  if (rowEl.getAttribute("data-routine-id") !== rid) {
+    rowEl.setAttribute("data-routine-id", rid);
+  }
+  const mainEl = rowEl.querySelector(".office-ticket-main");
+  if (mainEl) {
+    const idEl = mainEl.querySelector(".office-ticket-id");
+    if (idEl && idEl.textContent !== rid) idEl.textContent = rid;
+
+    const statusEl = mainEl.querySelector(".office-ticket-status");
+    if (statusEl) {
+      const nextStatusCls = `office-ticket-status ${st === "active" ? "done" : "blocked"}`;
+      if (statusEl.className !== nextStatusCls) statusEl.className = nextStatusCls;
+      if (statusEl.textContent !== st) statusEl.textContent = st;
+    }
+
+    const titleEl = mainEl.querySelector('[data-routine-field="title"]');
+    if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
+
+    const metaEl = mainEl.querySelector('[data-routine-field="meta"]');
+    if (metaEl && metaEl.textContent !== metaText) metaEl.textContent = metaText;
+
+    let gateEl = mainEl.querySelector('[data-routine-field="gate"]');
+    if (isGated) {
+      if (!gateEl) {
+        gateEl = document.createElement("span");
+        gateEl.className = "office-skill-chip";
+        gateEl.setAttribute("data-routine-field", "gate");
+        gateEl.textContent = "activity-gated";
+        mainEl.appendChild(gateEl);
+      }
+    } else if (gateEl) {
+      gateEl.remove();
+    }
+  }
+
+  const checkBtn = rowEl.querySelector("[data-check-routine]");
+  if (checkBtn && checkBtn.getAttribute("data-check-routine") !== rid) {
+    checkBtn.setAttribute("data-check-routine", rid);
+  }
+  const toggleBtn = rowEl.querySelector("[data-toggle-routine]");
+  if (toggleBtn) {
+    if (toggleBtn.getAttribute("data-toggle-routine") !== rid) {
+      toggleBtn.setAttribute("data-toggle-routine", rid);
+    }
+    const nextToggleLabel = st === "active" ? "Pause" : "Activate";
+    if (toggleBtn.textContent !== nextToggleLabel) {
+      toggleBtn.textContent = nextToggleLabel;
+    }
+  }
 }
 
 function renderOfficeControlPanes(data) {
@@ -15139,8 +15322,17 @@ function renderOfficeControlPanes(data) {
     ].join("|")).join("\n");
     if (ticketsSig !== _lastRenderedTicketsSig || boardEl.childElementCount === 0) {
       _lastRenderedTicketsSig = ticketsSig;
+      const focusedTicketCtrl = (typeof document !== "undefined" && document.activeElement && boardEl.contains(document.activeElement))
+        ? document.activeElement
+        : null;
+      const focusedTicketRow = focusedTicketCtrl && focusedTicketCtrl.closest ? focusedTicketCtrl.closest("[data-ticket-id]") : null;
+      const focusedTicketIdx = focusedTicketRow ? Array.from(boardEl.children).indexOf(focusedTicketRow) : 0;
+
       if (tickets.length === 0) {
         boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>`;
+        if (focusedTicketCtrl) {
+          _focusAdjacentOfficeControl(boardEl, 0, "[data-run-ticket]", ["btn-add-ticket", "office-ctrl-tab-tickets"]);
+        }
       } else {
         const existingById = new Map();
         Array.from(boardEl.children).forEach((child) => {
@@ -15149,6 +15341,7 @@ function renderOfficeControlPanes(data) {
           else child.remove();
         });
         const seenIds = new Set();
+        let lostFocusedRunBtn = false;
         tickets.forEach((tk, idx) => {
           const tid = String(tk.ticket_id || idx);
           seenIds.add(tid);
@@ -15170,14 +15363,9 @@ function renderOfficeControlPanes(data) {
               boardEl.appendChild(rowEl);
             }
           } else if (rowEl.dataset.ticketSig !== rowSig) {
-            const tmp = document.createElement("div");
-            tmp.innerHTML = buildOfficeTicketRowHtml(tk).trim();
-            const nextEl = tmp.firstElementChild;
-            if (nextEl) {
-              nextEl.dataset.ticketSig = rowSig;
-              rowEl.replaceWith(nextEl);
-              rowEl = nextEl;
-            }
+            const patchRes = patchOfficeTicketRow(rowEl, tk);
+            if (patchRes.removedFocusedRunBtn) lostFocusedRunBtn = true;
+            rowEl.dataset.ticketSig = rowSig;
           }
           if (rowEl && boardEl.children[idx] !== rowEl) {
             boardEl.insertBefore(rowEl, boardEl.children[idx] || null);
@@ -15186,6 +15374,13 @@ function renderOfficeControlPanes(data) {
         existingById.forEach((el, tid) => {
           if (!seenIds.has(tid)) el.remove();
         });
+        if (focusedTicketCtrl) {
+          if (lostFocusedRunBtn || !focusedTicketCtrl.isConnected || focusedTicketCtrl.disabled) {
+            _focusAdjacentOfficeControl(boardEl, focusedTicketIdx, "[data-run-ticket]", ["btn-add-ticket", "office-ctrl-tab-tickets"]);
+          } else if (document.activeElement !== focusedTicketCtrl && typeof focusedTicketCtrl.focus === "function") {
+            focusedTicketCtrl.focus();
+          }
+        }
       }
     }
   }
@@ -15203,28 +15398,63 @@ function renderOfficeControlPanes(data) {
     ].join("|")).join("\n");
     if (routinesSig !== _lastRenderedRoutinesSig || routinesEl.childElementCount === 0) {
       _lastRenderedRoutinesSig = routinesSig;
+      const focusedRoutineCtrl = (typeof document !== "undefined" && document.activeElement && routinesEl.contains(document.activeElement))
+        ? document.activeElement
+        : null;
+      const focusedRoutineRow = focusedRoutineCtrl && focusedRoutineCtrl.closest ? focusedRoutineCtrl.closest("[data-routine-id]") : null;
+      const focusedRoutineIdx = focusedRoutineRow ? Array.from(routinesEl.children).indexOf(focusedRoutineRow) : 0;
+
       if (routines.length === 0) {
         routinesEl.innerHTML = `<div class="text-xs text-muted">No scheduled routines yet. Routines gate automatically on workspace activity.</div>`;
+        if (focusedRoutineCtrl) {
+          _focusAdjacentOfficeControl(routinesEl, 0, "[data-toggle-routine], [data-check-routine]", ["btn-add-routine", "office-ctrl-tab-routines"]);
+        }
       } else {
-        routinesEl.innerHTML = routines.map((rt) => {
-          const st = String(rt.status || "active");
-          const gateTag = (rt.activity_gated || rt.require_workspace_activity) ? `<span class="office-skill-chip">activity-gated</span>` : "";
-          return `
-            <div class="office-ticket-row" data-routine-id="${escapeHtml(rt.id)}">
-              <div class="office-ticket-main">
-                <span class="office-ticket-id">${escapeHtml(rt.id)}</span>
-                <span class="office-ticket-status ${st === "active" ? "done" : "blocked"}">${escapeHtml(st)}</span>
-                <span>${escapeHtml(rt.title || "")}</span>
-                <span class="text-xs text-muted">${escapeHtml(rt.assignee_role || "")} · ${escapeHtml(rt.cadence || "daily")}</span>
-                ${gateTag}
-              </div>
-              <div class="flex-center-gap">
-                <button type="button" class="btn btn-secondary btn-xs" data-check-routine="${escapeHtml(rt.id)}">Check</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-toggle-routine="${escapeHtml(rt.id)}">${st === "active" ? "Pause" : "Activate"}</button>
-              </div>
-            </div>
-          `;
-        }).join("");
+        const existingById = new Map();
+        Array.from(routinesEl.children).forEach((child) => {
+          const rid = child.getAttribute && child.getAttribute("data-routine-id");
+          if (rid) existingById.set(rid, child);
+          else child.remove();
+        });
+        const seenIds = new Set();
+        routines.forEach((rt, idx) => {
+          const rid = String(rt.id || idx);
+          seenIds.add(rid);
+          const rowSig = [
+            rid,
+            rt.status || "active",
+            rt.title || "",
+            rt.assignee_role || "",
+            rt.cadence || "daily",
+            (rt.activity_gated || rt.require_workspace_activity) ? "1" : "0",
+          ].join("|");
+          let rowEl = existingById.get(rid);
+          if (!rowEl) {
+            const tmp = document.createElement("div");
+            tmp.innerHTML = buildOfficeRoutineRowHtml(rt).trim();
+            rowEl = tmp.firstElementChild;
+            if (rowEl) {
+              rowEl.dataset.routineSig = rowSig;
+              routinesEl.appendChild(rowEl);
+            }
+          } else if (rowEl.dataset.routineSig !== rowSig) {
+            patchOfficeRoutineRow(rowEl, rt);
+            rowEl.dataset.routineSig = rowSig;
+          }
+          if (rowEl && routinesEl.children[idx] !== rowEl) {
+            routinesEl.insertBefore(rowEl, routinesEl.children[idx] || null);
+          }
+        });
+        existingById.forEach((el, rid) => {
+          if (!seenIds.has(rid)) el.remove();
+        });
+        if (focusedRoutineCtrl) {
+          if (!focusedRoutineCtrl.isConnected || focusedRoutineCtrl.disabled) {
+            _focusAdjacentOfficeControl(routinesEl, focusedRoutineIdx, "[data-toggle-routine], [data-check-routine]", ["btn-add-routine", "office-ctrl-tab-routines"]);
+          } else if (document.activeElement !== focusedRoutineCtrl && typeof focusedRoutineCtrl.focus === "function") {
+            focusedRoutineCtrl.focus();
+          }
+        }
       }
     }
   }
@@ -15881,6 +16111,46 @@ function getOfficeRoleIconSvg(roleId) {
   return SVG_ICONS.qa || "";
 }
 
+function _syncOfficeProgressBar(trackEl, opts) {
+  if (!trackEl || typeof trackEl.setAttribute !== "function") return;
+  const a11y = typeof window !== "undefined" ? window.HugurA11y : null;
+  if (a11y && typeof a11y.setProgressBar === "function") {
+    a11y.setProgressBar(trackEl, opts);
+    return;
+  }
+  const options = opts && typeof opts === "object" ? opts : {};
+  const min = typeof options.min === "number" && Number.isFinite(options.min) ? options.min : 0;
+  const max = typeof options.max === "number" && Number.isFinite(options.max) ? options.max : 100;
+  const rawVal = typeof options.value === "number" ? options.value : Number(options.value);
+  const clamped = Number.isFinite(rawVal) ? Math.max(min, Math.min(max, Math.round(rawVal))) : min;
+  trackEl.setAttribute("role", "progressbar");
+  trackEl.setAttribute("aria-valuemin", String(min));
+  trackEl.setAttribute("aria-valuemax", String(max));
+  trackEl.setAttribute("aria-valuenow", String(clamped));
+  if (options.valueText !== undefined) {
+    const vt = String(options.valueText || "").replace(/\s+/g, " ").trim();
+    if (vt) trackEl.setAttribute("aria-valuetext", vt);
+    else if (typeof trackEl.removeAttribute === "function") trackEl.removeAttribute("aria-valuetext");
+  }
+  if (options.label) {
+    trackEl.setAttribute("aria-label", String(options.label).replace(/\s+/g, " ").trim());
+  }
+}
+
+function _syncOfficeStatusBanner(el, opts) {
+  if (!el || typeof el.setAttribute !== "function") return;
+  const a11y = typeof window !== "undefined" ? window.HugurA11y : null;
+  if (a11y && typeof a11y.setStatusBanner === "function") {
+    a11y.setStatusBanner(el, opts);
+    return;
+  }
+  const options = opts && typeof opts === "object" ? opts : {};
+  const isError = Boolean(options.isError);
+  el.setAttribute("role", isError ? "alert" : "status");
+  el.setAttribute("aria-live", isError ? "assertive" : "polite");
+  el.setAttribute("aria-atomic", "true");
+}
+
 function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
   const meta = OFFICE_ROLE_UI[roleId] || {
     badge: (roleData && roleData.badge) || "SPEC",
@@ -15913,6 +16183,7 @@ function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
   const pct = Math.max(0, Math.min(100, Number((roleData && roleData.progress_pct) || 0)));
   const taskLine = (roleData && roleData.current_task) || "Ready at desk";
   const usedModel = (roleData && (roleData.actual_model_used || roleData.assigned_model)) || "auto";
+  const displayName = (roleData && roleData.title && roleData.custom) ? roleData.title : meta.shortTitle;
   const workingDots = rawStatus === "WORKING" ? `<span class="office-working-dots"></span>` : "";
   const batonMark = isActiveBaton ? " &bull; Baton" : "";
   const activeTicket = roleData && roleData.active_ticket
@@ -15924,13 +16195,13 @@ function buildOfficeDeskCardHtml(roleId, roleData, isSelected, isActiveBaton) {
       <div class="office-desk-top">
         <div class="office-desk-identity">
           <div class="office-desk-avatar">${getOfficeRoleIconSvg(roleId)}</div>
-          <div class="office-desk-name">${escapeHtml(roleData && roleData.title && roleData.custom ? roleData.title : meta.shortTitle)}</div>
+          <div class="office-desk-name">${escapeHtml(displayName)}</div>
         </div>
         <div class="flex-center-gap">${activeTicket}<span class="office-desk-led" title="${escapeHtml(statusText)}"></span></div>
       </div>
       <div class="office-desk-task">${escapeHtml(taskLine)}</div>
       <div class="office-desk-meter">
-        <div class="office-desk-bar"><div class="office-desk-bar-fill" style="width: ${pct}%;"></div></div>
+        <div class="office-desk-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${escapeHtml(displayName)} progress" aria-valuetext="${pct}% — ${escapeHtml(statusText)}"><div class="office-desk-bar-fill" style="width: ${pct}%;"></div></div>
         <span class="office-desk-pct">${pct}%</span>
       </div>
       <div class="office-desk-footer">
@@ -16065,7 +16336,10 @@ function renderOfficeRoleInspector(state) {
     }
   }
   const nextStatus = String(r.status || "WAITING").toUpperCase();
-  if (statusEl && statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
+  if (statusEl) {
+    if (statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
+    _syncOfficeStatusBanner(statusEl, { isError: nextStatus === "ERROR" });
+  }
   const nextPct = `${Number(r.progress_pct || 0)}%`;
   if (pctEl && pctEl.textContent !== nextPct) pctEl.textContent = nextPct;
   const nextAction = r.current_task || "Ready at workstation.";
@@ -16199,6 +16473,14 @@ function patchOfficeDeskCardInContainer(container, roleId, roleData, isSelected,
     if (taskEl && taskEl.textContent !== taskLine) taskEl.textContent = taskLine;
     const fillEl = card.querySelector(".office-desk-bar-fill");
     if (fillEl) fillEl.style.width = `${pct}%`;
+    const barTrackEl = card.querySelector(".office-desk-bar");
+    _syncOfficeProgressBar(barTrackEl, {
+      value: pct,
+      min: 0,
+      max: 100,
+      label: `${displayName} progress`,
+      valueText: `${pct}% — ${statusText}`,
+    });
     const pctEl = card.querySelector(".office-desk-pct");
     if (pctEl) pctEl.textContent = `${pct}%`;
     const modelEl = card.querySelector(".office-desk-model");
@@ -16253,21 +16535,37 @@ function renderVirtualOfficeStage(state, opts = {}) {
     _selectedOfficeRole = activeRole;
   }
 
+  const isSprintError = statusUpper === "FAILED" || statusUpper === "CANCELLED";
   const badgeEl = document.getElementById("office-overall-status");
   if (badgeEl) {
-    if (badgeEl.textContent !== statusUpper) badgeEl.textContent = statusUpper;
-    const nextCls = `office-live-badge${statusUpper === "RUNNING" ? " running" : (statusUpper === "COMPLETED" ? " completed" : ((statusUpper === "FAILED" || statusUpper === "CANCELLED") ? " failed" : ""))}`;
+    const prevStatus = badgeEl.textContent;
+    const statusChanged = prevStatus !== statusUpper;
+    if (statusChanged) badgeEl.textContent = statusUpper;
+    const nextCls = `office-live-badge${statusUpper === "RUNNING" ? " running" : (statusUpper === "COMPLETED" ? " completed" : (isSprintError ? " failed" : ""))}`;
     if (badgeEl.className !== nextCls) badgeEl.className = nextCls;
+    _syncOfficeStatusBanner(badgeEl, {
+      isError: isSprintError,
+      announce: isSprintError && statusChanged,
+      message: state.error ? `Sprint ${statusUpper.toLowerCase()}: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`,
+    });
   }
 
   const pct = Math.max(0, Math.min(100, Number(state.overall_progress_pct || 0)));
   const pctEl = document.getElementById("office-overall-pct");
   const barEl = document.getElementById("office-overall-bar-fill");
+  const overallTrackEl = document.getElementById("office-overall-progress-track") || (barEl && barEl.parentElement);
   if (pctEl && pctEl.textContent !== `${pct}%`) pctEl.textContent = `${pct}%`;
   if (barEl) {
     barEl.style.width = `${pct}%`;
     barEl.classList.toggle("running", isRunning);
   }
+  _syncOfficeProgressBar(overallTrackEl, {
+    value: pct,
+    min: 0,
+    max: 100,
+    label: "Overall sprint completion",
+    valueText: `${pct}% (${statusUpper})`,
+  });
 
   const cancelBtn = document.getElementById("btn-office-cancel-run");
   if (cancelBtn) {
@@ -16294,10 +16592,16 @@ function renderVirtualOfficeStage(state, opts = {}) {
       nextBaton = `Currently with ${activeMeta}: ${rTask}`;
     } else if (statusUpper === "COMPLETED") {
       nextBaton = "All assigned engineering steps finished & synced.";
-    } else if (statusUpper === "FAILED" || statusUpper === "CANCELLED") {
+    } else if (isSprintError) {
       nextBaton = state.error ? `Stopped: ${state.error}` : `Sprint ${statusUpper.toLowerCase()}.`;
     }
-    if (batonEl.textContent !== nextBaton) batonEl.textContent = nextBaton;
+    if (batonEl.textContent !== nextBaton) {
+      batonEl.textContent = nextBaton;
+      const a11y = typeof window !== "undefined" ? window.HugurA11y : null;
+      if (!isSprintError && (isRunning || statusUpper === "COMPLETED") && a11y && typeof a11y.announceStatus === "function") {
+        a11y.announceStatus(nextBaton);
+      }
+    }
   }
 
   const orgChartSnap = (state.office_control && state.office_control.org_chart) || state.org_chart ||
@@ -16381,9 +16685,25 @@ function renderVirtualOfficeStage(state, opts = {}) {
       bFillEl.style.width = `${util}%`;
       bFillEl.className = `office-budget-fill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
     }
+    const budgetTrackEl = document.getElementById("office-budget-progress-track") || (bFillEl && bFillEl.parentElement);
+    _syncOfficeProgressBar(budgetTrackEl, {
+      value: util,
+      min: 0,
+      max: 100,
+      label: "Sprint budget utilization",
+      valueText: nextBudText,
+    });
     if (bPillEl) {
-      bPillEl.textContent = isHold ? "HOLD (100%)" : (isWarn ? "WARN (80%+)" : "OK");
-      bPillEl.className = `office-budget-pill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
+      const prevPillText = bPillEl.textContent;
+      const nextPillText = isHold ? "HOLD (100%)" : (isWarn ? "WARN (80%+)" : "OK");
+      if (prevPillText !== nextPillText) bPillEl.textContent = nextPillText;
+      const nextPillCls = `office-budget-pill ${isHold ? "exceeded" : (isWarn ? "warning" : "")}`;
+      if (bPillEl.className !== nextPillCls) bPillEl.className = nextPillCls;
+      _syncOfficeStatusBanner(bPillEl, {
+        isError: isHold,
+        announce: isHold && prevPillText !== nextPillText,
+        message: `Sprint budget hold reached: ${nextBudText}`,
+      });
     }
   }
   renderOfficeControlPanes({
@@ -17507,26 +17827,67 @@ function renderAgencyDivisionOptions() {
   }
 }
 
-function renderAgencyDirectory() {
-  const grid = document.getElementById("agency-catalog-grid");
-  if (!grid) return;
-  const searchEl = document.getElementById("agency-search-input");
-  const divEl = document.getElementById("agency-division-filter");
-  const q = searchEl ? searchEl.value : "";
-  const div = divEl ? divEl.value : "all";
-  const matches = getFilteredAgencyAgents(q, div, 90);
-  grid.innerHTML = "";
-  if (matches.length === 0) {
-    grid.innerHTML = `<div class="text-muted p-3">No matching specialist agents found.</div>`;
-    return;
+function patchAgencyDirectoryCard(card, ag) {
+  const agId = String(ag.id || ag.short_alias || "");
+  const handle = ag.short_alias || ag.id;
+  const staffed = isCatalogAgentStaffed(ag);
+  card._agencyData = ag;
+  if (card.getAttribute("data-agency-id") !== agId) {
+    card.setAttribute("data-agency-id", agId);
   }
-  const frag = document.createDocumentFragment();
-  matches.forEach((ag) => {
-    const handle = ag.short_alias || ag.id;
-    const staffed = isCatalogAgentStaffed(ag);
-    const card = document.createElement("div");
-    card.className = "skill-card agency-role-card";
-    card.innerHTML = `
+  const nameEl = card.querySelector(".skill-name");
+  const nextName = String(ag.name || "");
+  if (nameEl && nameEl.textContent !== nextName) nameEl.textContent = nextName;
+
+  const catEl = card.querySelector(".skill-cat");
+  const nextCat = `@${handle} \u2022 ${ag.division || ""}`;
+  if (catEl && catEl.textContent !== nextCat) catEl.textContent = nextCat;
+
+  const usageEl = card.querySelector(".skill-usage-badge");
+  const nextUsage = String(ag.nexus_role || "specialist");
+  if (usageEl && usageEl.textContent !== nextUsage) usageEl.textContent = nextUsage;
+
+  const badgeGroup = usageEl && usageEl.parentElement;
+  if (badgeGroup) {
+    let staffedEl = badgeGroup.querySelector(".office-staffed-badge");
+    if (staffed) {
+      if (!staffedEl) {
+        staffedEl = document.createElement("span");
+        staffedEl.className = "office-staffed-badge";
+        staffedEl.textContent = "Staffed";
+        badgeGroup.insertBefore(staffedEl, usageEl);
+      }
+    } else if (staffedEl) {
+      staffedEl.remove();
+    }
+  }
+
+  const descEl = card.querySelector(".skill-desc");
+  const nextDesc = String(ag.description || "");
+  if (descEl && descEl.textContent !== nextDesc) descEl.textContent = nextDesc;
+
+  const hireBtn = card.querySelector(".btn-hire-agency-office");
+  if (hireBtn) {
+    const hireFocused = typeof document !== "undefined" && document.activeElement === hireBtn;
+    const nextLabel = staffed ? "Staffed in Office" : "Hire to Office";
+    if (hireBtn.textContent !== nextLabel) hireBtn.textContent = nextLabel;
+    if (Boolean(hireBtn.disabled) !== staffed) hireBtn.disabled = staffed;
+    if (staffed && hireFocused) {
+      const chatBtn = card.querySelector(".btn-use-agency-chat");
+      if (chatBtn && typeof chatBtn.focus === "function") chatBtn.focus();
+    }
+  }
+}
+
+function createAgencyDirectoryCard(ag) {
+  const agId = String(ag.id || ag.short_alias || "");
+  const handle = ag.short_alias || ag.id;
+  const staffed = isCatalogAgentStaffed(ag);
+  const card = document.createElement("div");
+  card.className = "skill-card agency-role-card";
+  card.setAttribute("data-agency-id", agId);
+  card._agencyData = ag;
+  card.innerHTML = `
       <div class="skill-header">
         <div class="skill-identity">
           <div class="skill-title-group">
@@ -17546,73 +17907,164 @@ function renderAgencyDirectory() {
         <button type="button" class="btn btn-secondary btn-sm btn-hire-agency-office" ${staffed ? "disabled" : ""}>${staffed ? "Staffed in Office" : "Hire to Office"}</button>
       </div>
     `;
-    card.querySelector(".btn-use-agency-chat").addEventListener("click", () => {
-      switchTab("chat");
-      if (chatInput) {
-        const existing = chatInput.value.trim();
-        chatInput.value = existing ? `${existing} @${handle} ` : `@${handle} `;
-        chatInput.focus();
-        chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
-      }
-      showToast(`Inserted @${handle} into Chat. Add your prompt or mention additional agents.`, "info");
-    });
-    card.querySelector(".btn-activate-agency-skill").addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      try {
-        const res = await fetch(`${API_BASE}/api/agents/activate`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: ag.id, enabled: true }),
-        });
-        const d = await res.json();
-        if (d.success) {
-          showToast(d.message || `Activated @${handle}`, "success", "Agency Skill Saved");
-          btn.textContent = "Activated";
-          invalidateSkillsCache();
-        } else {
-          showToast(d.error || "Failed to activate agent", "error");
-          btn.disabled = false;
-        }
-      } catch (err) {
-        showToast(`Failed to activate: ${err.message}`, "error");
+  card.querySelector(".btn-use-agency-chat").addEventListener("click", () => {
+    const cur = card._agencyData || ag;
+    const curHandle = cur.short_alias || cur.id;
+    switchTab("chat");
+    if (chatInput) {
+      const existing = chatInput.value.trim();
+      chatInput.value = existing ? `${existing} @${curHandle} ` : `@${curHandle} `;
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    }
+    showToast(`Inserted @${curHandle} into Chat. Add your prompt or mention additional agents.`, "info");
+  });
+  card.querySelector(".btn-activate-agency-skill").addEventListener("click", async (e) => {
+    const cur = card._agencyData || ag;
+    const curHandle = cur.short_alias || cur.id;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await fetch(`${API_BASE}/api/agents/activate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: cur.id, enabled: true }),
+      });
+      const d = await res.json();
+      if (d.success) {
+        showToast(d.message || `Activated @${curHandle}`, "success", "Agency Skill Saved");
+        btn.textContent = "Activated";
+        invalidateSkillsCache();
+      } else {
+        showToast(d.error || "Failed to activate agent", "error");
         btn.disabled = false;
       }
-    });
-    card.querySelector(".btn-hire-agency-office").addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      if (btn.disabled) return;
-      btn.disabled = true;
-      btn.textContent = "Hiring...";
-      const payload = buildCatalogHirePayload(ag, "project_manager");
-      try {
-        const res = await fetch(`${API_BASE}/api/team/hire`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        const d = await res.json().catch(() => ({}));
-        if (d.success) {
-          if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
-          showToast(`Added ${payload.title} to the Virtual Software Office.`, "success", "Specialist Hired");
-          btn.textContent = "Staffed in Office";
-          btn.disabled = true;
-          renderAgencyDirectory();
-          await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
-        } else {
-          showToast(d.error || "Failed to hire specialist into office.", "error");
-          btn.disabled = false;
-          btn.textContent = "Hire to Office";
+    } catch (err) {
+      showToast(`Failed to activate: ${err.message}`, "error");
+      btn.disabled = false;
+    }
+  });
+  card.querySelector(".btn-hire-agency-office").addEventListener("click", async (e) => {
+    const cur = card._agencyData || ag;
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
+    const hadFocus = typeof document !== "undefined" && document.activeElement === btn;
+    btn.disabled = true;
+    btn.textContent = "Hiring...";
+    const payload = buildCatalogHirePayload(cur, "project_manager");
+    try {
+      const res = await fetch(`${API_BASE}/api/team/hire`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (d.success) {
+        if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
+        showToast(`Added ${payload.title} to the Virtual Software Office.`, "success", "Specialist Hired");
+        btn.textContent = "Staffed in Office";
+        btn.disabled = true;
+        renderAgencyDirectory();
+        if (
+          hadFocus ||
+          (typeof document !== "undefined" && (document.activeElement === btn || document.activeElement === document.body))
+        ) {
+          const chatBtn = card.querySelector(".btn-use-agency-chat");
+          if (chatBtn && chatBtn.isConnected && typeof chatBtn.focus === "function") {
+            chatBtn.focus();
+          }
         }
-      } catch (err) {
-        showToast(`Failed to hire specialist: ${err.message}`, "error");
+        await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+      } else {
+        showToast(d.error || "Failed to hire specialist into office.", "error");
         btn.disabled = false;
         btn.textContent = "Hire to Office";
+        if (hadFocus && typeof btn.focus === "function") btn.focus();
       }
-    });
-    frag.appendChild(card);
+    } catch (err) {
+      showToast(`Failed to hire specialist: ${err.message}`, "error");
+      btn.disabled = false;
+      btn.textContent = "Hire to Office";
+      if (hadFocus && typeof btn.focus === "function") btn.focus();
+    }
   });
-  grid.appendChild(frag);
+  return card;
+}
+
+function renderAgencyDirectory() {
+  const grid = document.getElementById("agency-catalog-grid");
+  if (!grid) return;
+  const searchEl = document.getElementById("agency-search-input");
+  const divEl = document.getElementById("agency-division-filter");
+  const q = searchEl ? searchEl.value : "";
+  const div = divEl ? divEl.value : "all";
+  const matches = getFilteredAgencyAgents(q, div, 90);
+
+  const focusedEl = (typeof document !== "undefined" && document.activeElement && grid.contains(document.activeElement))
+    ? document.activeElement
+    : null;
+  const focusedCard = focusedEl && focusedEl.closest ? focusedEl.closest(".agency-role-card[data-agency-id]") : null;
+  const focusedCardIdx = focusedCard ? Array.from(grid.children).indexOf(focusedCard) : 0;
+
+  if (matches.length === 0) {
+    let emptyEl = grid.querySelector('[data-agency-empty="1"]');
+    Array.from(grid.children).forEach((child) => {
+      if (child !== emptyEl) child.remove();
+    });
+    if (!emptyEl) {
+      emptyEl = document.createElement("div");
+      emptyEl.className = "text-muted p-3";
+      emptyEl.setAttribute("data-agency-empty", "1");
+      emptyEl.textContent = "No matching specialist agents found.";
+      grid.appendChild(emptyEl);
+    }
+    if (focusedEl) {
+      _focusAdjacentOfficeControl(null, 0, "", ["agency-search-input", "agency-division-filter"]);
+    }
+    return;
+  }
+
+  const existingById = new Map();
+  Array.from(grid.children).forEach((child) => {
+    const aid = child.getAttribute && child.getAttribute("data-agency-id");
+    if (aid) existingById.set(aid, child);
+    else child.remove();
+  });
+
+  const seenIds = new Set();
+  matches.forEach((ag, idx) => {
+    const agId = String(ag.id || ag.short_alias || idx);
+    seenIds.add(agId);
+    let card = existingById.get(agId);
+    if (!card) {
+      card = createAgencyDirectoryCard(ag);
+      grid.appendChild(card);
+    } else {
+      patchAgencyDirectoryCard(card, ag);
+    }
+    if (grid.children[idx] !== card) {
+      grid.insertBefore(card, grid.children[idx] || null);
+    }
+  });
+
+  existingById.forEach((el, aid) => {
+    if (!seenIds.has(aid)) el.remove();
+  });
+
+  if (focusedEl) {
+    if (!focusedEl.isConnected || focusedEl.disabled) {
+      if (focusedCard && focusedCard.isConnected) {
+        const sameCardChat = focusedCard.querySelector(".btn-use-agency-chat");
+        if (sameCardChat && !sameCardChat.disabled && typeof sameCardChat.focus === "function") {
+          sameCardChat.focus();
+          return;
+        }
+      }
+      _focusAdjacentOfficeControl(grid, focusedCardIdx, ".btn-use-agency-chat", ["agency-search-input", "agency-division-filter"]);
+    } else if (document.activeElement !== focusedEl && typeof focusedEl.focus === "function") {
+      focusedEl.focus();
+    }
+  }
 }
 
 let mcpVerifiedCatalog = [];
