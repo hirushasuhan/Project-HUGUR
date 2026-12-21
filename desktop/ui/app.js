@@ -21745,6 +21745,34 @@ function renderHuggingFaceQuantRows(container, repoId, files) {
 
 function renderInstalledModels(models) {
   if (!installedModelsList) return;
+  let focusSnapshot = null;
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  if (activeEl && typeof installedModelsList.contains === "function" && installedModelsList.contains(activeEl)) {
+    const focusedBtn = typeof activeEl.closest === "function" ? activeEl.closest("button") : activeEl;
+    const targetEl = focusedBtn || activeEl;
+    const actionClasses = [
+      "btn-activate-model",
+      "btn-optimize-activate-model",
+      "btn-unload-model",
+      "btn-delete-model",
+      "btn-unlink-model",
+    ];
+    const matchedAction = actionClasses.find(
+      (cls) => targetEl.classList && typeof targetEl.classList.contains === "function" && targetEl.classList.contains(cls)
+    ) || "";
+    const parentCard = typeof targetEl.closest === "function" ? targetEl.closest(".model-card") : null;
+    const modelName = (typeof targetEl.getAttribute === "function" && targetEl.getAttribute("data-name"))
+      || (parentCard && parentCard.dataset ? parentCard.dataset.modelName : "")
+      || "";
+    const sourceRoot = (typeof targetEl.getAttribute === "function" && targetEl.getAttribute("data-root"))
+      || (parentCard && parentCard.dataset ? parentCard.dataset.sourceRoot : "")
+      || "";
+    focusSnapshot = {
+      actionClass: matchedAction,
+      modelName,
+      sourceRoot,
+    };
+  }
   installedModelsList.innerHTML = "";
   const managedModels = (models || []).filter((m) => !m.external);
   const badgeEl = document.getElementById("hub-local-count-badge");
@@ -21780,6 +21808,10 @@ function renderInstalledModels(models) {
 
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
+    if (card.dataset) {
+      card.dataset.modelName = m.name || "";
+      if (m.source_root) card.dataset.sourceRoot = m.source_root;
+    }
     const isExternal = !!m.is_external;
     const isGguf = (m.runtime || "").toLowerCase().includes("llama.cpp");
     const sizeVal = m.file_size_gb || m.size_gb || 0;
@@ -21840,8 +21872,8 @@ function renderInstalledModels(models) {
         ${!m.is_active ? (isLowHeadroom
           ? `<button class="btn btn-secondary btn-sm btn-optimize-activate-model" data-name="${escapeHtml(m.name)}" title="Free idle RAM/VRAM via Memory Optimizer before activating this model">Optimize &amp; Activate</button>`
           : `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>`) : ""}
-        ${isResident ? `<button class="btn btn-secondary btn-sm btn-unload-model" data-name="${escapeHtml(m.name)}" title="Unload this model from VRAM without uninstalling from disk">
-          <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
+        ${isResident ? `<button type="button" class="btn btn-secondary btn-sm btn-unload-model" data-name="${escapeHtml(m.name)}" aria-label="Unload ${escapeHtml(m.name)} from memory" title="Unload this model from VRAM without uninstalling from disk">
+          <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
           <span>Unload</span>
         </button>` : ""}
         ${removeBtnHtml}
@@ -21896,6 +21928,46 @@ function renderInstalledModels(models) {
 
     installedModelsList.appendChild(card);
   });
+
+  if (focusSnapshot && typeof installedModelsList.querySelectorAll === "function") {
+    const allCards = Array.from(installedModelsList.querySelectorAll(".model-card"));
+    const matchingCard = allCards.find((c) => {
+      if (focusSnapshot.modelName && c.dataset && c.dataset.modelName === focusSnapshot.modelName) {
+        return true;
+      }
+      if (focusSnapshot.sourceRoot && c.dataset && c.dataset.sourceRoot === focusSnapshot.sourceRoot) {
+        return true;
+      }
+      return false;
+    });
+    let restoreTarget = null;
+    if (matchingCard) {
+      if (focusSnapshot.actionClass) {
+        restoreTarget = matchingCard.querySelector(`.${focusSnapshot.actionClass}`);
+      }
+      if (!restoreTarget) {
+        restoreTarget = matchingCard.querySelector("button");
+      }
+    }
+    if (!restoreTarget) {
+      const allButtons = Array.from(installedModelsList.querySelectorAll("button"));
+      restoreTarget = allButtons.find((btn) => {
+        if (focusSnapshot.actionClass && btn.classList && !btn.classList.contains(focusSnapshot.actionClass)) {
+          return false;
+        }
+        if (focusSnapshot.modelName && btn.getAttribute("data-name") === focusSnapshot.modelName) {
+          return true;
+        }
+        if (focusSnapshot.sourceRoot && btn.getAttribute("data-root") === focusSnapshot.sourceRoot) {
+          return true;
+        }
+        return false;
+      }) || allButtons[0] || null;
+    }
+    if (restoreTarget && typeof restoreTarget.focus === "function") {
+      restoreTarget.focus();
+    }
+  }
 }
 
 let pendingDeleteModel = null;
@@ -32360,16 +32432,23 @@ function _formatBytesShort(bytes) {
   return `${b} B`;
 }
 
-function switchHubTab(tabName) {
+function switchHubTab(tabName, options = {}) {
+  const moveFocus = Boolean(options && options.moveFocus);
   _hubState.activeTab = tabName;
+  let activeBtn = null;
   document.querySelectorAll(".hub-tab-btn").forEach((btn) => {
     const active = btn.dataset.hubTab === tabName;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", String(active));
+    btn.setAttribute("tabindex", active ? "0" : "-1");
+    if (active) activeBtn = btn;
   });
   document.querySelectorAll(".hub-tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `hub-panel-${tabName}`);
   });
+  if (moveFocus && activeBtn && typeof activeBtn.focus === "function") {
+    activeBtn.focus();
+  }
   if (tabName === "local") {
     loadHubWatchFolders();
     loadInstalledModels();
@@ -32381,8 +32460,25 @@ function switchHubTab(tabName) {
 }
 
 function initModelHub() {
-  document.querySelectorAll(".hub-tab-btn").forEach((btn) => {
+  const hubTabs = Array.from(document.querySelectorAll(".hub-tab-btn"));
+  hubTabs.forEach((btn, idx) => {
     btn.addEventListener("click", () => switchHubTab(btn.dataset.hubTab));
+    btn.addEventListener("keydown", (ev) => {
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") {
+        nextIdx = (idx + 1) % hubTabs.length;
+      } else if (ev.key === "ArrowLeft") {
+        nextIdx = (idx - 1 + hubTabs.length) % hubTabs.length;
+      } else if (ev.key === "Home") {
+        nextIdx = 0;
+      } else if (ev.key === "End") {
+        nextIdx = hubTabs.length - 1;
+      }
+      if (nextIdx !== -1 && hubTabs[nextIdx]) {
+        ev.preventDefault();
+        switchHubTab(hubTabs[nextIdx].dataset.hubTab, { moveFocus: true });
+      }
+    });
   });
 
   const searchInput = document.getElementById("hub-search-input");
@@ -32396,8 +32492,11 @@ function initModelHub() {
 
   document.querySelectorAll("#hub-registry-filter .hub-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("#hub-registry-filter .hub-seg-btn").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
+      document.querySelectorAll("#hub-registry-filter .hub-seg-btn").forEach((b) => {
+        const isSelected = b === btn;
+        b.classList.toggle("active", isSelected);
+        b.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      });
       _hubState.registry = btn.dataset.registry || "all";
       loadHubSearch();
     });
@@ -32564,27 +32663,30 @@ function renderHubModelList(models) {
   }
 
   models.forEach((m) => {
-    const card = document.createElement("article");
+    const card = document.createElement("button");
+    card.type = "button";
     const isSel = m.id === _hubState.selectedModelId && m.registry === _hubState.selectedRegistry;
     card.className = `hub-model-card${isSel ? " selected" : ""}`;
+    card.setAttribute("aria-pressed", isSel ? "true" : "false");
     card.dataset.modelId = m.id;
+    card.dataset.registry = m.registry || "";
 
     const fit = m.fit || { fit_badge: "CPU OFFLOAD", fit_level: "muted" };
     const regLabel = m.registry === "huggingface" ? "Hugging Face" : "Ollama";
     const countWord = m.registry === "ollama" ? "pulls" : "downloads";
 
     card.innerHTML = `
-      <div class="hub-model-card-top">
-        <div style="min-width:0;">
-          <h4 class="hub-model-title">${escapeHtml(m.name || m.id)}</h4>
-          <div class="hub-model-meta">
+      <span class="hub-model-card-top">
+        <span class="hub-model-card-body">
+          <span class="hub-model-title">${escapeHtml(m.name || m.id)}</span>
+          <span class="hub-model-meta">
             <span class="hub-pill">${escapeHtml(regLabel)}</span>
             <span class="hub-pill mono">${escapeHtml(m.params || "—")}</span>
             <span class="text-muted font-mono">${escapeHtml(_formatDownloads(m.downloads))} ${countWord}</span>
-          </div>
-        </div>
+          </span>
+        </span>
         <span class="hub-fit-badge ${escapeHtml(fit.fit_level || "muted")}">${escapeHtml(fit.fit_badge || "CPU OFFLOAD")}</span>
-      </div>
+      </span>
     `;
     card.addEventListener("click", () => selectHubModel(m));
     listEl.appendChild(card);
@@ -32598,8 +32700,11 @@ async function selectHubModel(modelSummary) {
   _hubState.includeMmproj = false;
   _hubState.targetRuntime = modelSummary.registry === "ollama" ? "ollama" : "llama.cpp";
 
+  const targetRegistry = modelSummary.registry || "";
   document.querySelectorAll(".hub-model-card").forEach((c) => {
-    c.classList.toggle("selected", c.dataset.modelId === modelSummary.id);
+    const isMatch = c.dataset.modelId === modelSummary.id && (c.dataset.registry || "") === targetRegistry;
+    c.classList.toggle("selected", isMatch);
+    c.setAttribute("aria-pressed", isMatch ? "true" : "false");
   });
 
   const insp = document.getElementById("hub-model-inspector");
@@ -32620,6 +32725,33 @@ async function selectHubModel(modelSummary) {
   } catch (err) {
     _hubState.selectedDetail = modelSummary;
     renderHubInspector(modelSummary);
+  }
+}
+
+function updateHubInspectorQuantFit(detail, insp) {
+  if (!detail || !insp) return;
+  const quants = detail.quantizations || [];
+  const activeQuant = quants[_hubState.selectedQuantIdx] || quants[0] || null;
+  const fit = (activeQuant && activeQuant.fit) || detail.fit || {
+    fit_badge: "CPU OFFLOAD",
+    fit_level: "muted",
+    gpu_layers: 0,
+    total_layers: detail.num_layers || 32,
+    estimated_vram_gb: 0,
+  };
+  const fitSummary = `${fit.fit_badge || "CPU OFFLOAD"} · ${fit.gpu_layers || 0}/${fit.total_layers || 32} GPU layers · ${fit.estimated_vram_gb || 0} GB VRAM`;
+  const fitBox = (typeof insp.querySelector === "function" && insp.querySelector("#hub-inspector-fit-box"))
+    || document.getElementById("hub-inspector-fit-box");
+  if (fitBox) {
+    fitBox.className = `hub-fit-readout ${fit.fit_level || "muted"}`;
+    fitBox.textContent = fitSummary;
+  }
+  if (typeof insp.querySelectorAll === "function") {
+    insp.querySelectorAll(".hub-quant-option").forEach((opt) => {
+      const radio = typeof opt.querySelector === "function" ? opt.querySelector('input[name="hub-quant-radio"]') : null;
+      const isSelected = radio ? (Number(radio.value) || 0) === _hubState.selectedQuantIdx : false;
+      opt.classList.toggle("active", isSelected);
+    });
   }
 }
 
@@ -32708,7 +32840,7 @@ function renderHubInspector(detail) {
   insp.querySelectorAll('input[name="hub-quant-radio"]').forEach((radio) => {
     radio.addEventListener("change", () => {
       _hubState.selectedQuantIdx = Number(radio.value) || 0;
-      renderHubInspector(detail);
+      updateHubInspectorQuantFit(detail, insp);
     });
   });
 

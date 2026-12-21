@@ -1316,14 +1316,14 @@
           <!-- Hub Tab Bar -->
           <div class="hub-tab-bar" data-purpose="hub-tab-bar">
             <div class="hub-tabs" role="tablist" aria-label="Model Hub Sections">
-              <button type="button" role="tab" aria-selected="true" class="hub-tab-btn active" data-hub-tab="discover" id="hub-tab-discover">
+              <button type="button" role="tab" aria-selected="true" aria-controls="hub-panel-discover" tabindex="0" class="hub-tab-btn active" data-hub-tab="discover" id="hub-tab-discover">
                 <span>Discover</span>
               </button>
-              <button type="button" role="tab" aria-selected="false" class="hub-tab-btn" data-hub-tab="local" id="hub-tab-local">
+              <button type="button" role="tab" aria-selected="false" aria-controls="hub-panel-local" tabindex="-1" class="hub-tab-btn" data-hub-tab="local" id="hub-tab-local">
                 <span>Local Libraries</span>
                 <span class="hub-tab-count font-mono" id="hub-local-count-badge">0</span>
               </button>
-              <button type="button" role="tab" aria-selected="false" class="hub-tab-btn" data-hub-tab="queue" id="hub-tab-queue">
+              <button type="button" role="tab" aria-selected="false" aria-controls="hub-panel-queue" tabindex="-1" class="hub-tab-btn" data-hub-tab="queue" id="hub-tab-queue">
                 <span>Download Queue</span>
                 <span class="hub-tab-count font-mono" id="hub-queue-count-badge">0</span>
               </button>
@@ -1337,7 +1337,7 @@
           </div>
 
           <!-- TAB 1: DISCOVER -->
-          <div class="hub-tab-panel active" id="hub-panel-discover" role="tabpanel">
+          <div class="hub-tab-panel active" id="hub-panel-discover" role="tabpanel" aria-labelledby="hub-tab-discover">
             <!-- Unified Search & Facet Bar -->
             <div class="hub-facet-bar" data-purpose="search-facet-bar">
               <div class="hub-search-wrap">
@@ -1347,9 +1347,9 @@
               </div>
 
               <div class="hub-segmented" role="group" aria-label="Registry Filter" id="hub-registry-filter">
-                <button type="button" class="hub-seg-btn active" data-registry="all">All</button>
-                <button type="button" class="hub-seg-btn" data-registry="huggingface">Hugging Face</button>
-                <button type="button" class="hub-seg-btn" data-registry="ollama">Ollama</button>
+                <button type="button" class="hub-seg-btn active" data-registry="all" aria-pressed="true">All</button>
+                <button type="button" class="hub-seg-btn" data-registry="huggingface" aria-pressed="false">Hugging Face</button>
+                <button type="button" class="hub-seg-btn" data-registry="ollama" aria-pressed="false">Ollama</button>
               </div>
 
               <div class="hub-select-wrap">
@@ -1452,7 +1452,7 @@
           </div>
 
           <!-- TAB 2: LOCAL LIBRARIES -->
-          <div class="hub-tab-panel" id="hub-panel-local" role="tabpanel">
+          <div class="hub-tab-panel" id="hub-panel-local" role="tabpanel" aria-labelledby="hub-tab-local">
             <!-- Watch Folders & LM Studio One-Click Import -->
             <div class="hub-watch-bar">
               <div class="hub-watch-header">
@@ -1496,7 +1496,7 @@
           </div>
 
           <!-- TAB 3: DOWNLOAD QUEUE -->
-          <div class="hub-tab-panel" id="hub-panel-queue" role="tabpanel">
+          <div class="hub-tab-panel" id="hub-panel-queue" role="tabpanel" aria-labelledby="hub-tab-queue">
             <div class="hub-queue-header">
               <div>
                 <h3 class="hub-section-title">Resumable Multi-File Download Queue</h3>

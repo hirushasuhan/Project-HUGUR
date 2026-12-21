@@ -483,6 +483,17 @@ Residual: `desktop/ui/app.js` remains a large zero-bundler frontend file (`withG
 
 Residual: client-side ARIA and focus controls do not validate the semantic trustworthiness of untrusted MCP server descriptions or schemas, and approved MCP servers still run under `B6` execution boundaries.
 
+### T109 — Model Hub semantic controls, ARIA tablist/filter states, and focus preservation (B1)
+
+- **Spoofing:** Unlabeled generic `Unload` buttons or mismatched same-ID cards across Hugging Face and Ollama registries can cause a user to act on the wrong model. `selectHubModel()` now matches both `data-model-id` and `data-registry`, and `.btn-unload-model` exposes a model-specific `aria-label` (`Unload <model> from memory`) with `aria-hidden="true"` on its decorative `<svg>`.
+- **Tampering:** Untrusted catalog model names, fit badges, or quantization labels rendered in Discover cards, `#hub-inspector-fit-box`, or `#installed-models-list` remain escaped via `escapeHtml` or written via `textContent` (`updateHubInspectorQuantFit`) under `script-src 'self'` CSP with delegated `addEventListener` handlers and zero CSS-selector string interpolation of untrusted model names during focus restoration.
+- **Repudiation:** No new backend mutations or audit-log paths are introduced; model selection, quantization changes, and unload actions continue to route through existing authenticated loopback endpoints.
+- **Information disclosure:** No new network routes, storage sinks, or telemetry exposures are added; ARIA state attributes and focus snapshots remain strictly in-memory inside the authenticated WebView.
+- **Denial of service:** Replacing `insp.innerHTML` on every quantization radio `change` and clearing `installedModelsList.innerHTML` on residency updates previously dropped keyboard focus to `document.body`, blocking keyboard-only operation. `updateHubInspectorQuantFit()` updates `#hub-inspector-fit-box` and `.hub-quant-option.active` in place, and `renderInstalledModels()` restores focus to the matching control or a surviving card button.
+- **Elevation of privilege:** No new privilege grant or CSP relaxation; native `<button type="button">` controls and roving-`tabindex` keyboard handlers operate strictly within the existing WebView sandbox.
+
+Residual: client-side focus restoration relies on in-memory DOM state during active rendering and does not persist focus across full page reloads or view switches; verified by `research/tests/test_model_hub_a11y.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

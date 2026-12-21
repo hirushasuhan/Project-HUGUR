@@ -8187,6 +8187,11 @@
   }
 
   .hub-model-card {
+    display: block;
+    width: 100%;
+    text-align: left;
+    font: inherit;
+    color: inherit;
     padding: 14px 16px;
     border-radius: var(--radius-lg);
     background: var(--bg-card);
@@ -8198,6 +8203,13 @@
   .hub-model-card:hover {
     border-color: var(--border-strong);
     background: var(--bg-card-hover);
+  }
+
+  .hub-model-card:focus-visible {
+    border-color: var(--border-strong);
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+    box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
   }
 
   .hub-model-card.selected {
@@ -8212,7 +8224,13 @@
     gap: 12px;
   }
 
+  .hub-model-card-body {
+    display: block;
+    min-width: 0;
+  }
+
   .hub-model-title {
+    display: block;
     font-size: var(--text-sm);
     font-weight: 600;
     color: var(--text-primary);
@@ -8375,6 +8393,13 @@
 
   .hub-quant-option:hover {
     border-color: var(--border-strong);
+  }
+
+  .hub-quant-option:has(input:focus-visible) {
+    border-color: var(--border-strong);
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+    box-shadow: 0 0 0 var(--focus-ring-offset) var(--focus-ring-offset-color);
   }
 
   .hub-quant-option.active {
