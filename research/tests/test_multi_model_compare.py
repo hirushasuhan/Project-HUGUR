@@ -92,7 +92,7 @@ class TestConversationDAGCompareMetadata(unittest.TestCase):
         self.assertNotIn("avoids the GIL", history_a2[1]["content"])
 
         # Serialize tree response includes compare metadata on turns
-        tree = dag.serialize_tree_response()
+        tree = dag.serialize_tree_response(include_turns=True)
         self.assertEqual(tree["turns"][a1.turn_id]["model"], "qwen3.5:4b")
         self.assertEqual(tree["turns"][a2.turn_id]["compare_group_id"], "cmp_group_1")
 

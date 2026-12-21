@@ -12156,7 +12156,10 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     const uiModeSelect = document.getElementById("select-openui-mode");
     const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
     const activeInfParams = getActiveSessionInferenceParams();
-    const structuredGuard = ensureStructuredOutputValidBeforeSend(activeInfParams);
+    const structuredGuard =
+      typeof ensureStructuredOutputValidBeforeSend === "function"
+        ? ensureStructuredOutputValidBeforeSend(activeInfParams)
+        : { ok: true };
     if (!structuredGuard.ok) {
       activeChatJobs.delete(pendingKey);
       syncSendButtonForActiveSession();
