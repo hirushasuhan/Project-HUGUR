@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -405,6 +405,15 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+
+### T109 — Desktop launcher SemVer health-check mismatch and cross-platform executable discovery (B1)
+
+- **Spoofing:** Lexicographic string comparison against `"1.3.0"` rejected valid `1.10.0+` bridge versions and accepted arbitrary strings sorting after `"1.3.0"`, while unset `LOCALAPPDATA` on Windows constructed relative `Programs/...` paths in the current working directory. `is_bridge_server_running` now parses versions via `_semver_sort_key` (with a local SemVer 2.0.0 fallback) and rejects empty, non-string, or malformed strings; Windows discovery skips `LOCALAPPDATA` candidates when the variable is unset or empty.
+- **Tampering:** Discovering non-executable files on POSIX or CWD-relative `Programs/...` files on Windows could cause the launcher to invoke an unintended artifact. POSIX filesystem candidates require regular, non-empty files with `os.access(path, os.X_OK)`.
+- **Repudiation:** Launcher binary selection and bridge health-check outcomes remain local process checks without a tamper-proof audit log; this is an accepted operational residual.
+- **Information disclosure:** No new network egress or sensitive file reads are introduced; health checks remain restricted to loopback `127.0.0.1:8765` `/api/status` and `/api/update/status`.
+- **Denial of service:** Rejecting `1.10.0+` bridges or failing to locate Linux/macOS native Tauri binaries (`.AppImage`, `HUGUR Studio.app`, extensionless `hugur-desktop`) and Chromium-family browsers prevented desktop startup on POSIX hosts. SemVer comparison and platform-specific candidate lists restore reliable discovery; verified by `tests/test_desktop_launcher.py` and `research/tests/test_desktop_parity.py`.
+- **Elevation of privilege:** No new privilege grant; `shutil.which` fallbacks on Windows/Linux/macOS still trust the caller's `PATH` environment variable, and POSIX discovery checks `os.X_OK` without code-signature or root-ownership verification (residual tracked alongside same-user desktop launch boundaries).
 
 ## 4. Feature-Change Sync Protocol
 

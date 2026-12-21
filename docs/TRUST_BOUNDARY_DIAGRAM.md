@@ -207,6 +207,8 @@ At B8, a signed release must include the desktop bridge's runtime imports as wel
 
 At B8/B2, the signed beta.5 desktop archive included the Rust core binary but omitted the five `research/conformance/*.json` inputs that its bridge handshake hashes. In an installed slot this produced the empty SHA-256 hash and silently selected Python reference mode (T108). The release inventory now requires and copies those five vector files into `research/conformance/`; installed-slot Rust handshake verification remains a release smoke test for the beta.6 candidate. Beta.5 is immutable and retains this limitation.
 
+At B1, `desktop/desktop_launcher.py` now parses bridge `/api/status` version strings as SemVer 2.0.0 tuples (`_semver_sort_key` from `desktop/apply_pending_update.py` with a local fallback) so releases `>= 1.10.0` pass health checks while prereleases below `1.3.0` and malformed/empty versions fail closed, avoids constructing relative `Programs/...` paths when `LOCALAPPDATA` is unset on Windows, and discovers Linux/macOS native Tauri executables and App-Mode browsers while checking `os.X_OK` on POSIX filesystem candidates (`T109`).
+
 ## 3. Trust Boundary Inventory
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |
