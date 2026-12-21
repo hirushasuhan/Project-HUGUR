@@ -115,14 +115,14 @@ jobs:
           pip install playwright
           python -m playwright install --with-deps chromium
 
+      - name: Install Locked axe-core for Target-Size Browser Tests
+        run: npm ci --prefix tools/axe
+
       - name: Run Desktop UI Playwright Browser Test Suite (Zero Skips)
         env:
           HUGUR_REQUIRE_BROWSER_TESTS: "1"
         run: |
           python tools/ci_gate_runner.py browser-suite
-
-      - name: Install Locked axe-core for Target-Size Browser Tests
-        run: npm ci --prefix tools/axe
 
       - name: Run Desktop Target-Size Accessibility Browser Tests (Zero Skips)
         env:

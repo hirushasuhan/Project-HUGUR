@@ -1002,6 +1002,20 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         frontend_block = extract_job_block(desktop_text, "desktop-frontend-and-config")
         self.assertIn("python tools/ci_gate_runner.py browser-suite", frontend_block)
         self.assertIn('HUGUR_REQUIRE_BROWSER_TESTS: "1"', frontend_block)
+        axe_install = "npm ci --prefix tools/axe"
+        browser_suite = "python tools/ci_gate_runner.py browser-suite"
+
+        def assert_axe_installed_first(workflow_block: str) -> None:
+            self.assertLess(
+                workflow_block.index(axe_install), workflow_block.index(browser_suite)
+            )
+
+        assert_axe_installed_first(frontend_block)
+        reversed_steps = frontend_block.replace(axe_install, "__AXE_STEP__", 1)
+        reversed_steps = reversed_steps.replace(browser_suite, axe_install, 1)
+        reversed_steps = reversed_steps.replace("__AXE_STEP__", browser_suite, 1)
+        with self.assertRaises(AssertionError):
+            assert_axe_installed_first(reversed_steps)
         self.assertNotIn(
             "loadTestsFromName('test_desktop_dag_reconciliation')", frontend_block
         )
