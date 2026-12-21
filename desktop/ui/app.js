@@ -7336,17 +7336,6 @@ function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
     return;
   }
 
-  // Compute ancestor history before this user turn from activeDagState
-  let historyBeforeUser = [];
-  if (Array.isArray(activeDagState.activePath) && activeDagState.activePath.length > 0) {
-    const userIdx = activeDagState.activePath.findIndex((t) => t.turn_id === parentUserTurnId);
-    if (userIdx > 0) {
-      historyBeforeUser = activeDagState.activePath
-        .slice(0, userIdx)
-        .map((t) => ({ role: t.role, content: t.content || "" }));
-    }
-  }
-
   // Visually clear this assistant message and any downstream messages for the new sibling reply
   const canUnmount = !!(window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function");
   let cur = msgEl;
@@ -7376,7 +7365,6 @@ function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
     hasExplicitParent: true,
     topicId: activeDagState.activeTopicId || "",
     regenerate: true,
-    historyOverride: historyBeforeUser,
   });
 }
 
@@ -9541,6 +9529,22 @@ function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 // Unified Chat Request Dispatcher (With Background Daemon & Bounded Poller)
 // -----------------------------------------------------------------------------
 const activeChatJobs = new Map();
+const MAX_FALLBACK_CHAT_HISTORY_MESSAGES = 20;
+
+function hasPersistedBackendDagContext(targetSessionId, dagOptions = {}) {
+  if (dagOptions && (dagOptions.hasExplicitParent || dagOptions.topicId)) {
+    return true;
+  }
+  if (!targetSessionId || typeof activeDagState !== "object" || !activeDagState) {
+    return false;
+  }
+  if (activeDagState.sessionId !== targetSessionId) {
+    return false;
+  }
+  const hasActivePath = Array.isArray(activeDagState.activePath) && activeDagState.activePath.length > 0;
+  const hasBranches = Array.isArray(activeDagState.branches) && activeDagState.branches.length > 0;
+  return hasActivePath || hasBranches;
+}
 
 async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, options = {}) {
   const opts = (options && typeof options === "object") ? options : {};
@@ -9587,27 +9591,34 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
   const isCouncil = (chkCouncilMode && chkCouncilMode.checked) || trimmedLower.startsWith("/council");
   const isPcControl = !!(chkPcControlMode && chkPcControlMode.checked);
 
-  // Build reliable history strictly before the target turn (or explicit DAG ancestor history),
-  // excluding error records and inactive versions
+  const omitClientHistory = hasPersistedBackendDagContext(targetSessionId, dagOptions);
+
+  // Build bounded fallback history strictly before the target turn only when the backend
+  // does not already have persisted DAG state or explicit DAG selectors for this session.
   let effectiveHistory = [];
-  if (isRegenerate && Array.isArray(regenContext.effectiveHistory)) {
-    effectiveHistory = regenContext.effectiveHistory;
-  } else if (Array.isArray(dagOptions.historyOverride)) {
-    effectiveHistory = [...dagOptions.historyOverride];
-  } else {
-    try {
-      const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
-      if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
-        const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
-        effectiveHistory = buildCleanHistoryFromMessages(
-          activeSesObj.messages,
-          userIdx >= 0 ? userIdx : activeSesObj.messages.length
-        );
-      } else if (Array.isArray(chatHistory)) {
-        effectiveHistory = chatHistory.filter(m => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim()))));
+  if (!omitClientHistory) {
+    if (isRegenerate && Array.isArray(regenContext.effectiveHistory)) {
+      effectiveHistory = regenContext.effectiveHistory;
+    } else if (Array.isArray(dagOptions.historyOverride)) {
+      effectiveHistory = [...dagOptions.historyOverride];
+    } else {
+      try {
+        const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
+        if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
+          const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
+          effectiveHistory = buildCleanHistoryFromMessages(
+            activeSesObj.messages,
+            userIdx >= 0 ? userIdx : activeSesObj.messages.length
+          );
+        } else if (Array.isArray(chatHistory)) {
+          effectiveHistory = chatHistory.filter(m => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim()))));
+        }
+      } catch (_) {
+        effectiveHistory = [];
       }
-    } catch (_) {
-      effectiveHistory = [];
+    }
+    if (effectiveHistory.length > MAX_FALLBACK_CHAT_HISTORY_MESSAGES) {
+      effectiveHistory = effectiveHistory.slice(-MAX_FALLBACK_CHAT_HISTORY_MESSAGES);
     }
   }
 
@@ -9618,7 +9629,6 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     const payload = {
       prompt: promptToSend,
       model: activeModel,
-      history: effectiveHistory,
       session_id: targetSessionId,
       project_path: activeProjectPath,
       is_team_mode: isTeam || trimmedLower.startsWith("/swarm"),
@@ -9635,6 +9645,9 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       custom_system_prompt: activeInfParams.custom_system_prompt,
       collection_ids: [...activeRagCollectionIds],
     };
+    if (!omitClientHistory) {
+      payload.history = effectiveHistory;
+    }
     if (dagOptions.hasExplicitParent) {
       payload.parent_turn_id = dagOptions.parentTurnId ?? null;
     }
@@ -9645,20 +9658,61 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       payload.regenerate = true;
     }
 
+    const serializedPayload = JSON.stringify(payload);
     let isAsync = false;
     let taskId = null;
+    let submitRejectedError = null;
     try {
       const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: jobAbortController.signal,
-        body: JSON.stringify(payload)
+        body: serializedPayload
       });
       if (submitRes.ok) {
         const submitData = await submitRes.json();
         if (submitData.success && submitData.task_id) {
           isAsync = true;
           taskId = submitData.task_id;
+        }
+      } else {
+        const status = Number(submitRes.status || 0);
+        const shouldFallbackToSync =
+          status === 404 ||
+          status === 405 ||
+          status === 501 ||
+          status >= 500;
+        if (!shouldFallbackToSync) {
+          let errText = `Request rejected (HTTP ${status || "error"})`;
+          try {
+            const rawText = typeof submitRes.text === "function"
+              ? await submitRes.text()
+              : "";
+            if (rawText) {
+              try {
+                const errData = JSON.parse(rawText);
+                if (errData && typeof errData.error === "string" && errData.error.trim()) {
+                  errText = errData.error.trim();
+                } else if (errData && typeof errData.message === "string" && errData.message.trim()) {
+                  errText = errData.message.trim();
+                } else {
+                  errText = rawText.trim();
+                }
+              } catch (_) {
+                if (rawText.trim()) errText = rawText.trim();
+              }
+            } else if (typeof submitRes.json === "function") {
+              const errData = await submitRes.json();
+              if (errData && typeof errData.error === "string" && errData.error.trim()) {
+                errText = errData.error.trim();
+              } else if (errData && typeof errData.message === "string" && errData.message.trim()) {
+                errText = errData.message.trim();
+              }
+            }
+          } catch (_) {
+            // Keep default HTTP status message
+          }
+          submitRejectedError = errText;
         }
       }
     } catch (e) {
@@ -9667,6 +9721,21 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         return;
       }
       console.warn("Async submit failed, falling back to synchronous chat:", e);
+    }
+
+    if (submitRejectedError !== null) {
+      pendingJobInfo.isPendingSubmit = false;
+      activeChatJobs.delete(pendingKey);
+      const errorRecord = createErrorAssistantRecord(submitRejectedError, promptToSend, regenContext?.targetMsgId || "");
+      const storedErr = saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord, saveOpts);
+      const activeSes = chatSessions.find(s => s.id === targetSessionId);
+      if (activeSes && activeSessionId === targetSessionId) {
+        rebuildChatHistoryFromSession(activeSes);
+      }
+      if (activeSessionId === targetSessionId) {
+        updateAssistantError(botMsgId, submitRejectedError, promptToSend, { sessionMsgRef: storedErr, preserveScroll: isRegenerate });
+      }
+      return;
     }
 
     if (isAsync && taskId) {
@@ -9696,7 +9765,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: jobAbortController.signal,
-      body: JSON.stringify(payload),
+      body: serializedPayload,
     });
 
     const data = await res.json();
@@ -11846,7 +11915,6 @@ function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
     parentTurnId,
     hasExplicitParent: true,
     topicId: activeDagState.activeTopicId || "",
-    historyOverride: ancestorHistory,
   });
 }
 
