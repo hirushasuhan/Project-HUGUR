@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -427,6 +427,17 @@ Residual: the published beta.6 desktop slot remains immutable and can still repo
 - **Elevation of privilege:** Changing the health refresh interval grants no new permission and does not bypass Ollama startup consent or the signed executable check.
 
 Residual: the published beta.7 desktop slot retains the old interval until a later signed release. A slow or failed background probe can still cause an honest temporary `Degraded` state; direct status and preflight remain separate checks.
+
+### T109 — Static Asset Gzip Cache, ETag Validation & Cache-Control Negotiation (B1)
+
+- **Spoofing:** Merging `Vary: Origin, Accept-Encoding` in `PAIBridgeHandler._send_cors_headers(extra_vary=...)` prevents intermediate or browser caches from serving a cross-origin response or mismatched encoding across different `Origin` / `Accept-Encoding` callers while preserving loopback `Host` and validated `Origin` checks.
+- **Tampering:** Deterministic `ETag` values derived from `(st_mtime_ns, st_size)` invalidate cached gzip bytes and `304 Not Modified` responses as soon as a UI file changes on disk; HTML entrypoints (`/`, `/index.html`, `/splash.html`) always send `Cache-Control: no-cache` (even with `?v=`) and preserve `BROWSER_UI_CSP`, while `/styles/*` and `/assets/*` keep `is_relative_to()` path containment.
+- **Repudiation:** Static asset responses are served deterministically from resolved `UI_DIR` files; negative controls in `research/tests/test_static_asset_caching.py` verify `gzip;q=0`, empty `?v=`, stale `If-None-Match`, and token-gated `/generated_images/` separation.
+- **Information disclosure:** Static gzip caching applies strictly to unauthenticated public UI assets and explicitly excludes token-gated `/api/*` and `/generated_images/*` routes, preventing BREACH-style compression side-channels or shared-cache leakage of authenticated user content; `ETag` exposes only hex-encoded file `st_mtime_ns` and `st_size` of local static assets.
+- **Denial of service:** `_STATIC_GZIP_CACHE` is guarded by `_STATIC_GZIP_CACHE_LOCK` and bounded by `_STATIC_GZIP_CACHE_MAX_ENTRIES` (`64`), `_STATIC_GZIP_CACHE_MAX_BYTES` (`16 MiB`), and `_STATIC_GZIP_CACHE_MAX_ENTRY_BYTES` (`4 MiB`), with stale-version eviction per path and binary format exclusion (`.png`, `.ico`) to prevent unbounded RAM growth or wasted CPU re-compression.
+- **Elevation of privilege:** No new privilege grant, external dependency, or route surface is introduced; `BROWSER_UI_CSP` remains intact on HTML routes and `/generated_images/` continues to require `X-PAI-Token` / `X-HUGUR-Token`.
+
+Residual: Same-second filesystem edits on coarse-grained filesystems that preserve identical `st_size` could theoretically collide on `(st_mtime_ns, st_size)` until `mtime_ns` advances; immutable `?v=` sub-resources rely on bumping the query token in `index.html` / `openui_host.js` when shipped assets change.
 
 ## 4. Feature-Change Sync Protocol
 
