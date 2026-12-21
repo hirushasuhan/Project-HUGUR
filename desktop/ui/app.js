@@ -18891,9 +18891,9 @@ function renderVirtualOfficeStage(state, opts = {}) {
     }
   }
   renderOfficeControlPanes({
-    tickets: state.tickets || {},
-    routines: (state.office_control || {}).routines,
-    para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory,
+    tickets: state.tickets || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.tickets) || {},
+    routines: (state.office_control || {}).routines || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.routines),
+    para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.para_memory),
   });
 
   renderOfficeRoleInspector(state);

@@ -229,6 +229,8 @@ At B1, all desktop right-side drawers (`#security-verification-drawer`, `#branch
 
 At B1, the combined Studio header keeps the Compare control compact at widths up to 1380px so the active model label remains visible; the control retains its accessible name (T127). The Office pause control uses a plain-language title without exposing internal lifecycle terminology (T129). The locally vendored KaTeX stylesheet remains in the ordered CSS load path (T130).
 
+Office status updates that omit ticket/routine/memory snapshots now reuse the latest authenticated control-plane snapshot so the visible queue is not erased by a narrower status response (T129).
+
 ## 3. Trust Boundary Inventory
 
 At B1, Virtual Office ticket and Agency Directory updates reconcile existing DOM nodes so keyboard focus is preserved and live state changes are announced through ARIA status regions (T129). User-provided labels remain text content; roster and hire mutations still pass through the authenticated bridge.

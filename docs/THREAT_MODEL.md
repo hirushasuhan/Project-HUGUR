@@ -184,6 +184,8 @@ Everything left of the Reasoner, Sandbox Gate, or Bridge Boundary is untrusted u
 
 **T127/T129/T130 integration checks:** Responsive Compare controls preserve the active-model label at 1024px and 320px; Office pause UI uses plain-language copy; the modular CSS browser contract includes locally served KaTeX CSS. These checks cover UI availability and disclosure clarity, not additional bridge authority. Verified by `tests/test_topbar_vram_a11y.py`, `tests/test_office_plain_copy_and_bridge.py`, and `research/tests/test_modular_css_browser_regression.py`.
 
+**T129 Office status regression:** `renderVirtualOfficeStage` retains the latest authenticated control-plane ticket, routine, and memory snapshot when a status response omits those fields, preventing an intermittent empty queue; `tests/test_office_plain_copy_and_bridge.py` verifies the rendered queue and mutation failure recovery.
+
 ## 4. Out of Scope (for now)
 
 Physical access, a compromised OS or kernel, malicious hardware, side-channel attacks.
