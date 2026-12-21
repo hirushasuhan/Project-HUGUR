@@ -185,6 +185,7 @@
                   <span class="cmd-trigger-summary">
                     <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
                     <span class="cmd-status-badge hidden" id="cmd-model-status-badge">Standby</span>
+                    <span class="cmd-trigger-warn hidden" id="cmd-trigger-warn"></span>
                     <span class="cmd-trigger-sep hidden" id="cmd-trigger-fit-sep" aria-hidden="true">·</span>
                     <span class="cmd-trigger-fit hidden" id="cmd-trigger-fit"></span>
                     <span class="cmd-trigger-sep" id="cmd-trigger-mem-sep" aria-hidden="true">·</span>
@@ -282,7 +283,7 @@
               <span class="pulse-indicator" id="header-update-pulse"></span>
               <span id="header-update-text">HUGUR Update (0%)</span>
             </button>
-            <button type="button" id="btn-theme-mode-toggle" class="theme-toggle-btn" title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+L)">
+            <button type="button" id="btn-theme-mode-toggle" class="theme-toggle-btn" title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+D)">
               <svg class="theme-icon icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
               <svg class="theme-icon icon-sun hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
               <span id="theme-mode-text" class="theme-mode-text">Dark</span>
@@ -314,7 +315,7 @@
             <span id="rt-load-progress-text" class="rt-progress-text">0%</span>
           </div>
 
-          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" title="Click to toggle VRAM &amp; Engine Inspector drawer">
+          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" aria-label="VRAM telemetry. Click to toggle VRAM and Engine Inspector drawer" title="Click to toggle VRAM &amp; Engine Inspector drawer">
             <span class="rt-vram-track" aria-hidden="true">
               <span id="rt-vram-fill" class="rt-vram-fill" style="width: 0%;"></span>
             </span>
@@ -411,7 +412,8 @@
                   <span>History</span>
                 </button>
                 <div class="chat-session-indicator" id="chat-session-indicator">
-                  <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-label="Rename current conversation">New Conversation</span>
+                  <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
+                  <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
                 </div>
                 <div class="chat-header-export-wrap" id="chat-header-export-wrap">
                   <button type="button" class="btn-chat-header-export" id="btn-export-current-chat" title="Export current conversation" aria-label="Export current conversation" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-header-export-menu">
@@ -685,6 +687,7 @@
                   </svg>
                   <span id="composer-privacy-text" class="composer-privacy-text">Local-Only · Prompts stay on device</span>
                 </div>
+                <span id="composer-attachment-wait-status" class="composer-attachment-wait-status hidden" role="status" aria-live="polite" aria-atomic="true"></span>
                 <button type="button" id="btn-composer-privacy-action" class="composer-privacy-action-btn">Enable Online...</button>
               </div>
 
@@ -806,6 +809,78 @@
                       </div>
                       <p class="params-helper-text">Clamped safely to local RAM/VRAM budget</p>
                     </div>
+
+                    <hr class="params-divider" />
+
+                    <section id="chat-param-structured-section" class="params-structured-section" aria-label="Structured Output">
+                      <div class="params-label-row">
+                        <label class="params-label params-label-strong" for="chat-param-structured-toggle">Structured Output</label>
+                        <button
+                          type="button"
+                          id="chat-param-structured-toggle"
+                          class="params-switch"
+                          role="switch"
+                          aria-label="Enable Structured Output"
+                          aria-checked="false"
+                          aria-controls="chat-param-structured-controls"
+                          title="Enable grammar-constrained JSON output for this chat"
+                        >
+                          <span class="params-switch-thumb" aria-hidden="true"></span>
+                        </button>
+                      </div>
+
+                      <div id="chat-param-structured-controls" class="params-structured-controls hidden">
+                        <div class="params-segmented" role="group" aria-label="Structured Output Mode">
+                          <button type="button" id="btn-structured-mode-schema" class="params-segmented-btn active" data-mode="json_schema" aria-pressed="true">JSON Schema</button>
+                          <button type="button" id="btn-structured-mode-object" class="params-segmented-btn" data-mode="json_object" aria-pressed="false">JSON Object</button>
+                        </div>
+
+                        <div id="chat-param-schema-fields" class="params-schema-fields">
+                          <div class="params-field-inline params-schema-name-row">
+                            <label class="params-label" for="chat-param-schema-name">Schema Name</label>
+                            <input
+                              type="text"
+                              id="chat-param-schema-name"
+                              class="params-text-input font-mono-target"
+                              maxlength="64"
+                              value="response_schema"
+                              placeholder="response_schema"
+                              spellcheck="false"
+                            />
+                          </div>
+
+                          <div class="params-schema-toolbar">
+                            <select id="chat-param-schema-template" class="params-select params-schema-template-select" aria-label="Starter JSON Schema template">
+                              <option value="empty_object">Empty Object</option>
+                              <option value="entity_extraction" selected>Entity Extraction</option>
+                              <option value="classification">Classification</option>
+                              <option value="list_of_items">List of Items</option>
+                              <option value="custom">Custom Schema</option>
+                            </select>
+                            <button type="button" id="btn-format-json-schema" class="btn-params-format" title="Format JSON Schema">Format</button>
+                          </div>
+
+                          <textarea
+                            id="chat-param-schema-editor"
+                            class="params-textarea params-schema-textarea font-mono-target"
+                            rows="9"
+                            maxlength="32768"
+                            spellcheck="false"
+                            aria-label="JSON Schema editor"
+                            placeholder='{"type": "object", "properties": {}}'
+                          ></textarea>
+
+                          <div id="chat-param-schema-status" class="params-schema-status valid" role="status" aria-live="polite">
+                            <span class="params-schema-status-dot" aria-hidden="true"></span>
+                            <span id="chat-param-schema-status-text" class="params-schema-status-text">Valid JSON Schema</span>
+                          </div>
+                        </div>
+
+                        <p id="chat-param-json-object-note" class="params-helper-text hidden">
+                          Model will return any valid JSON object without enforcing a specific schema.
+                        </p>
+                      </div>
+                    </section>
                   </div>
                 </aside>
               </div><!-- /.chat-body-split -->
@@ -845,8 +920,8 @@
                 </div>
               </form>
               <div id="rag-embedding-notice" class="rag-embedding-notice hidden" role="status">
-                <div class="rag-notice-text" id="rag-embedding-notice-text">No local embedding model installed — using offline SQLite FTS5 BM25 search. Install nomic-embed-text for semantic vector search.</div>
-                <button type="button" id="btn-rag-install-embed" class="btn-rag-notice-action">Install Embedding Model</button>
+                <div class="rag-notice-text" id="rag-embedding-notice-text">Keyword search active. Install <code class="rag-notice-code">nomic-embed-text</code> for semantic search.</div>
+                <button type="button" id="btn-rag-install-embed" class="btn-rag-notice-action">Install nomic-embed-text</button>
               </div>
               <div class="rag-collections-section">
                 <span class="rag-section-label">SAVED COLLECTIONS</span>
@@ -857,12 +932,12 @@
               <div class="rag-dropzone" id="rag-dropzone" role="button" tabindex="0" aria-label="Drop PDF, Markdown, or TXT files to index locally">
                 <svg class="rag-dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <p class="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
-                <span class="rag-dropzone-target" id="rag-dropzone-target">Indexes into active collection or pinned chat</span>
+                <span class="rag-dropzone-target" id="rag-dropzone-target">Select a collection above to index files</span>
                 <input type="file" id="rag-file-input" class="hidden" aria-label="Upload document to local RAG collection" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
               </div>
             </div>
             <div class="documents-drawer-footer">
-              <span class="rag-footer-status" id="rag-footer-status">Local SQLite RAG · Offline</span>
+              <span class="rag-footer-status" id="rag-footer-status">Local Docs · Keyword Search</span>
               <span class="rag-status-dot" aria-hidden="true"></span>
             </div>
           </aside>
@@ -1006,7 +1081,7 @@
                 <span class="active-badge" id="mcp-servers-count">0 Connected</span>
               </div>
             </div>
-            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and local Vault credentials.</p>
+            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and Local Secret Vault credentials.</p>
 
             <!-- Quick 1-Click MCP Registry Presets -->
             <div class="mcp-preset-pills">
@@ -1037,15 +1112,15 @@
                     <button type="button" id="btn-mcp-import-file" class="mcp-toolbar-btn" title="Import servers from an external mcp.json file into the editor">Import File</button>
                     <input type="file" id="mcp-json-file-input" accept=".json,application/json" class="hidden" aria-label="Import external mcp.json file" />
                     <button type="button" id="btn-mcp-format-json" class="mcp-toolbar-btn" title="Pretty-print mcp.json">Format JSON</button>
-                    <button type="button" id="btn-mcp-vault-secret" class="mcp-toolbar-btn" title="Encrypt a token in DPAPI Vault and insert ${VAULT:<ref>}">Vault Secret</button>
+                    <button type="button" id="btn-mcp-vault-secret" class="mcp-toolbar-btn" title="Save a secret in Local Secret Vault and insert ${VAULT:<ref>}">Add Secret</button>
                   </div>
                 </div>
                 <!-- Plaintext Secret Warning Banner (shown on paste/lint when raw secrets are found) -->
                 <div class="mcp-secret-warning hidden" id="mcp-secret-warning-banner" role="alert">
                   <div class="mcp-secret-warning-text" id="mcp-secret-warning-text">
-                    Plaintext secret detected in mcp.json. Move it to DPAPI Vault before applying.
+                    Plaintext secret detected in mcp.json. Move it to Local Secret Vault before applying.
                   </div>
-                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to DPAPI Vault</button>
+                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to Local Secret Vault</button>
                 </div>
 
                 <!-- Monospace JSON Editor -->
@@ -1065,7 +1140,7 @@
 
                 <!-- Editor Footer Actions -->
                 <div class="mcp-pane-footer">
-                  <span class="mcp-footer-note">DPAPI Vault references encrypted at rest</span>
+                  <span class="mcp-footer-note" id="mcp-vault-footer-note">Local Secret Vault references are stored separately from mcp.json</span>
                   <div class="mcp-footer-actions">
                     <button type="button" id="btn-mcp-probe-changes" class="btn btn-secondary btn-xs" title="Run a read-only pre-save handshake and tool discovery probe">Probe Changes</button>
                     <button type="button" id="btn-mcp-validate-apply" class="btn btn-primary btn-xs" title="Validate mcp.json, review diff, persist, and reconnect changed servers">Validate &amp; Apply</button>
@@ -1081,7 +1156,7 @@
                 </div>
 
                 <!-- Server Selector Strip -->
-                <div class="mcp-server-strip" id="mcp-inspector-server-strip" role="tablist" aria-label="Configured MCP Servers">
+                <div class="mcp-server-strip" id="mcp-inspector-server-strip">
                   <div class="mcp-inspector-empty-inline">Loading MCP servers...</div>
                 </div>
 
@@ -1119,7 +1194,7 @@
               <div class="tech-details-body">
                 <div><strong>Protocol:</strong> Model Context Protocol (MCP) over local STDIO subprocess or remote Streamable HTTP/SSE.</div>
                 <div><strong>Config storage:</strong> Server definitions are saved in <code>~/.pai/mcp_servers.json</code>.</div>
-                <div><strong>Credential storage:</strong> Access tokens are encrypted at rest via Windows DPAPI on Windows (owner-only <code>0o600</code> local vault on POSIX) and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
+                <div><strong>Credential storage:</strong> <span id="mcp-tech-credential-storage">Stored locally with owner-only file permissions (or Windows Credential Protection on Windows)</span> and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
               </div>
             </details>
 
@@ -1317,14 +1392,14 @@
           <!-- Hub Tab Bar -->
           <div class="hub-tab-bar" data-purpose="hub-tab-bar">
             <div class="hub-tabs" role="tablist" aria-label="Model Hub Sections">
-              <button type="button" role="tab" aria-selected="true" class="hub-tab-btn active" data-hub-tab="discover" id="hub-tab-discover">
+              <button type="button" role="tab" aria-selected="true" aria-controls="hub-panel-discover" tabindex="0" class="hub-tab-btn active" data-hub-tab="discover" id="hub-tab-discover">
                 <span>Discover</span>
               </button>
-              <button type="button" role="tab" aria-selected="false" class="hub-tab-btn" data-hub-tab="local" id="hub-tab-local">
+              <button type="button" role="tab" aria-selected="false" aria-controls="hub-panel-local" tabindex="-1" class="hub-tab-btn" data-hub-tab="local" id="hub-tab-local">
                 <span>Local Libraries</span>
                 <span class="hub-tab-count font-mono" id="hub-local-count-badge">0</span>
               </button>
-              <button type="button" role="tab" aria-selected="false" class="hub-tab-btn" data-hub-tab="queue" id="hub-tab-queue">
+              <button type="button" role="tab" aria-selected="false" aria-controls="hub-panel-queue" tabindex="-1" class="hub-tab-btn" data-hub-tab="queue" id="hub-tab-queue">
                 <span>Download Queue</span>
                 <span class="hub-tab-count font-mono" id="hub-queue-count-badge">0</span>
               </button>
@@ -1338,7 +1413,7 @@
           </div>
 
           <!-- TAB 1: DISCOVER -->
-          <div class="hub-tab-panel active" id="hub-panel-discover" role="tabpanel">
+          <div class="hub-tab-panel active" id="hub-panel-discover" role="tabpanel" aria-labelledby="hub-tab-discover">
             <!-- Unified Search & Facet Bar -->
             <div class="hub-facet-bar" data-purpose="search-facet-bar">
               <div class="hub-search-wrap">
@@ -1348,9 +1423,9 @@
               </div>
 
               <div class="hub-segmented" role="group" aria-label="Registry Filter" id="hub-registry-filter">
-                <button type="button" class="hub-seg-btn active" data-registry="all">All</button>
-                <button type="button" class="hub-seg-btn" data-registry="huggingface">Hugging Face</button>
-                <button type="button" class="hub-seg-btn" data-registry="ollama">Ollama</button>
+                <button type="button" class="hub-seg-btn active" data-registry="all" aria-pressed="true">All</button>
+                <button type="button" class="hub-seg-btn" data-registry="huggingface" aria-pressed="false">Hugging Face</button>
+                <button type="button" class="hub-seg-btn" data-registry="ollama" aria-pressed="false">Ollama</button>
               </div>
 
               <div class="hub-select-wrap">
@@ -1453,7 +1528,7 @@
           </div>
 
           <!-- TAB 2: LOCAL LIBRARIES -->
-          <div class="hub-tab-panel" id="hub-panel-local" role="tabpanel">
+          <div class="hub-tab-panel" id="hub-panel-local" role="tabpanel" aria-labelledby="hub-tab-local">
             <!-- Watch Folders & LM Studio One-Click Import -->
             <div class="hub-watch-bar">
               <div class="hub-watch-header">
@@ -1497,7 +1572,7 @@
           </div>
 
           <!-- TAB 3: DOWNLOAD QUEUE -->
-          <div class="hub-tab-panel" id="hub-panel-queue" role="tabpanel">
+          <div class="hub-tab-panel" id="hub-panel-queue" role="tabpanel" aria-labelledby="hub-tab-queue">
             <div class="hub-queue-header">
               <div>
                 <h3 class="hub-section-title">Resumable Multi-File Download Queue</h3>
@@ -1713,37 +1788,70 @@
                 <button type="button" class="preset-pill" data-name="Meta-Llama-3_3-70B-Instruct" data-url="https://oai.endpoints.kepler.ai.cloud.ovh.net/v1" data-type="chat" data-prov="ovh" data-zero="true">OVH AI (Zero-Key)</button>
                 <button type="button" class="preset-pill" data-name="koboldcpp/Mixtral-8x7B-Instruct-v0.1" data-url="https://oai.aihorde.net/v1" data-type="chat" data-prov="aihorde" data-zero="true">AI Horde (Zero-Key)</button>
                 <button type="button" class="preset-pill" data-name="openai" data-url="https://text.pollinations.ai/openai" data-type="chat" data-prov="pollinations" data-zero="true">Pollinations (Zero-Key)</button>
-                <button type="button" class="preset-pill" data-name="auto" data-url="http://127.0.0.1:3001/v1" data-type="chat" data-prov="custom" data-zero="true">FreeLLMAPI Local (:3001)</button>
-                <button type="button" class="preset-pill" data-name="imagen-3.0-generate-002" data-url="https://generativelanguage.googleapis.com/v1beta" data-type="image" data-prov="gemini">Google Imagen 3</button>
-                <button type="button" class="preset-pill" data-name="dall-e-3" data-url="https://api.openai.com/v1" data-type="image" data-prov="openai">DALL-E 3</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:1234/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">LM Studio (:1234)</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:8000/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">vLLM (:8000)</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:8080/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">llama-server (:8080)</button>
+                <button type="button" class="preset-pill" data-name="auto" data-url="http://127.0.0.1:3001/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">FreeLLMAPI Local (:3001)</button>
+                <button type="button" class="preset-pill" data-name="imagen-3.0-generate-002" data-url="https://generativelanguage.googleapis.com/v1beta" data-type="image" data-prov="gemini" aria-pressed="false">Google Imagen 3</button>
+                <button type="button" class="preset-pill" data-name="dall-e-3" data-url="https://api.openai.com/v1" data-type="image" data-prov="openai" aria-pressed="false">DALL-E 3</button>
               </div>
             </div>
 
             <form id="cloud-model-form" class="cloud-form">
-              <!-- 1. Model Name -->
+              <!-- 1. Provider / Base URL + Fetch Models -->
+              <div class="form-group mb-3">
+                <div class="cloud-field-header">
+                  <label for="cfg-provider-url" class="form-label">Provider / Base URL <span class="req">*</span></label>
+                  <span id="cloud-discover-status" class="cloud-discover-status" role="status" aria-live="polite"></span>
+                </div>
+                <div class="cloud-url-fetch-row">
+                  <input type="text" id="cfg-provider-url" class="input-text" placeholder="e.g. http://127.0.0.1:1234/v1 or https://api.openai.com/v1" required />
+                  <button type="button" class="btn btn-secondary btn-fetch-models" id="btn-fetch-cloud-models" title="Query GET /models to discover available models">
+                    <span id="btn-fetch-cloud-models-label">Fetch Models</span>
+                  </button>
+                </div>
+                <span class="field-hint">Base endpoint URL of the API service or local OpenAI-compatible server (Ollama, LM Studio, vLLM, llama-server).</span>
+              </div>
+
+              <!-- 2. Model Name + Inline Searchable Discovered Picker -->
               <div class="form-group mb-3">
                 <label for="cfg-model-name" class="form-label">Model Name <span class="req">*</span></label>
-                <input type="text" id="cfg-model-name" class="input-text" placeholder="e.g. gemini-2.0-flash, imagen-3.0-generate-002, gpt-4o, deepseek-chat" required />
-                <span class="field-hint">The exact model name or ID as recognized by the provider API.</span>
+                <div class="cloud-model-picker-shell">
+                  <div class="cloud-model-input-wrap">
+                    <input type="text" id="cfg-model-name" class="input-text cloud-model-name-input" placeholder="Click Fetch Models or type exact model ID (e.g. gemini-2.5-flash)" required />
+                    <button type="button" class="btn btn-secondary btn-model-picker-toggle" id="btn-toggle-model-picker" aria-label="Toggle discovered models list" aria-expanded="false" hidden>
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                  </div>
+                  <div id="cloud-model-picker" class="cloud-model-picker" hidden>
+                    <div class="cloud-model-search-row">
+                      <svg class="cloud-model-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                      <input type="text" id="cfg-model-search" class="cloud-model-search-input" placeholder="Filter discovered models..." aria-label="Filter discovered models" />
+                    </div>
+                    <ul id="cloud-discovered-models-list" class="cloud-model-picker-list" role="listbox" aria-label="Discovered models"></ul>
+                  </div>
+                </div>
+                <div id="cloud-discover-notice" class="cloud-discover-notice" role="status" aria-live="polite" hidden></div>
+                <span class="field-hint">Select a discovered model above or type an exact provider model ID manually.</span>
               </div>
 
-              <!-- 2. Provider / Base URL -->
-              <div class="form-group mb-3">
-                <label for="cfg-provider-url" class="form-label">Provider / Base URL <span class="req">*</span></label>
-                <input type="text" id="cfg-provider-url" class="input-text" placeholder="e.g. https://generativelanguage.googleapis.com/v1beta/openai/ or https://api.openai.com/v1" required />
-                <span class="field-hint">Base endpoint URL of the API service or proxy.</span>
-              </div>
-
-              <!-- 3. API Key -->
+              <!-- 3. API Key + Custom Localhost Port Trust -->
               <div class="form-group mb-3">
                 <label for="cfg-api-key" class="form-label">API Key</label>
                 <div class="input-pw-wrap">
-                  <input type="password" id="cfg-api-key" class="input-text" placeholder="Enter API Key (or leave blank for Zero-Key / FreeLLMAPI local :3001)" />
+                  <input type="password" id="cfg-api-key" class="input-text" placeholder="Optional for keyless local servers or Zero-Key presets" />
                   <button type="button" class="btn btn-secondary btn-pw-toggle" id="btn-toggle-key-visibility" title="Toggle visibility" aria-label="Show API key" aria-pressed="false">
                     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                   </button>
                 </div>
-                <span class="field-hint">Your secret key (optional for Zero-Key presets or local proxy :3001). Saved only in local app data on this device.</span>
+                <div id="cloud-trust-port-row" class="cloud-trust-port-row" hidden>
+                  <label class="cloud-trust-port-label" for="cfg-trust-loopback-port">
+                    <input type="checkbox" id="cfg-trust-loopback-port" class="cloud-trust-port-checkbox" />
+                    <span id="cloud-trust-port-text">Trust custom localhost port</span>
+                  </label>
+                  <span id="cloud-trust-port-hint" class="field-hint">Saves this non-privileged localhost port to local trusted ports. Privileged ports (&lt;1024) and HUGUR's bridge port remain blocked.</span>
+                </div>
+                <span class="field-hint">Optional for keyless local servers (:1234, :1337, :3001, :8000, :8080, :10000, :11434) or Zero-Key presets. Saved only in local app data on this device.</span>
                 <details class="tech-details-disclosure mt-2">
                   <summary>Technical details (Local storage path)</summary>
                   <div class="tech-details-body">
@@ -2233,7 +2341,7 @@
                 <div class="status-left flex-center-gap">
                   <span class="status-indicator-dot online" id="dot-update-status"></span>
                   <div>
-                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.4-beta.6)</strong>
+                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.4-beta.7)</strong>
                     <div class="text-xs text-muted" id="update-last-checked-time">Last checked: Not checked yet</div>
                   </div>
                 </div>
@@ -2476,17 +2584,17 @@
           <div class="glass-card runtime-diag-card" id="settings-runtime-diagnostics-card">
             <div class="runtime-diag-title-row">
               <h3 class="card-title">Runtime Sidecars &amp; Traces</h3>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" title="Open live runtime log drawer (Ctrl+Shift+L)">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" aria-controls="developer-log-drawer" title="Open live runtime log drawer (Ctrl+Shift+L)">
                 <span>Open Live Log Drawer</span>
               </button>
             </div>
 
             <div class="runtime-diag-header">
               <div class="runtime-diag-tabs" role="tablist" aria-label="Runtime Diagnostics Views">
-                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" data-diag-tab="sidecars" id="diag-tab-sidecars">
+                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" aria-controls="diag-panel-sidecars" tabindex="0" data-diag-tab="sidecars" id="diag-tab-sidecars">
                   Sidecars (0)
                 </button>
-                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" data-diag-tab="traces" id="diag-tab-traces">
+                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" aria-controls="diag-panel-traces" tabindex="-1" data-diag-tab="traces" id="diag-tab-traces">
                   Recent Traces (0)
                 </button>
               </div>
@@ -2497,8 +2605,8 @@
             </div>
 
             <!-- Sub-tab Panel: Sidecars -->
-            <div class="runtime-diag-panel active" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
-              <div class="runtime-diag-table-wrap">
+            <div class="runtime-diag-panel" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
+              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Local sidecars table">
                 <table class="runtime-diag-table" aria-label="Local Sidecars Status">
                   <thead>
                     <tr>
@@ -2515,8 +2623,8 @@
             </div>
 
             <!-- Sub-tab Panel: Recent Traces -->
-            <div class="runtime-diag-panel" id="diag-panel-traces" role="tabpanel" aria-labelledby="diag-tab-traces">
-              <div class="runtime-diag-table-wrap">
+            <div class="runtime-diag-panel hidden" id="diag-panel-traces" role="tabpanel" aria-labelledby="diag-tab-traces">
+              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Recent execution traces table">
                 <table class="runtime-diag-table" aria-label="Recent Execution Traces">
                   <thead>
                     <tr>
@@ -2732,8 +2840,8 @@
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                   <span>Run Agent or Team Sprint</span>
                 </h3>
-                <span class="office-policy-pill" id="office-policy-pill" title="Host RAM/VRAM execution strategy">
-                  Sequential RAM-Safe
+                <span class="office-policy-pill" id="office-policy-pill" title="Runs one local specialist at a time to protect host memory">
+                  One-at-a-Time (Memory-Safe)
                 </span>
               </div>
 
@@ -2763,13 +2871,13 @@
                         <label for="team-runbook-select" class="form-label">Workflow Runbook</label>
                         <select id="team-runbook-select" class="select-field">
                           <option value="auto">Auto-Detect Best Workflow</option>
-                          <option value="startup_mvp">NEXUS-Sprint: Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
-                          <option value="frontend_ui_craft">NEXUS-Micro: Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
-                          <option value="backend_architecture">NEXUS-Sprint: Backend &amp; API Architecture (Schema + Security Audit)</option>
-                          <option value="security_hardening">NEXUS-Micro: AI-Code Security Audit &amp; Hardening (CWE Review)</option>
-                          <option value="bug_fix_micro">NEXUS-Micro: Bug Triage &amp; Minimal Root-Cause Fix</option>
-                          <option value="game_simulation">NEXUS-Sprint: Interactive 2D/3D Game &amp; Canvas Simulation</option>
-                          <option value="research_strategy">NEXUS-Micro: Deep Research &amp; Architecture Brief</option>
+                          <option value="startup_mvp">Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
+                          <option value="frontend_ui_craft">Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
+                          <option value="backend_architecture">Backend &amp; API Architecture (Schema + Security Audit)</option>
+                          <option value="security_hardening">AI-Code Security Audit &amp; Hardening (CWE Review)</option>
+                          <option value="bug_fix_micro">Bug Triage &amp; Minimal Root-Cause Fix</option>
+                          <option value="game_simulation">Interactive 2D/3D Game &amp; Canvas Simulation</option>
+                          <option value="research_strategy">Deep Research &amp; Architecture Brief</option>
                         </select>
                       </div>
                       <div class="form-group mb-0">
@@ -2929,7 +3037,7 @@
                     </div>
                   </div>
                   <div class="flex-center-gap">
-                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this desk (Paperclip lifecycle hold)">Pause Desk</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this specialist desk">Pause Desk</button>
                     <span class="office-role-status-pill" id="office-insp-status">WAITING</span>
                     <span class="font-mono text-xs" id="office-insp-pct">0%</span>
                   </div>
@@ -2988,7 +3096,7 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-add-ticket">+ Add Ticket</button>
                 </div>
                 <div id="office-ticket-board" class="office-list-stack">
-                  <div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>
+                  <div class="text-xs text-muted">Start a sprint or add a ticket above to track ownership and blockers.</div>
                 </div>
               </div>
 
@@ -3264,10 +3372,11 @@
                 <span id="vram-stream-badge-text">Connecting</span>
               </span>
             </div>
-            <div class="vram-drawer-bar-track">
+            <div class="vram-drawer-bar-track" aria-hidden="true">
               <div id="vram-drawer-bar-fill" class="vram-drawer-bar-fill" style="width: 0%;"></div>
             </div>
-            <div id="vram-drawer-breakdown" class="vram-drawer-breakdown">Detecting GPU VRAM...</div>
+            <div id="vram-drawer-breakdown" class="vram-drawer-breakdown" aria-describedby="vram-drawer-status-note">Detecting GPU VRAM...</div>
+            <div id="vram-drawer-status-note" class="vram-drawer-status-note hidden" role="status" aria-live="polite"></div>
             <div id="vram-drawer-ram" class="vram-drawer-ram">Host RAM: --</div>
           </section>
 
@@ -3887,7 +3996,12 @@
         <pre id="pai-dialog-code" class="pai-dialog-code a11y-scroll-region hidden" tabindex="0" role="region" aria-label="Dialog command or code details"></pre>
         <div id="pai-dialog-input-wrap" class="form-group hidden" style="margin-top: 12px; margin-bottom: 0;">
           <label class="hidden-accessible" for="pai-dialog-input">Dialog input</label>
-          <input type="text" id="pai-dialog-input" class="input-text" placeholder="" autocomplete="off" />
+          <div class="pai-secret-input-wrap">
+            <input type="text" id="pai-dialog-input" class="input-text" placeholder="" autocomplete="off" />
+            <button type="button" id="pai-dialog-input-toggle" class="pai-secret-toggle-btn hidden" title="Show or hide value" aria-label="Show secret value" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            </button>
+          </div>
         </div>
       </div>
       <div class="modal-footer flex-between">
@@ -3897,6 +4011,68 @@
           <button type="button" class="btn btn-primary" id="pai-dialog-confirm">Confirm</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Unified Add Secret to Local Vault Modal (MCP Studio) -->
+  <div id="mcp-secret-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mcp-secret-modal-title" aria-describedby="mcp-secret-storage-notice">
+    <div class="modal-card mcp-secret-modal-card">
+      <div class="modal-header flex-between">
+        <h3 class="modal-title" id="mcp-secret-modal-title" style="margin: 0;">Add Secret to Local Vault</h3>
+        <button type="button" class="btn-close-modal" id="btn-close-mcp-secret-modal" title="Close" aria-label="Close Add Secret modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="mcp-secret-modal-form" autocomplete="off">
+        <div class="modal-body mcp-secret-modal-body">
+          <div class="mcp-secret-field">
+            <label for="mcp-secret-ref-input" class="mcp-secret-label">Reference Name</label>
+            <input type="text" id="mcp-secret-ref-input" class="input-text mcp-secret-mono-input" placeholder="github_token" autocomplete="off" spellcheck="false" />
+            <p class="mcp-secret-placeholder-preview" id="mcp-secret-placeholder-preview">
+              Placeholder: <code id="mcp-secret-placeholder-code">${VAULT:github_token}</code>
+            </p>
+          </div>
+
+          <div class="mcp-secret-field">
+            <label for="mcp-secret-value-input" class="mcp-secret-label">Secret Value</label>
+            <div class="pai-secret-input-wrap">
+              <input type="password" id="mcp-secret-value-input" class="input-text mcp-secret-mono-input mcp-secret-value-input" placeholder="Paste API key or token..." autocomplete="off" spellcheck="false" />
+              <button type="button" id="btn-toggle-mcp-secret-visibility" class="pai-secret-toggle-btn" title="Show or hide secret" aria-label="Show secret value" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="mcp-secret-field">
+            <span class="mcp-secret-label" id="mcp-secret-placement-label">Placement</span>
+            <div class="mcp-secret-placement-group" id="mcp-secret-placement-group" role="radiogroup" aria-labelledby="mcp-secret-placement-label">
+              <button type="button" id="btn-mcp-secret-place-cursor" class="mcp-secret-placement-btn active" role="radio" aria-checked="true" data-placement="cursor">
+                Insert at cursor (inside string)
+              </button>
+              <button type="button" id="btn-mcp-secret-place-copy" class="mcp-secret-placement-btn" role="radio" aria-checked="false" data-placement="copy">
+                Copy placeholder only
+              </button>
+            </div>
+            <p class="mcp-secret-placement-hint hidden" id="mcp-secret-placement-hint"></p>
+          </div>
+
+          <div class="mcp-secret-error hidden" id="mcp-secret-modal-error" role="alert"></div>
+
+          <div class="mcp-secret-notice-box" id="mcp-secret-storage-notice-box">
+            <svg class="mcp-secret-notice-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <p class="mcp-secret-notice-text" id="mcp-secret-storage-notice">
+              Stored locally with owner-only file permissions. Never written into mcp.json.
+            </p>
+          </div>
+        </div>
+        <div class="modal-footer mcp-secret-modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-mcp-secret-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-mcp-secret-modal">Save &amp; Insert</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -3975,11 +4151,11 @@
             <circle cx="11" cy="11" r="7.5"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
-          <input type="text" id="command-palette-input" class="command-palette-input" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
+          <input type="text" id="command-palette-input" class="command-palette-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="command-palette-list" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
         </div>
         <kbd class="command-palette-kbd">Esc</kbd>
       </div>
-      <div id="command-palette-list" class="command-palette-list" role="listbox" aria-label="Command palette results"></div>
+      <div id="command-palette-list" class="command-palette-list" role="listbox" tabindex="-1" aria-label="Command palette results"></div>
       <div class="command-palette-footer">
         <div class="command-palette-footer-hints">
           <span><strong>Up/Down</strong> Navigate</span>
@@ -3993,7 +4169,7 @@
     </div>
   </div>
 
-  <!-- Keyboard Shortcuts Help Modal (Ctrl+/ or ?) -->
+  <!-- Keyboard Shortcuts Help Modal (Ctrl+/) -->
   <div id="shortcuts-help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-help-title">
     <div class="modal-card shortcuts-help-card">
       <div class="modal-header flex-between">
@@ -4010,8 +4186,40 @@
     </div>
   </div>
 
+  <!-- Attachment Preview Lightbox Modal -->
+  <div id="attachment-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="attachment-preview-title">
+    <div class="modal-card attachment-preview-card">
+      <div class="modal-header flex-between attachment-preview-header">
+        <div class="attachment-preview-header-main">
+          <span id="attachment-preview-icon" class="attachment-preview-icon" aria-hidden="true"></span>
+          <div class="attachment-preview-title-group">
+            <h3 class="modal-title attachment-preview-title" id="attachment-preview-title">Attachment Preview</h3>
+            <p class="attachment-preview-meta" id="attachment-preview-meta"></p>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal attachment-preview-close-btn" id="btn-close-attachment-preview" title="Close preview (Esc)" aria-label="Close attachment preview">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <span>Close</span>
+        </button>
+      </div>
+      <div class="modal-body attachment-preview-body">
+        <div id="attachment-preview-truncation" class="attachment-preview-truncation hidden" role="note"></div>
+        <div id="attachment-preview-image-wrap" class="attachment-preview-image-wrap hidden">
+          <img id="attachment-preview-image" class="attachment-preview-image" alt="" />
+        </div>
+        <div id="attachment-preview-text-wrap" class="attachment-preview-text-wrap hidden">
+          <pre id="attachment-preview-text" class="attachment-preview-text font-mono-target"></pre>
+        </div>
+        <div id="attachment-preview-note" class="attachment-preview-note hidden">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+          <span id="attachment-preview-note-text"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- In-App Notification Toast Container -->
-  <div id="toast-container" class="toast-container" role="region" aria-label="Notifications"></div>
+  <div id="toast-container" class="toast-container" role="region" aria-label="Notifications" data-a11y-inert-exempt="true"></div>
 
   <script src="a11y_live.js?v=20261212"></script>
   <script src="markdown_core.js?v=20261212"></script>

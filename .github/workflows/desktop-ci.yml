@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
     name: Evaluate Desktop Path Filters
@@ -25,70 +29,13 @@ jobs:
 
       - name: Evaluate changed paths
         id: filter
-        shell: python3 {0}
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
-        run: |
-          import fnmatch
-          import os
-          import subprocess
-          import sys
-
-          DESKTOP_PATTERNS = (
-              "desktop/*",
-              "desktop/**",
-              ".github/workflows/desktop-*.yml",
-              "research/openui_spec.json",
-              "research/tests/test_desktop_dag_reconciliation.py",
-              "desktop/openui_bundle/package-lock.json",
-              "tests/test_desktop_modal_a11y.py",
-              "tests/test_desktop_context_menu_a11y.py",
-          )
-
-          def matches_desktop(path: str) -> bool:
-              norm = path.replace("\\", "/")
-              while norm.startswith("./"):
-                  norm = norm[2:]
-              if norm.startswith("desktop/"):
-                  return True
-              return any(fnmatch.fnmatch(norm, pat) for pat in DESKTOP_PATTERNS)
-
-          event = os.environ.get("EVENT_NAME", "")
-          base_ref = ""
-          if event == "pull_request":
-              base_ref = os.environ.get("PR_BASE_SHA", "").strip()
-          elif event == "push":
-              before = os.environ.get("PUSH_BEFORE_SHA", "").strip()
-              if before and set(before) != {"0"}:
-                  base_ref = before
-
-          changed = True
-          if event == "workflow_dispatch" or not base_ref:
-              print(f"Event '{event}' has no diff base; defaulting desktop=true")
-          else:
-              proc = subprocess.run(
-                  ["git", "diff", "--name-only", base_ref, "HEAD"],
-                  capture_output=True,
-                  text=True,
-              )
-              if proc.returncode != 0:
-                  print(f"git diff failed ({proc.stderr.strip()}); defaulting desktop=true")
-                  changed = True
-              else:
-                  files = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
-                  matched = [f for f in files if matches_desktop(f)]
-                  changed = bool(matched)
-                  print(f"Changed files ({len(files)}): {files}")
-                  print(f"Desktop-relevant matches ({len(matched)}): {matched}")
-
-          gh_out = os.environ.get("GITHUB_OUTPUT")
-          if not gh_out:
-              sys.exit("GITHUB_OUTPUT is not set")
-          with open(gh_out, "a", encoding="utf-8") as f:
-              f.write(f"desktop={'true' if changed else 'false'}\n")
+        run: python3 tools/detect_desktop_ci_changes.py --require-github-output
 
   desktop-build:
     name: Desktop Build (Reusable)
@@ -168,42 +115,37 @@ jobs:
           pip install playwright
           python -m playwright install --with-deps chromium
 
-      - name: Run Desktop UI DAG Reconciliation Browser Tests (Zero Skips)
+      - name: Install Locked axe-core for Target-Size Browser Tests
+        run: npm ci --prefix tools/axe
+
+      - name: Run Desktop UI Playwright Browser Test Suite (Zero Skips)
+        env:
+          HUGUR_REQUIRE_BROWSER_TESTS: "1"
+        run: |
+          python tools/ci_gate_runner.py browser-suite
+
+      - name: Run Desktop Target-Size Accessibility Browser Tests (Zero Skips)
         env:
           HUGUR_REQUIRE_BROWSER_TESTS: "1"
         run: |
           python -c "
           import sys, unittest
-          sys.path.insert(0, 'research')
-          sys.path.insert(0, 'research/tests')
-          suite = unittest.TestLoader().loadTestsFromName('test_desktop_dag_reconciliation')
+          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_target_size_a11y')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: desktop UI browser tests failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+              sys.exit(f'FATAL: desktop target-size a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
-      - name: Run Desktop Modal & Drawer Accessibility Browser Tests (Zero Skips)
+      - name: Run Desktop Runtime Diagnostics Accessibility Browser Tests (Zero Skips)
         env:
           HUGUR_REQUIRE_BROWSER_TESTS: "1"
         run: |
           python -c "
           import sys, unittest
-          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_modal_a11y')
+          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_runtime_diagnostics_a11y')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: desktop modal a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
-
-      - name: Run Desktop Context Menu Accessibility Browser Tests (Zero Skips)
-        env:
-          HUGUR_REQUIRE_BROWSER_TESTS: "1"
-        run: |
-          python -c "
-          import sys, unittest
-          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_context_menu_a11y')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: desktop context menu a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+              sys.exit(f'FATAL: desktop runtime diagnostics a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
   desktop-ci-gate:

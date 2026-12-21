@@ -419,9 +419,14 @@
     text-overflow: ellipsis;
   }
   .status-reconnect-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     background: transparent;
     border: none;
-    padding: 0;
+    padding: 0 4px;
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
@@ -1096,6 +1101,8 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     background: transparent;
     border: 1px solid transparent;
     border-radius: var(--radius-sm);
@@ -1143,6 +1150,14 @@
   .rt-vram-text {
     white-space: nowrap;
     color: var(--text-secondary);
+  }
+  .rt-vram-text.vram-warn {
+    color: var(--accent-amber);
+    font-weight: 600;
+  }
+  .rt-vram-text.vram-crit {
+    color: var(--status-danger-fg);
+    font-weight: 600;
   }
 
   .rt-ram-text {
@@ -1253,6 +1268,8 @@
     color: var(--text-muted);
     cursor: pointer;
     padding: 2px;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1351,6 +1368,31 @@
     color: var(--text-secondary);
     line-height: 1.4;
   }
+  .vram-drawer-breakdown.vram-warn {
+    color: var(--accent-amber);
+    font-weight: 600;
+  }
+  .vram-drawer-breakdown.vram-crit {
+    color: var(--status-danger-fg);
+    font-weight: 600;
+  }
+  .vram-drawer-status-note {
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--status-warn-border);
+    background: var(--status-warn-bg);
+    color: var(--accent-amber);
+  }
+  .vram-drawer-status-note.vram-crit {
+    border-color: var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+  }
+  .vram-drawer-status-note.hidden {
+    display: none;
+  }
 
   .vram-drawer-ram {
     font-size: var(--text-2xs);
@@ -1405,6 +1447,11 @@
   }
 
   .vram-engine-unload-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
     padding: 3px 8px;
     border-radius: var(--radius-sm);
     background: var(--bg-elevated);

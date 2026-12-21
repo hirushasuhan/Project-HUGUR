@@ -566,12 +566,17 @@ class TestDiagnosticsAndPopoverBrowser(unittest.TestCase):
             self.assertEqual(tab_ids, ["diag-tab-sidecars", "diag-tab-traces"])
             self.assertTrue(
                 page.locator("#diag-tab-sidecars").evaluate(
-                    "el => el.classList.contains('active')"
+                    "el => el.classList.contains('active') && el.getAttribute('aria-selected') === 'true' && el.getAttribute('tabindex') === '0'"
                 )
             )
             self.assertTrue(
                 page.locator("#diag-panel-sidecars").evaluate(
-                    "el => el.classList.contains('active')"
+                    "el => !el.classList.contains('hidden')"
+                )
+            )
+            self.assertTrue(
+                page.locator("#diag-panel-traces").evaluate(
+                    "el => el.classList.contains('hidden')"
                 )
             )
 

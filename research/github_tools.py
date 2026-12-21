@@ -13,6 +13,7 @@ Supports:
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -227,54 +228,79 @@ def _github_api_request(
         return False, None, f"GitHub API request error: {exc}"
 
 
+def _parse_porcelain_v2_branch(out: str) -> Tuple[str, int, int, int]:
+    """Parse `git status --porcelain=v2 --branch` output into (branch, ahead, behind, dirty_count)."""
+    branch = "HEAD"
+    ahead = 0
+    behind = 0
+    dirty_count = 0
+    for line in (out or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("# "):
+            if stripped.startswith("# branch.head "):
+                head = stripped[len("# branch.head ") :].strip()
+                branch = "HEAD" if (not head or head == "(detached)") else head
+            elif stripped.startswith("# branch.ab "):
+                parts = stripped.split()
+                if len(parts) >= 4:
+                    try:
+                        ahead = max(0, int(parts[2]))
+                        behind = abs(int(parts[3]))
+                    except ValueError:
+                        ahead, behind = 0, 0
+        else:
+            dirty_count += 1
+    return branch, ahead, behind, dirty_count
+
+
 def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
     """Inspects local Git status, branch, upstream ahead/behind, branches, and remote."""
     cwd = _resolve_repo_dir(project_path)
-    ok_top, top_out, _ = _run_git(["rev-parse", "--show-toplevel"], cwd)
-    if not ok_top:
-        return {
-            "success": True,
-            "kind": "github",
-            "title": "Git / GitHub Status",
-            "repo": cwd.name,
-            "branch": "not-a-git-repo",
-            "dirty_count": 0,
-            "branches": [],
-            "markdown": (
-                f"### Git Workspace Status\n\n"
-                f"- Directory `{cwd}` is not currently a Git repository.\n"
-                f"- Say `/github init` or `/github create repo <name>` to initialize and publish it."
-            ),
-        }
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        f_top = pool.submit(_run_git, ["rev-parse", "--show-toplevel"], cwd)
+        f_st = pool.submit(_run_git, ["status", "--porcelain=v2", "--branch"], cwd)
+        f_br = pool.submit(_run_git, ["branch", "--format=%(refname:short)"], cwd)
+        f_rem = pool.submit(_run_git, ["remote", "get-url", "origin"], cwd)
+        f_log = pool.submit(_run_git, ["log", "-n", "5", "--oneline"], cwd)
+
+        ok_top, top_out, _ = f_top.result()
+        if not ok_top:
+            return {
+                "success": True,
+                "kind": "github",
+                "title": "Git / GitHub Status",
+                "repo": cwd.name,
+                "branch": "not-a-git-repo",
+                "dirty_count": 0,
+                "branches": [],
+                "markdown": (
+                    f"### Git Workspace Status\n\n"
+                    f"- Directory `{cwd}` is not currently a Git repository.\n"
+                    f"- Say `/github init` or `/github create repo <name>` to initialize and publish it."
+                ),
+            }
+
+        ok_st, st_out, _ = f_st.result()
+        ok_br, br_out, _ = f_br.result()
+        ok_rem, rem_out, _ = f_rem.result()
+        ok_log, log_out, _ = f_log.result()
 
     repo_root = Path(top_out)
-    ok_b, branch_out, _ = _run_git(["branch", "--show-current"], repo_root)
-    branch = branch_out.strip() or "HEAD"
+    branch, ahead, behind, dirty_count = (
+        _parse_porcelain_v2_branch(st_out) if ok_st else ("HEAD", 0, 0, 0)
+    )
 
-    ok_st, st_out, _ = _run_git(["status", "--porcelain"], repo_root)
-    dirty_lines = [l for l in st_out.splitlines() if l.strip()] if ok_st else []  # noqa: E741
-
-    ok_br, br_out, _ = _run_git(["branch", "--format=%(refname:short)"], repo_root)
     branches = (
         [b.strip() for b in br_out.splitlines() if b.strip()] if ok_br else [branch]
     )
 
-    ok_rem, rem_out, _ = _run_git(["remote", "get-url", "origin"], repo_root)
     origin_url = rem_out.strip() if ok_rem else ""
     parsed = _parse_github_owner_repo(origin_url)
     repo_slug = f"{parsed[0]}/{parsed[1]}" if parsed else repo_root.name
     repo_html = f"https://github.com/{parsed[0]}/{parsed[1]}" if parsed else ""
 
-    ahead, behind = 0, 0
-    ok_ab, ab_out, _ = _run_git(
-        ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], repo_root
-    )
-    if ok_ab and "\t" in ab_out:
-        parts = ab_out.split("\t")
-        if len(parts) == 2:
-            ahead, behind = int(parts[0] or 0), int(parts[1] or 0)
-
-    ok_log, log_out, _ = _run_git(["log", "-n", "5", "--oneline"], repo_root)
     commits = (
         [
             ingest.defang_envelope_markers(l.strip())
@@ -289,7 +315,7 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
         f"### Git & GitHub Workspace Status (`{repo_slug}`)\n",
         f"- **Directory**: `{repo_root}`",
         f"- **Current Branch**: `{branch}` (Ahead `+{ahead}`, Behind `-{behind}`)",
-        f"- **Working Tree**: `{len(dirty_lines)}` modified/untracked file(s)",
+        f"- **Working Tree**: `{dirty_count}` modified/untracked file(s)",
         f"- **Local Branches**: {', '.join(f'`{b}`' for b in branches[:12])}",
     ]
     if repo_html:
@@ -308,7 +334,7 @@ def get_git_status_report(project_path: str = "") -> Dict[str, Any]:
         "branch": branch,
         "ahead": ahead,
         "behind": behind,
-        "dirty_count": len(dirty_lines),
+        "dirty_count": dirty_count,
         "branches": branches,
         "recent_commits": commits,
         "markdown": "\n".join(md_lines),

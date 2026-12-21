@@ -166,19 +166,7 @@ const _bridgeAuth = (() => {
 
 // Sanitizes external URLs before inserting into anchor href attributes (FINDING-09)
 function sanitizeUrl(rawUrl) {
-  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.sanitizeUrl === "function") {
-    return window.HugurMarkdownCore.sanitizeUrl(rawUrl);
-  }
-  if (!rawUrl || typeof rawUrl !== "string") return "#";
-  const trimmed = rawUrl.trim();
-  const lower = trimmed.toLowerCase();
-  if (lower.startsWith("javascript:") || lower.startsWith("vbscript:") || lower.startsWith("data:")) {
-    return "#";
-  }
-  if (/^(https?:|mailto:|file:|\/|\.\/|#)/i.test(trimmed)) {
-    return trimmed;
-  }
-  return "#";
+  return window.HugurMarkdownCore.sanitizeUrl(rawUrl);
 }
 
 // Strict validator for generated image data URLs and local image paths
@@ -527,6 +515,93 @@ async function fetchBridgeJson(pathOrUrl, options = {}) {
 }
 window.fetchBridgeJson = fetchBridgeJson;
 
+async function runBridgeAction(pathOrUrl, options = {}) {
+  const {
+    method = "POST",
+    body = undefined,
+    headers = undefined,
+    timeoutMs = 8000,
+    button = null,
+    busyLabel = "Working...",
+    errorTitle = "Action Failed",
+    errorMessage = "Could not complete the requested action.",
+    skipHealthSync = false,
+    signal = undefined,
+  } = options || {};
+
+  let prevDisabled = false;
+  let prevText = "";
+  let prevBusy = null;
+  if (button) {
+    prevDisabled = Boolean(button.disabled);
+    prevText = button.textContent || "";
+    prevBusy = button.getAttribute("aria-busy");
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    if (busyLabel) button.textContent = busyLabel;
+  }
+
+  try {
+    const fetchOpts = { method, timeoutMs, skipHealthSync, signal };
+    if (body !== undefined) {
+      fetchOpts.headers = { "Content-Type": "application/json", ...(headers || {}) };
+      fetchOpts.body = typeof body === "string" ? body : JSON.stringify(body);
+    } else if (headers) {
+      fetchOpts.headers = headers;
+    }
+
+    const res = await fetchBridgeJson(pathOrUrl, fetchOpts);
+    const data = res && res.data && typeof res.data === "object" ? res.data : null;
+    if (!res.ok || !data || data.success === false) {
+      const serverErr =
+        data && typeof data.error === "string" && data.error.trim().length > 0 && data.error.trim().length < 180
+          ? data.error.trim()
+          : "";
+      const detail = serverErr || (res && res.message) || errorMessage;
+      if (typeof showToast === "function") {
+        showToast(detail, "error", errorTitle);
+      }
+      return {
+        ok: false,
+        status: (res && res.status) || 0,
+        kind: (res && res.kind) || "error",
+        data,
+        message: detail,
+      };
+    }
+
+    return { ok: true, status: res.status, data };
+  } finally {
+    if (button && button.isConnected) {
+      button.disabled = prevDisabled;
+      if (busyLabel) button.textContent = prevText;
+      if (prevBusy === null) button.removeAttribute("aria-busy");
+      else button.setAttribute("aria-busy", prevBusy);
+    }
+  }
+}
+window.runBridgeAction = runBridgeAction;
+
+const FIPA_PERFORMATIVE_LABELS = Object.freeze({
+  HANDOFF: "Handed off",
+  INFORM: "Update",
+  REQUEST: "Request",
+  PROPOSE: "Proposal",
+  ACCEPT_PROPOSAL: "Approved",
+  REJECT_PROPOSAL: "Declined",
+  FAILURE: "Blocked",
+});
+
+function formatPerformativeLabel(rawPerformative) {
+  const key = String(rawPerformative || "INFORM").trim().toUpperCase();
+  if (FIPA_PERFORMATIVE_LABELS[key]) {
+    return FIPA_PERFORMATIVE_LABELS[key];
+  }
+  const readable = key.replace(/_/g, " ").toLowerCase();
+  return readable ? readable.charAt(0).toUpperCase() + readable.slice(1) : "Update";
+}
+window.formatPerformativeLabel = formatPerformativeLabel;
+
 function formatPanelErrorMessage(subject, resultOrMsg) {
   const detail = (resultOrMsg && typeof resultOrMsg === "object" && resultOrMsg.message)
     ? resultOrMsg.message
@@ -785,7 +860,6 @@ const headerProjectSelect = document.getElementById("header-project-select");
 const btnHeaderBrowseFolder = document.getElementById("btn-header-browse-folder");
 const toggleInternet = document.getElementById("toggle-internet");
 const toggleFactcheck = document.getElementById("toggle-factcheck");
-const btnOpenSettings = document.getElementById("btn-open-settings");
 
 // Chat DOM
 const messagesList = document.getElementById("messages-list");
@@ -1068,9 +1142,6 @@ const cfgModelName = document.getElementById("cfg-model-name");
 const cfgProviderUrl = document.getElementById("cfg-provider-url");
 const cfgApiKey = document.getElementById("cfg-api-key");
 const btnToggleKeyVis = document.getElementById("btn-toggle-key-visibility");
-const saveStatusNotice = document.getElementById("save-model-status");
-const configuredModelsList = document.getElementById("configured-models-list");
-const configuredCountSpan = document.getElementById("configured-count");
 
 // Antigravity Supervisor Log & Toggle (inside Unified Run Composer)
 const antigravityLog = document.getElementById("antigravity-log");
@@ -1078,8 +1149,6 @@ const toggleAgTeamMode = document.getElementById("toggle-ag-team-mode");
 
 // Toast Container & Modals
 const toastContainer = document.getElementById("toast-container");
-const settingsModal = document.getElementById("settings-modal");
-const btnCloseSettings = document.getElementById("btn-close-settings");
 const btnSaveSettings = document.getElementById("btn-save-settings");
 const btnResetSettings = document.getElementById("btn-reset-settings");
 const settingFontFamily = document.getElementById("setting-font-family");
@@ -1178,9 +1247,9 @@ const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
   "ticket-new-assignee": "New ticket assignee",
   "routine-new-title": "Recurring routine title",
   "routine-new-role": "Recurring routine role",
-  "para-new-cat": "PARA memory category",
-  "para-new-name": "PARA memory topic",
-  "para-new-content": "PARA memory content",
+  "para-new-cat": "Team memory category",
+  "para-new-name": "Team memory topic",
+  "para-new-content": "Team memory content",
   "pai-dialog-input": "Dialog input",
   "rag-new-collection-name": "New collection name",
   "rag-file-input": "Upload document to local RAG collection",
@@ -3279,7 +3348,7 @@ let _scanExternalWorkspaceSkills = false;
 const KEYBOARD_SHORTCUTS = [
   { keys: "Ctrl+K", desc: "Open or close Command Palette (search chats, models, tabs, commands)", category: "Navigation & Workspace" },
   { keys: "Ctrl+N", desc: "Start a new chat conversation", category: "Navigation & Workspace" },
-  { keys: "Ctrl+/", desc: "Open or close Keyboard Shortcuts help (? outside inputs)", category: "Navigation & Workspace" },
+  { keys: "Ctrl+/", desc: "Open or close Keyboard Shortcuts help", category: "Navigation & Workspace" },
   { keys: "Ctrl+B", desc: "Toggle collapsible left sidebar rail", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+D", desc: "Toggle Dark / Light monochrome theme", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+L", desc: "Toggle Developer Logs drawer", category: "Navigation & Workspace" },
@@ -4308,6 +4377,20 @@ let ragEmbeddingStatus = {
   recommended_model: "nomic-embed-text",
 };
 let ragTargetUploadCollectionId = "";
+let ragCollectionsLoading = false;
+let ragCollectionsLoadedOnce = false;
+let ragCollectionsError = "";
+let ragPendingUploads = [];
+let ragPendingUploadSeq = 0;
+
+const DEFAULT_RAG_EMBEDDING_MODEL_META = {
+  name: "nomic-embed-text",
+  tag: "nomic-embed-text",
+  size: "274 MB",
+  desc: "Nomic Embed Text - Local semantic embeddings for document search",
+  category: "Embeddings",
+  model_type: "embedding",
+};
 
 function loadPersistedRagState() {
   try {
@@ -4548,10 +4631,270 @@ function hydrateAttachmentThumbnailsInContainer(container, attachments) {
   });
 }
 
+let pendingAttachmentParses = [];
+let pendingAttachmentSeq = 0;
+const renderedAttachmentPreviewRegistry = new Map();
+let renderedAttachmentPreviewSeq = 0;
+let attachmentPreviewAbortController = null;
+let attachmentPreviewRequestSeq = 0;
+let attachmentPreviewModalWired = false;
+
+function hasPendingAttachmentParses() {
+  return Array.isArray(pendingAttachmentParses) && pendingAttachmentParses.length > 0;
+}
+
+function getPendingAttachmentCount() {
+  return Array.isArray(pendingAttachmentParses) ? pendingAttachmentParses.length : 0;
+}
+
+function getPendingAttachmentWaitLabel() {
+  const count = getPendingAttachmentCount();
+  if (count <= 0) return "";
+  return count === 1
+    ? "Waiting for 1 attachment to finish..."
+    : `Waiting for ${count} attachments to finish...`;
+}
+
+function syncAttachmentSendGuardState(options = {}) {
+  const count = getPendingAttachmentCount();
+  const waitLabel = getPendingAttachmentWaitLabel();
+  const waitStatusEl = document.getElementById("composer-attachment-wait-status");
+  if (waitStatusEl) {
+    if (count > 0) {
+      waitStatusEl.textContent = waitLabel;
+      waitStatusEl.classList.remove("hidden");
+    } else {
+      waitStatusEl.textContent = "";
+      waitStatusEl.classList.add("hidden");
+    }
+  }
+  if (typeof setSendButtonState === "function") {
+    const generating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
+    setSendButtonState(generating ? "generating" : "idle");
+  }
+  if (options && options.announce && count > 0 && window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
+    window.HugurA11yLive.announceStatus(waitLabel, { force: Boolean(options.force) });
+  }
+}
+
+function cancelPendingAttachment(pendingId) {
+  if (!pendingId) return;
+  const idx = pendingAttachmentParses.findIndex((p) => p && p.id === pendingId);
+  if (idx === -1) return;
+  const entry = pendingAttachmentParses[idx];
+  entry.canceled = true;
+  pendingAttachmentParses.splice(idx, 1);
+  try {
+    if (entry.reader && entry.reader.readyState === 1) {
+      entry.reader.abort();
+    }
+  } catch (_) {}
+  try {
+    if (entry.abortController) {
+      entry.abortController.abort();
+    }
+  } catch (_) {}
+  renderChatAttachmentsTray();
+  syncAttachmentSendGuardState();
+  if (window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
+    window.HugurA11yLive.announceStatus(`Canceled attachment ${entry.name || ""}`.trim(), { force: true });
+  }
+}
+
+function registerRenderedAttachmentForPreview(att) {
+  if (!att || typeof att !== "object") return "";
+  const key = att.attachment_id
+    ? `att:${att.attachment_id}:${++renderedAttachmentPreviewSeq}`
+    : `att:local:${++renderedAttachmentPreviewSeq}`;
+  renderedAttachmentPreviewRegistry.set(key, att);
+  if (renderedAttachmentPreviewRegistry.size > 200) {
+    const oldestKey = renderedAttachmentPreviewRegistry.keys().next().value;
+    if (oldestKey !== undefined) renderedAttachmentPreviewRegistry.delete(oldestKey);
+  }
+  return key;
+}
+
+function buildAttachmentPreviewMetaText(att) {
+  if (!att || typeof att !== "object") return "";
+  const isImg = att.type === "image";
+  const tok = getAttachmentTokenEstimate(att);
+  const parts = [];
+  if (isImg) {
+    if (att.size_str || att.size) parts.push(att.size_str || formatBytes(att.size));
+    parts.push(`${tok.toLocaleString()} tokens`);
+  } else {
+    if (att.page_count > 0) parts.push(`${att.page_count} page${att.page_count === 1 ? "" : "s"}`);
+    else if (att.sheet_count > 0) parts.push(`${att.sheet_count} sheet${att.sheet_count === 1 ? "" : "s"}`);
+    else if (att.size_str || att.size) parts.push(att.size_str || formatBytes(att.size));
+    if (att.chunk_count > 0) parts.push(`${att.chunk_count} section${att.chunk_count === 1 ? "" : "s"} indexed`);
+    parts.push(`${tok.toLocaleString()} tokens`);
+  }
+  return parts.join(" · ");
+}
+
+function closeAttachmentPreviewModal() {
+  attachmentPreviewRequestSeq++;
+  if (attachmentPreviewAbortController) {
+    try {
+      attachmentPreviewAbortController.abort();
+    } catch (_) {}
+    attachmentPreviewAbortController = null;
+  }
+  const modal = document.getElementById("attachment-preview-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.style.display = "none";
+}
+
+function ensureAttachmentPreviewModalWired() {
+  if (attachmentPreviewModalWired) return;
+  const modal = document.getElementById("attachment-preview-modal");
+  if (!modal) return;
+  attachmentPreviewModalWired = true;
+  const closeBtn = document.getElementById("btn-close-attachment-preview");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", closeAttachmentPreviewModal);
+  }
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      closeAttachmentPreviewModal();
+    }
+  });
+}
+
+async function openAttachmentPreviewModal(att) {
+  if (!att || typeof att !== "object") return;
+  ensureAttachmentPreviewModalWired();
+  const modal = document.getElementById("attachment-preview-modal");
+  const titleEl = document.getElementById("attachment-preview-title");
+  const metaEl = document.getElementById("attachment-preview-meta");
+  const iconEl = document.getElementById("attachment-preview-icon");
+  const truncEl = document.getElementById("attachment-preview-truncation");
+  const imgWrap = document.getElementById("attachment-preview-image-wrap");
+  const imgEl = document.getElementById("attachment-preview-image");
+  const textWrap = document.getElementById("attachment-preview-text-wrap");
+  const textEl = document.getElementById("attachment-preview-text");
+  const noteEl = document.getElementById("attachment-preview-note");
+  const noteTextEl = document.getElementById("attachment-preview-note-text");
+  if (!modal || !titleEl) return;
+
+  if (attachmentPreviewAbortController) {
+    try {
+      attachmentPreviewAbortController.abort();
+    } catch (_) {}
+    attachmentPreviewAbortController = null;
+  }
+  const reqSeq = ++attachmentPreviewRequestSeq;
+
+  const isImg = att.type === "image";
+  titleEl.textContent = att.name || att.filename || "Attachment";
+  if (metaEl) metaEl.textContent = buildAttachmentPreviewMetaText(att);
+  if (iconEl) iconEl.innerHTML = getAttachmentTypeIconSvg(att);
+
+  if (truncEl) {
+    if (att.truncated) {
+      truncEl.textContent = att.truncation_reason || "Attachment content was truncated to fit processing limits.";
+      truncEl.classList.remove("hidden");
+    } else {
+      truncEl.textContent = "";
+      truncEl.classList.add("hidden");
+    }
+  }
+
+  if (isImg) {
+    if (textWrap) textWrap.classList.add("hidden");
+    if (noteEl) noteEl.classList.add("hidden");
+    if (imgWrap && imgEl) {
+      imgEl.alt = att.name || "Attached image";
+      imgEl.removeAttribute("src");
+      imgWrap.classList.remove("hidden");
+      let fullImgSrc = "";
+      if (typeof att.image_base64 === "string" && att.image_base64.length > 0) {
+        const mime = /^image\/(png|jpeg|jpg|webp|gif|bmp)$/i.test(att.mime_type || "") ? att.mime_type : "image/png";
+        const candidate = `data:${mime};base64,${att.image_base64}`;
+        if (isSafeImageDataUrl(candidate)) fullImgSrc = candidate;
+      }
+      if (!fullImgSrc && isSafeImageDataUrl(att.thumbnail_data_url)) {
+        fullImgSrc = att.thumbnail_data_url;
+      }
+      if (fullImgSrc) {
+        imgEl.src = fullImgSrc;
+      } else if (att.thumbnail_url) {
+        loadAttachmentThumbnailIntoElement(att, imgEl);
+      }
+    }
+  } else {
+    if (imgWrap) imgWrap.classList.add("hidden");
+    if (textWrap && textEl) {
+      textWrap.classList.remove("hidden");
+      const localPreview = String(att.preview || "").trim() || String(att.content || "").trim().slice(0, 2000);
+      if (localPreview) {
+        textEl.textContent = localPreview;
+      } else {
+        const previewPath = att.preview_url || (
+          att.session_id && att.attachment_id
+            ? `/api/chat/attachments/${encodeURIComponent(att.session_id)}/${encodeURIComponent(att.attachment_id)}/preview`
+            : ""
+        );
+        if (previewPath) {
+          textEl.textContent = "Loading preview...";
+          const controller = new AbortController();
+          attachmentPreviewAbortController = controller;
+          const fetchUrl = previewPath.startsWith("http") ? previewPath : `${API_BASE}${previewPath}`;
+          fetch(fetchUrl, { signal: controller.signal })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+              if (reqSeq !== attachmentPreviewRequestSeq) return;
+              const fetchedAtt = data && data.success && data.attachment ? data.attachment : null;
+              if (fetchedAtt) {
+                if (typeof fetchedAtt.preview === "string" && fetchedAtt.preview.trim()) {
+                  att.preview = fetchedAtt.preview;
+                  textEl.textContent = fetchedAtt.preview;
+                } else {
+                  textEl.textContent = "No text excerpt available for this attachment.";
+                }
+                if (metaEl) {
+                  metaEl.textContent = buildAttachmentPreviewMetaText({ ...att, ...fetchedAtt });
+                }
+                if (truncEl && fetchedAtt.truncated && fetchedAtt.truncation_reason) {
+                  truncEl.textContent = fetchedAtt.truncation_reason;
+                  truncEl.classList.remove("hidden");
+                }
+              } else {
+                textEl.textContent = "Preview unavailable for this attachment.";
+              }
+            })
+            .catch((err) => {
+              if (reqSeq !== attachmentPreviewRequestSeq || (err && err.name === "AbortError")) return;
+              textEl.textContent = "Could not load attachment preview.";
+            });
+        } else {
+          textEl.textContent = "No text excerpt available for this attachment.";
+        }
+      }
+    }
+    if (noteEl && noteTextEl) {
+      const fitMode = att.fit_mode || att.recommended_fit_mode || "inline";
+      if (fitMode === "auto_chunk" || att.auto_rag) {
+        noteTextEl.textContent = "Smart excerpts sends the most relevant sections to stay within context limits";
+      } else {
+        noteTextEl.textContent = "Full file sends the entire extracted text in your prompt";
+      }
+      noteEl.classList.remove("hidden");
+    }
+  }
+
+  modal.classList.remove("hidden");
+  modal.style.display = "flex";
+}
+
 function renderChatAttachmentsTray() {
   if (typeof updateDocumentsActiveBadge === "function") updateDocumentsActiveBadge();
   if (!chatAttachmentsTray) return;
   const atts = Array.isArray(currentChatAttachments) ? currentChatAttachments : [];
+  const pending = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
+    : [];
   const activeCols = (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
     .map(cid => {
       const found = (typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : []).find(c => c.id === cid);
@@ -4559,7 +4902,7 @@ function renderChatAttachmentsTray() {
     })
     .filter(Boolean);
 
-  if (atts.length === 0 && activeCols.length === 0) {
+  if (atts.length === 0 && pending.length === 0 && activeCols.length === 0) {
     chatAttachmentsTray.innerHTML = "";
     chatAttachmentsTray.classList.add("hidden");
     return;
@@ -4573,7 +4916,7 @@ function renderChatAttachmentsTray() {
   const isCollapsed = typeof attachmentInspectorCollapsed !== "undefined" && Boolean(attachmentInspectorCollapsed);
 
   const colHtml = activeCols.map((col) => `
-    <div class="chat-attachment-chip is-collection-chip" title="Active Local RAG Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
+    <div class="chat-attachment-chip is-collection-chip" title="Active Local Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
       <span class="rag-status-dot" aria-hidden="true"></span>
       <span class="att-name">Collection: ${escapeHtml(col.name)} · Active</span>
       ${renderAccessibleIconButtonHtml({
@@ -4587,12 +4930,14 @@ function renderChatAttachmentsTray() {
   `).join("");
 
   let dockHtml = "";
-  if (atts.length > 0) {
+  const totalDockCount = atts.length + pending.length;
+  if (totalDockCount > 0) {
     let effectiveContextTokens = 0;
     atts.forEach((att) => {
       const tok = getAttachmentTokenEstimate(att);
-      if (att.type !== "image" && ((att.fit_mode || "inline") === "auto_chunk" || att.auto_rag)) {
-        // Auto-chunk / Auto-RAG injects top-k excerpts (~1.6k tokens) instead of the entire file
+      const effectiveFitMode = att.fit_mode || att.recommended_fit_mode || (att.auto_rag ? "auto_chunk" : "inline");
+      if (att.type !== "image" && effectiveFitMode === "auto_chunk") {
+        // Smart excerpts injects top-k sections (~1.6k tokens) instead of the entire file
         effectiveContextTokens += Math.min(tok, Math.max(1200, Math.round(ctxWin * 0.12)));
       } else {
         effectiveContextTokens += tok;
@@ -4600,13 +4945,36 @@ function renderChatAttachmentsTray() {
     });
     const pct = Math.min(100, Math.round((effectiveContextTokens / Math.max(1, ctxWin)) * 100));
     const overCtx = effectiveContextTokens > ctxWin;
-    const hasImages = atts.some((a) => a.type === "image");
+    const hasImages = atts.some((a) => a.type === "image") || pending.some((p) => p.isImage);
+
+    const pendingRowsHtml = pending.map((item) => `
+      <div class="aid-row aid-row-pending" data-pending-id="${escapeHtml(item.id)}">
+        <div class="aid-row-main">
+          <div class="aid-thumb-box" aria-hidden="true">${getAttachmentTypeIconSvg({ name: item.name, type: item.isImage ? "image" : "file" })}</div>
+          <div class="aid-meta">
+            <div class="aid-name-row">
+              <span class="aid-filename" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
+              <span class="aid-pending-size">${escapeHtml(item.size_str || formatBytes(item.size))}</span>
+            </div>
+            <div class="aid-pending-progress-row">
+              <div class="aid-pending-progress-track" role="progressbar" aria-label="${escapeHtml(item.stage || "Reading file...")} ${escapeHtml(item.name)}">
+                <div class="aid-pending-progress-bar"></div>
+              </div>
+              <span class="aid-pending-stage">${escapeHtml(item.stage || "Reading file...")}</span>
+            </div>
+          </div>
+        </div>
+        <div class="aid-row-actions">
+          <button type="button" class="aid-cancel-btn" data-action="cancel-pending-attachment" data-pending-id="${escapeHtml(item.id)}" aria-label="Cancel ${escapeHtml(item.name)}">Cancel</button>
+        </div>
+      </div>
+    `).join("");
 
     const rowsHtml = atts.map((att, idx) => {
       const isImg = att.type === "image";
       const isRag = !isImg && !!(att.auto_rag && att.chunk_count > 0);
       const tok = getAttachmentTokenEstimate(att);
-      const tokStr = `${formatTokenCount(tok)} tok`;
+      const tokStr = `${formatTokenCount(tok)} tokens`;
       const isPasted = att.source === "paste" || att.source === "pasted";
       const fitMode = att.fit_mode || att.recommended_fit_mode || "inline";
       const isAutoChunk = fitMode === "auto_chunk";
@@ -4616,27 +4984,29 @@ function renderChatAttachmentsTray() {
 
       let subMetaHtml = "";
       if (isImg) {
-        subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; Full-res cached &middot; ${tokStr}`;
+        subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; ${tokStr}`;
       } else {
         const parts = [];
         if (att.page_count > 0) parts.push(`${att.page_count} page${att.page_count === 1 ? "" : "s"}`);
         else if (att.sheet_count > 0) parts.push(`${att.sheet_count} sheet${att.sheet_count === 1 ? "" : "s"}`);
         else parts.push(escapeHtml(att.size_str || formatBytes(att.size)));
-        if (isRag) {
-          parts.push(`Auto-RAG &middot; ${att.chunk_count} chunks`);
+        if (isRag || att.chunk_count > 0) {
+          parts.push(`${att.chunk_count} section${att.chunk_count === 1 ? "" : "s"} indexed`);
         }
         parts.push(tokStr);
         if (att.exceeds_window || tok > ctxWin) {
-          parts.push(`<span class="aid-exceeds">Exceeds window</span>`);
+          parts.push(`<span class="aid-exceeds" title="This file is larger than the active model's context window. Use Smart excerpts to send the most relevant sections.">Over context limit</span>`);
         }
         subMetaHtml = parts.join(" &middot; ");
       }
 
-      const thumbHtml = isImg
+      const thumbInnerHtml = isImg
         ? (thumbUrl
-          ? `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="${thumbUrl}" /></div>`
-          : `<div class="aid-thumb-box"><img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" /></div>`)
-        : `<div class="aid-thumb-box">${getAttachmentTypeIconSvg(att)}</div>`;
+          ? `<img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="${thumbUrl}" />`
+          : `<img alt="${escapeHtml(att.name)}" data-att-thumb-id="${escapeHtml(att.attachment_id || "")}" src="" />`)
+        : getAttachmentTypeIconSvg(att);
+
+      const thumbHtml = `<button type="button" class="aid-thumb-box aid-thumb-trigger" data-action="preview-chat-attachment" data-att-idx="${idx}" title="Preview ${escapeHtml(att.name)}" aria-label="Preview ${escapeHtml(att.name)}">${thumbInnerHtml}</button>`;
 
       const truncBadgeHtml = att.truncated
         ? `<span class="att-trunc-badge" title="${escapeHtml(att.truncation_reason || "Attachment content was truncated")}">${escapeHtml(truncLabel)}</span>`
@@ -4644,8 +5014,8 @@ function renderChatAttachmentsTray() {
 
       const modeToggleHtml = showModeToggle ? `
         <div class="aid-mode-toggle" role="group" aria-label="Context fit mode for ${escapeHtml(att.name)}">
-          <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk">Auto-Chunk</button>
-          <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline">Inline</button>
+          <button type="button" class="aid-mode-btn ${isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="auto_chunk" title="Sends the most relevant sections to stay within context limits">Smart excerpts</button>
+          <button type="button" class="aid-mode-btn ${!isAutoChunk ? "active" : ""}" data-action="set-chat-attachment-fit-mode" data-att-idx="${idx}" data-fit-mode="inline" title="Sends the entire extracted file in your prompt">Full file</button>
         </div>
       ` : "";
 
@@ -4664,6 +5034,7 @@ function renderChatAttachmentsTray() {
           </div>
           <div class="aid-row-actions">
             ${modeToggleHtml}
+            <button type="button" class="aid-preview-btn" data-action="preview-chat-attachment" data-att-idx="${idx}" aria-label="Preview ${escapeHtml(att.name)}">Preview</button>
             ${renderAccessibleIconButtonHtml({
               label: `Remove ${att.name || "attachment"}`.trim(),
               title: "Remove attachment",
@@ -4680,18 +5051,18 @@ function renderChatAttachmentsTray() {
       ? `<span class="aid-vision-pill"><span class="aid-status-dot"></span><span>Vision Ready</span></span>`
       : (hasImages
         ? `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>No Vision Model</span></span>`
-        : `<span class="aid-vision-pill"><span class="aid-status-dot warn"></span><span>Text Only</span></span>`);
+        : `<span class="aid-vision-pill aid-vision-pill-neutral"><span>Text model</span></span>`);
 
     dockHtml = `
       <section class="attachment-inspector-dock ${isCollapsed ? "collapsed" : ""}" id="attachment-inspector-dock">
         <div class="aid-header">
           <div class="aid-header-left">
-            <span class="aid-title">Attachments (${atts.length}) &middot; Saved to Local Vault</span>
+            <span class="aid-title">Attachments (${totalDockCount}) &middot; Saved locally</span>
             ${visionLabel}
           </div>
           <div class="aid-header-right">
             <div class="aid-ctx-meter" title="Estimated prompt attachment tokens vs active model context window">
-              <span>Context ${fmtTokens(effectiveContextTokens)} / ${fmtTokens(ctxWin)}</span>
+              <span>Context ${fmtTokens(effectiveContextTokens)} / ${fmtTokens(ctxWin)} tokens</span>
               <div class="aid-ctx-bar"><div class="aid-ctx-fill ${overCtx ? "over" : ""}" style="width: ${pct}%;"></div></div>
             </div>
             ${renderAccessibleIconButtonHtml({
@@ -4703,7 +5074,7 @@ function renderChatAttachmentsTray() {
             })}
           </div>
         </div>
-        <div class="aid-rows" id="aid-rows">${rowsHtml}</div>
+        <div class="aid-rows" id="aid-rows">${pendingRowsHtml}${rowsHtml}</div>
       </section>
     `;
   }
@@ -4769,7 +5140,11 @@ async function parseAndAddAttachment(file, options = {}) {
     );
     return;
   }
-  if (currentChatAttachments.length >= MAX_ATTACHMENTS_PER_MESSAGE) {
+  const pendingList = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
+    : null;
+  const pendingCount = pendingList ? pendingList.length : 0;
+  if (currentChatAttachments.length + pendingCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
     showToast(`Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message reached.`, "warning", "Attachment Limit");
     return;
   }
@@ -4777,21 +5152,68 @@ async function parseAndAddAttachment(file, options = {}) {
     showToast(`File ${rawName} is too large (> 50MB)`, "warning");
     return;
   }
-  const currentTotalBytes = currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0);
+  const currentTotalBytes =
+    currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0) +
+    (pendingList ? pendingList.reduce((sum, p) => sum + (Number(p.size) || 0), 0) : 0);
   if (currentTotalBytes + (Number(file.size) || 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
     showToast(`Total attachment payload exceeds 100 MB limit for a single message.`, "warning", "Payload Limit");
     return;
   }
+
+  const abortController = typeof AbortController === "function" ? new AbortController() : { signal: undefined, abort() {} };
+  const pendingSeqVal = typeof pendingAttachmentSeq !== "undefined" ? ++pendingAttachmentSeq : 0;
+  const pendingId = `pending-att-${Date.now()}-${pendingSeqVal}`;
+  const reader = new FileReader();
+  const pendingEntry = {
+    id: pendingId,
+    name: rawName,
+    size: Number(file.size) || 0,
+    size_str: formatBytes(file.size || 0),
+    isImage: isImageFile,
+    source: sourceVal,
+    stage: "Reading file...",
+    abortController,
+    reader,
+    canceled: false,
+  };
+
+  const cleanupPendingEntry = () => {
+    if (pendingList) {
+      const idx = pendingList.findIndex((p) => p && p.id === pendingId);
+      if (idx !== -1) {
+        pendingList.splice(idx, 1);
+      }
+    }
+    if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+    if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState();
+  };
+
+  if (pendingList) {
+    pendingList.push(pendingEntry);
+  }
+  if (typeof attachmentInspectorCollapsed !== "undefined") {
+    attachmentInspectorCollapsed = false;
+  }
+  if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+  if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
+
   return new Promise((resolve) => {
-    const reader = new FileReader();
     reader.onload = async () => {
+      if (pendingEntry.canceled) {
+        cleanupPendingEntry();
+        resolve();
+        return;
+      }
       try {
+        pendingEntry.stage = "Extracting text...";
+        renderChatAttachmentsTray();
         const resultStr = reader.result;
         const commaIdx = resultStr.indexOf(",");
         const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
         const res = await fetch(`${API_BASE}/api/chat/parse_file`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: abortController.signal,
           body: JSON.stringify({
             name: rawName,
             size: file.size,
@@ -4803,6 +5225,11 @@ async function parseAndAddAttachment(file, options = {}) {
           })
         });
         const data = await res.json();
+        if (pendingEntry.canceled) {
+          cleanupPendingEntry();
+          resolve();
+          return;
+        }
         if (data.success) {
           if (typeof data.context_window === "number" && data.context_window >= 2048) {
             serverContextWindow = data.context_window;
@@ -4820,6 +5247,11 @@ async function parseAndAddAttachment(file, options = {}) {
             if (rawDataUrl) {
               thumbUrl = await createCompressedThumbnailDataUrl(rawDataUrl);
             }
+          }
+          if (pendingEntry.canceled) {
+            cleanupPendingEntry();
+            resolve();
+            return;
           }
           const estTokens = typeof data.token_estimate === "number"
             ? data.token_estimate
@@ -4866,25 +5298,36 @@ async function parseAndAddAttachment(file, options = {}) {
           currentChatAttachments.push(attObj);
           savePinnedChatAttachments();
           attachmentInspectorCollapsed = false;
-          renderChatAttachmentsTray();
+          cleanupPendingEntry();
           if (data.truncated && data.truncation_reason) {
             showToast(`Attached ${attObj.name} (${data.truncation_reason})`, "warning");
           } else {
             const modeNote = isAutoRag
-              ? ` · Auto-RAG (${data.chunk_count} chunks)`
-              : (attObj.fit_mode === "auto_chunk" ? " · Auto-Chunk" : "");
-            showToast(`Saved to vault: ${attObj.name} (${attObj.size_str}${modeNote})`, "success");
+              ? ` · ${data.chunk_count} section${data.chunk_count === 1 ? "" : "s"} indexed`
+              : (attObj.fit_mode === "auto_chunk" ? " · Smart excerpts" : "");
+            showToast(`Saved locally: ${attObj.name} (${attObj.size_str}${modeNote})`, "success");
           }
         } else {
+          cleanupPendingEntry();
           showToast(`Failed to attach ${rawName}: ${data.error || "Unknown error"}`, "error");
         }
       } catch (err) {
-        showToast(`Error attaching ${rawName}: ${err.message}`, "error");
+        cleanupPendingEntry();
+        if (!pendingEntry.canceled && (!err || err.name !== "AbortError")) {
+          showToast(`Error attaching ${rawName}: ${err.message}`, "error");
+        }
       }
       resolve();
     };
     reader.onerror = () => {
-      showToast(`Could not read ${rawName}`, "error");
+      cleanupPendingEntry();
+      if (!pendingEntry.canceled) {
+        showToast(`Could not read ${rawName}`, "error");
+      }
+      resolve();
+    };
+    reader.onabort = () => {
+      cleanupPendingEntry();
       resolve();
     };
     reader.readAsDataURL(file);
@@ -4895,13 +5338,224 @@ async function parseAndAddAttachment(file, options = {}) {
 // Per-Chat Inference Parameters Inspector (System Prompt, Temp, Top-P, Tokens, Ctx)
 // ==========================================================================
 
+const STRUCTURED_OUTPUT_TEMPLATES = Object.freeze({
+  empty_object: JSON.stringify(
+    {
+      type: "object",
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+    null,
+    2
+  ),
+  entity_extraction: JSON.stringify(
+    {
+      type: "object",
+      properties: {
+        summary: { type: "string" },
+        priority: {
+          type: "string",
+          enum: ["low", "medium", "high"],
+        },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+        },
+      },
+      required: ["summary", "priority", "tags"],
+      additionalProperties: false,
+    },
+    null,
+    2
+  ),
+  classification: JSON.stringify(
+    {
+      type: "object",
+      properties: {
+        label: {
+          type: "string",
+          enum: ["positive", "neutral", "negative"],
+        },
+        confidence: { type: "number" },
+        rationale: { type: "string" },
+      },
+      required: ["label", "confidence", "rationale"],
+      additionalProperties: false,
+    },
+    null,
+    2
+  ),
+  list_of_items: JSON.stringify(
+    {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string" },
+              detail: { type: "string" },
+            },
+            required: ["title", "detail"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["items"],
+      additionalProperties: false,
+    },
+    null,
+    2
+  ),
+});
+
+const DEFAULT_STRUCTURED_OUTPUT_STATE = Object.freeze({
+  enabled: false,
+  mode: "json_schema",
+  name: "response_schema",
+  template: "entity_extraction",
+  schema_text: STRUCTURED_OUTPUT_TEMPLATES.entity_extraction,
+});
+
 const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
   temperature: 0.3,
   top_p: 0.9,
   max_tokens: null,
   num_ctx: null,
   custom_system_prompt: "",
+  response_format: null,
+  structured_output: DEFAULT_STRUCTURED_OUTPUT_STATE,
 });
+
+function _getJsonNestingDepth(value, current = 0) {
+  if (current > 16 || value === null || typeof value !== "object") {
+    return current;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) return current + 1;
+    let maxD = current + 1;
+    for (const item of value) {
+      maxD = Math.max(maxD, _getJsonNestingDepth(item, current + 1));
+      if (maxD > 16) return maxD;
+    }
+    return maxD;
+  }
+  const vals = Object.values(value);
+  if (vals.length === 0) return current + 1;
+  let maxD = current + 1;
+  for (const v of vals) {
+    maxD = Math.max(maxD, _getJsonNestingDepth(v, current + 1));
+    if (maxD > 16) return maxD;
+  }
+  return maxD;
+}
+
+function validateStructuredOutputSchema(rawText) {
+  const text = typeof rawText === "string" ? rawText.trim() : "";
+  if (!text) {
+    return { valid: false, parsed: null, message: "JSON Schema cannot be empty." };
+  }
+  if (text.length > 32768) {
+    return { valid: false, parsed: null, message: "JSON Schema exceeds 32 KB limit." };
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    return {
+      valid: false,
+      parsed: null,
+      message: err && err.message ? err.message : "Invalid JSON syntax.",
+    };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return {
+      valid: false,
+      parsed: null,
+      message: "JSON Schema root must be a JSON object.",
+    };
+  }
+  if (_getJsonNestingDepth(parsed) > 16) {
+    return {
+      valid: false,
+      parsed: null,
+      message: "JSON Schema nesting depth exceeds maximum of 16.",
+    };
+  }
+  return { valid: true, parsed, message: "Valid JSON Schema" };
+}
+
+function sanitizeSchemaName(rawName) {
+  const cleaned = String(rawName || "")
+    .trim()
+    .replace(/[^A-Za-z0-9_-]+/g, "_")
+    .slice(0, 64);
+  return cleaned || "response_schema";
+}
+
+function buildResponseFormatFromStructuredState(so) {
+  if (!so || !so.enabled) return null;
+  if (so.mode === "json_object") {
+    return { type: "json_object" };
+  }
+  const check = validateStructuredOutputSchema(so.schema_text);
+  if (!check.valid || !check.parsed) return null;
+  return {
+    type: "json_schema",
+    json_schema: {
+      name: sanitizeSchemaName(so.name),
+      strict: true,
+      schema: check.parsed,
+    },
+  };
+}
+
+function normalizeStructuredOutputState(rawSo, rawRf) {
+  const src = rawSo && typeof rawSo === "object" ? rawSo : null;
+  if (src) {
+    const enabled = Boolean(src.enabled);
+    const mode = src.mode === "json_object" ? "json_object" : "json_schema";
+    const name = typeof src.name === "string" ? src.name.slice(0, 64) : "response_schema";
+    const allowedTemplates = new Set([
+      "empty_object",
+      "entity_extraction",
+      "classification",
+      "list_of_items",
+      "custom",
+    ]);
+    const template = allowedTemplates.has(src.template) ? src.template : "custom";
+    const schema_text = typeof src.schema_text === "string"
+      ? src.schema_text.slice(0, 32768)
+      : STRUCTURED_OUTPUT_TEMPLATES.entity_extraction;
+    return { enabled, mode, name, template, schema_text };
+  }
+  if (rawRf && typeof rawRf === "object") {
+    const rfType = String(rawRf.type || "").trim().toLowerCase();
+    if (rfType === "json_object") {
+      return {
+        ...DEFAULT_STRUCTURED_OUTPUT_STATE,
+        enabled: true,
+        mode: "json_object",
+      };
+    }
+    if (rfType === "json_schema") {
+      const js = rawRf.json_schema && typeof rawRf.json_schema === "object" ? rawRf.json_schema : rawRf;
+      const schemaObj = js && typeof js.schema === "object" && js.schema ? js.schema : null;
+      return {
+        enabled: true,
+        mode: "json_schema",
+        name: sanitizeSchemaName(js?.name),
+        template: "custom",
+        schema_text: schemaObj
+          ? JSON.stringify(schemaObj, null, 2)
+          : STRUCTURED_OUTPUT_TEMPLATES.entity_extraction,
+      };
+    }
+  }
+  return { ...DEFAULT_STRUCTURED_OUTPUT_STATE };
+}
 
 function normalizeChatInferenceParams(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -4941,7 +5595,21 @@ function normalizeChatInferenceParams(raw) {
     ? src.custom_system_prompt.slice(0, 8000)
     : "";
 
-  return { temperature, top_p, max_tokens, num_ctx, custom_system_prompt };
+  const structured_output = normalizeStructuredOutputState(
+    src.structured_output,
+    src.response_format
+  );
+  const response_format = buildResponseFormatFromStructuredState(structured_output);
+
+  return {
+    temperature,
+    top_p,
+    max_tokens,
+    num_ctx,
+    custom_system_prompt,
+    response_format,
+    structured_output,
+  };
 }
 
 function hasActiveInferenceOverrides(params) {
@@ -4951,8 +5619,72 @@ function hasActiveInferenceOverrides(params) {
     Math.abs(p.top_p - DEFAULT_CHAT_INFERENCE_PARAMS.top_p) > 1e-6 ||
     p.max_tokens !== null ||
     p.num_ctx !== null ||
-    p.custom_system_prompt.trim().length > 0
+    p.custom_system_prompt.trim().length > 0 ||
+    Boolean(p.structured_output && p.structured_output.enabled) ||
+    p.response_format !== null
   );
+}
+
+function extractStructuredJsonFromReply(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return { valid: false, jsonText: "", parsed: null };
+  let candidate = text;
+  const fenceMatch = text.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i);
+  if (fenceMatch && fenceMatch[1]) {
+    candidate = fenceMatch[1].trim();
+  }
+  try {
+    const parsed = JSON.parse(candidate);
+    if (parsed !== null && typeof parsed === "object") {
+      return {
+        valid: true,
+        jsonText: JSON.stringify(parsed, null, 2),
+        parsed,
+      };
+    }
+    return { valid: false, jsonText: candidate, parsed: null };
+  } catch (_) {
+    return { valid: false, jsonText: candidate, parsed: null };
+  }
+}
+
+function renderStructuredOutputValidationStatus(schemaText) {
+  const statusEl = document.getElementById("chat-param-schema-status");
+  const statusTextEl = document.getElementById("chat-param-schema-status-text");
+  const editorEl = document.getElementById("chat-param-schema-editor");
+  const result = validateStructuredOutputSchema(schemaText);
+  if (statusEl) {
+    statusEl.classList.toggle("valid", result.valid);
+    statusEl.classList.toggle("invalid", !result.valid);
+  }
+  if (statusTextEl) {
+    statusTextEl.textContent = result.message;
+  }
+  if (editorEl) {
+    editorEl.classList.toggle("invalid", !result.valid);
+    editorEl.setAttribute("aria-invalid", String(!result.valid));
+  }
+  return result;
+}
+
+function ensureStructuredOutputValidBeforeSend(params) {
+  const p = normalizeChatInferenceParams(params);
+  const so = p.structured_output;
+  if (!so || !so.enabled || so.mode !== "json_schema") {
+    return { ok: true, params: p };
+  }
+  const check = validateStructuredOutputSchema(so.schema_text);
+  if (check.valid) {
+    return { ok: true, params: p };
+  }
+  setParamsInspectorOpen(true);
+  renderStructuredOutputValidationStatus(so.schema_text);
+  const editorEl = document.getElementById("chat-param-schema-editor");
+  editorEl?.focus();
+  if (typeof showToast === "function") {
+    showToast("Invalid JSON Schema — fix syntax errors or disable Structured Output before sending.", "error");
+  }
+  return { ok: false, error: check.message, params: p };
 }
 
 function getActiveSessionObj() {
@@ -5004,6 +5736,38 @@ function syncParamsInspectorFromSession(session) {
     }
     ctxSelect.value = valStr;
   }
+
+  const so = p.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE;
+  const soToggle = document.getElementById("chat-param-structured-toggle");
+  const soControls = document.getElementById("chat-param-structured-controls");
+  const btnModeSchema = document.getElementById("btn-structured-mode-schema");
+  const btnModeObject = document.getElementById("btn-structured-mode-object");
+  const schemaFields = document.getElementById("chat-param-schema-fields");
+  const jsonObjNote = document.getElementById("chat-param-json-object-note");
+  const schemaNameInput = document.getElementById("chat-param-schema-name");
+  const templateSelect = document.getElementById("chat-param-schema-template");
+  const schemaEditor = document.getElementById("chat-param-schema-editor");
+
+  if (soToggle) soToggle.setAttribute("aria-checked", String(Boolean(so.enabled)));
+  if (soControls) soControls.classList.toggle("hidden", !so.enabled);
+  const isSchemaMode = so.mode !== "json_object";
+  if (btnModeSchema) {
+    btnModeSchema.classList.toggle("active", isSchemaMode);
+    btnModeSchema.setAttribute("aria-pressed", String(isSchemaMode));
+  }
+  if (btnModeObject) {
+    btnModeObject.classList.toggle("active", !isSchemaMode);
+    btnModeObject.setAttribute("aria-pressed", String(!isSchemaMode));
+  }
+  if (schemaFields) schemaFields.classList.toggle("hidden", !isSchemaMode);
+  if (jsonObjNote) jsonObjNote.classList.toggle("hidden", isSchemaMode);
+  if (schemaNameInput) schemaNameInput.value = so.name || "response_schema";
+  if (templateSelect) templateSelect.value = so.template || "custom";
+  if (schemaEditor) schemaEditor.value = so.schema_text || "";
+  if (isSchemaMode) {
+    renderStructuredOutputValidationStatus(so.schema_text || "");
+  }
+
   updateParamsToggleIndicator(p);
 }
 
@@ -5108,6 +5872,100 @@ function initChatParamsInspector() {
     persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
   });
 
+  const soToggle = document.getElementById("chat-param-structured-toggle");
+  const btnModeSchema = document.getElementById("btn-structured-mode-schema");
+  const btnModeObject = document.getElementById("btn-structured-mode-object");
+  const schemaNameInput = document.getElementById("chat-param-schema-name");
+  const templateSelect = document.getElementById("chat-param-schema-template");
+  const btnFormatSchema = document.getElementById("btn-format-json-schema");
+  const schemaEditor = document.getElementById("chat-param-schema-editor");
+
+  const updateStructuredState = (partial) => {
+    const current = getActiveSessionInferenceParams();
+    const nextSo = {
+      ...(current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE),
+      ...partial,
+    };
+    const merged = persistActiveSessionInferenceParams({ structured_output: nextSo });
+    syncParamsInspectorFromSession(getActiveSessionObj() || { inferenceParams: merged });
+    return merged;
+  };
+
+  soToggle?.addEventListener("click", () => {
+    const current = getActiveSessionInferenceParams();
+    const curSo = current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE;
+    const nextEnabled = !curSo.enabled;
+    const nextSchemaText = (curSo.schema_text || "").trim()
+      ? curSo.schema_text
+      : STRUCTURED_OUTPUT_TEMPLATES.entity_extraction;
+    updateStructuredState({
+      enabled: nextEnabled,
+      schema_text: nextSchemaText,
+    });
+  });
+
+  btnModeSchema?.addEventListener("click", () => {
+    updateStructuredState({ mode: "json_schema" });
+  });
+
+  btnModeObject?.addEventListener("click", () => {
+    updateStructuredState({ mode: "json_object" });
+  });
+
+  schemaNameInput?.addEventListener("input", () => {
+    const current = getActiveSessionInferenceParams();
+    const nextSo = {
+      ...(current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE),
+      name: schemaNameInput.value.slice(0, 64),
+    };
+    persistActiveSessionInferenceParams({ structured_output: nextSo });
+  });
+
+  templateSelect?.addEventListener("change", () => {
+    const tplKey = templateSelect.value;
+    if (tplKey && STRUCTURED_OUTPUT_TEMPLATES[tplKey]) {
+      updateStructuredState({
+        template: tplKey,
+        schema_text: STRUCTURED_OUTPUT_TEMPLATES[tplKey],
+      });
+    } else {
+      updateStructuredState({ template: "custom" });
+    }
+  });
+
+  schemaEditor?.addEventListener("input", () => {
+    const rawVal = schemaEditor.value;
+    renderStructuredOutputValidationStatus(rawVal);
+    const current = getActiveSessionInferenceParams();
+    const nextSo = {
+      ...(current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE),
+      template: "custom",
+      schema_text: rawVal,
+    };
+    if (templateSelect && templateSelect.value !== "custom") {
+      templateSelect.value = "custom";
+    }
+    persistActiveSessionInferenceParams({ structured_output: nextSo });
+  });
+
+  btnFormatSchema?.addEventListener("click", () => {
+    if (!schemaEditor) return;
+    const check = renderStructuredOutputValidationStatus(schemaEditor.value);
+    if (!check.valid || !check.parsed) {
+      schemaEditor.focus();
+      return;
+    }
+    const formatted = JSON.stringify(check.parsed, null, 2);
+    schemaEditor.value = formatted;
+    const current = getActiveSessionInferenceParams();
+    const nextSo = {
+      ...(current.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE),
+      schema_text: formatted,
+    };
+    persistActiveSessionInferenceParams({ structured_output: nextSo });
+    renderStructuredOutputValidationStatus(formatted);
+  });
+
   resetBtn?.addEventListener("click", () => {
     const session = getActiveSessionObj();
     const defaults = normalizeChatInferenceParams(DEFAULT_CHAT_INFERENCE_PARAMS);
@@ -5149,12 +6007,29 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
 }
 
 async function fetchRagCollections() {
+  ragCollectionsLoading = true;
+  ragCollectionsError = "";
+  if (!ragCollectionsLoadedOnce) {
+    renderRagCollectionsList();
+  }
   try {
     const res = await fetch(`${API_BASE}/api/rag/collections`);
-    if (!res.ok) return;
+    if (!res.ok) {
+      ragCollectionsError = `Could not load collections (HTTP ${res.status}).`;
+      ragCollectionsLoading = false;
+      renderRagCollectionsList();
+      return;
+    }
     const data = await res.json();
-    if (!data.success) return;
+    if (!data || !data.success) {
+      ragCollectionsError = (data && data.error) || "Could not load document collections.";
+      ragCollectionsLoading = false;
+      renderRagCollectionsList();
+      return;
+    }
     ragCollections = Array.isArray(data.collections) ? data.collections : [];
+    ragCollectionsLoadedOnce = true;
+    ragCollectionsError = "";
     if (data.embedding_status && typeof data.embedding_status === "object") {
       ragEmbeddingStatus = data.embedding_status;
     }
@@ -5164,44 +6039,110 @@ async function fetchRagCollections() {
       activeRagCollectionIds = pruned;
       saveActiveRagCollections();
     }
+    ragCollectionsLoading = false;
     renderRagEmbeddingNotice();
     renderRagCollectionsList();
     renderChatAttachmentsTray();
-  } catch (_) {}
+  } catch (err) {
+    ragCollectionsError = err && err.message
+      ? `Could not reach local bridge: ${err.message}`
+      : "Could not load document collections.";
+    ragCollectionsLoading = false;
+    renderRagCollectionsList();
+  }
 }
 
 function renderRagEmbeddingNotice() {
   const noticeEl = document.getElementById("rag-embedding-notice");
   const textEl = document.getElementById("rag-embedding-notice-text");
+  const actionBtn = document.getElementById("btn-rag-install-embed");
   const footerEl = document.getElementById("rag-footer-status");
   if (!noticeEl) return;
   if (ragEmbeddingStatus && ragEmbeddingStatus.available && ragEmbeddingStatus.model) {
     noticeEl.classList.add("hidden");
     if (footerEl) {
-      footerEl.textContent = `Local SQLite RAG · ${ragEmbeddingStatus.model}`;
+      footerEl.textContent = `Local Docs · ${ragEmbeddingStatus.model}`;
     }
   } else {
     noticeEl.classList.remove("hidden");
+    const rec = (ragEmbeddingStatus && ragEmbeddingStatus.recommended_model) || "nomic-embed-text";
     if (textEl) {
-      const rec = (ragEmbeddingStatus && ragEmbeddingStatus.recommended_model) || "nomic-embed-text";
-      textEl.textContent = `No local embedding model installed — using offline SQLite FTS5 BM25 search. Install ${rec} for semantic vector search.`;
+      textEl.textContent = "";
+      textEl.appendChild(document.createTextNode("Keyword search active. Install "));
+      const codeEl = document.createElement("code");
+      codeEl.className = "rag-notice-code";
+      codeEl.textContent = rec;
+      textEl.appendChild(codeEl);
+      textEl.appendChild(document.createTextNode(" for semantic search."));
+    }
+    if (actionBtn) {
+      actionBtn.textContent = `Install ${rec}`;
     }
     if (footerEl) {
-      footerEl.textContent = "Local SQLite RAG · Offline (FTS5)";
+      footerEl.textContent = "Local Docs · Keyword Search";
     }
   }
 }
 
 function renderRagCollectionsList() {
   const listEl = document.getElementById("rag-collections-list");
+  const dropzoneEl = document.getElementById("rag-dropzone");
   const targetHint = document.getElementById("rag-dropzone-target");
   if (!listEl) return;
 
+  const isUploading = ragPendingUploads.length > 0;
+  if (dropzoneEl) {
+    dropzoneEl.classList.toggle("is-busy", isUploading);
+    dropzoneEl.setAttribute("aria-busy", isUploading ? "true" : "false");
+  }
+
   if (targetHint) {
-    const activeFirst = ragCollections.find(c => activeRagCollectionIds.includes(c.id));
-    targetHint.textContent = activeFirst
-      ? `Uploads into active collection: ${activeFirst.name}`
-      : "Indexes into pinned chat (or select a collection)";
+    if (isUploading) {
+      const latestPending = ragPendingUploads[ragPendingUploads.length - 1];
+      const pendingCol = ragCollections.find(c => c.id === latestPending.collectionId);
+      if (ragPendingUploads.length === 1 && pendingCol) {
+        targetHint.textContent = `Indexing into ${pendingCol.name}...`;
+      } else if (ragPendingUploads.length === 1) {
+        targetHint.textContent = `Indexing ${latestPending.filename}...`;
+      } else {
+        targetHint.textContent = `Indexing ${ragPendingUploads.length} files...`;
+      }
+    } else {
+      const activeFirst = ragCollections.find(c => activeRagCollectionIds.includes(c.id));
+      if (activeFirst) {
+        targetHint.textContent = `Uploads into ${activeFirst.name}`;
+      } else if (Array.isArray(ragCollections) && ragCollections.length > 0) {
+        targetHint.textContent = "Select a collection above to index files";
+      } else {
+        targetHint.textContent = "Create a collection above to index files";
+      }
+    }
+  }
+
+  if (ragCollectionsLoading && !ragCollectionsLoadedOnce) {
+    listEl.innerHTML = `
+      <div class="rag-collections-loading" role="status" aria-label="Loading collections">
+        <div class="rag-skeleton-card">
+          <div class="rag-skeleton-line is-title"></div>
+          <div class="rag-skeleton-line is-meta"></div>
+        </div>
+        <div class="rag-skeleton-card">
+          <div class="rag-skeleton-line is-title"></div>
+          <div class="rag-skeleton-line is-meta"></div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (ragCollectionsError) {
+    listEl.innerHTML = `
+      <div class="rag-collections-error" role="alert">
+        <div class="rag-error-text">${escapeHtml(ragCollectionsError)}</div>
+        <button type="button" class="btn-rag-retry" data-action="retry-rag-collections">Retry</button>
+      </div>
+    `;
+    return;
   }
 
   if (!Array.isArray(ragCollections) || ragCollections.length === 0) {
@@ -5212,19 +6153,25 @@ function renderRagCollectionsList() {
   listEl.innerHTML = ragCollections.map((col) => {
     const isActive = activeRagCollectionIds.includes(col.id);
     const docs = Array.isArray(col.documents) ? col.documents : [];
+    const pendingForCol = ragPendingUploads.filter(u => u.collectionId === col.id);
     const fileLabel = `${col.file_count || 0} ${(col.file_count || 0) === 1 ? "file" : "files"} · Indexed`;
-    const docsHtml = docs.length > 0
-      ? `<div class="rag-collection-files">
-          ${docs.map((d) => `
-            <div class="rag-file-item" title="${escapeHtml(d.filename)} (${d.chunk_count || 0} chunks)">
-              <span class="rag-file-name">${escapeHtml(d.filename)}</span>
-              <button type="button" class="rag-file-delete" data-action="delete-rag-doc" data-doc-id="${escapeHtml(d.id)}" title="Delete ${escapeHtml(d.filename)}" aria-label="Delete ${escapeHtml(d.filename)}">&times;</button>
-            </div>
-          `).join("")}
-        </div>`
+    const docsItemsHtml = docs.map((d) => `
+      <div class="rag-file-item" title="${escapeHtml(d.filename)} (${d.chunk_count || 0} chunks)">
+        <span class="rag-file-name">${escapeHtml(d.filename)}</span>
+        <button type="button" class="rag-file-delete" data-action="delete-rag-doc" data-doc-id="${escapeHtml(d.id)}" data-doc-name="${escapeHtml(d.filename)}" title="Delete ${escapeHtml(d.filename)}" aria-label="Delete ${escapeHtml(d.filename)}">&times;</button>
+      </div>
+    `).join("");
+    const pendingItemsHtml = pendingForCol.map((u) => `
+      <div class="rag-file-item is-indexing" role="status" aria-live="polite" title="Indexing ${escapeHtml(u.filename)}">
+        <span class="rag-inline-spinner" aria-hidden="true"></span>
+        <span class="rag-file-name">Indexing ${escapeHtml(u.filename)}...</span>
+      </div>
+    `).join("");
+    const docsHtml = (docs.length > 0 || pendingForCol.length > 0)
+      ? `<div class="rag-collection-files">${docsItemsHtml}${pendingItemsHtml}</div>`
       : "";
     return `
-      <div class="rag-collection-card ${isActive ? "is-active" : ""}" data-col-id="${escapeHtml(col.id)}">
+      <div class="rag-collection-card ${isActive ? "is-active" : ""}${pendingForCol.length > 0 ? " is-indexing" : ""}" data-col-id="${escapeHtml(col.id)}">
         <label class="rag-collection-row">
           <input type="checkbox" class="rag-collection-checkbox" data-action="toggle-rag-collection" data-col-id="${escapeHtml(col.id)}" ${isActive ? "checked" : ""} aria-label="Activate collection ${escapeHtml(col.name)}" />
           <div class="rag-collection-info">
@@ -5246,20 +6193,43 @@ function renderRagCollectionsList() {
 }
 
 async function uploadFileToRagCollection(file, collectionId) {
-  if (!file) return;
+  if (!file) return false;
   if (!collectionId) {
-    await parseAndAddAttachment(file);
-    return;
+    const confirmedAttach = typeof showPaiConfirm === "function"
+      ? await showPaiConfirm({
+          title: "No Active Collection Selected",
+          message: `Select or create a collection in the Documents drawer to index "${file.name}" locally, or attach it as a one-off chat file.`,
+          confirmText: "Attach to Chat",
+          cancelText: "Cancel",
+          safety: "Selecting a collection indexes the file for reusable local search across chats.",
+        })
+      : false;
+    if (confirmedAttach) {
+      await parseAndAddAttachment(file);
+      return true;
+    }
+    return false;
   }
   const ext = (file.name || "").split(".").pop().toLowerCase();
   if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
     showToast("Images use multimodal chat attachments and are not indexed in document collections.", "warning");
-    return;
+    return false;
   }
   if (file.size > 50 * 1024 * 1024) {
     showToast(`File ${file.name} is too large (> 50MB)`, "warning");
-    return;
+    return false;
   }
+  const uploadId = `rag-upload-${++ragPendingUploadSeq}`;
+  ragPendingUploads.push({
+    id: uploadId,
+    collectionId,
+    filename: file.name || "document",
+  });
+  renderRagCollectionsList();
+  const clearPendingUpload = () => {
+    ragPendingUploads = ragPendingUploads.filter(u => u.id !== uploadId);
+    renderRagCollectionsList();
+  };
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = async () => {
@@ -5277,21 +6247,25 @@ async function uploadFileToRagCollection(file, collectionId) {
           }),
         });
         const data = await res.json();
-        if (data.success) {
+        if (res.ok && data && data.success) {
           const chunks = data.document ? data.document.chunk_count : 0;
           showToast(`Indexed ${file.name} (${chunks} chunks)`, "success");
+          ragPendingUploads = ragPendingUploads.filter(u => u.id !== uploadId);
           await fetchRagCollections();
-        } else {
-          showToast(`Failed to index ${file.name}: ${data.error || "Unknown error"}`, "error");
+          resolve(true);
+          return;
         }
+        showToast(`Failed to index ${file.name}: ${(data && data.error) || `HTTP ${res.status}`}`, "error");
       } catch (err) {
         showToast(`Error indexing ${file.name}: ${err.message}`, "error");
       }
-      resolve();
+      clearPendingUpload();
+      resolve(false);
     };
     reader.onerror = () => {
       showToast(`Could not read ${file.name}`, "error");
-      resolve();
+      clearPendingUpload();
+      resolve(false);
     };
     reader.readAsDataURL(file);
   });
@@ -5376,7 +6350,20 @@ function initDocumentsDrawer() {
 
   if (btnInstallEmbed) {
     btnInstallEmbed.addEventListener("click", () => {
-      if (typeof switchTab === "function") {
+      const recTag = (ragEmbeddingStatus && ragEmbeddingStatus.recommended_model) || DEFAULT_RAG_EMBEDDING_MODEL_META.tag;
+      const catalogMatch = Array.isArray(latestRecommendedModels)
+        ? latestRecommendedModels.find(
+            (m) => m && (isSameModelTag(m.tag, recTag) || isSameModelTag(m.name, recTag))
+          )
+        : null;
+      const modelInfo = catalogMatch || {
+        ...DEFAULT_RAG_EMBEDDING_MODEL_META,
+        name: recTag,
+        tag: recTag,
+      };
+      if (typeof openModelInstallModal === "function") {
+        openModelInstallModal(modelInfo, false);
+      } else if (typeof switchTab === "function") {
         switchTab("models");
       }
     });
@@ -5401,6 +6388,12 @@ function initDocumentsDrawer() {
     });
 
     listEl.addEventListener("click", async (e) => {
+      const retryBtn = e.target.closest("[data-action='retry-rag-collections']");
+      if (retryBtn) {
+        await fetchRagCollections();
+        return;
+      }
+
       const uploadBtn = e.target.closest("[data-action='upload-to-rag-collection']");
       if (uploadBtn && fileInput) {
         ragTargetUploadCollectionId = uploadBtn.dataset.colId || "";
@@ -5419,7 +6412,7 @@ function initDocumentsDrawer() {
               message: `Delete "${cname}" and all its indexed local chunks?`,
               confirmText: "Delete",
               danger: true,
-              safety: "Original files on your disk are not deleted; only the local SQLite index entries are removed.",
+              safety: "Original files on your disk are not deleted; only the local index entries are removed.",
             })
           : true;
         if (!confirmed) return;
@@ -5448,6 +6441,18 @@ function initDocumentsDrawer() {
       if (delDocBtn) {
         const docId = delDocBtn.dataset.docId || "";
         if (!docId) return;
+        const docName = delDocBtn.dataset.docName || "this document";
+        const confirmed = typeof showPaiConfirm === "function"
+          ? await showPaiConfirm({
+              title: "Remove Indexed Document",
+              message: `Remove "${docName}" from this collection?`,
+              confirmText: "Remove",
+              cancelText: "Cancel",
+              danger: true,
+              safety: "Original files on your disk are not deleted; only the local index entries are removed.",
+            })
+          : true;
+        if (!confirmed) return;
         try {
           const res = await fetch(`${API_BASE}/api/rag/documents/delete`, {
             method: "POST",
@@ -5456,7 +6461,7 @@ function initDocumentsDrawer() {
           });
           const data = await res.json();
           if (data.success) {
-            showToast("Removed document from collection", "info");
+            showToast(`Removed ${docName} from collection`, "info");
             await fetchRagCollections();
           } else {
             showToast(data.error || "Failed to delete document", "error");
@@ -5498,7 +6503,8 @@ function initDocumentsDrawer() {
       const files = Array.from(e.dataTransfer?.files || []);
       const targetCol = activeRagCollectionIds[0] || "";
       for (const f of files) {
-        await uploadFileToRagCollection(f, targetCol);
+        const ok = await uploadFileToRagCollection(f, targetCol);
+        if (!targetCol && !ok) break;
       }
     });
     fileInput.addEventListener("change", async () => {
@@ -5506,7 +6512,8 @@ function initDocumentsDrawer() {
       const targetCol = ragTargetUploadCollectionId || activeRagCollectionIds[0] || "";
       ragTargetUploadCollectionId = "";
       for (const f of files) {
-        await uploadFileToRagCollection(f, targetCol);
+        const ok = await uploadFileToRagCollection(f, targetCol);
+        if (!targetCol && !ok) break;
       }
     });
   }
@@ -5528,6 +6535,39 @@ const LEGACY_TOMBSTONES_KEY = "pai_chat_legacy_tombstones";
 const ACTIVE_CHAT_SESSION_KEY = "pai_active_chat_session_id";
 const FALLBACK_ACTIVE_SESSION_KEY = "pai_active_chat_session_fallback";
 const CHAT_SAVE_DEBOUNCE_MS = 250;
+const CHAT_SEARCH_DIGEST_MAX_CHARS = 16384;
+const CHAT_SEARCH_BACKFILL_BATCH_SIZE = 8;
+
+function buildSessionSearchText(messages, maxChars = CHAT_SEARCH_DIGEST_MAX_CHARS) {
+  if (!Array.isArray(messages) || messages.length === 0) return "";
+  const limit = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : CHAT_SEARCH_DIGEST_MAX_CHARS;
+  const parts = [];
+  let totalLen = 0;
+
+  for (let i = 0; i < messages.length && totalLen < limit; i++) {
+    const m = messages[i];
+    if (!m || typeof m !== "object" || typeof m.text !== "string") continue;
+    if (m.role && m.role !== "user" && m.role !== "assistant") continue;
+    const cleaned = m.text
+      .replace(/data:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=\s]+/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) continue;
+    const sepLen = parts.length > 0 ? 1 : 0;
+    const remaining = limit - totalLen - sepLen;
+    if (remaining <= 0) break;
+    if (cleaned.length <= remaining) {
+      parts.push(cleaned);
+      totalLen += sepLen + cleaned.length;
+    } else {
+      parts.push(cleaned.slice(0, remaining).trimEnd());
+      totalLen = limit;
+      break;
+    }
+  }
+
+  return parts.join(" ");
+}
 
 let chatHistoryReadyPromise = null;
 let chatHistoryLifecycleBound = false;
@@ -5546,6 +6586,18 @@ const chatHistoryStore = (() => {
   const deletedSessionSeq = new Map();
   let inFlightDestructiveOps = 0;
   let lastErrorToastAt = 0;
+  let searchBackfillPromise = null;
+  let searchBackfillState = { status: "idle", total: 0, indexed: 0, error: null };
+  const searchBackfillListeners = new Set();
+
+  function notifySearchBackfillListeners() {
+    const snapshot = { ...searchBackfillState };
+    searchBackfillListeners.forEach((fn) => {
+      try {
+        fn(snapshot);
+      } catch (_) {}
+    });
+  }
 
   function reportStorageError(action, err) {
     const detail = err && err.message ? err.message : String(err || "Unknown storage error");
@@ -5665,6 +6717,13 @@ const chatHistoryStore = (() => {
   }
 
   function toMetaRecord(session) {
+    const hasLoadedMessages = Boolean(session && (session._messagesLoaded || Array.isArray(session.messages)));
+    const searchText = hasLoadedMessages
+      ? buildSessionSearchText(session.messages)
+      : (typeof session?.searchText === "string"
+          ? session.searchText.slice(0, CHAT_SEARCH_DIGEST_MAX_CHARS)
+          : "");
+    const searchIndexed = hasLoadedMessages ? true : session?.searchIndexed === true;
     const meta = {
       id: session.id,
       title: session.title || "New Conversation",
@@ -5672,6 +6731,8 @@ const chatHistoryStore = (() => {
       updatedAt: session.updatedAt || session.createdAt || new Date().toISOString(),
       pinned: Boolean(session.pinned),
       titleEdited: Boolean(session.titleEdited),
+      searchText,
+      searchIndexed,
     };
     if (session && session.inferenceParams && typeof session.inferenceParams === "object") {
       meta.inferenceParams =
@@ -5928,7 +6989,10 @@ const chatHistoryStore = (() => {
 
     if (!db) {
       for (const s of validToWrite) {
-        memoryMeta.set(s.id, toMetaRecord(s));
+        const meta = toMetaRecord(s);
+        s.searchText = meta.searchText;
+        s.searchIndexed = meta.searchIndexed;
+        memoryMeta.set(s.id, meta);
         if (s._messagesLoaded || Array.isArray(s.messages)) {
           memoryMessages.set(s.id, Array.isArray(s.messages) ? s.messages : []);
         }
@@ -5945,7 +7009,10 @@ const chatHistoryStore = (() => {
         const metaStore = tx.objectStore(CHAT_STORE_META);
         const msgStore = tx.objectStore(CHAT_STORE_MESSAGES);
         for (const s of validToWrite) {
-          metaStore.put(toMetaRecord(s));
+          const meta = toMetaRecord(s);
+          s.searchText = meta.searchText;
+          s.searchIndexed = meta.searchIndexed;
+          metaStore.put(meta);
           if (s._messagesLoaded || Array.isArray(s.messages)) {
             msgStore.put({
               sessionId: s.id,
@@ -6093,6 +7160,8 @@ const chatHistoryStore = (() => {
     dirtySessionIds.clear();
     memoryMeta.clear();
     memoryMessages.clear();
+    searchBackfillState = { status: "idle", total: 0, indexed: 0, error: null };
+    notifySearchBackfillListeners();
     recordLegacyClearedAll();
     try {
       localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
@@ -6134,6 +7203,208 @@ const chatHistoryStore = (() => {
     return clearOp;
   }
 
+  function needsSearchBackfill(sessions = chatSessions) {
+    if (!Array.isArray(sessions) || sessions.length === 0) return false;
+    return sessions.some(
+      (s) => s && s.id && s.searchIndexed !== true && s._messagesLoaded !== true && !Array.isArray(s.messages)
+    );
+  }
+
+  function getSearchBackfillState() {
+    return { ...searchBackfillState };
+  }
+
+  async function readMessageDigestsBatch(db, sessionIds) {
+    const digests = new Map();
+    if (!db) {
+      for (const id of sessionIds) {
+        const msgs = memoryMessages.get(id);
+        digests.set(id, buildSessionSearchText(Array.isArray(msgs) ? msgs : []));
+      }
+      return digests;
+    }
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err || new Error("Failed to read session messages during search indexing"));
+      };
+      try {
+        const tx = db.transaction([CHAT_STORE_MESSAGES], "readonly");
+        const store = tx.objectStore(CHAT_STORE_MESSAGES);
+        for (const id of sessionIds) {
+          const req = store.get(id);
+          req.onsuccess = () => {
+            const rec = req.result;
+            const digest = buildSessionSearchText(rec && Array.isArray(rec.messages) ? rec.messages : []);
+            digests.set(id, digest);
+          };
+          req.onerror = () => fail(req.error || new Error("Failed to read session messages"));
+        }
+        tx.oncomplete = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        tx.onerror = () => fail(tx.error || new Error("Search index read transaction failed"));
+        tx.onabort = () => fail(tx.error || new Error("Search index read transaction aborted"));
+      } catch (err) {
+        fail(err);
+      }
+    });
+    return digests;
+  }
+
+  async function writeMetaRecordsBatch(db, metaRecords) {
+    if (!metaRecords || metaRecords.length === 0) return;
+    if (!db) {
+      for (const meta of metaRecords) {
+        memoryMeta.set(meta.id, meta);
+      }
+      return;
+    }
+    await new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction([CHAT_STORE_META], "readwrite");
+        const store = tx.objectStore(CHAT_STORE_META);
+        for (const meta of metaRecords) {
+          store.put(meta);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error("Failed to save search index metadata"));
+        tx.onabort = () => reject(tx.error || new Error("Search index metadata write aborted"));
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  function ensureSearchIndexBackfill(onUpdate, options = {}) {
+    if (typeof onUpdate === "function") {
+      searchBackfillListeners.add(onUpdate);
+    }
+    if (searchBackfillPromise) {
+      return searchBackfillPromise;
+    }
+    if (searchBackfillState.status === "error" && !options.forceRetry) {
+      return Promise.resolve(getSearchBackfillState());
+    }
+
+    const targets = (Array.isArray(chatSessions) ? chatSessions : []).filter(
+      (s) => s && s.id && s.searchIndexed !== true && s._messagesLoaded !== true && !Array.isArray(s.messages)
+    );
+    if (targets.length === 0) {
+      if (searchBackfillState.status === "error") {
+        searchBackfillState = { status: "idle", total: 0, indexed: 0, error: null };
+        notifySearchBackfillListeners();
+      }
+      return Promise.resolve(getSearchBackfillState());
+    }
+
+    searchBackfillState = {
+      status: "running",
+      total: targets.length,
+      indexed: 0,
+      error: null,
+    };
+    notifySearchBackfillListeners();
+
+    const runPromise = (async () => {
+      let lastError = null;
+      try {
+        const db = await openDb();
+        for (let offset = 0; offset < targets.length; offset += CHAT_SEARCH_BACKFILL_BATCH_SIZE) {
+          const batchSeq = ++mutationSeq;
+          const batchCandidates = targets
+            .slice(offset, offset + CHAT_SEARCH_BACKFILL_BATCH_SIZE)
+            .filter(
+              (s) =>
+                s &&
+                isWriteStillValid(s.id, batchSeq) &&
+                s.searchIndexed !== true &&
+                s._messagesLoaded !== true &&
+                !Array.isArray(s.messages)
+            );
+          if (batchCandidates.length === 0) continue;
+
+          const batchIds = batchCandidates.map((s) => s.id);
+          let digests;
+          try {
+            digests = await readMessageDigestsBatch(db, batchIds);
+          } catch (err) {
+            lastError = err;
+            reportStorageError("search indexing", err);
+            break;
+          }
+
+          const metasToPersist = [];
+          for (const s of batchCandidates) {
+            if (!isWriteStillValid(s.id, batchSeq)) continue;
+            const liveSession = chatSessions.find((cs) => cs && cs.id === s.id);
+            if (!liveSession) continue;
+            if (liveSession._messagesLoaded || Array.isArray(liveSession.messages)) {
+              liveSession.searchText = buildSessionSearchText(liveSession.messages);
+              liveSession.searchIndexed = true;
+            } else {
+              liveSession.searchText = digests.has(s.id) ? digests.get(s.id) : "";
+              liveSession.searchIndexed = true;
+            }
+            metasToPersist.push(toMetaRecord(liveSession));
+          }
+
+          if (metasToPersist.length > 0) {
+            try {
+              await writeMetaRecordsBatch(db, metasToPersist);
+            } catch (err) {
+              lastError = err;
+              reportStorageError("search index save", err);
+              break;
+            }
+          }
+
+          searchBackfillState = {
+            ...searchBackfillState,
+            indexed: Math.min(targets.length, searchBackfillState.indexed + batchCandidates.length),
+          };
+          notifySearchBackfillListeners();
+
+          if (offset + CHAT_SEARCH_BACKFILL_BATCH_SIZE < targets.length) {
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+      } catch (err) {
+        lastError = err;
+        reportStorageError("search indexing", err);
+      }
+
+      if (lastError) {
+        searchBackfillState = {
+          status: "error",
+          total: targets.length,
+          indexed: searchBackfillState.indexed,
+          error: (lastError && lastError.message) || "Storage error while indexing saved chats",
+        };
+      } else {
+        searchBackfillState = {
+          status: "done",
+          total: targets.length,
+          indexed: targets.length,
+          error: null,
+        };
+      }
+      notifySearchBackfillListeners();
+      return getSearchBackfillState();
+    })().finally(() => {
+      searchBackfillPromise = null;
+    });
+
+    searchBackfillPromise = runPromise;
+    return runPromise;
+  }
+
   return {
     openDb,
     loadAllSessionMeta,
@@ -6142,6 +7413,9 @@ const chatHistoryStore = (() => {
     flushDirty,
     deleteSession,
     clearAll,
+    needsSearchBackfill,
+    getSearchBackfillState,
+    ensureSearchIndexBackfill,
     isFallbackMode: () => fallbackMode,
     getDirtyCount: () => dirtySessionIds.size,
   };
@@ -6163,6 +7437,8 @@ async function ensureSessionMessagesLoaded(session) {
     const msgs = await chatHistoryStore.loadSessionMessagesById(session.id);
     session.messages = Array.isArray(msgs) ? msgs : [];
     session._messagesLoaded = true;
+    session.searchText = buildSessionSearchText(session.messages);
+    session.searchIndexed = true;
     return session.messages;
   } catch (err) {
     console.warn("Could not load messages for session:", session.id, err);
@@ -6241,7 +7517,17 @@ function initChatHistory() {
       if (typeof closeAllChatExportMenus === "function") {
         closeAllChatExportMenus();
       }
-      renderChatHistorySidebar();
+      if (chatHistorySearchQuery.trim() && chatHistoryStore.needsSearchBackfill(chatSessions)) {
+        chatHistoryStore.ensureSearchIndexBackfill(() => {
+          renderChatHistorySidebar({ announceSearch: true });
+          const paletteModal = document.getElementById("command-palette-modal");
+          const paletteInput = document.getElementById("command-palette-input");
+          if (paletteModal && !paletteModal.classList.contains("hidden") && typeof renderCommandPalette === "function") {
+            renderCommandPalette(paletteInput ? paletteInput.value : "");
+          }
+        });
+      }
+      renderChatHistorySidebar({ announceSearch: true });
     });
     chatHistorySearchInput.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && chatHistorySearchInput.value) {
@@ -7038,6 +8324,8 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
               openui_state: localMeta.openui_state || null,
               inference_telemetry: localMeta.inference_telemetry || null,
               context_telemetry: localMeta.context_telemetry || null,
+              structured_output: !!localMeta.structured_output,
+              response_format: localMeta.response_format || null,
               sessionMsgRef: localMeta,
               sessionId,
               turnMeta,
@@ -7378,13 +8666,14 @@ function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
 }
 
 function clearChatHistorySearch(rerender = true) {
+  const hadActiveQuery = Boolean((chatHistorySearchQuery || "").trim());
   chatHistorySearchQuery = "";
   if (chatHistorySearchInput) {
     chatHistorySearchInput.value = "";
   }
   btnClearChatSearch?.classList.add("hidden");
   if (rerender) {
-    renderChatHistorySidebar();
+    renderChatHistorySidebar({ announceSearch: hadActiveQuery });
   }
 }
 
@@ -7400,6 +8689,8 @@ function createNewChatSession(render = true) {
     updatedAt: new Date().toISOString(),
     pinned: false,
     titleEdited: false,
+    searchText: "",
+    searchIndexed: true,
     messages: [],
     _messagesLoaded: true,
     inferenceParams:
@@ -7513,6 +8804,8 @@ function buildAssistantVersionSnapshot(src = {}, fallbackTimestamp = "") {
     rag_meta: src.rag_meta || null,
     inference_telemetry: src.inference_telemetry || null,
     context_telemetry: src.context_telemetry || null,
+    structured_output: !!src.structured_output,
+    response_format: src.response_format || null,
     timestamp: src.timestamp || fallbackTimestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   };
 }
@@ -7541,6 +8834,8 @@ function syncRecordTopLevelFromVersion(record, version) {
   record.rag_meta = version.rag_meta || null;
   record.inference_telemetry = version.inference_telemetry || null;
   record.context_telemetry = version.context_telemetry || null;
+  record.structured_output = !!version.structured_output;
+  record.response_format = version.response_format || null;
   record.timestamp = version.timestamp || record.timestamp;
 }
 
@@ -7695,6 +8990,8 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
       rag_meta: active.rag_meta || null,
       inference_telemetry: active.inference_telemetry || null,
       context_telemetry: active.context_telemetry || null,
+      structured_output: !!active.structured_output,
+      response_format: active.response_format || null,
       workflow_worthy: active.workflow_worthy,
       applied_skills: active.applied_skills,
       summoned_agents: active.summoned_agents,
@@ -7871,6 +9168,9 @@ async function deleteChatSession(id, e) {
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
     editingSessionId = null;
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      editingSessionReturnSelector = null;
+    }
   }
   if (typeof clearChatDraft === "function") {
     clearChatDraft(id);
@@ -7914,6 +9214,9 @@ async function clearAllChatSessions() {
   }
   if (typeof editingSessionId !== "undefined") {
     editingSessionId = null;
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      editingSessionReturnSelector = null;
+    }
   }
   if (typeof clearChatHistorySearch === "function") {
     clearChatHistorySearch(false);
@@ -8324,13 +9627,79 @@ function sortSessionsByUpdatedDesc(a, b) {
 function matchesChatSearch(session, query) {
   const q = (query || "").trim().toLowerCase();
   if (!q) return true;
+  if (!session || typeof session !== "object") return false;
   if (typeof session.title === "string" && session.title.toLowerCase().includes(q)) {
     return true;
   }
   if (Array.isArray(session.messages)) {
     return session.messages.some(m => m && typeof m.text === "string" && m.text.toLowerCase().includes(q));
   }
+  if (typeof session.searchText === "string" && session.searchText.length > 0) {
+    return session.searchText.toLowerCase().includes(q);
+  }
   return false;
+}
+
+function getChatSearchSnippet(session, query, maxLen = 76) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q || !session || typeof session !== "object") return "";
+  const limit = Number.isFinite(maxLen) && maxLen >= 16 ? Math.floor(maxLen) : 76;
+
+  let sourceText = "";
+  if (Array.isArray(session.messages)) {
+    for (let i = 0; i < session.messages.length; i++) {
+      const m = session.messages[i];
+      if (!m || typeof m.text !== "string") continue;
+      const normalized = m.text
+        .replace(/data:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=\s]+/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (normalized && normalized.toLowerCase().includes(q)) {
+        sourceText = normalized;
+        break;
+      }
+    }
+  } else if (typeof session.searchText === "string" && session.searchText.length > 0) {
+    const normalized = session.searchText.replace(/\s+/g, " ").trim();
+    if (normalized.toLowerCase().includes(q)) {
+      sourceText = normalized;
+    }
+  }
+
+  if (!sourceText) return "";
+  const idx = sourceText.toLowerCase().indexOf(q);
+  if (idx === -1) return "";
+
+  const contextBefore = Math.max(12, Math.floor((limit - q.length) / 3));
+  let start = Math.max(0, idx - contextBefore);
+  let end = Math.min(sourceText.length, start + limit);
+  if (end - start < limit && start > 0) {
+    start = Math.max(0, end - limit);
+  }
+  if (start > 0) {
+    const nextSpace = sourceText.indexOf(" ", start);
+    if (nextSpace !== -1 && nextSpace < idx && nextSpace - start <= 10) {
+      start = nextSpace + 1;
+    }
+  }
+
+  let excerpt = sourceText.slice(start, end).trim();
+  if (start > 0) excerpt = `...${excerpt}`;
+  if (end < sourceText.length) excerpt = `${excerpt}...`;
+  return excerpt;
+}
+
+function renderSearchSnippetHtml(snippet, query) {
+  const text = String(snippet || "");
+  if (!text) return "";
+  const q = String(query || "").trim();
+  if (!q) return escapeHtml(text);
+  const idx = text.toLowerCase().indexOf(q.toLowerCase());
+  if (idx === -1) return escapeHtml(text);
+  const before = escapeHtml(text.slice(0, idx));
+  const match = escapeHtml(text.slice(idx, idx + q.length));
+  const after = escapeHtml(text.slice(idx + q.length));
+  return `${before}<strong class="chat-history-snippet-match">${match}</strong>${after}`;
 }
 
 function togglePinChatSession(id, e) {
@@ -8361,10 +9730,65 @@ function renameChatSession(id, rawTitle) {
   return true;
 }
 
-function startSidebarRename(sessionId) {
+let editingSessionReturnSelector = null;
+
+function getSidebarRenameReturnSelector(sessionId) {
+  const active = document.activeElement;
+  if (active && typeof active.closest === "function") {
+    const row = active.closest(".chat-history-item");
+    if (row && row.dataset?.sessionId === sessionId) {
+      if (active.matches(".btn-rename-session") || active.closest(".btn-rename-session")) {
+        return ".btn-rename-session";
+      }
+      if (active.matches(".chat-history-select-btn") || active.closest(".chat-history-select-btn")) {
+        return ".chat-history-select-btn";
+      }
+    }
+  }
+  return ".chat-history-select-btn";
+}
+
+function restoreSidebarRenameFocus(sessionId, preferredSelector = null) {
+  if (chatHistoryList && typeof chatHistoryList.querySelectorAll === "function") {
+    const rows = Array.from(chatHistoryList.querySelectorAll(".chat-history-item"));
+    const matchingRow = rows.find((el) => el.dataset?.sessionId === sessionId);
+    if (matchingRow) {
+      const target =
+        (preferredSelector && matchingRow.querySelector(preferredSelector)) ||
+        matchingRow.querySelector(".btn-rename-session") ||
+        matchingRow.querySelector(".chat-history-select-btn");
+      if (target && typeof target.focus === "function") {
+        target.focus();
+        return;
+      }
+    }
+  }
+  if (
+    typeof chatHistorySearchInput !== "undefined" &&
+    chatHistorySearchInput &&
+    chatHistorySearchInput.isConnected &&
+    !chatHistorySearchInput.disabled &&
+    typeof chatHistorySearchInput.focus === "function"
+  ) {
+    chatHistorySearchInput.focus();
+    return;
+  }
+  if (
+    typeof btnNewChat !== "undefined" &&
+    btnNewChat &&
+    btnNewChat.isConnected &&
+    !btnNewChat.disabled &&
+    typeof btnNewChat.focus === "function"
+  ) {
+    btnNewChat.focus();
+  }
+}
+
+function startSidebarRename(sessionId, returnSelector = null) {
   closeAllChatExportMenus();
   const session = chatSessions.find(s => s.id === sessionId);
   if (!session) return;
+  editingSessionReturnSelector = returnSelector || getSidebarRenameReturnSelector(sessionId);
   editingSessionId = sessionId;
   renderChatHistorySidebar();
   const input = chatHistoryList?.querySelector(".chat-history-rename-input");
@@ -8400,7 +9824,7 @@ function startHeaderTitleRename() {
     currentChatTitle.classList.remove("hidden");
     if (restoreFocus) currentChatTitle.focus();
   };
-  const commit = () => {
+  const commit = (restoreFocus = false) => {
     if (finished) return;
     finished = true;
     const next = input.value.trim();
@@ -8411,6 +9835,9 @@ function startHeaderTitleRename() {
     } else if (next) {
       session.titleEdited = true;
       saveChatSessions(session.id);
+    }
+    if (restoreFocus && currentChatTitle.isConnected) {
+      currentChatTitle.focus();
     }
   };
   const cancel = () => {
@@ -8423,14 +9850,14 @@ function startHeaderTitleRename() {
     if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      commit();
+      commit(true);
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       cancel();
     }
   });
-  input.addEventListener("blur", () => commit());
+  input.addEventListener("blur", () => commit(false));
 }
 
 function sanitizeExportFilename(rawName, fallback = "hugur-chat") {
@@ -8666,13 +10093,17 @@ function openRowExportMenu(sessionId, triggerBtn, rowEl) {
   });
 }
 
-function createChatHistoryItemElement(session) {
+function createChatHistoryItemElement(session, searchQuery = "") {
   const isActive = session.id === activeSessionId;
   const isRunning = isSessionGenerating(session.id);
   const isPinned = Boolean(session.pinned);
   const isEditing = editingSessionId === session.id;
+  const trimmedQuery = String(searchQuery || "").trim();
+  const snippetText = !isEditing && trimmedQuery && typeof getChatSearchSnippet === "function"
+    ? getChatSearchSnippet(session, trimmedQuery, 76)
+    : "";
   const item = document.createElement("div");
-  item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}`;
+  item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}${snippetText ? " has-snippet" : ""}`;
   item.dataset.sessionId = session.id;
   item.title = session.title || "Conversation";
 
@@ -8685,12 +10116,14 @@ function createChatHistoryItemElement(session) {
     input.maxLength = 120;
 
     let finished = false;
-    const commit = () => {
+    const commit = (restoreFocus = false) => {
       if (finished) return;
       finished = true;
       const next = input.value.trim();
       const prev = session.title || "New Conversation";
+      const returnSelector = editingSessionReturnSelector;
       editingSessionId = null;
+      editingSessionReturnSelector = null;
       if (next && next !== prev) {
         renameChatSession(session.id, next);
         showToast("Conversation renamed", "info");
@@ -8701,12 +10134,20 @@ function createChatHistoryItemElement(session) {
         }
         renderChatHistorySidebar();
       }
+      if (restoreFocus) {
+        restoreSidebarRenameFocus(session.id, returnSelector);
+      }
     };
-    const cancel = () => {
+    const cancel = (restoreFocus = true) => {
       if (finished) return;
       finished = true;
+      const returnSelector = editingSessionReturnSelector;
       editingSessionId = null;
+      editingSessionReturnSelector = null;
       renderChatHistorySidebar();
+      if (restoreFocus) {
+        restoreSidebarRenameFocus(session.id, returnSelector);
+      }
     };
 
     input.addEventListener("click", (e) => e.stopPropagation());
@@ -8714,14 +10155,14 @@ function createChatHistoryItemElement(session) {
       if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
-        commit();
+        commit(true);
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        cancel();
+        cancel(true);
       }
     });
-    input.addEventListener("blur", () => commit());
+    input.addEventListener("blur", () => commit(false));
     item.appendChild(input);
     return item;
   }
@@ -8732,10 +10173,16 @@ function createChatHistoryItemElement(session) {
     : `<svg class="chat-history-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`;
 
   const safeTitle = escapeHtml(session.title || "New Conversation");
+  const snippetHtml = snippetText
+    ? `<span class="chat-history-item-snippet">${renderSearchSnippetHtml(snippetText, trimmedQuery)}</span>`
+    : "";
   item.innerHTML = `
     <button type="button" class="chat-history-item-content chat-history-select-btn" title="${safeTitle}" aria-current="${isActive ? "true" : "false"}">
       ${leadingIcon}
-      <span class="chat-history-item-title">${safeTitle}</span>
+      <span class="chat-history-item-text">
+        <span class="chat-history-item-title">${safeTitle}</span>
+        ${snippetHtml}
+      </span>
     </button>
     <div class="chat-history-item-actions">
       ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
@@ -8775,7 +10222,7 @@ function createChatHistoryItemElement(session) {
     if (lastSidebarClickId === session.id && (now - lastSidebarClickAt) < 380) {
       lastSidebarClickId = null;
       lastSidebarClickAt = 0;
-      startSidebarRename(session.id);
+      startSidebarRename(session.id, ".chat-history-select-btn");
       return;
     }
     lastSidebarClickId = session.id;
@@ -8785,7 +10232,7 @@ function createChatHistoryItemElement(session) {
 
   btnSelect?.addEventListener("dblclick", (e) => {
     e.stopPropagation();
-    startSidebarRename(session.id);
+    startSidebarRename(session.id, ".chat-history-select-btn");
   });
 
   item.addEventListener("keydown", (e) => {
@@ -8801,7 +10248,7 @@ function createChatHistoryItemElement(session) {
   const btnRename = item.querySelector(".btn-rename-session");
   btnRename?.addEventListener("click", (e) => {
     e.stopPropagation();
-    startSidebarRename(session.id);
+    startSidebarRename(session.id, ".btn-rename-session");
   });
 
   const btnExport = item.querySelector(".btn-export-session");
@@ -8816,28 +10263,104 @@ function createChatHistoryItemElement(session) {
   return item;
 }
 
-function renderChatHistorySidebar() {
+function announceChatHistorySearchStatus(message) {
+  if (
+    typeof window !== "undefined" &&
+    window.HugurA11y &&
+    typeof window.HugurA11y.announceStatus === "function"
+  ) {
+    window.HugurA11y.announceStatus(message);
+  }
+}
+
+function renderChatHistorySidebar(options = {}) {
   if (!chatHistoryList) return;
+  const announceSearch = Boolean(options && options.announceSearch);
   if (typeof closeAllChatExportMenus === "function") closeAllChatExportMenus();
   chatHistoryList.innerHTML = "";
 
+  const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery : "";
+  const trimmedQuery = query.trim();
+
   if (!chatSessions || chatSessions.length === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No saved conversations</div>`;
+    if (announceSearch) {
+      announceChatHistorySearchStatus(
+        trimmedQuery
+          ? "No matching conversations"
+          : "Search cleared. Showing 0 saved conversations"
+      );
+    }
     return;
   }
 
-  const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery : "";
+  const backfillState =
+    typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
+      ? chatHistoryStore.getSearchBackfillState()
+      : { status: "idle", total: 0, indexed: 0, error: null };
+
+  const triggerBackfillRetry = () => {
+    if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.ensureSearchIndexBackfill === "function") {
+      chatHistoryStore.ensureSearchIndexBackfill(
+        () => {
+          renderChatHistorySidebar();
+          const paletteModal = document.getElementById("command-palette-modal");
+          const paletteInput = document.getElementById("command-palette-input");
+          if (paletteModal && !paletteModal.classList.contains("hidden") && typeof renderCommandPalette === "function") {
+            renderCommandPalette(paletteInput ? paletteInput.value : "");
+          }
+        },
+        { forceRetry: true }
+      );
+    }
+  };
+
+  if (trimmedQuery && backfillState.status === "running") {
+    const statusEl = document.createElement("div");
+    statusEl.className = "chat-history-search-status";
+    statusEl.setAttribute("role", "status");
+    statusEl.setAttribute("aria-live", "polite");
+    statusEl.textContent = "Indexing saved chats...";
+    chatHistoryList.appendChild(statusEl);
+  } else if (trimmedQuery && backfillState.status === "error") {
+    const errorEl = document.createElement("div");
+    errorEl.className = "chat-history-search-error";
+    errorEl.setAttribute("role", "alert");
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = "Could not index all older chats for search.";
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "chat-history-search-retry-btn";
+    retryBtn.textContent = "Retry";
+    retryBtn.setAttribute("aria-label", "Retry indexing saved chats");
+    retryBtn.addEventListener("click", triggerBackfillRetry);
+    errorEl.appendChild(msgSpan);
+    errorEl.appendChild(retryBtn);
+    chatHistoryList.appendChild(errorEl);
+  }
+
   const filtered = typeof matchesChatSearch === "function"
     ? chatSessions.filter(s => matchesChatSearch(s, query))
     : chatSessions.slice();
   if (filtered.length === 0) {
-    chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
+    if (trimmedQuery && (backfillState.status === "running" || backfillState.status === "error")) {
+      return;
+    }
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "chat-history-empty";
+    emptyEl.style.padding = "16px 10px";
+    emptyEl.style.fontSize = "11.5px";
+    emptyEl.style.color = "var(--text-dim)";
+    emptyEl.style.textAlign = "center";
+    emptyEl.textContent = "No matching conversations";
+    chatHistoryList.appendChild(emptyEl);
+    if (announceSearch) announceChatHistorySearchStatus("No matching conversations");
     return;
   }
 
   const sortFn = typeof sortSessionsByUpdatedDesc === "function" ? sortSessionsByUpdatedDesc : () => 0;
   const renderRow = typeof createChatHistoryItemElement === "function"
-    ? createChatHistoryItemElement
+    ? (session) => createChatHistoryItemElement(session, trimmedQuery)
     : (session) => {
         const isActive = session.id === activeSessionId;
         const isRunning = typeof isSessionGenerating === "function" && isSessionGenerating(session.id);
@@ -8896,6 +10419,30 @@ function renderChatHistorySidebar() {
     unpinnedSessions.forEach(session => {
       chatHistoryList.appendChild(renderRow(session));
     });
+  }
+
+  if (trimmedQuery) {
+    const footerEl = document.createElement("div");
+    footerEl.className = "chat-history-search-footer";
+    footerEl.setAttribute("aria-live", "polite");
+    footerEl.textContent = `${filtered.length} ${filtered.length === 1 ? "match" : "matches"} across ${chatSessions.length} saved ${chatSessions.length === 1 ? "chat" : "chats"}`;
+    chatHistoryList.appendChild(footerEl);
+  }
+  if (announceSearch) {
+    if (trimmedQuery) {
+      announceChatHistorySearchStatus(
+        filtered.length === 1
+          ? "1 matching conversation"
+          : `${filtered.length} matching conversations`
+      );
+    } else {
+      const total = filtered.length;
+      announceChatHistorySearchStatus(
+        total === 1
+          ? "Search cleared. Showing 1 saved conversation"
+          : `Search cleared. Showing ${total} saved conversations`
+      );
+    }
   }
 }
 
@@ -9047,11 +10594,24 @@ function setupChat() {
       stopCurrentChatGeneration();
       return;
     }
+    if (typeof hasPendingAttachmentParses === "function" && hasPendingAttachmentParses()) {
+      const waitLabel = getPendingAttachmentWaitLabel();
+      syncAttachmentSendGuardState({ announce: true, force: true });
+      if (typeof showToast === "function" && waitLabel) {
+        showToast(waitLabel, "info");
+      }
+      return;
+    }
     if (chatAutocompleteController.isAnyOpen()) {
       chatAutocompleteController.closeAll();
     }
     const prompt = chatInput.value.trim();
     if (!prompt && currentChatAttachments.length === 0 && activeRagCollectionIds.length === 0) return;
+
+    const structuredCheck = ensureStructuredOutputValidBeforeSend(getActiveSessionInferenceParams());
+    if (!structuredCheck.ok) {
+      return;
+    }
 
     // Intercept client-side interactive slash commands
     const lowerPrompt = prompt.toLowerCase();
@@ -9338,16 +10898,20 @@ function setSendButtonState(state) {
     `;
     btnSend.disabled = false;
   } else {
+    const waitingAttachments = typeof hasPendingAttachmentParses === "function" && hasPendingAttachmentParses();
+    const waitLabel = waitingAttachments ? getPendingAttachmentWaitLabel() : "";
     btnSend.classList.remove("btn-stop-mode");
+    btnSend.classList.toggle("is-waiting-attachments", waitingAttachments);
     btnSend.setAttribute("type", "submit");
-    btnSend.setAttribute("title", "Send message");
+    btnSend.setAttribute("title", waitingAttachments ? waitLabel : "Send message");
+    btnSend.setAttribute("aria-label", waitingAttachments ? waitLabel : "Send message");
     btnSend.innerHTML = `
-      <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <line x1="12" y1="19" x2="12" y2="5"></line>
         <polyline points="5 12 12 5 19 12"></polyline>
       </svg>
     `;
-    btnSend.disabled = false;
+    btnSend.disabled = waitingAttachments;
   }
 }
 
@@ -9612,6 +11176,15 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     const uiModeSelect = document.getElementById("select-openui-mode");
     const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
     const activeInfParams = getActiveSessionInferenceParams();
+    const structuredGuard = ensureStructuredOutputValidBeforeSend(activeInfParams);
+    if (!structuredGuard.ok) {
+      activeChatJobs.delete(pendingKey);
+      syncSendButtonForActiveSession();
+      renderChatHistorySidebar();
+      return;
+    }
+    pendingJobInfo.structuredOutputActive = Boolean(activeInfParams.response_format);
+    pendingJobInfo.responseFormat = activeInfParams.response_format || null;
     const payload = {
       prompt: promptToSend,
       model: activeModel,
@@ -9630,6 +11203,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       max_tokens: activeInfParams.max_tokens,
       num_ctx: activeInfParams.num_ctx,
       custom_system_prompt: activeInfParams.custom_system_prompt,
+      response_format: activeInfParams.response_format,
       collection_ids: [...activeRagCollectionIds],
     };
     if (dagOptions.hasExplicitParent) {
@@ -9737,6 +11311,8 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         context_budget: data.context_budget || null,
         inference_telemetry: data.inference_telemetry || null,
         context_telemetry: data.context_telemetry || null,
+        structured_output: Boolean(data.structured_output || pendingJobInfo.structuredOutputActive),
+        response_format: data.response_format || pendingJobInfo.responseFormat || null,
         userPrompt: promptToSend,
         turn_id: data.assistant_turn_id || undefined,
         parent_turn_id: data.user_turn_id || undefined,
@@ -10962,6 +12538,8 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     task_id: taskId,
     inference_telemetry: res.inference_telemetry || null,
     context_telemetry: res.context_telemetry || null,
+    structured_output: Boolean(res.structured_output || jobInfo.structuredOutputActive),
+    response_format: res.response_format || jobInfo.responseFormat || null,
     turn_id: res.assistant_turn_id || undefined,
     parent_turn_id: res.user_turn_id || undefined,
     timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -11560,6 +13138,9 @@ function renderAttachmentsHtml(attachments = []) {
         const estTok = getAttachmentTokenEstimate(att);
         const thumbUrl = getAttachmentThumbnailUrl(att);
         const isImg = att.type === "image" || Boolean(thumbUrl);
+        const previewKey = typeof registerRenderedAttachmentForPreview === "function"
+          ? registerRenderedAttachmentForPreview(att)
+          : "";
 
         if (isImg) {
           const thumbEl = thumbUrl
@@ -11569,13 +13150,13 @@ function renderAttachmentsHtml(attachments = []) {
               : `<div class="msg-att-image-placeholder">${getAttachmentTypeIconSvg(att)}</div>`);
           const subText = (att.source === "paste" || att.source === "pasted") ? "Pasted screenshot" : "Attached image";
           return `
-            <div class="msg-att-image-card" title="${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))})">
+            <button type="button" class="msg-att-image-card" data-action="preview-history-attachment" data-att-preview-key="${escapeHtml(previewKey)}" title="Preview ${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))})" aria-label="Preview ${escapeHtml(att.name)}">
               ${thumbEl}
               <div class="msg-att-image-info">
-                <div class="msg-att-image-title">${escapeHtml(att.name)} &middot; ${formatTokenCount(estTok)} tok</div>
+                <div class="msg-att-image-title">${escapeHtml(att.name)} &middot; ${formatTokenCount(estTok)} tokens</div>
                 <div class="msg-att-image-sub">${subText}</div>
               </div>
-            </div>
+            </button>
           `;
         }
 
@@ -11583,15 +13164,15 @@ function renderAttachmentsHtml(attachments = []) {
         const truncBadge = att.truncated
           ? `<span class="att-trunc-badge" title="${escapeHtml(att.truncation_reason || "Attachment content was truncated")}">${escapeHtml(truncLabel)}</span>`
           : "";
-        const modeTag = att.fit_mode === "auto_chunk" ? `<span class="msg-att-mode-tag">&middot; Auto-Chunk</span>` : "";
+        const modeTag = att.fit_mode === "auto_chunk" ? `<span class="msg-att-mode-tag">&middot; Smart excerpts</span>` : "";
         return `
-          <span class="msg-att-badge" title="${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))}${att.truncation_reason ? " — " + escapeHtml(att.truncation_reason) : ""})">
+          <button type="button" class="msg-att-badge" data-action="preview-history-attachment" data-att-preview-key="${escapeHtml(previewKey)}" title="Preview ${escapeHtml(att.name)} (${escapeHtml(att.size_str || formatBytes(att.size))}${att.truncation_reason ? " — " + escapeHtml(att.truncation_reason) : ""})" aria-label="Preview ${escapeHtml(att.name)}">
             ${getAttachmentTypeIconSvg(att)}
             <span>${escapeHtml(att.name)}</span>
-            <span class="msg-att-meta">&middot; ${formatTokenCount(estTok)} tok</span>
+            <span class="msg-att-meta">&middot; ${formatTokenCount(estTok)} tokens</span>
             ${modeTag}
             ${truncBadge}
-          </span>
+          </button>
         `;
       }).join("")}
     </div>
@@ -12084,87 +13665,6 @@ function wireDevServerStopButtons(containerEl) {
   });
 }
 
-function showChatPermissionDock(pending, onSubmitDecision) {
-  if (!pending || !pending.action_id) return;
-  initChatInteractiveDock();
-  const dock = document.getElementById("chat-interactive-dock");
-  const badge = document.getElementById("cid-badge");
-  const title = document.getElementById("cid-title");
-  const sub = document.getElementById("cid-subtitle");
-  const safetyBanner = document.getElementById("cid-safety");
-  const cmdPre = document.getElementById("cid-command-preview");
-  const optList = document.getElementById("cid-options-list");
-  const input = document.getElementById("cid-custom-input");
-  const submitBtn = document.getElementById("cid-custom-submit");
-  if (!dock || !optList) return;
-
-  const spec = pending.spec || {};
-  const cmd = spec.command || pending.step_description || "";
-  const cwd = spec.cwd || activeProjectPath || "Current Workspace";
-  const prefix = typeof spec.prefix === "string" ? spec.prefix.trim() : "";
-  const safetyWarning =
-    pending.safety ||
-    pending.safetyNote ||
-    spec.safety ||
-    spec.safety_warning ||
-    (spec.is_dev_server
-      ? "Safety Warning: Starting a local dev server executes workspace scripts with your user privileges."
-      : "Safety Warning: Executing a terminal command runs with your OS user privileges and can modify workspace files.");
-
-  dock.classList.add("permission-mode");
-  if (badge) badge.textContent = spec.is_dev_server ? "Dev Server Permission" : "Terminal Permission";
-  if (title) title.textContent = `Run ${spec.shell ? spec.shell.toUpperCase() : "PowerShell"} command in ${cwd}?`;
-  if (sub) {
-    sub.textContent = spec.is_dev_server
-      ? "Starts dev server in background and captures its local URL without blocking chat."
-      : (prefix
-          ? "Review the command below, allow once or for this project session, or enter a custom command."
-          : "Review the command below, allow once, or enter a custom command to re-stage for review.");
-    sub.classList.remove("hidden");
-  }
-  if (safetyBanner) {
-    safetyBanner.textContent = safetyWarning;
-    safetyBanner.classList.remove("hidden");
-  }
-  if (cmdPre) {
-    cmdPre.textContent = cmd;
-    cmdPre.classList.remove("hidden");
-  }
-  if (input) {
-    input.value = "";
-    input.placeholder = "Custom command to stage instead (e.g. npm run dev -- --port 4000)...";
-  }
-  if (submitBtn) submitBtn.textContent = "Stage Custom";
-
-  _interactiveDockSubmitFn = async (customCmd) => {
-    hideChatInteractiveDock();
-    await onSubmitDecision(true, { custom_command: customCmd });
-  };
-
-  optList.innerHTML = "";
-  const actions = [
-    { label: "Allow Once (Run)", tone: "tone-allow", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, {}); } },
-  ];
-  if (prefix) {
-    actions.push({
-      label: `Allow "${prefix}" for Project`,
-      tone: "tone-session",
-      handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(true, { session_allow: true }); },
-    });
-  }
-  actions.push({ label: "Decline", tone: "tone-decline", handler: async () => { hideChatInteractiveDock(); await onSubmitDecision(false, {}); } });
-  actions.forEach((act, idx) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `cid-option-btn ${act.tone}`;
-    btn.innerHTML = `<span class="cid-option-num">${idx + 1}.</span><span>${escapeHtml(act.label)}</span>`;
-    btn.addEventListener("click", act.handler);
-    optList.appendChild(btn);
-  });
-
-  dock.classList.remove("hidden");
-}
-
 function isResponseWorkflowWorthy(text, userPrompt = "", extra = {}) {
   if (extra && typeof extra.workflow_worthy === "boolean") {
     return extra.workflow_worthy;
@@ -12469,7 +13969,9 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   let html = "";
   const visualData = extra && extra.visual_data;
-  const usesHybridOpenUI = !visualData && !!(window.HugurOpenUIHost && window.HugurOpenUIHost.hasOpenUISegments(text));
+  const isStructuredOutput = Boolean(extra && (extra.structured_output || extra.response_format));
+  const structuredEval = isStructuredOutput ? extractStructuredJsonFromReply(text) : null;
+  const usesHybridOpenUI = !visualData && !isStructuredOutput && !!(window.HugurOpenUIHost && window.HugurOpenUIHost.hasOpenUISegments(text));
   if (visualData && typeof visualData === "object") {
     html = renderRichVisualCard(visualData);
     // Keep concise Markdown details collapsible below graphical dashboard so answers stay clean
@@ -12485,8 +13987,42 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     }
   } else if (usesHybridOpenUI) {
     html = `<div class="msg-hybrid-content"></div>`;
+  } else if (isStructuredOutput && structuredEval && structuredEval.valid) {
+    html = `<pre class="structured-json-pre font-mono-target"><code>${escapeHtml(structuredEval.jsonText)}</code></pre>`;
   } else {
     html = formatMarkdown(text);
+  }
+
+  const msgHeaderEl = msg.querySelector(".msg-header");
+  if (msgHeaderEl) {
+    const prevStructuredActions = msgHeaderEl.querySelector(".msg-structured-actions");
+    if (prevStructuredActions) prevStructuredActions.remove();
+    if (isStructuredOutput && structuredEval) {
+      const actionsWrap = document.createElement("div");
+      actionsWrap.className = "msg-structured-actions";
+      const badgeEl = document.createElement("span");
+      badgeEl.className = `structured-json-badge ${structuredEval.valid ? "valid" : "invalid"}`;
+      badgeEl.title = structuredEval.valid
+        ? "Response parsed as valid JSON"
+        : "Response could not be parsed as valid JSON";
+      const dotEl = document.createElement("span");
+      dotEl.className = "structured-json-dot";
+      dotEl.setAttribute("aria-hidden", "true");
+      badgeEl.appendChild(dotEl);
+      badgeEl.appendChild(document.createTextNode(structuredEval.valid ? "Valid JSON" : "Invalid JSON"));
+      actionsWrap.appendChild(badgeEl);
+
+      const copyJsonBtn = document.createElement("button");
+      copyJsonBtn.type = "button";
+      copyJsonBtn.className = "btn-msg-action btn-copy-json";
+      copyJsonBtn.title = "Copy JSON payload to clipboard";
+      copyJsonBtn.innerHTML = `<svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy JSON</span>`;
+      copyJsonBtn.addEventListener("click", () => {
+        copyToClipboard(structuredEval.jsonText || String(text || ""), copyJsonBtn);
+      });
+      actionsWrap.appendChild(copyJsonBtn);
+      msgHeaderEl.appendChild(actionsWrap);
+    }
   }
 
   if (extra && extra.tool_trace && Array.isArray(extra.tool_trace) && extra.tool_trace.length > 0) {
@@ -12879,17 +14415,37 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           }
         },
       });
-      if (hasRenderedUI) {
+      const syncTrailingOpenUISource = () => {
+        const hasFallbackSlot = Boolean(
+          hybridHost.querySelector('.hugur-openui-slot[data-openui-state="error"]')
+        );
+        const existingTrailing = hybridHost.querySelector(
+          'details.hugur-openui-source-details[data-hugur-trailing-source="1"]'
+        );
+        if (hasFallbackSlot || !hasRenderedUI) {
+          if (existingTrailing) existingTrailing.remove();
+          return;
+        }
+        if (existingTrailing) return;
         const srcDetails = document.createElement("details");
         srcDetails.className = "hugur-openui-source-details";
+        srcDetails.setAttribute("data-hugur-trailing-source", "1");
         const sum = document.createElement("summary");
         sum.textContent = "View OpenUI Source";
         const pre = document.createElement("pre");
-        pre.className = "hugur-openui-source-pre";
+        pre.className = "hugur-openui-source-pre a11y-scroll-region";
+        pre.setAttribute("tabindex", "0");
+        pre.setAttribute("role", "region");
+        pre.setAttribute("aria-label", "OpenUI source");
         pre.textContent = String(text || "");
         srcDetails.appendChild(sum);
         srcDetails.appendChild(pre);
         hybridHost.appendChild(srcDetails);
+      };
+      syncTrailingOpenUISource();
+      if (!hybridHost._hugurTrailingSourceListenerAttached) {
+        hybridHost._hugurTrailingSourceListenerAttached = true;
+        hybridHost.addEventListener("hugur-openui-state-change", syncTrailingOpenUISource);
       }
     }
   }
@@ -14387,6 +15943,7 @@ function showPaiModal(options = {}) {
   const codeEl = document.getElementById("pai-dialog-code");
   const inputWrapEl = document.getElementById("pai-dialog-input-wrap");
   const inputEl = document.getElementById("pai-dialog-input");
+  const inputToggleEl = document.getElementById("pai-dialog-input-toggle");
   const copyBtn = document.getElementById("pai-dialog-copy");
   const cancelBtn = document.getElementById("pai-dialog-cancel");
   const confirmBtn = document.getElementById("pai-dialog-confirm");
@@ -14461,13 +16018,39 @@ function showPaiModal(options = {}) {
     }
   }
 
+  const isSecretPrompt = mode === "prompt" && (
+    Boolean(options.secret) ||
+    Boolean(options.maskInput) ||
+    options.inputType === "password"
+  );
+
   if (inputWrapEl && inputEl) {
     if (mode === "prompt") {
+      inputEl.type = isSecretPrompt ? "password" : (options.inputType || "text");
       inputEl.value = options.defaultValue || "";
       inputEl.placeholder = options.placeholder || "";
+      inputEl.classList.toggle("has-secret-toggle", isSecretPrompt);
+      if (isSecretPrompt) {
+        inputEl.setAttribute("autocomplete", "new-password");
+        inputEl.spellcheck = false;
+      } else {
+        inputEl.setAttribute("autocomplete", "off");
+      }
+      if (inputToggleEl) {
+        inputToggleEl.setAttribute("aria-pressed", "false");
+        inputToggleEl.setAttribute("aria-label", "Show secret value");
+        inputToggleEl.classList.toggle("hidden", !isSecretPrompt);
+      }
       inputWrapEl.classList.remove("hidden");
     } else {
       inputEl.value = "";
+      inputEl.type = "text";
+      inputEl.classList.remove("has-secret-toggle");
+      if (inputToggleEl) {
+        inputToggleEl.classList.add("hidden");
+        inputToggleEl.setAttribute("aria-pressed", "false");
+        inputToggleEl.setAttribute("aria-label", "Show secret value");
+      }
       inputWrapEl.classList.add("hidden");
     }
   }
@@ -14500,6 +16083,17 @@ function showPaiModal(options = {}) {
       if (settled) return;
       settled = true;
       _paiModalActiveClose = null;
+      if (inputEl) {
+        inputEl.value = "";
+        inputEl.type = "text";
+        inputEl.classList.remove("has-secret-toggle");
+      }
+      if (inputToggleEl) {
+        inputToggleEl.classList.add("hidden");
+        inputToggleEl.setAttribute("aria-pressed", "false");
+        inputToggleEl.setAttribute("aria-label", "Show secret value");
+        inputToggleEl.removeEventListener("click", onInputToggle);
+      }
       modal.classList.add("hidden");
       modal.setAttribute("role", "dialog");
       modal.removeEventListener("click", onBackdropClick);
@@ -14520,10 +16114,19 @@ function showPaiModal(options = {}) {
 
     const onConfirm = () => {
       if (mode === "prompt") {
-        cleanup(inputEl ? inputEl.value : "");
+        const promptValue = inputEl ? inputEl.value : "";
+        cleanup(promptValue);
       } else {
         cleanup(true);
       }
+    };
+
+    const onInputToggle = () => {
+      if (!inputEl || !inputToggleEl) return;
+      const reveal = inputEl.type === "password";
+      inputEl.type = reveal ? "text" : "password";
+      inputToggleEl.setAttribute("aria-pressed", reveal ? "true" : "false");
+      inputToggleEl.setAttribute("aria-label", reveal ? "Hide secret value" : "Show secret value");
     };
 
     const onCancel = () => {
@@ -14562,6 +16165,9 @@ function showPaiModal(options = {}) {
     closeBtn?.addEventListener("click", onCancel);
     copyBtn?.addEventListener("click", onCopy);
     inputEl?.addEventListener("keydown", onInputKeyDown);
+    if (isSecretPrompt && inputToggleEl) {
+      inputToggleEl.addEventListener("click", onInputToggle);
+    }
 
     setTimeout(() => {
       if (settled) return;
@@ -15014,22 +16620,41 @@ function setupTeam() {
 let _lastOfficeControlSnapshot = null;
 
 async function fetchOfficeControlPlane() {
-  try {
-    const q = activeProjectPath ? `?project_dir=${encodeURIComponent(activeProjectPath)}` : "";
-    const res = await fetch(`${API_BASE}/api/team/office_control${q}`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (data && data.success) {
-      _lastOfficeControlSnapshot = data;
-      if (data.org_chart) {
-        syncOfficeRosterSelectors(data.org_chart);
-      }
-      renderOfficeControlPanes(data);
-      return data;
+  const q = activeProjectPath ? `?project_dir=${encodeURIComponent(activeProjectPath)}` : "";
+  const res = await fetchBridgeJson(`/api/team/office_control${q}`, { timeoutMs: 8000 });
+  if (res.ok && res.data && res.data.success !== false) {
+    BridgeConnectionStore.clearFailedPanel("office-control");
+    const data = res.data;
+    _lastOfficeControlSnapshot = data;
+    if (data.org_chart) {
+      syncOfficeRosterSelectors(data.org_chart);
     }
-  } catch (err) {
-    console.warn("Office control plane fetch error:", err);
+    renderOfficeControlPanes(data);
+    return data;
   }
+
+  const errDetail =
+    (res.data && typeof res.data.error === "string" && res.data.error.trim()) ||
+    res.message ||
+    "The local HUGUR bridge is unreachable.";
+  _lastRenderedTicketsSig = "__error__";
+  _lastRenderedRoutinesSig = "__error__";
+  _lastRenderedParaSig = "__error__";
+  renderPanelErrorState(document.getElementById("office-ticket-board"), {
+    message: formatPanelErrorMessage("the ticket queue", errDetail),
+    panelKey: "office-control",
+    onRetry: fetchOfficeControlPlane,
+  });
+  renderPanelErrorState(document.getElementById("office-routines-list"), {
+    message: formatPanelErrorMessage("scheduled routines", errDetail),
+    panelKey: "office-control",
+    onRetry: fetchOfficeControlPlane,
+  });
+  renderPanelErrorState(document.getElementById("office-para-list"), {
+    message: formatPanelErrorMessage("team memory", errDetail),
+    panelKey: "office-control",
+    onRetry: fetchOfficeControlPlane,
+  });
   return null;
 }
 
@@ -15064,25 +16689,33 @@ function ensureOfficeControlPaneListeners() {
       const toggleBtn = ev.target && ev.target.closest ? ev.target.closest("[data-toggle-routine]") : null;
       if (toggleBtn) {
         const rid = toggleBtn.getAttribute("data-toggle-routine");
-        await fetch(`${API_BASE}/api/team/routine`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "toggle", routine_id: rid }),
+        const result = await runBridgeAction("/api/team/routine", {
+          body: { action: "toggle", routine_id: rid },
+          button: toggleBtn,
+          busyLabel: "Updating...",
+          errorTitle: "Routine Update Failed",
+          errorMessage: "Could not update the routine status.",
         });
-        fetchOfficeControlPlane();
+        if (result.ok) {
+          await fetchOfficeControlPlane();
+        }
         return;
       }
       const checkBtn = ev.target && ev.target.closest ? ev.target.closest("[data-check-routine]") : null;
       if (checkBtn) {
         const rid = checkBtn.getAttribute("data-check-routine");
-        const res = await fetch(`${API_BASE}/api/team/routine`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" }),
+        const result = await runBridgeAction("/api/team/routine", {
+          body: { action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" },
+          button: checkBtn,
+          busyLabel: "Checking...",
+          errorTitle: "Routine Check Failed",
+          errorMessage: "Could not check routine readiness.",
         });
-        const rdata = await res.json().catch(() => ({}));
-        showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
-        fetchOfficeControlPlane();
+        if (result.ok) {
+          const rdata = result.data || {};
+          showToast(rdata.reason || (rdata.allowed ? "Routine due — ready to execute." : "Routine skipped (idle workspace)."), "info", "Routine Gate");
+          await fetchOfficeControlPlane();
+        }
       }
     });
   }
@@ -15137,7 +16770,7 @@ function renderOfficeControlPanes(data) {
     if (ticketsSig !== _lastRenderedTicketsSig || boardEl.childElementCount === 0) {
       _lastRenderedTicketsSig = ticketsSig;
       if (tickets.length === 0) {
-        boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>`;
+        boardEl.innerHTML = `<div class="text-xs text-muted">Start a sprint or add a ticket above to track ownership and blockers.</div>`;
       } else {
         const existingById = new Map();
         Array.from(boardEl.children).forEach((child) => {
@@ -15689,93 +17322,99 @@ function bindOfficeControlPlaneEvents() {
     }
   });
 
-  document.getElementById("btn-office-toggle-pause")?.addEventListener("click", async () => {
+  document.getElementById("btn-office-toggle-pause")?.addEventListener("click", async (ev) => {
+    const pauseBtn = ev.currentTarget || document.getElementById("btn-office-toggle-pause");
     const roles = (_lastOfficeState && _lastOfficeState.roles) || {};
     const cur = roles[_selectedOfficeRole] || {};
     const isPaused = cur.lifecycle_state === "paused" || String(cur.status || "").toUpperCase() === "PAUSED";
     const action = isPaused ? "resume" : "pause";
-    const res = await fetch(`${API_BASE}/api/team/hire`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, role: _selectedOfficeRole }),
+    const result = await runBridgeAction("/api/team/hire", {
+      body: { action, role: _selectedOfficeRole },
+      button: pauseBtn,
+      busyLabel: isPaused ? "Resuming..." : "Pausing...",
+      errorTitle: "Desk Lifecycle Failed",
+      errorMessage: "Could not update desk lifecycle.",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       showToast(`${_selectedOfficeRole} ${action}d.`, "info", "Org Lifecycle");
       await fetchOfficeStatusOnce(_activeOfficeRunId, "");
-    } else {
-      showToast(d.error || "Could not update desk lifecycle.", "error");
     }
   });
 
-  document.getElementById("btn-office-raise-budget")?.addEventListener("click", async () => {
+  document.getElementById("btn-office-raise-budget")?.addEventListener("click", async (ev) => {
+    const budgetBtn = ev.currentTarget || document.getElementById("btn-office-raise-budget");
     const cur = (_lastOfficeState && _lastOfficeState.budget) || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.budget) || {};
     const nextCalls = Math.min(200, Math.max(12, Number(cur.calls_limit || 28) + 12));
     const nextTokens = Math.min(2000000, Math.max(40000, Number(cur.token_budget || 120000) + 60000));
-    const res = await fetch(`${API_BASE}/api/team/budget`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ calls_limit: nextCalls, token_budget: nextTokens }),
+    const result = await runBridgeAction("/api/team/budget", {
+      body: { calls_limit: nextCalls, token_budget: nextTokens },
+      button: budgetBtn,
+      busyLabel: "Updating...",
+      errorTitle: "Budget Update Failed",
+      errorMessage: "Could not raise the sprint budget.",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       showToast(`Raised sprint cap to ${nextCalls} calls / ${Math.round(nextTokens / 1000)}k tokens.`, "success", "Budget Guardrail");
       await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane()]);
     }
   });
 
-  document.getElementById("btn-add-ticket")?.addEventListener("click", async () => {
+  document.getElementById("btn-add-ticket")?.addEventListener("click", async (ev) => {
+    const addTicketBtn = ev.currentTarget || document.getElementById("btn-add-ticket");
     const titleEl = document.getElementById("ticket-new-title");
     const roleEl = document.getElementById("ticket-new-assignee");
     const title = (titleEl?.value || "").trim();
     if (!title) return;
-    const res = await fetch(`${API_BASE}/api/team/ticket`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "create", title, assignee_role: roleEl?.value || "senior_developer" }),
+    const result = await runBridgeAction("/api/team/ticket", {
+      body: { action: "create", title, assignee_role: roleEl?.value || "senior_developer" },
+      button: addTicketBtn,
+      busyLabel: "Adding...",
+      errorTitle: "Ticket Creation Failed",
+      errorMessage: "Could not create the ticket.",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       if (titleEl) titleEl.value = "";
-      renderOfficeControlPanes(d);
+      renderOfficeControlPanes(result.data);
     }
   });
 
-  document.getElementById("btn-add-routine")?.addEventListener("click", async () => {
+  document.getElementById("btn-add-routine")?.addEventListener("click", async (ev) => {
+    const addRoutineBtn = ev.currentTarget || document.getElementById("btn-add-routine");
     const titleEl = document.getElementById("routine-new-title");
     const roleEl = document.getElementById("routine-new-role");
     const title = (titleEl?.value || "").trim();
     if (!title) return;
-    const res = await fetch(`${API_BASE}/api/team/routine`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "create", title, assignee_role: roleEl?.value || "qa_engineer", require_workspace_activity: true }),
+    const result = await runBridgeAction("/api/team/routine", {
+      body: { action: "create", title, assignee_role: roleEl?.value || "qa_engineer", require_workspace_activity: true },
+      button: addRoutineBtn,
+      busyLabel: "Adding...",
+      errorTitle: "Routine Creation Failed",
+      errorMessage: "Could not create the scheduled routine.",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       if (titleEl) titleEl.value = "";
-      fetchOfficeControlPlane();
+      await fetchOfficeControlPlane();
     }
   });
 
-  document.getElementById("btn-add-para")?.addEventListener("click", async () => {
+  document.getElementById("btn-add-para")?.addEventListener("click", async (ev) => {
+    const addParaBtn = ev.currentTarget || document.getElementById("btn-add-para");
     const cat = document.getElementById("para-new-cat")?.value || "daily";
     const nameEl = document.getElementById("para-new-name");
     const bodyEl = document.getElementById("para-new-content");
     const content = (bodyEl?.value || "").trim();
     if (!content) return;
-    const res = await fetch(`${API_BASE}/api/team/para_memory`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "save", category: cat, name: (nameEl?.value || "note").trim() || "note", content }),
+    const result = await runBridgeAction("/api/team/para_memory", {
+      body: { action: "save", category: cat, name: (nameEl?.value || "note").trim() || "note", content },
+      button: addParaBtn,
+      busyLabel: "Saving...",
+      errorTitle: "Team Memory Save Failed",
+      errorMessage: "Could not save to Team Memory (secret protection active).",
     });
-    const d = await res.json().catch(() => ({}));
-    if (d.success) {
+    if (result.ok) {
       if (bodyEl) bodyEl.value = "";
       showToast("Saved note to Team Memory.", "success", "Team Memory");
-      fetchOfficeControlPlane();
-    } else {
-      showToast(d.error || "Could not save to Team Memory (secret protection active).", "error");
+      await fetchOfficeControlPlane();
     }
   });
 }
@@ -15784,7 +17423,6 @@ function bindOfficeControlPlaneEvents() {
 // Virtual Software Development Office Controller (Live Desks, Batons & Thoughts)
 // ============================================================================
 let _activeOfficeRunId = "";
-let _officePollTimer = null;
 let _lastOfficeState = null;
 let _selectedOfficeRole = "project_manager";
 let _officeAutoFollow = true;
@@ -16007,9 +17645,16 @@ function renderOfficeWires(handoff, opts = {}) {
     if (handoff && fromRole && toRole) {
       const fShort = (OFFICE_ROLE_UI[fromRole] || {}).badge || fromRole.toUpperCase();
       const tShort = toRole === "user" ? "YOU" : ((OFFICE_ROLE_UI[toRole] || {}).badge || toRole.toUpperCase());
-      chipEl.textContent = `${fShort} --${perf}--> ${tShort}: ${label}`;
+      const actionLabel = formatPerformativeLabel(perf);
+      chipEl.textContent = label
+        ? `${fShort} -> ${tShort} · ${actionLabel}: ${label}`
+        : `${fShort} -> ${tShort} · ${actionLabel}`;
+      chipEl.setAttribute("data-performative", perf);
+      chipEl.title = label ? `${fShort} -> ${tShort} (${perf}): ${label}` : `${fShort} -> ${tShort} (${perf})`;
       chipEl.classList.remove("hidden");
     } else {
+      chipEl.removeAttribute("data-performative");
+      chipEl.removeAttribute("title");
       chipEl.classList.add("hidden");
     }
   }
@@ -16276,9 +17921,10 @@ function renderVirtualOfficeStage(state, opts = {}) {
     const pol = state.execution_policy;
     const availGb = pol.avail_ram_mb > 0 ? ` · ${(pol.avail_ram_mb / 1024).toFixed(1)} GB Free` : "";
     const cloudTxt = pol.cloud_fallback_available ? " · Cloud Overflow On" : " · Local Only";
-    const nextPolText = `${pol.mode === "parallel_local" ? "Parallel Ready" : "Sequential RAM-Safe"}${availGb}${cloudTxt}`;
+    const nextPolText = `${pol.mode === "parallel_local" ? "Parallel Ready" : "One-at-a-Time (Memory-Safe)"}${availGb}${cloudTxt}`;
     if (policyEl.textContent !== nextPolText) policyEl.textContent = nextPolText;
-    if (policyEl.title !== (pol.reason || "")) policyEl.title = pol.reason || "";
+    const nextPolTitle = pol.reason || "Runs one local specialist at a time to protect host memory";
+    if (policyEl.title !== nextPolTitle) policyEl.title = nextPolTitle;
     policyEl.classList.toggle("cloud-ready", Boolean(pol.cloud_fallback_available));
   }
 
@@ -16406,10 +18052,6 @@ function renderVirtualOfficeStage(state, opts = {}) {
 function stopOfficePolling() {
   _activeOfficeSubscription = null;
   _officeFallbackPoller.stop();
-  if (_officePollTimer && typeof _officePollTimer.stop === "function") {
-    _officePollTimer.stop();
-  }
-  _officePollTimer = null;
 }
 
 function triggerOfficeResync(runId = "") {
@@ -16911,12 +18553,14 @@ function renderTeamMessages(messages) {
     if (_renderedFipaMsgIds.has(key)) return;
     _renderedFipaMsgIds.add(key);
     const card = document.createElement("div");
-    const perf = (msg.performative || "inform").toLowerCase();
+    const rawPerf = String(msg.performative || "INFORM").trim().toUpperCase() || "INFORM";
+    const perf = rawPerf.toLowerCase();
+    const perfLabel = formatPerformativeLabel(rawPerf);
     card.className = `fipa-msg-card ${perf}`;
     card.setAttribute("data-msg-id", key);
     card.innerHTML = `
       <div class="fipa-header">
-        <span class="fipa-badge">[${escapeHtml(msg.performative || "INFORM")}]</span>
+        <span class="fipa-badge" data-performative="${escapeHtml(rawPerf)}" title="Protocol action: ${escapeHtml(rawPerf)}">${escapeHtml(perfLabel)}</span>
         <span class="fipa-agents"><strong>${escapeHtml(msg.sender)}</strong> &rarr; <strong>${escapeHtml(msg.recipient)}</strong></span>
       </div>
       <div class="fipa-body">${escapeHtml(msg.content)}</div>
@@ -17661,7 +19305,7 @@ function renderMcpVerifiedRegistry() {
     if (btnAdd && !isAdded) {
       btnAdd.addEventListener("click", async () => {
         if (item.requires_secret_ref) {
-          // Pre-fill form so user can enter encrypted DPAPI secret cleanly
+          // Pre-fill form so user can enter a vaulted secret cleanly
           if (mcpNameInput) mcpNameInput.value = item.name || "";
           if (mcpTransportSelect) mcpTransportSelect.value = item.transport || "stdio";
           if (mcpCmdInput) mcpCmdInput.value = item.command || "";
@@ -17674,7 +19318,7 @@ function renderMcpVerifiedRegistry() {
           if (roEl) roEl.checked = !!item.supports_read_only;
           if (ldEl) ldEl.checked = item.supports_lockdown !== false;
           secEl?.focus();
-          showToast(`Loaded "${item.title}". Enter ${item.secret_env_var || "API token"} above (encrypted via DPAPI) and click Save & Connect.`, "info");
+          showToast(`Loaded "${item.title}". Enter ${item.secret_env_var || "API token"} above (saved in Local Secret Vault) and click Save & Connect.`, "info");
           return;
         }
         const ok = await showPaiConfirm({
@@ -17771,6 +19415,224 @@ let _mcpStudioProbeCache = {};
 let _mcpSelectedServerName = "";
 let _mcpExpandedToolKeys = new Set();
 let _mcpDetectedSecrets = [];
+let _mcpVaultStorageMeta = {
+  storage_mode: "local_file_permissions",
+  storage_summary: "Stored locally with owner-only file permissions. Never written into mcp.json.",
+};
+let _mcpSecretModalState = {
+  selectionStart: 0,
+  selectionEnd: 0,
+  placement: "cursor",
+  canInsert: true,
+  previousFocus: null,
+};
+
+function getMcpVaultStoragePhrase() {
+  if (_mcpVaultStorageMeta.storage_mode === "windows_dpapi") {
+    return "protected with Windows Credential Protection";
+  }
+  return "stored locally with owner-only file permissions";
+}
+
+function updateMcpVaultStorageCopy(meta) {
+  if (meta && typeof meta === "object") {
+    const mode = typeof meta.storage_mode === "string" && meta.storage_mode.trim()
+      ? meta.storage_mode.trim()
+      : _mcpVaultStorageMeta.storage_mode;
+    const summary = typeof meta.storage_summary === "string" && meta.storage_summary.trim()
+      ? meta.storage_summary.trim()
+      : _mcpVaultStorageMeta.storage_summary;
+    _mcpVaultStorageMeta = { storage_mode: mode, storage_summary: summary };
+  }
+  const footerEl = document.getElementById("mcp-vault-footer-note");
+  if (footerEl) {
+    footerEl.textContent = _mcpVaultStorageMeta.storage_mode === "windows_dpapi"
+      ? "Local Secret Vault (Windows Credential Protection)"
+      : "Local Secret Vault (owner-only file permissions)";
+  }
+  const noticeEl = document.getElementById("mcp-secret-storage-notice");
+  if (noticeEl) {
+    noticeEl.textContent = _mcpVaultStorageMeta.storage_summary;
+  }
+  const techEl = document.getElementById("mcp-tech-credential-storage");
+  if (techEl) {
+    techEl.textContent = _mcpVaultStorageMeta.storage_summary;
+  }
+}
+
+function sanitizeMcpVaultRef(rawRef) {
+  return String(rawRef || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9_\-:.]/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selectionEnd) {
+  const text = String(jsonText || "");
+  const start = Math.max(0, Math.min(Number(selectionStart ?? text.length) || 0, text.length));
+  const end = Math.max(start, Math.min(Number(selectionEnd ?? start) || start, text.length));
+
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < start; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+    } else if (ch === '"') {
+      inString = true;
+    }
+  }
+
+  const probePlaceholder = "${VAULT:ref_check}";
+
+  if (inString) {
+    // Reject selections that cross the closing quote of the current string
+    let selEscaped = escaped;
+    let crossesBoundary = false;
+    for (let i = start; i < end; i += 1) {
+      const ch = text[i];
+      if (selEscaped) {
+        selEscaped = false;
+      } else if (ch === "\\") {
+        selEscaped = true;
+      } else if (ch === '"') {
+        crossesBoundary = true;
+        break;
+      }
+    }
+    if (!crossesBoundary) {
+      // Find the closing quote after end and check if this string is an object key
+      let closeIdx = -1;
+      let scanEscaped = selEscaped;
+      for (let i = end; i < text.length; i += 1) {
+        const ch = text[i];
+        if (scanEscaped) {
+          scanEscaped = false;
+        } else if (ch === "\\") {
+          scanEscaped = true;
+        } else if (ch === '"') {
+          closeIdx = i;
+          break;
+        }
+      }
+      if (closeIdx !== -1) {
+        let nextIdx = closeIdx + 1;
+        while (nextIdx < text.length && /\s/.test(text[nextIdx])) {
+          nextIdx += 1;
+        }
+        const isPropertyKey = text[nextIdx] === ":";
+        if (!isPropertyKey) {
+          const candidate = text.slice(0, start) + probePlaceholder + text.slice(end);
+          try {
+            JSON.parse(candidate);
+            return {
+              mode: "inside_string",
+              canInsert: true,
+              label: "Insert at cursor (inside string)",
+              reason: "",
+            };
+          } catch (_) {
+            // Fall through to copy-only fallback if surrounding JSON is invalid
+          }
+        }
+      }
+    }
+  } else {
+    const candidate = text.slice(0, start) + JSON.stringify(probePlaceholder) + text.slice(end);
+    try {
+      JSON.parse(candidate);
+      return {
+        mode: "quoted_string",
+        canInsert: true,
+        label: "Insert at cursor (quoted string)",
+        reason: "",
+      };
+    } catch (_) {
+      // Fall through to copy-only fallback
+    }
+  }
+
+  return {
+    mode: "copy_only",
+    canInsert: false,
+    label: "Insert at cursor (unavailable)",
+    reason: "Cursor is outside a JSON value position. Use Copy placeholder only to keep mcp.json valid.",
+  };
+}
+
+function insertMcpVaultPlaceholder(jsonText, selectionStart, selectionEnd, placeholder) {
+  const text = String(jsonText || "");
+  const start = Math.max(0, Math.min(Number(selectionStart ?? text.length) || 0, text.length));
+  const end = Math.max(start, Math.min(Number(selectionEnd ?? start) || start, text.length));
+  const analysis = analyzeMcpJsonInsertionPoint(text, start, end);
+  if (analysis.mode === "inside_string") {
+    const updated = text.slice(0, start) + placeholder + text.slice(end);
+    return {
+      inserted: true,
+      mode: "inside_string",
+      text: updated,
+      cursorPos: start + placeholder.length,
+    };
+  }
+  if (analysis.mode === "quoted_string") {
+    const quoted = JSON.stringify(placeholder);
+    const updated = text.slice(0, start) + quoted + text.slice(end);
+    return {
+      inserted: true,
+      mode: "quoted_string",
+      text: updated,
+      cursorPos: start + quoted.length,
+    };
+  }
+  return {
+    inserted: false,
+    mode: "copy_only",
+    text,
+    cursorPos: start,
+  };
+}
+
+function closeMcpSecretModal() {
+  const modal = document.getElementById("mcp-secret-modal");
+  const refInput = document.getElementById("mcp-secret-ref-input");
+  const valInput = document.getElementById("mcp-secret-value-input");
+  const toggleBtn = document.getElementById("btn-toggle-mcp-secret-visibility");
+  const errEl = document.getElementById("mcp-secret-modal-error");
+  const saveBtn = document.getElementById("btn-save-mcp-secret-modal");
+
+  if (valInput) {
+    valInput.value = "";
+    valInput.type = "password";
+  }
+  if (refInput) {
+    refInput.value = "";
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-pressed", "false");
+    toggleBtn.setAttribute("aria-label", "Show secret value");
+  }
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+  if (saveBtn) {
+    saveBtn.disabled = false;
+  }
+  if (modal) {
+    modal.classList.add("hidden");
+  }
+  const prev = _mcpSecretModalState.previousFocus;
+  _mcpSecretModalState.previousFocus = null;
+  if (prev && prev.isConnected && typeof prev.focus === "function") {
+    try { prev.focus(); } catch (_) {}
+  }
+}
 
 const MCP_VAULT_PLACEHOLDER_RE = /\$\{VAULT:([a-zA-Z0-9_\-:.]+)\}/g;
 const MCP_SECRET_KEY_RE = /(api[_-]?key|token|secret|password|passwd|credential|auth|bearer|private[_-]?key|cookie)/i;
@@ -17867,7 +19729,7 @@ function lintMcpJsonEditor() {
     if (mcpSecretWarningBanner && mcpSecretWarningText) {
       const labels = secrets.slice(0, 3).map((s) => `${s.server}.${s.location}.${s.key}`).join(", ");
       const extra = secrets.length > 3 ? ` (+${secrets.length - 3} more)` : "";
-      mcpSecretWarningText.textContent = `Plaintext secret detected in ${labels}${extra}. Encrypt with DPAPI Vault before applying.`;
+      mcpSecretWarningText.textContent = `Plaintext secret detected in ${labels}${extra}. Move to Local Secret Vault before applying.`;
       mcpSecretWarningBanner.classList.remove("hidden");
     }
     return { valid: false, parsed, secrets };
@@ -18013,6 +19875,27 @@ function wireMcpPolicyToggles(containerEl, selectedSrv) {
 
 function renderMcpInspector() {
   if (!mcpInspectorServerStrip || !mcpInspectorToolsList) return;
+
+  // Capture focus inside wiped containers before DOM updates (WCAG 2.2 SC 2.4.3)
+  const prevActiveEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadStripFocus = Boolean(
+    prevActiveEl &&
+    typeof mcpInspectorServerStrip.contains === "function" &&
+    mcpInspectorServerStrip.contains(prevActiveEl)
+  );
+  const hadToolsFocus = Boolean(
+    !hadStripFocus &&
+    prevActiveEl &&
+    typeof mcpInspectorToolsList.contains === "function" &&
+    mcpInspectorToolsList.contains(prevActiveEl)
+  );
+  const focusedServerName = hadStripFocus && prevActiveEl && prevActiveEl.dataset
+    ? (prevActiveEl.dataset.server || "")
+    : "";
+  const focusedToolKey = hadToolsFocus && prevActiveEl && prevActiveEl.dataset
+    ? (prevActiveEl.dataset.toolKey || "")
+    : "";
+
   const servers = getInspectorServerList();
   const enabledCount = _mcpStudioServers.filter((s) => s.enabled !== false).length;
   const liveCount = _mcpStudioServers.filter((s) => s.live_connected).length;
@@ -18045,18 +19928,36 @@ function renderMcpInspector() {
     mcpInspectorSummary.textContent = `${tLabel} · ${totalTools} tools total`;
   }
 
-  // Render server selector pills
+  // Render server selector pills and toggle tablist/tabpanel ARIA roles
   mcpInspectorServerStrip.innerHTML = "";
+  let activeTabId = "";
   if (servers.length === 0) {
+    if (typeof mcpInspectorServerStrip.removeAttribute === "function") {
+      mcpInspectorServerStrip.removeAttribute("role");
+      mcpInspectorServerStrip.removeAttribute("aria-label");
+    }
+    if (typeof mcpInspectorToolsList.removeAttribute === "function") {
+      mcpInspectorToolsList.removeAttribute("role");
+      mcpInspectorToolsList.removeAttribute("aria-labelledby");
+    }
     mcpInspectorServerStrip.innerHTML = `<div class="mcp-inspector-empty-inline">No MCP servers configured. Pick a preset or edit mcp.json.</div>`;
   } else {
-    servers.forEach((srv) => {
+    mcpInspectorServerStrip.setAttribute("role", "tablist");
+    mcpInspectorServerStrip.setAttribute("aria-label", "Configured MCP Servers");
+    servers.forEach((srv, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
       const isSelected = srv.name === _mcpSelectedServerName;
+      const tabId = `mcp-server-tab-${idx}`;
+      if (isSelected) {
+        activeTabId = tabId;
+      }
+      btn.id = tabId;
       btn.className = `mcp-server-pill ${isSelected ? "selected" : ""}`;
       btn.setAttribute("role", "tab");
       btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+      btn.setAttribute("aria-controls", "mcp-inspector-tools-list");
+      btn.setAttribute("tabindex", isSelected ? "0" : "-1");
       btn.dataset.server = srv.name;
 
       const probe = _mcpStudioProbeCache[srv.name];
@@ -18075,10 +19976,49 @@ function renderMcpInspector() {
       btn.innerHTML = `<span>${escapeHtml(srv.name)}</span><span class="${badgeCls}">${escapeHtml(badgeTxt)}</span>`;
       btn.addEventListener("click", () => {
         _mcpSelectedServerName = srv.name;
+        if (
+          typeof document !== "undefined" &&
+          document.activeElement &&
+          typeof mcpInspectorServerStrip.contains === "function" &&
+          mcpInspectorServerStrip.contains(document.activeElement) &&
+          typeof btn.focus === "function"
+        ) {
+          btn.focus();
+        }
         renderMcpInspector();
       });
       mcpInspectorServerStrip.appendChild(btn);
     });
+
+    if (
+      typeof window !== "undefined" &&
+      window.HugurKeyboardMenu &&
+      typeof window.HugurKeyboardMenu.createRovingTablistController === "function"
+    ) {
+      if (!mcpInspectorServerStrip._rovingTablistController) {
+        mcpInspectorServerStrip._rovingTablistController =
+          window.HugurKeyboardMenu.createRovingTablistController({
+            tablist: mcpInspectorServerStrip,
+            tabSelector: '.mcp-server-pill[role="tab"]',
+            onSelectTab: (tabEl) => {
+              const nextServer = tabEl && tabEl.dataset ? tabEl.dataset.server : "";
+              if (nextServer) {
+                _mcpSelectedServerName = nextServer;
+                renderMcpInspector();
+              }
+            },
+          });
+      } else {
+        mcpInspectorServerStrip._rovingTablistController.sync();
+      }
+    }
+
+    mcpInspectorToolsList.setAttribute("role", "tabpanel");
+    if (activeTabId) {
+      mcpInspectorToolsList.setAttribute("aria-labelledby", activeTabId);
+    } else if (typeof mcpInspectorToolsList.removeAttribute === "function") {
+      mcpInspectorToolsList.removeAttribute("aria-labelledby");
+    }
   }
 
   // Render selected server bar
@@ -18113,7 +20053,7 @@ function renderMcpInspector() {
         `<span class="transport-badge">${escapeHtml(transLabel)}</span>`,
         policyControlsHtml,
         isSaved ? `<button type="button" class="btn btn-secondary btn-xs btn-mcp-open-policy" data-name="${escapeHtml(selectedSrv.name)}" title="Edit Enabled, Read-Only, and Lockdown flags in Security Drawer">Policy Matrix</button>` : "",
-        selectedSrv.has_vault_secret ? `<span class="mcp-policy-pill vault">DPAPI VAULT</span>` : "",
+        selectedSrv.has_vault_secret ? `<span class="mcp-policy-pill vault" title="${escapeHtml(_mcpVaultStorageMeta.storage_summary)}">LOCAL VAULT</span>` : "",
       ].filter(Boolean).join(" ");
       mcpInspectorServerBadges.innerHTML = badges;
 
@@ -18155,9 +20095,7 @@ function renderMcpInspector() {
   mcpInspectorToolsList.innerHTML = "";
   if (!_mcpSelectedServerName) {
     mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">Add an MCP server in <code>mcp.json</code> to inspect its tools and JSON input schemas.</div>`;
-    return;
-  }
-  if (tools.length === 0) {
+  } else if (tools.length === 0) {
     const probe = _mcpStudioProbeCache[_mcpSelectedServerName];
     if (filterQ) {
       mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools matched "<code>${escapeHtml(filterQ)}</code>" on <strong>${escapeHtml(_mcpSelectedServerName)}</strong>.</div>`;
@@ -18168,58 +20106,94 @@ function renderMcpInspector() {
     } else {
       mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools exposed by <strong>${escapeHtml(_mcpSelectedServerName)}</strong> under the current toolset/policy filters.</div>`;
     }
-    return;
-  }
-
-  // Default expand first tool if none expanded for this server yet
-  const serverPrefix = `${_mcpSelectedServerName}::`;
-  const hasAnyExpanded = Array.from(_mcpExpandedToolKeys).some((k) => k.startsWith(serverPrefix));
-  if (!hasAnyExpanded && tools[0]) {
-    _mcpExpandedToolKeys.add(`${serverPrefix}${tools[0].tool}`);
-  }
-
-  tools.forEach((t) => {
-    const key = `${serverPrefix}${t.tool}`;
-    const isExpanded = _mcpExpandedToolKeys.has(key);
-    const riskRaw = String(t.risk || "READ").toUpperCase();
-    const riskLabel = riskRaw === "READ" ? "READ_ONLY" : riskRaw;
-    const riskCls = riskRaw === "DESTRUCTIVE" ? "destructive" : (riskRaw === "WRITE" ? "write" : "read");
-    const schemaObj = (t.input_schema && typeof t.input_schema === "object")
-      ? t.input_schema
-      : ((t.inputSchema && typeof t.inputSchema === "object") ? t.inputSchema : { type: "object", properties: {} });
-    const schemaStr = JSON.stringify(schemaObj, null, 2);
-
-    const card = document.createElement("div");
-    card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}`;
-    card.innerHTML = `
-      <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}">
-        <div class="mcp-tool-name-group">
-          <svg class="mcp-tool-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-          <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
-        </div>
-        <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
-      </button>
-      <div class="mcp-tool-card-body ${isExpanded ? "" : "hidden"}">
-        <p class="mcp-tool-desc">${escapeHtml(t.description || "No description provided by server.")}</p>
-        <div>
-          <div class="mcp-schema-label">Input Schema</div>
-          <pre class="mcp-schema-pre"><code>${escapeHtml(schemaStr)}</code></pre>
-        </div>
-      </div>
-    `;
-    const headerBtn = card.querySelector(".mcp-tool-card-header");
-    if (headerBtn) {
-      headerBtn.addEventListener("click", () => {
-        if (_mcpExpandedToolKeys.has(key)) {
-          _mcpExpandedToolKeys.delete(key);
-        } else {
-          _mcpExpandedToolKeys.add(key);
-        }
-        renderMcpInspector();
-      });
+  } else {
+    // Default expand first tool if none expanded for this server yet
+    const serverPrefix = `${_mcpSelectedServerName}::`;
+    const hasAnyExpanded = Array.from(_mcpExpandedToolKeys).some((k) => k.startsWith(serverPrefix));
+    if (!hasAnyExpanded && tools[0]) {
+      _mcpExpandedToolKeys.add(`${serverPrefix}${tools[0].tool}`);
     }
-    mcpInspectorToolsList.appendChild(card);
-  });
+
+    tools.forEach((t, idx) => {
+      const key = `${serverPrefix}${t.tool}`;
+      const isExpanded = _mcpExpandedToolKeys.has(key);
+      const bodyId = `mcp-tool-card-body-${idx}`;
+      const riskRaw = String(t.risk || "READ").toUpperCase();
+      const riskLabel = riskRaw === "READ" ? "READ_ONLY" : riskRaw;
+      const riskCls = riskRaw === "DESTRUCTIVE" ? "destructive" : (riskRaw === "WRITE" ? "write" : "read");
+      const schemaObj = (t.input_schema && typeof t.input_schema === "object")
+        ? t.input_schema
+        : ((t.inputSchema && typeof t.inputSchema === "object") ? t.inputSchema : { type: "object", properties: {} });
+      const schemaStr = JSON.stringify(schemaObj, null, 2);
+
+      const card = document.createElement("div");
+      card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}`;
+      card.innerHTML = `
+        <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}" aria-controls="${bodyId}">
+          <div class="mcp-tool-name-group">
+            <svg class="mcp-tool-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+            <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
+          </div>
+          <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
+        </button>
+        <div id="${bodyId}" class="mcp-tool-card-body ${isExpanded ? "" : "hidden"}">
+          <p class="mcp-tool-desc">${escapeHtml(t.description || "No description provided by server.")}</p>
+          <div>
+            <div class="mcp-schema-label">Input Schema</div>
+            <pre class="mcp-schema-pre"><code>${escapeHtml(schemaStr)}</code></pre>
+          </div>
+        </div>
+      `;
+      const headerBtn = card.querySelector(".mcp-tool-card-header");
+      const bodyEl = card.querySelector(".mcp-tool-card-body");
+      if (headerBtn) {
+        if (headerBtn.dataset) {
+          headerBtn.dataset.toolKey = key;
+        }
+        headerBtn.addEventListener("click", () => {
+          const nextExpanded = !_mcpExpandedToolKeys.has(key);
+          if (nextExpanded) {
+            _mcpExpandedToolKeys.add(key);
+          } else {
+            _mcpExpandedToolKeys.delete(key);
+          }
+          card.classList.toggle("expanded", nextExpanded);
+          headerBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+          if (bodyEl) {
+            bodyEl.classList.toggle("hidden", !nextExpanded);
+          }
+        });
+      }
+      mcpInspectorToolsList.appendChild(card);
+    });
+  }
+
+  // Restore focus only if focus was inside one of the wiped containers (WCAG 2.2 SC 2.4.3)
+  if (hadStripFocus && typeof mcpInspectorServerStrip.querySelectorAll === "function") {
+    const pills = Array.from(mcpInspectorServerStrip.querySelectorAll('.mcp-server-pill[role="tab"]'));
+    const targetPill =
+      pills.find((el) => el.dataset && el.dataset.server === focusedServerName) ||
+      pills.find((el) => el.getAttribute("aria-selected") === "true") ||
+      pills[0] ||
+      null;
+    if (targetPill && typeof targetPill.focus === "function") {
+      targetPill.focus();
+    }
+  } else if (hadToolsFocus && typeof mcpInspectorToolsList.querySelectorAll === "function") {
+    const toolBtns = Array.from(mcpInspectorToolsList.querySelectorAll(".mcp-tool-card-header"));
+    const targetToolBtn =
+      toolBtns.find((el) => el.dataset && el.dataset.toolKey === focusedToolKey) || null;
+    if (targetToolBtn && typeof targetToolBtn.focus === "function") {
+      targetToolBtn.focus();
+    } else if (typeof mcpInspectorServerStrip.querySelectorAll === "function") {
+      const pills = Array.from(mcpInspectorServerStrip.querySelectorAll('.mcp-server-pill[role="tab"]'));
+      const activePill =
+        pills.find((el) => el.getAttribute("aria-selected") === "true") || pills[0] || null;
+      if (activePill && typeof activePill.focus === "function") {
+        activePill.focus();
+      }
+    }
+  }
 }
 
 async function loadMcpServers(preserveEditorText = false) {
@@ -18230,6 +20204,7 @@ async function loadMcpServers(preserveEditorText = false) {
   ]);
   if (cfgRes.ok && cfgRes.data && cfgRes.data.success) {
     const cfgData = cfgRes.data;
+    updateMcpVaultStorageCopy(cfgData);
     const srvList = cfgData.servers || [];
     _mcpStudioServers = srvList;
     if (typeof TrustStateStore !== "undefined") {
@@ -18278,9 +20253,9 @@ function setupMcpForm() {
       const res = lintMcpJsonEditor();
       if (res.secrets && res.secrets.length > 0) {
         showToast(
-          `Detected ${res.secrets.length} plaintext secret(s) in pasted mcp.json — click "Move to DPAPI Vault" to encrypt.`,
+          `Detected ${res.secrets.length} plaintext secret(s) in pasted mcp.json — click "Move to Local Secret Vault" to store safely.`,
           "warning",
-          "DPAPI Vault Protection"
+          "Local Secret Vault"
         );
       }
     }, 0);
@@ -18325,7 +20300,7 @@ function setupMcpForm() {
           const lint = lintMcpJsonEditor();
           if (lint.secrets && lint.secrets.length > 0) {
             showToast(
-              `Imported ${importedNames.length} server(s) from "${file.name}". Detected ${lint.secrets.length} plaintext secret(s) — click "Move to DPAPI Vault" before applying.`,
+              `Imported ${importedNames.length} server(s) from "${file.name}". Detected ${lint.secrets.length} plaintext secret(s) — click "Move to Local Secret Vault" before applying.`,
               "warning",
               "External mcp.json Imported"
             );
@@ -18360,50 +20335,216 @@ function setupMcpForm() {
     });
   }
 
-  if (btnMcpVaultSecret) {
-    btnMcpVaultSecret.addEventListener("click", async () => {
-      const refName = await showPaiPrompt({
-        title: "Store Secret in DPAPI Vault",
-        badge: "Vault",
-        badgeTone: "info",
-        message: "Enter a vault reference key name (e.g. firecrawl_api_key, github_token):",
-        placeholder: "firecrawl_api_key",
-        confirmText: "Next",
-        cancelText: "Cancel",
-      });
-      if (!refName || !refName.trim()) return;
-      const secretVal = await showPaiPrompt({
-        title: `Vault Value for "${refName.trim()}"`,
-        badge: "DPAPI",
-        badgeTone: "warn",
-        message: "Paste the secret token. It will be encrypted at rest in ~/.pai/mcp_vault.json and never stored in mcp.json.",
-        placeholder: "Paste API key or token...",
-        confirmText: "Encrypt & Insert Placeholder",
-        cancelText: "Cancel",
-      });
-      if (!secretVal || !secretVal.trim()) return;
+  const mcpSecretModal = document.getElementById("mcp-secret-modal");
+  const mcpSecretForm = document.getElementById("mcp-secret-modal-form");
+  const mcpSecretRefInput = document.getElementById("mcp-secret-ref-input");
+  const mcpSecretValueInput = document.getElementById("mcp-secret-value-input");
+  const mcpSecretPlaceholderCode = document.getElementById("mcp-secret-placeholder-code");
+  const btnToggleMcpSecretVis = document.getElementById("btn-toggle-mcp-secret-visibility");
+  const btnMcpPlaceCursor = document.getElementById("btn-mcp-secret-place-cursor");
+  const btnMcpPlaceCopy = document.getElementById("btn-mcp-secret-place-copy");
+  const mcpSecretPlacementHint = document.getElementById("mcp-secret-placement-hint");
+  const mcpSecretModalError = document.getElementById("mcp-secret-modal-error");
+  const btnCloseMcpSecretModal = document.getElementById("btn-close-mcp-secret-modal");
+  const btnCancelMcpSecretModal = document.getElementById("btn-cancel-mcp-secret-modal");
+  const btnSaveMcpSecretModal = document.getElementById("btn-save-mcp-secret-modal");
+
+  const updateMcpSecretPlaceholderPreview = () => {
+    if (!mcpSecretPlaceholderCode) return;
+    const clean = sanitizeMcpVaultRef(mcpSecretRefInput?.value || "") || "github_token";
+    mcpSecretPlaceholderCode.textContent = `\${VAULT:${clean}}`;
+  };
+
+  const setMcpSecretPlacement = (mode) => {
+    const resolved = (mode === "cursor" && _mcpSecretModalState.canInsert) ? "cursor" : "copy";
+    _mcpSecretModalState.placement = resolved;
+    if (btnMcpPlaceCursor) {
+      btnMcpPlaceCursor.classList.toggle("active", resolved === "cursor");
+      btnMcpPlaceCursor.setAttribute("aria-checked", resolved === "cursor" ? "true" : "false");
+    }
+    if (btnMcpPlaceCopy) {
+      btnMcpPlaceCopy.classList.toggle("active", resolved === "copy");
+      btnMcpPlaceCopy.setAttribute("aria-checked", resolved === "copy" ? "true" : "false");
+    }
+    if (btnSaveMcpSecretModal) {
+      btnSaveMcpSecretModal.textContent = resolved === "cursor" ? "Save & Insert" : "Save & Copy";
+    }
+  };
+
+  const showMcpSecretError = (msg) => {
+    if (!mcpSecretModalError) return;
+    if (msg) {
+      mcpSecretModalError.textContent = msg;
+      mcpSecretModalError.classList.remove("hidden");
+    } else {
+      mcpSecretModalError.textContent = "";
+      mcpSecretModalError.classList.add("hidden");
+    }
+  };
+
+  const openMcpSecretModal = () => {
+    if (!mcpSecretModal) return;
+    const selStart = mcpJsonEditor.selectionStart ?? mcpJsonEditor.value.length;
+    const selEnd = mcpJsonEditor.selectionEnd ?? selStart;
+    const analysis = analyzeMcpJsonInsertionPoint(mcpJsonEditor.value || "", selStart, selEnd);
+
+    _mcpSecretModalState = {
+      selectionStart: selStart,
+      selectionEnd: selEnd,
+      placement: analysis.canInsert ? "cursor" : "copy",
+      canInsert: analysis.canInsert,
+      previousFocus: document.activeElement,
+    };
+
+    if (mcpSecretRefInput) mcpSecretRefInput.value = "";
+    if (mcpSecretValueInput) {
+      mcpSecretValueInput.value = "";
+      mcpSecretValueInput.type = "password";
+    }
+    if (btnToggleMcpSecretVis) {
+      btnToggleMcpSecretVis.setAttribute("aria-pressed", "false");
+      btnToggleMcpSecretVis.setAttribute("aria-label", "Show secret value");
+    }
+    if (btnMcpPlaceCursor) {
+      btnMcpPlaceCursor.textContent = analysis.label;
+      btnMcpPlaceCursor.disabled = !analysis.canInsert;
+    }
+    if (mcpSecretPlacementHint) {
+      if (analysis.reason) {
+        mcpSecretPlacementHint.textContent = analysis.reason;
+        mcpSecretPlacementHint.classList.remove("hidden");
+      } else {
+        mcpSecretPlacementHint.textContent = "";
+        mcpSecretPlacementHint.classList.add("hidden");
+      }
+    }
+    showMcpSecretError("");
+    updateMcpSecretPlaceholderPreview();
+    updateMcpVaultStorageCopy();
+    setMcpSecretPlacement(analysis.canInsert ? "cursor" : "copy");
+
+    mcpSecretModal.classList.remove("hidden");
+    setTimeout(() => {
+      if (mcpSecretRefInput && !mcpSecretModal.classList.contains("hidden")) {
+        mcpSecretRefInput.focus();
+      }
+    }, 10);
+  };
+
+  if (mcpSecretRefInput) {
+    mcpSecretRefInput.addEventListener("input", () => {
+      updateMcpSecretPlaceholderPreview();
+      showMcpSecretError("");
+    });
+  }
+  if (mcpSecretValueInput) {
+    mcpSecretValueInput.addEventListener("input", () => showMcpSecretError(""));
+  }
+  if (btnToggleMcpSecretVis && mcpSecretValueInput) {
+    btnToggleMcpSecretVis.addEventListener("click", () => {
+      const reveal = mcpSecretValueInput.type === "password";
+      mcpSecretValueInput.type = reveal ? "text" : "password";
+      btnToggleMcpSecretVis.setAttribute("aria-pressed", reveal ? "true" : "false");
+      btnToggleMcpSecretVis.setAttribute("aria-label", reveal ? "Hide secret value" : "Show secret value");
+    });
+  }
+  if (btnMcpPlaceCursor) {
+    btnMcpPlaceCursor.addEventListener("click", () => {
+      if (_mcpSecretModalState.canInsert) setMcpSecretPlacement("cursor");
+    });
+  }
+  if (btnMcpPlaceCopy) {
+    btnMcpPlaceCopy.addEventListener("click", () => setMcpSecretPlacement("copy"));
+  }
+  btnCloseMcpSecretModal?.addEventListener("click", () => closeMcpSecretModal());
+  btnCancelMcpSecretModal?.addEventListener("click", () => closeMcpSecretModal());
+  mcpSecretModal?.addEventListener("click", (ev) => {
+    if (ev.target === mcpSecretModal) closeMcpSecretModal();
+  });
+
+  if (mcpSecretForm) {
+    mcpSecretForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const cleanRef = sanitizeMcpVaultRef(mcpSecretRefInput?.value || "");
+      const secretVal = (mcpSecretValueInput?.value || "").trim();
+      if (!cleanRef) {
+        showMcpSecretError("Enter a valid reference name (letters, numbers, underscores, or hyphens).");
+        mcpSecretRefInput?.focus();
+        return;
+      }
+      if (!secretVal) {
+        showMcpSecretError("Paste a secret value to store in Local Secret Vault.");
+        mcpSecretValueInput?.focus();
+        return;
+      }
+      if (btnSaveMcpSecretModal) btnSaveMcpSecretModal.disabled = true;
+      showMcpSecretError("");
       try {
         const res = await fetch(`${API_BASE}/api/mcp/vault_secret`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ref: refName.trim(), value: secretVal.trim() }),
+          body: JSON.stringify({ ref: cleanRef, value: secretVal }),
         });
         const d = await res.json();
         if (!d.success) {
-          showToast(d.error || "Failed to store secret in vault", "error");
+          showMcpSecretError(d.error || "Failed to store secret in Local Secret Vault.");
+          if (btnSaveMcpSecretModal) btnSaveMcpSecretModal.disabled = false;
           return;
         }
-        const placeholder = d.placeholder || `\${VAULT:${d.ref}}`;
-        const start = mcpJsonEditor.selectionStart ?? mcpJsonEditor.value.length;
-        const end = mcpJsonEditor.selectionEnd ?? start;
-        const cur = mcpJsonEditor.value;
-        mcpJsonEditor.value = cur.slice(0, start) + placeholder + cur.slice(end);
-        mcpJsonEditor.selectionStart = mcpJsonEditor.selectionEnd = start + placeholder.length;
-        lintMcpJsonEditor();
-        showToast(`Stored encrypted secret and inserted ${placeholder}`, "success", "DPAPI Vault");
+        updateMcpVaultStorageCopy(d);
+        const placeholder = d.placeholder || `\${VAULT:${d.ref || cleanRef}}`;
+        const shouldInsert = _mcpSecretModalState.placement === "cursor" && _mcpSecretModalState.canInsert;
+        const savedStart = _mcpSecretModalState.selectionStart;
+        const savedEnd = _mcpSecretModalState.selectionEnd;
+
+        closeMcpSecretModal();
+
+        if (shouldInsert) {
+          const result = insertMcpVaultPlaceholder(
+            mcpJsonEditor.value || "",
+            savedStart,
+            savedEnd,
+            placeholder
+          );
+          if (result.inserted) {
+            mcpJsonEditor.value = result.text;
+            mcpJsonEditor.selectionStart = mcpJsonEditor.selectionEnd = result.cursorPos;
+            lintMcpJsonEditor();
+            showToast(
+              `Saved secret to Local Secret Vault and inserted ${placeholder}`,
+              "success",
+              "Local Secret Vault"
+            );
+            return;
+          }
+        }
+
+        let copied = false;
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            await navigator.clipboard.writeText(placeholder);
+            copied = true;
+          }
+        } catch (_) {
+          copied = false;
+        }
+        showToast(
+          copied
+            ? `Saved secret to Local Secret Vault and copied ${placeholder}`
+            : `Saved secret to Local Secret Vault. Reference: ${placeholder}`,
+          "success",
+          "Local Secret Vault"
+        );
       } catch (err) {
-        showToast(`Vault error: ${err.message}`, "error");
+        showMcpSecretError(`Vault error: ${err.message}`);
+        if (btnSaveMcpSecretModal) btnSaveMcpSecretModal.disabled = false;
       }
+    });
+  }
+
+  if (btnMcpVaultSecret) {
+    btnMcpVaultSecret.addEventListener("click", () => {
+      openMcpSecretModal();
     });
   }
 
@@ -18425,6 +20566,7 @@ function setupMcpForm() {
             showToast(d.error || `Failed to vault ${item.key}`, "error");
             continue;
           }
+          updateMcpVaultStorageCopy(d);
           const srvObj = lint.parsed.mcpServers[item.server];
           if (srvObj && srvObj[item.location]) {
             srvObj[item.location][item.key] = `${item.prefix}${d.placeholder}`;
@@ -18434,7 +20576,7 @@ function setupMcpForm() {
         mcpJsonEditor.value = JSON.stringify(lint.parsed, null, 2);
         lintMcpJsonEditor();
         if (moved > 0) {
-          showToast(`Encrypted ${moved} secret(s) in DPAPI Vault and replaced with \${VAULT:<ref>} placeholders.`, "success", "Secrets Vaulted");
+          showToast(`Moved ${moved} secret(s) to Local Secret Vault and replaced with \${VAULT:<ref>} placeholders.`, "success", "Local Secret Vault");
         }
       } catch (err) {
         showToast(`Vault migration error: ${err.message}`, "error");
@@ -18450,7 +20592,7 @@ function setupMcpForm() {
       if (!lint.valid || !lint.parsed) {
         showToast(
           lint.secrets && lint.secrets.length > 0
-            ? "Encrypt detected plaintext secrets with DPAPI Vault before probing."
+            ? "Move detected plaintext secrets to Local Secret Vault before probing."
             : "Fix JSON errors in mcp.json before probing.",
           "warning"
         );
@@ -18527,7 +20669,7 @@ function setupMcpForm() {
       if (!lint.valid || !lint.parsed) {
         showToast(
           lint.secrets && lint.secrets.length > 0
-            ? "Encrypt detected plaintext secrets with DPAPI Vault before applying."
+            ? "Move detected plaintext secrets to Local Secret Vault before applying."
             : "Fix JSON errors in mcp.json before applying.",
           "warning"
         );
@@ -18628,7 +20770,7 @@ function setupMcpForm() {
         badge: "MCP",
         badgeTone: "info",
         message: `Connect and discover live tools/resources/prompts from "${srvName}"?`,
-        safety: "Child environment variables are scrubbed to strict allowlists; any vaulted token stays encrypted in DPAPI.",
+        safety: `Child environment variables are scrubbed to strict allowlists; any vaulted token stays in Local Secret Vault (${getMcpVaultStoragePhrase()}).`,
         confirmText: "Connect Live",
         cancelText: "Cancel",
       });
@@ -19671,7 +21813,7 @@ function setupModels() {
             const res = await fetch(`${API_BASE}/api/models/storage`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path: picked.path }),
+              body: JSON.stringify({ path: picked.path, confirm: true }),
             });
             const data = await res.json();
             if (data.success) {
@@ -19892,7 +22034,7 @@ function setupModels() {
             const res = await fetch(`${API_BASE}/api/models/storage`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path: picked.path }),
+              body: JSON.stringify({ path: picked.path, confirm: true }),
             });
             const data = await res.json();
             if (data.success) {
@@ -20119,26 +22261,6 @@ const hwFitCache = {
   lastFetchedAt: 0,
   inFlight: null,
 };
-
-function formatFitModeInfo(fitMode) {
-  const raw = String(fitMode || "").toUpperCase();
-  if (raw === "GPU_FULL") {
-    return { label: "GPU Full", cssClass: "fit-gpu-full" };
-  }
-  if (raw === "LOW_HEADROOM_WARN") {
-    return { label: "Low Headroom", cssClass: "fit-low-headroom" };
-  }
-  if (raw === "INVALID_GGUF") {
-    return { label: "Invalid GGUF", cssClass: "fit-low-headroom" };
-  }
-  if (raw === "HYBRID_GPU_RAM_OFFLOAD") {
-    return { label: "Hybrid Split", cssClass: "fit-hybrid" };
-  }
-  if (raw === "CPU_RAM_ONLY") {
-    return { label: "CPU Only", cssClass: "fit-hybrid" };
-  }
-  return { label: "Checking Fit", cssClass: "fit-hybrid" };
-}
 
 function formatCtxTokens(ctxSize) {
   const n = Number(ctxSize || 0);
@@ -20665,6 +22787,34 @@ function renderHuggingFaceQuantRows(container, repoId, files) {
 
 function renderInstalledModels(models) {
   if (!installedModelsList) return;
+  let focusSnapshot = null;
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  if (activeEl && typeof installedModelsList.contains === "function" && installedModelsList.contains(activeEl)) {
+    const focusedBtn = typeof activeEl.closest === "function" ? activeEl.closest("button") : activeEl;
+    const targetEl = focusedBtn || activeEl;
+    const actionClasses = [
+      "btn-activate-model",
+      "btn-optimize-activate-model",
+      "btn-unload-model",
+      "btn-delete-model",
+      "btn-unlink-model",
+    ];
+    const matchedAction = actionClasses.find(
+      (cls) => targetEl.classList && typeof targetEl.classList.contains === "function" && targetEl.classList.contains(cls)
+    ) || "";
+    const parentCard = typeof targetEl.closest === "function" ? targetEl.closest(".model-card") : null;
+    const modelName = (typeof targetEl.getAttribute === "function" && targetEl.getAttribute("data-name"))
+      || (parentCard && parentCard.dataset ? parentCard.dataset.modelName : "")
+      || "";
+    const sourceRoot = (typeof targetEl.getAttribute === "function" && targetEl.getAttribute("data-root"))
+      || (parentCard && parentCard.dataset ? parentCard.dataset.sourceRoot : "")
+      || "";
+    focusSnapshot = {
+      actionClass: matchedAction,
+      modelName,
+      sourceRoot,
+    };
+  }
   installedModelsList.innerHTML = "";
   const managedModels = (models || []).filter((m) => !m.external);
   const badgeEl = document.getElementById("hub-local-count-badge");
@@ -20700,6 +22850,10 @@ function renderInstalledModels(models) {
 
     const card = document.createElement("div");
     card.className = `model-card ${m.is_active ? "active" : ""}`;
+    if (card.dataset) {
+      card.dataset.modelName = m.name || "";
+      if (m.source_root) card.dataset.sourceRoot = m.source_root;
+    }
     const isExternal = !!m.is_external;
     const isGguf = (m.runtime || "").toLowerCase().includes("llama.cpp");
     const sizeVal = m.file_size_gb || m.size_gb || 0;
@@ -20760,8 +22914,8 @@ function renderInstalledModels(models) {
         ${!m.is_active ? (isLowHeadroom
           ? `<button class="btn btn-secondary btn-sm btn-optimize-activate-model" data-name="${escapeHtml(m.name)}" title="Free idle RAM/VRAM via Memory Optimizer before activating this model">Optimize &amp; Activate</button>`
           : `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>`) : ""}
-        ${isResident ? `<button class="btn btn-secondary btn-sm btn-unload-model" data-name="${escapeHtml(m.name)}" title="Unload this model from VRAM without uninstalling from disk">
-          <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
+        ${isResident ? `<button type="button" class="btn btn-secondary btn-sm btn-unload-model" data-name="${escapeHtml(m.name)}" aria-label="Unload ${escapeHtml(m.name)} from memory" title="Unload this model from VRAM without uninstalling from disk">
+          <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
           <span>Unload</span>
         </button>` : ""}
         ${removeBtnHtml}
@@ -20816,6 +22970,46 @@ function renderInstalledModels(models) {
 
     installedModelsList.appendChild(card);
   });
+
+  if (focusSnapshot && typeof installedModelsList.querySelectorAll === "function") {
+    const allCards = Array.from(installedModelsList.querySelectorAll(".model-card"));
+    const matchingCard = allCards.find((c) => {
+      if (focusSnapshot.modelName && c.dataset && c.dataset.modelName === focusSnapshot.modelName) {
+        return true;
+      }
+      if (focusSnapshot.sourceRoot && c.dataset && c.dataset.sourceRoot === focusSnapshot.sourceRoot) {
+        return true;
+      }
+      return false;
+    });
+    let restoreTarget = null;
+    if (matchingCard) {
+      if (focusSnapshot.actionClass) {
+        restoreTarget = matchingCard.querySelector(`.${focusSnapshot.actionClass}`);
+      }
+      if (!restoreTarget) {
+        restoreTarget = matchingCard.querySelector("button");
+      }
+    }
+    if (!restoreTarget) {
+      const allButtons = Array.from(installedModelsList.querySelectorAll("button"));
+      restoreTarget = allButtons.find((btn) => {
+        if (focusSnapshot.actionClass && btn.classList && !btn.classList.contains(focusSnapshot.actionClass)) {
+          return false;
+        }
+        if (focusSnapshot.modelName && btn.getAttribute("data-name") === focusSnapshot.modelName) {
+          return true;
+        }
+        if (focusSnapshot.sourceRoot && btn.getAttribute("data-root") === focusSnapshot.sourceRoot) {
+          return true;
+        }
+        return false;
+      }) || allButtons[0] || null;
+    }
+    if (restoreTarget && typeof restoreTarget.focus === "function") {
+      restoreTarget.focus();
+    }
+  }
 }
 
 let pendingDeleteModel = null;
@@ -22372,15 +24566,21 @@ function handleDownloadSuccess(modelName) {
   hideDownloadWidgets();
   dismissInlineSetupCard();
   showToast(`Successfully downloaded and installed ${modelName}!`, "success", "Download Complete");
+  const isEmbeddingInstall =
+    /(?:embed|bge-|e5-|minilm)/i.test(modelName || "") ||
+    (currentInstallTargetModel && currentInstallTargetModel.model_type === "embedding");
   Promise.resolve(loadInstalledModels())
     .then(() => {
-      if (modelName) {
+      if (modelName && !isEmbeddingInstall) {
         return switchModel(modelName);
       }
     })
     .catch(() => {});
   loadRecommendedModels();
   loadModelStoragePath();
+  if (typeof fetchRagCollections === "function") {
+    fetchRagCollections();
+  }
 }
 
 function formatDownloadError(rawError) {
@@ -22726,8 +24926,171 @@ function setupCloudKeys() {
   const cloudConnDot = document.getElementById("cloud-conn-dot");
   const cloudConnStatus = document.getElementById("cloud-conn-status");
   const btnTestCloudLabel = document.getElementById("btn-test-cloud-label");
+  const btnFetchCloudModels = document.getElementById("btn-fetch-cloud-models");
+  const btnFetchCloudModelsLabel = document.getElementById("btn-fetch-cloud-models-label");
+  const cloudDiscoverStatus = document.getElementById("cloud-discover-status");
+  const cloudDiscoverNotice = document.getElementById("cloud-discover-notice");
+  const cloudModelPicker = document.getElementById("cloud-model-picker");
+  const btnToggleModelPicker = document.getElementById("btn-toggle-model-picker");
+  const cfgModelSearch = document.getElementById("cfg-model-search");
+  const cloudDiscoveredModelsList = document.getElementById("cloud-discovered-models-list");
+  const cloudTrustPortRow = document.getElementById("cloud-trust-port-row");
+  const cfgTrustLoopbackPort = document.getElementById("cfg-trust-loopback-port");
+  const cloudTrustPortText = document.getElementById("cloud-trust-port-text");
   let selectedPresetProv = "custom";
   let selectedPresetZero = false;
+  let discoveredCloudModels = [];
+
+  const DEFAULT_LOCAL_LOOPBACK_PORTS = [11434, 3001, 1234, 1337, 8000, 8080, 10000];
+
+  const parseLoopbackPort = (rawUrl) => {
+    const clean = (rawUrl || "").trim();
+    if (!clean) return null;
+    try {
+      const parsed = new URL(clean);
+      const host = (parsed.hostname || "").toLowerCase();
+      if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") {
+        return null;
+      }
+      const port = parsed.port
+        ? Number(parsed.port)
+        : parsed.protocol === "https:"
+          ? 443
+          : 80;
+      return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const getAllowedLocalLoopbackPorts = () => {
+    const fromServer = Array.isArray(window.__allowedLoopbackPorts)
+      ? window.__allowedLoopbackPorts
+      : DEFAULT_LOCAL_LOOPBACK_PORTS;
+    const trusted = Array.isArray(window.__trustedLoopbackPorts)
+      ? window.__trustedLoopbackPorts
+      : [];
+    return new Set([...DEFAULT_LOCAL_LOOPBACK_PORTS, ...fromServer, ...trusted]);
+  };
+
+  const isAllowedLocalLoopbackUrl = (rawUrl) => {
+    const port = parseLoopbackPort(rawUrl);
+    if (port === null) return false;
+    if (getAllowedLocalLoopbackPorts().has(port)) return true;
+    return Boolean(cfgTrustLoopbackPort?.checked) && port >= 1024;
+  };
+
+  const syncCustomPortTrustVisibility = (forceShow = false, attention = false) => {
+    if (!cloudTrustPortRow) return;
+    const port = parseLoopbackPort(cfgProviderUrl?.value || "");
+    const allowed = getAllowedLocalLoopbackPorts();
+    const isCustomLoopback = port !== null && !allowed.has(port);
+    if (isCustomLoopback || forceShow) {
+      cloudTrustPortRow.hidden = false;
+      cloudTrustPortRow.classList.toggle("needs-attention", Boolean(attention));
+      if (cloudTrustPortText) {
+        cloudTrustPortText.textContent =
+          port !== null
+            ? `Trust custom localhost port :${port}`
+            : "Trust custom localhost port";
+      }
+    } else {
+      cloudTrustPortRow.hidden = true;
+      cloudTrustPortRow.classList.remove("needs-attention");
+      if (cfgTrustLoopbackPort) cfgTrustLoopbackPort.checked = false;
+    }
+  };
+
+  const setDiscoverStatus = (state, text = "") => {
+    if (!cloudDiscoverStatus) return;
+    cloudDiscoverStatus.textContent = "";
+    cloudDiscoverStatus.className = state
+      ? `cloud-discover-status ${state}`
+      : "cloud-discover-status";
+    if (!text) return;
+    const dot = document.createElement("span");
+    dot.className = "cloud-discover-status-dot";
+    dot.setAttribute("aria-hidden", "true");
+    cloudDiscoverStatus.appendChild(dot);
+    cloudDiscoverStatus.appendChild(document.createTextNode(text));
+  };
+
+  const setDiscoverNotice = (text = "", isError = false) => {
+    if (!cloudDiscoverNotice) return;
+    if (!text) {
+      cloudDiscoverNotice.hidden = true;
+      cloudDiscoverNotice.textContent = "";
+      cloudDiscoverNotice.classList.remove("error");
+      return;
+    }
+    cloudDiscoverNotice.hidden = false;
+    cloudDiscoverNotice.classList.toggle("error", Boolean(isError));
+    cloudDiscoverNotice.textContent = text;
+  };
+
+  const setPickerExpanded = (expanded) => {
+    if (!cloudModelPicker || !btnToggleModelPicker) return;
+    const show = Boolean(expanded) && discoveredCloudModels.length > 0;
+    cloudModelPicker.hidden = !show;
+    btnToggleModelPicker.setAttribute("aria-expanded", String(show));
+  };
+
+  const renderDiscoveredModelOptions = (filterQuery = "") => {
+    if (!cloudDiscoveredModelsList) return;
+    cloudDiscoveredModelsList.textContent = "";
+    const q = (filterQuery || "").trim().toLowerCase();
+    const currentSelected = (cfgModelName?.value || "").trim();
+    const filtered = discoveredCloudModels.filter((m) =>
+      !q ? true : m.toLowerCase().includes(q)
+    );
+    if (!filtered.length) {
+      const emptyLi = document.createElement("li");
+      emptyLi.className = "cloud-model-empty";
+      emptyLi.textContent = q
+        ? `No discovered models matching "${filterQuery.trim()}".`
+        : "No models returned by endpoint.";
+      cloudDiscoveredModelsList.appendChild(emptyLi);
+      return;
+    }
+    filtered.forEach((modelId) => {
+      const li = document.createElement("li");
+      li.setAttribute("role", "presentation");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cloud-model-option";
+      btn.setAttribute("role", "option");
+      const isSelected = modelId === currentSelected;
+      btn.setAttribute("aria-selected", String(isSelected));
+      if (isSelected) btn.classList.add("is-selected");
+
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = modelId;
+      btn.appendChild(labelSpan);
+
+      if (isSelected) {
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(svgNS, "svg");
+        svg.setAttribute("class", "cloud-model-option-check");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "2.2");
+        svg.setAttribute("aria-hidden", "true");
+        const poly = document.createElementNS(svgNS, "polyline");
+        poly.setAttribute("points", "20 6 9 17 4 12");
+        svg.appendChild(poly);
+        btn.appendChild(svg);
+      }
+
+      btn.addEventListener("click", () => {
+        if (cfgModelName) cfgModelName.value = modelId;
+        renderDiscoveredModelOptions(cfgModelSearch?.value || "");
+        resetCloudConnIndicator();
+      });
+      li.appendChild(btn);
+      cloudDiscoveredModelsList.appendChild(li);
+    });
+  };
 
   const setCloudConnIndicator = (state, text = "") => {
     if (cloudConnDot) {
@@ -22747,22 +25110,50 @@ function setupCloudKeys() {
   [cfgModelName, cfgProviderUrl, cfgApiKey].forEach((inp) => {
     inp?.addEventListener("input", resetCloudConnIndicator);
   });
+  cfgProviderUrl?.addEventListener("input", () => {
+    syncCustomPortTrustVisibility(false, false);
+    setDiscoverNotice("");
+  });
+  cfgModelName?.addEventListener("input", () => {
+    if (discoveredCloudModels.length > 0) {
+      renderDiscoveredModelOptions(cfgModelSearch?.value || "");
+    }
+  });
+  cfgModelSearch?.addEventListener("input", () => {
+    renderDiscoveredModelOptions(cfgModelSearch.value);
+  });
+  btnToggleModelPicker?.addEventListener("click", () => {
+    const isOpen = btnToggleModelPicker.getAttribute("aria-expanded") === "true";
+    setPickerExpanded(!isOpen);
+  });
   document.querySelectorAll('input[name="model-type"]').forEach((r) => {
     r.addEventListener("change", resetCloudConnIndicator);
   });
 
   document.querySelectorAll(".preset-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
+      document.querySelectorAll(".preset-pill").forEach((other) => {
+        other.setAttribute("aria-pressed", String(other === btn));
+      });
       cfgModelName.value = btn.getAttribute("data-name") || "";
       cfgProviderUrl.value = btn.getAttribute("data-url") || "";
       selectedPresetProv = btn.getAttribute("data-prov") || "custom";
       selectedPresetZero = btn.getAttribute("data-zero") === "true";
+      const isLocalPreset = btn.getAttribute("data-local") === "true";
       cfgApiKey.dataset.zeroKey = selectedPresetZero ? "true" : "false";
       const mtype = btn.getAttribute("data-type") || "chat";
       const radio = document.querySelector(`input[name="model-type"][value="${mtype}"]`);
       if (radio) radio.checked = true;
+      discoveredCloudModels = [];
+      if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+      setPickerExpanded(false);
+      setDiscoverStatus("", "");
+      setDiscoverNotice("");
+      syncCustomPortTrustVisibility(false, false);
       resetCloudConnIndicator();
-      if (selectedPresetZero) {
+      if (isLocalPreset) {
+        cfgApiKey.value = "";
+      } else if (selectedPresetZero) {
         cfgApiKey.value = "zero-key-open";
       } else {
         cfgApiKey.value = "";
@@ -22771,12 +25162,108 @@ function setupCloudKeys() {
     });
   });
 
+  btnFetchCloudModels?.addEventListener("click", async () => {
+    const providerUrl = cfgProviderUrl.value.trim();
+    const apiKey = cfgApiKey.value.trim();
+    const trustPort = Boolean(cfgTrustLoopbackPort?.checked);
+    const isLoopbackTarget = parseLoopbackPort(providerUrl) !== null;
+
+    if (!providerUrl) {
+      setDiscoverStatus("fail", "Missing URL");
+      showToast("Please enter a Provider / Base URL first.", "warning");
+      return;
+    }
+
+    if (!isInternetOnline() && !isLoopbackTarget) {
+      openOnlineConsentModal("internet");
+      return;
+    }
+
+    btnFetchCloudModels.disabled = true;
+    if (btnFetchCloudModelsLabel) btnFetchCloudModelsLabel.textContent = "Fetching...";
+    setDiscoverStatus("loading", "Fetching /models...");
+    setDiscoverNotice("");
+
+    try {
+      const res = await fetch(`${API_BASE}/api/cloud/discover_models`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider_url: providerUrl,
+          api_key: apiKey,
+          provider: selectedPresetProv || "custom",
+          trust_loopback_port: trustPort,
+        }),
+      });
+      const data = await res.json();
+      const ms = Math.round((data.latency_sec || 0) * 1000);
+      if (data.success) {
+        discoveredCloudModels = Array.isArray(data.models) ? data.models : [];
+        if (typeof data.trusted_port === "number") {
+          const prev = Array.isArray(window.__trustedLoopbackPorts)
+            ? window.__trustedLoopbackPorts
+            : [];
+          if (!prev.includes(data.trusted_port)) {
+            window.__trustedLoopbackPorts = [...prev, data.trusted_port];
+          }
+          syncCustomPortTrustVisibility(false, false);
+        }
+        if (cfgModelSearch) cfgModelSearch.value = "";
+        if (discoveredCloudModels.length > 0) {
+          if (cfgModelName && !cfgModelName.value.trim()) {
+            cfgModelName.value = discoveredCloudModels[0];
+          }
+          if (btnToggleModelPicker) btnToggleModelPicker.hidden = false;
+          renderDiscoveredModelOptions("");
+          setPickerExpanded(true);
+          const plural = discoveredCloudModels.length === 1 ? "model" : "models";
+          setDiscoverStatus("ok", `${discoveredCloudModels.length} ${plural} found in ${ms}ms`);
+          setDiscoverNotice("");
+        } else {
+          if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+          setPickerExpanded(false);
+          setDiscoverStatus("warn", `0 models in ${ms}ms`);
+          setDiscoverNotice(
+            "Endpoint responded but returned no models. Enter a model ID manually in Model Name."
+          );
+        }
+      } else if (data.needs_loopback_trust) {
+        discoveredCloudModels = [];
+        if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+        setPickerExpanded(false);
+        syncCustomPortTrustVisibility(true, true);
+        setDiscoverStatus("warn", `Port :${data.loopback_port} needs trust`);
+        setDiscoverNotice(data.error || "Enable 'Trust custom localhost port' and retry Fetch Models.");
+      } else {
+        discoveredCloudModels = [];
+        if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+        setPickerExpanded(false);
+        const isUnsupported = Boolean(data.unsupported);
+        setDiscoverStatus(isUnsupported ? "warn" : "fail", isUnsupported ? "/models unavailable" : "Discovery failed");
+        setDiscoverNotice(
+          data.error || "Could not fetch /models. You can still type the model ID manually.",
+          !isUnsupported
+        );
+      }
+    } catch (err) {
+      discoveredCloudModels = [];
+      if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+      setPickerExpanded(false);
+      setDiscoverStatus("fail", "Discovery error");
+      setDiscoverNotice(`Could not query /models (${err.message}). Enter the model ID manually.`, true);
+    } finally {
+      btnFetchCloudModels.disabled = false;
+      if (btnFetchCloudModelsLabel) btnFetchCloudModelsLabel.textContent = "Fetch Models";
+    }
+  });
+
   btnTestCloudModel?.addEventListener("click", async () => {
     const modelName = cfgModelName.value.trim();
     const providerUrl = cfgProviderUrl.value.trim();
     let apiKey = cfgApiKey.value.trim();
     const modelType = document.querySelector('input[name="model-type"]:checked')?.value || "chat";
-    const isLoopbackGw = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):(3001|11434)(\/|$)/i.test(providerUrl);
+    const trustPort = Boolean(cfgTrustLoopbackPort?.checked);
+    const isLoopbackGw = isAllowedLocalLoopbackUrl(providerUrl);
     if (!apiKey && (selectedPresetZero || isLoopbackGw)) {
       apiKey = "zero-key-open";
     }
@@ -22806,6 +25293,7 @@ function setupCloudKeys() {
           provider_url: providerUrl,
           api_key: apiKey,
           model_type: modelType,
+          trust_loopback_port: trustPort,
         }),
       });
       const data = await res.json();
@@ -22844,7 +25332,8 @@ function setupCloudKeys() {
     const providerUrl = cfgProviderUrl.value.trim();
     let apiKey = cfgApiKey.value.trim();
     const modelType = document.querySelector('input[name="model-type"]:checked')?.value || "chat";
-    const isLoopbackGw = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):(3001|11434)(\/|$)/i.test(providerUrl);
+    const trustPort = Boolean(cfgTrustLoopbackPort?.checked);
+    const isLoopbackGw = isAllowedLocalLoopbackUrl(providerUrl);
     if (!apiKey && (selectedPresetZero || isLoopbackGw)) {
       apiKey = "zero-key-open";
     }
@@ -22864,6 +25353,7 @@ function setupCloudKeys() {
           api_key: apiKey,
           model_type: modelType,
           provider: selectedPresetProv || "custom",
+          trust_loopback_port: trustPort,
         }),
       });
       const data = await res.json();
@@ -23222,6 +25712,12 @@ async function loadCloudModels() {
     }
     const customList = data.configured_models || [];
     window.__configuredCloudModels = customList;
+    window.__trustedLoopbackPorts = Array.isArray(data.trusted_loopback_ports)
+      ? data.trusted_loopback_ports
+      : [];
+    window.__allowedLoopbackPorts = Array.isArray(data.allowed_loopback_ports)
+      ? data.allowed_loopback_ports
+      : [11434, 3001, 1234, 1337, 8000, 8080, 10000];
     renderConfiguredCloudModels(customList, data.active_model, providersArr);
 
     populateModelSelectors(availableModels);
@@ -24479,13 +26975,15 @@ function setupHumanizerTool() {
   document.getElementById("btn-humanizer-copy")?.addEventListener("click", async () => {
     const out = outputEl.value;
     if (!out) return;
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+      showToast("Could not copy humanized text to clipboard.", "error");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(out);
       showToast("Humanized text copied to clipboard.", "success", "Copied");
     } catch (_e) {
-      outputEl.select();
-      document.execCommand("copy");
-      showToast("Copied to clipboard.", "success", "Copied");
+      showToast("Could not copy humanized text to clipboard.", "error");
     }
   });
   document.getElementById("btn-humanizer-clear")?.addEventListener("click", () => {
@@ -26190,6 +28688,7 @@ const HUGUR_REPORT_ISSUE_URL = "https://github.com/hirushasuhan/Project-HUGUR/is
 
 let _diagConsoleInitialized = false;
 let _diagActiveSubTab = "sidecars";
+let _diagTabsController = null;
 let _diagRequestInFlight = false;
 let _settingsHealthMenusInitialized = false;
 
@@ -26426,15 +28925,20 @@ async function refreshRuntimeDiagnostics(options = {}) {
 
 function switchRuntimeDiagSubTab(subTab) {
   _diagActiveSubTab = subTab === "traces" ? "traces" : "sidecars";
-  document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
-    const active = btn.getAttribute("data-diag-tab") === _diagActiveSubTab;
-    btn.classList.toggle("active", active);
-    btn.setAttribute("aria-selected", active ? "true" : "false");
-  });
-  ["sidecars", "traces"].forEach((key) => {
-    const panel = document.getElementById(`diag-panel-${key}`);
-    if (panel) panel.classList.toggle("active", key === _diagActiveSubTab);
-  });
+  if (_diagTabsController) {
+    _diagTabsController.sync(_diagActiveSubTab);
+  } else {
+    document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
+      const active = btn.getAttribute("data-diag-tab") === _diagActiveSubTab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      btn.setAttribute("tabindex", active ? "0" : "-1");
+    });
+    ["sidecars", "traces"].forEach((key) => {
+      const panel = document.getElementById(`diag-panel-${key}`);
+      if (panel) panel.classList.toggle("hidden", key !== _diagActiveSubTab);
+    });
+  }
   refreshRuntimeDiagnostics({ includeCounts: false });
 }
 
@@ -26549,11 +29053,26 @@ function initRuntimeDiagnosticsConsole() {
 
   setupSettingsHealthMenus();
 
-  document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "sidecars");
+  if (typeof AriaTabController !== "undefined" && AriaTabController && typeof AriaTabController.createTablist === "function") {
+    _diagTabsController = AriaTabController.createTablist({
+      container: ".runtime-diag-tabs",
+      tabSelector: ".runtime-diag-tab",
+      idPrefix: "diag-tab",
+      label: "Runtime Diagnostics Views",
+      getKey: (btn) => btn.getAttribute("data-diag-tab"),
+      getPanel: (key) => document.getElementById(`diag-panel-${key}`),
+      onSelect: (key) => {
+        _diagActiveSubTab = key === "traces" ? "traces" : "sidecars";
+        refreshRuntimeDiagnostics({ includeCounts: false });
+      },
     });
-  });
+  } else {
+    document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "sidecars");
+      });
+    });
+  }
 
   const btnDiagRefresh = document.getElementById("btn-diag-refresh");
   if (btnDiagRefresh) {
@@ -26709,7 +29228,7 @@ async function refreshRuntimeDiagnosticsSummary() {
 
   const [sidecarRes, traceRes] = await Promise.allSettled([
     fetch(`${API_BASE}/api/system/sidecars`).then((r) => (r.ok ? r.json() : null)),
-    fetch(`${API_BASE}/api/traces/recent`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${API_BASE}/api/traces/recent?summary=1`).then((r) => (r.ok ? r.json() : null)),
   ]);
 
   if (sidecarRes.status === "fulfilled" && sidecarRes.value) {
@@ -26722,15 +29241,29 @@ async function refreshRuntimeDiagnosticsSummary() {
   }
 
   if (docTracesEl) {
-    if (traceRes.status === "fulfilled" && traceRes.value && Array.isArray(traceRes.value.spans)) {
-      const spans = traceRes.value.spans;
-      if (spans.length === 0) {
-        docTracesEl.textContent = "0 recent spans";
+    if (traceRes.status === "fulfilled" && traceRes.value) {
+      const tv = traceRes.value;
+      const summary = tv.summary && typeof tv.summary === "object" ? tv.summary : tv;
+      if (typeof summary.count === "number") {
+        if (summary.count === 0) {
+          docTracesEl.textContent = "0 recent spans";
+        } else {
+          const cap = summary.latest_capability_id || summary.latest_name || "span";
+          const errCount = typeof summary.error_count === "number" ? summary.error_count : 0;
+          docTracesEl.textContent = `${summary.count} spans (${errCount} err · last: ${cap})`;
+        }
+      } else if (Array.isArray(tv.spans)) {
+        const spans = tv.spans;
+        if (spans.length === 0) {
+          docTracesEl.textContent = "0 recent spans";
+        } else {
+          const latest = spans[0];
+          const cap = latest.capability_id || latest.name || "span";
+          const errCount = spans.filter((s) => s.status === "error" || s.ok === false).length;
+          docTracesEl.textContent = `${spans.length} spans (${errCount} err · last: ${cap})`;
+        }
       } else {
-        const latest = spans[0];
-        const cap = latest.capability_id || latest.name || "span";
-        const errCount = spans.filter((s) => s.status === "error" || s.ok === false).length;
-        docTracesEl.textContent = `${spans.length} spans (${errCount} err · last: ${cap})`;
+        docTracesEl.textContent = "Unavailable";
       }
     } else {
       docTracesEl.textContent = "Unavailable";
@@ -26806,25 +29339,15 @@ function buildDiagnosticsPlainTextSummary(exportData) {
 }
 
 async function copyTextToClipboardSafe(text) {
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (_) {}
+  if (!navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+    return false;
   }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.setAttribute("readonly", "");
-  ta.style.position = "fixed";
-  ta.style.opacity = "0";
-  document.body.appendChild(ta);
-  ta.select();
-  let ok = false;
   try {
-    ok = document.execCommand("copy");
-  } catch (_) {}
-  document.body.removeChild(ta);
-  return ok;
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 async function copyDiagnosticsSummary() {
@@ -27194,6 +29717,7 @@ function setupDeveloperLogsAndHealth() {
 
   // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS) & Escape for popover
   document.addEventListener("keydown", (e) => {
+    if (shouldBlockGlobalShortcutForModal(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
       e.preventDefault();
       closePopover();
@@ -28239,60 +30763,15 @@ async function applySoftwareUpdateAndRestart() {
 
 // Helpers
 function escapeHtml(text) {
-  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.escapeHtml === "function") {
-    return window.HugurMarkdownCore.escapeHtml(text);
-  }
-  if (!text) return "";
-  return String(text)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
+  return window.HugurMarkdownCore.escapeHtml(text);
 }
 
 function renderScrollableCodeRegion(contentHtml, options = {}) {
-  const {
-    label = "Scrollable code block",
-    preClass = "",
-    codeClass = "",
-    wrapInCode = false,
-  } = options || {};
-  const normalizedLabel = String(label || "Scrollable code block").trim() || "Scrollable code block";
-  const classes = ["a11y-scroll-region"];
-  if (preClass) {
-    for (const cls of String(preClass).trim().split(/\s+/)) {
-      if (cls && !classes.includes(cls)) classes.push(cls);
-    }
-  }
-  const inner = wrapInCode
-    ? `<code${codeClass ? ` class="${escapeHtml(codeClass)}"` : ""}>${contentHtml}</code>`
-    : contentHtml;
-  return `<pre class="${escapeHtml(classes.join(" "))}" tabindex="0" role="region" aria-label="${escapeHtml(normalizedLabel)}">${inner}</pre>`;
+  return window.HugurMarkdownCore.renderScrollableCodeRegion(contentHtml, options);
 }
 
 function renderAccessibleTable(headersHtml, rowsHtml, options = {}) {
-  const {
-    wrapperClass = "md-table-wrap",
-    tableClass = "md-table",
-    caption = "Data table",
-    ariaLabel = "",
-    ariaLabelledBy = "",
-  } = options || {};
-  const safeCaption = String(caption || "Data table").trim() || "Data table";
-  const wrapClasses = ["a11y-scroll-region"];
-  if (wrapperClass) {
-    for (const cls of String(wrapperClass).trim().split(/\s+/)) {
-      if (cls && !wrapClasses.includes(cls)) wrapClasses.push(cls);
-    }
-  }
-  const regionNameAttr = ariaLabelledBy
-    ? `aria-labelledby="${escapeHtml(String(ariaLabelledBy).trim())}"`
-    : `aria-label="${escapeHtml(String(ariaLabel || safeCaption).trim())}"`;
-  const thead = `<thead><tr>${(Array.isArray(headersHtml) ? headersHtml : []).map((h) => `<th scope="col">${h}</th>`).join("")}</tr></thead>`;
-  const tbody = `<tbody>${(Array.isArray(rowsHtml) ? rowsHtml : []).join("")}</tbody>`;
-  const tableClassAttr = tableClass ? ` class="${escapeHtml(String(tableClass).trim())}"` : "";
-  return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
+  return window.HugurMarkdownCore.renderAccessibleTable(headersHtml, rowsHtml, options);
 }
 
 function _visPctClass(pct, invertHighGood = false) {
@@ -28521,295 +31000,58 @@ function renderRichVisualCard(v) {
 }
 
 function _renderColorProgressBar(pct, inverse = false, note = "") {
-  const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-  let cls = "meter-good";
-  if (inverse) {
-    cls = cleanPct >= 88 ? "meter-crit" : (cleanPct >= 68 ? "meter-warn" : "meter-good");
-  } else {
-    cls = cleanPct >= 70 ? "meter-good" : (cleanPct >= 40 ? "meter-warn" : "meter-crit");
-  }
-  const safeNote = note ? ` <span class="chat-meter-note">${escapeHtml(note)}</span>` : "";
-  return `<span class="chat-meter-wrap" title="${cleanPct}%"><span class="chat-meter-track"><span class="chat-meter-fill ${cls}" style="width: ${Math.max(4, cleanPct)}%;"></span></span><span class="chat-meter-pct ${cls}">${cleanPct}%</span>${safeNote}</span>`;
+  return window.HugurMarkdownCore._renderColorProgressBar(pct, inverse, note);
 }
 
 function _applyInlineMd(rawEscaped) {
-  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore._applyInlineMd === "function") {
-    return window.HugurMarkdownCore._applyInlineMd(rawEscaped);
-  }
-  let s = rawEscaped;
-  // Convert legacy `[#####]` / `[###..]` or colored emoji percentage badges to crisp Red/Yellow/Green bars
-  const barSpans = [];
-  s = s.replace(
-    /(?:<strong>)?(\d{1,3})%(?:<\/strong>)?\s*(?:`)?\[([#.]{3,10})\](?:`)?/gi,
-    (_, pctStr) => {
-      const idx = barSpans.length;
-      barSpans.push(_renderColorProgressBar(parseInt(pctStr, 10), false));
-      return `__COLOR_BAR_${idx}__`;
-    }
-  );
-  s = s.replace(/`?\[(#+)(\.*)\]`?/g, (_, hashes, dots) => {
-    const total = Math.max(1, hashes.length + dots.length);
-    const pct = Math.round((hashes.length / total) * 100);
-    const idx = barSpans.length;
-    barSpans.push(_renderColorProgressBar(pct, false));
-    return `__COLOR_BAR_${idx}__`;
-  });
-  s = s.replace(/(?:🟢|🟡|🔴)\s*(\d{1,3})%(?:\s*\((Strong|Fair|Weak)\))?/gi, (_, pctStr, lbl) => {
-    const idx = barSpans.length;
-    barSpans.push(_renderColorProgressBar(parseInt(pctStr, 10), false, lbl || ""));
-    return `__COLOR_BAR_${idx}__`;
-  });
-  // Inline code first (protect inner chars cleanly)
-  const codeSpans = [];
-  s = s.replace(/`([^`]+)`/g, (_, inner) => {
-    const idx = codeSpans.length;
-    codeSpans.push(`<code class="font-mono-target">${inner}</code>`);
-    return `__INLINE_CODE_${idx}__`;
-  });
-  // Markdown links [text](url)
-  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, lbl, rawUrl) => {
-    const clean = sanitizeUrl(rawUrl.replace(/&amp;/g, "&"));
-    return `<a href="${escapeHtml(clean)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`;
-  });
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
-  s = s.replace(/__INLINE_CODE_(\d+)__/g, (_, idx) => codeSpans[Number(idx)] || "");
-  s = s.replace(/__COLOR_BAR_(\d+)__/g, (_, idx) => barSpans[Number(idx)] || "");
-  return s;
+  return window.HugurMarkdownCore._applyInlineMd(rawEscaped);
 }
 
 function _isMdTableRow(line) {
-  const t = line.trim();
-  return t.startsWith("|") && t.endsWith("|") && t.split("|").length >= 3;
+  return window.HugurMarkdownCore._isMdTableRow(line);
 }
 
 function _isMdTableSep(line) {
-  const t = line.trim();
-  if (!t.includes("|") || !t.includes("-")) return false;
-  return /^\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(t);
+  return window.HugurMarkdownCore._isMdTableSep(line);
 }
 
 function _splitTableCells(line) {
-  const inner = line.trim().replace(/^\|/, "").replace(/\|$/, "");
-  return inner.split("|").map((c) => c.trim());
+  return window.HugurMarkdownCore._splitTableCells(line);
 }
 
 function _buildCodeBlockHeaderInnerHtml(language) {
-  return `<span class="code-lang font-mono-target">${language}</span><button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+  return window.HugurMarkdownCore._buildCodeBlockHeaderInnerHtml(language);
 }
 
 function _buildCodeBlockHtml(lang, code) {
-  const rawLang = (lang || "").trim();
-  const language = escapeHtml(rawLang || "code");
-  const codeRegion = renderScrollableCodeRegion(escapeHtml(String(code || "").trim()), {
-    label: rawLang ? `Code block (${rawLang})` : "Code block",
-    wrapInCode: true,
-    codeClass: `language-${rawLang || "code"} font-mono-target`,
-  });
-  return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div>${codeRegion}</div>`;
+  return window.HugurMarkdownCore._buildCodeBlockHtml(lang, code);
 }
 
 function _buildMdTableHeaderMeta(headers) {
-  return headers.map((h) => {
-    const hdr = String(h || "").toLowerCase();
-    return {
-      isPctCol: /(signal|usage|used|battery|health|load|progress|confidence|score)/.test(hdr),
-      inverse: /(usage|used|load)/.test(hdr),
-    };
-  });
+  return window.HugurMarkdownCore._buildMdTableHeaderMeta(headers);
 }
 
 function _renderMdTableRowCellsHtml(escapedLine, headerMeta) {
-  const cells = _splitTableCells(escapedLine);
-  return cells.map((c, cIdx) => {
-    const meta = headerMeta[cIdx];
-    if (meta && meta.isPctCol) {
-      const plainCell = String(c || "").replace(/<[^>]+>/g, "").trim();
-      const pctOnly = plainCell.match(/^(\d{1,3}(?:\.\d+)?)%$/);
-      if (pctOnly) {
-        return `<td>${_renderColorProgressBar(parseFloat(pctOnly[1]), meta.inverse)}</td>`;
-      }
-    }
-    return `<td>${_applyInlineMd(c)}</td>`;
-  }).join("");
+  return window.HugurMarkdownCore._renderMdTableRowCellsHtml(escapedLine, headerMeta);
 }
 
 function formatMarkdown(text) {
-  if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.formatMarkdown === "function") {
-    return window.HugurMarkdownCore.formatMarkdown(text);
-  }
-  if (!text) return "";
-  // Extract fenced code blocks before escaping/block parsing
-  const codeBlocks = [];
-  let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(_buildCodeBlockHtml(lang, code));
-    return `\n__CODE_BLOCK_${idx}__\n`;
-  });
-  // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
-  withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(_buildCodeBlockHtml(lang, code));
-    return `\n__CODE_BLOCK_${idx}__\n`;
-  });
-
-  const lines = escapeHtml(withPlaceholders).split(/\r?\n/);
-  const out = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const rawLine = lines[i];
-    const trimmed = rawLine.trim();
-
-    if (!trimmed) {
-      i++;
-      continue;
-    }
-
-    const cbMatch = trimmed.match(/^__CODE_BLOCK_(\d+)__$/);
-    if (cbMatch) {
-      out.push(codeBlocks[Number(cbMatch[1])] || "");
-      i++;
-      continue;
-    }
-
-    // Markdown Table
-    if (i + 1 < lines.length && _isMdTableRow(rawLine) && _isMdTableSep(lines[i + 1])) {
-      const headers = _splitTableCells(rawLine);
-      const headerMeta = _buildMdTableHeaderMeta(headers);
-      i += 2;
-      const rows = [];
-      while (i < lines.length && _isMdTableRow(lines[i])) {
-        rows.push(lines[i]);
-        i++;
-      }
-      const headerCells = headers.map((h) => _applyInlineMd(h));
-      const bodyRows = rows.map((rLine) => `<tr>${_renderMdTableRowCellsHtml(rLine, headerMeta)}</tr>`);
-      out.push(renderAccessibleTable(headerCells, bodyRows, {
-        wrapperClass: "md-table-wrap",
-        tableClass: "md-table",
-        caption: "Chat data table",
-        ariaLabel: "Chat data table",
-      }));
-      continue;
-    }
-
-    // Horizontal Rule
-    if (/^[-*_]{3,}$/.test(trimmed)) {
-      out.push("<hr />");
-      i++;
-      continue;
-    }
-
-    // Headings
-    if (trimmed.startsWith("#### ")) {
-      out.push(`<h4>${_applyInlineMd(trimmed.slice(5))}</h4>`);
-      i++;
-      continue;
-    }
-    if (trimmed.startsWith("### ")) {
-      out.push(`<h3>${_applyInlineMd(trimmed.slice(4))}</h3>`);
-      i++;
-      continue;
-    }
-    if (trimmed.startsWith("## ")) {
-      out.push(`<h2>${_applyInlineMd(trimmed.slice(3))}</h2>`);
-      i++;
-      continue;
-    }
-    if (trimmed.startsWith("# ")) {
-      out.push(`<h2>${_applyInlineMd(trimmed.slice(2))}</h2>`);
-      i++;
-      continue;
-    }
-
-    // Blockquote
-    if (trimmed.startsWith("&gt; ")) {
-      const bq = [];
-      while (i < lines.length && lines[i].trim().startsWith("&gt; ")) {
-        bq.push(_applyInlineMd(lines[i].trim().slice(5)));
-        i++;
-      }
-      out.push(`<blockquote>${bq.join("<br />")}</blockquote>`);
-      continue;
-    }
-
-    // Unordered list
-    if (/^[-*]\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
-        items.push(`<li>${_applyInlineMd(lines[i].trim().replace(/^[-*]\s+/, ""))}</li>`);
-        i++;
-      }
-      out.push(`<ul class="md-list">${items.join("")}</ul>`);
-      continue;
-    }
-
-    // Ordered list
-    if (/^\d+\.\s+/.test(trimmed)) {
-      const items = [];
-      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
-        items.push(`<li>${_applyInlineMd(lines[i].trim().replace(/^\d+\.\s+/, ""))}</li>`);
-        i++;
-      }
-      out.push(`<ol class="md-list">${items.join("")}</ol>`);
-      continue;
-    }
-
-    // Paragraph block (accumulate consecutive plain lines until blank or block start)
-    const para = [];
-    while (i < lines.length) {
-      const l = lines[i].trim();
-      if (
-        !l ||
-        /^__CODE_BLOCK_\d+__$/.test(l) ||
-        /^#{1,4}\s/.test(l) ||
-        /^[-*_]{3,}$/.test(l) ||
-        l.startsWith("&gt; ") ||
-        /^[-*]\s+/.test(l) ||
-        /^\d+\.\s+/.test(l) ||
-        (i + 1 < lines.length && _isMdTableRow(lines[i]) && _isMdTableSep(lines[i + 1]))
-      ) {
-        break;
-      }
-      para.push(_applyInlineMd(l));
-      i++;
-    }
-    if (para.length) {
-      out.push(`<p>${para.join("<br />")}</p>`);
-    }
-  }
-
-  return out.join("\n");
+  return window.HugurMarkdownCore.formatMarkdown(text);
 }
 
 // Clipboard & Regenerate Utilities
 function copyToClipboard(content, btnEl) {
   if (!content) return;
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(content).then(() => {
-      onCopySuccess(btnEl);
-    }).catch(() => {
-      fallbackCopy(content, btnEl);
-    });
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(content))
+      .then(() => {
+        onCopySuccess(btnEl);
+      })
+      .catch(() => {
+        showToast("Could not copy to clipboard", "error");
+      });
   } else {
-    fallbackCopy(content, btnEl);
-  }
-}
-
-function fallbackCopy(content, btnEl) {
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = content;
-    ta.style.position = "fixed";
-    ta.style.left = "-9999px";
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    document.execCommand("copy");
-    document.body.removeChild(ta);
-    onCopySuccess(btnEl);
-  } catch (e) {
     showToast("Could not copy to clipboard", "error");
   }
 }
@@ -28842,6 +31084,31 @@ document.addEventListener("click", (e) => {
   const copyBtn = e.target.closest(".btn-copy-code, [data-action='copy-code-block']");
   if (copyBtn) {
     copyCodeBlock(copyBtn);
+    return;
+  }
+
+  const cancelPendingAttBtn = e.target.closest("[data-action='cancel-pending-attachment']");
+  if (cancelPendingAttBtn) {
+    cancelPendingAttachment(cancelPendingAttBtn.dataset.pendingId || "");
+    return;
+  }
+
+  const previewChatAttBtn = e.target.closest("[data-action='preview-chat-attachment']");
+  if (previewChatAttBtn) {
+    const idx = Number(previewChatAttBtn.dataset.attIdx);
+    if (!Number.isNaN(idx) && idx >= 0 && idx < currentChatAttachments.length) {
+      openAttachmentPreviewModal(currentChatAttachments[idx]);
+    }
+    return;
+  }
+
+  const previewHistoryAttBtn = e.target.closest("[data-action='preview-history-attachment']");
+  if (previewHistoryAttBtn) {
+    const key = previewHistoryAttBtn.dataset.attPreviewKey || "";
+    const att = key ? renderedAttachmentPreviewRegistry.get(key) : null;
+    if (att) {
+      openAttachmentPreviewModal(att);
+    }
     return;
   }
 
@@ -29243,8 +31510,14 @@ function setupDesktopContextMenu() {
 
   // Desktop Global Shortcuts & Browser Interceptions
   window.addEventListener("keydown", (e) => {
+    if (shouldBlockGlobalShortcutForModal(e)) return;
     const modKey = e.ctrlKey || e.metaKey;
-    const isEditableTarget = isEditableKeyboardTarget(e.target);
+    const target = e.target;
+    const isEditableTarget = Boolean(
+      target &&
+        (target.isContentEditable ||
+          target.closest?.("input, textarea, select, [contenteditable='true']"))
+    );
 
     // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
     if (modKey && e.shiftKey && !e.altKey && (e.key === "D" || e.key === "d")) {
@@ -29279,11 +31552,8 @@ function setupDesktopContextMenu() {
       return;
     }
 
-    // 2c. Keyboard Shortcuts Help: Ctrl + / (or Cmd + /) or ? outside inputs
-    if (
-      (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) ||
-      (!modKey && !e.altKey && e.key === "?" && !isEditableTarget)
-    ) {
+    // 2c. Keyboard Shortcuts Help: Ctrl + / (or Cmd + /)
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) {
       e.preventDefault();
       toggleShortcutsHelpModal();
       return;
@@ -29304,10 +31574,9 @@ function setupDesktopContextMenu() {
       return;
     }
 
-    // 3. Tab switching shortcuts: Ctrl + 1..8 (when not typing in an input)
-    if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "8") {
-      const isInput = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA");
-      if (!isInput) {
+    // 3. Tab switching shortcuts: Ctrl/Cmd + 1..8 (when not inside an editable target)
+    if (modKey && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "8") {
+      if (!isEditableTarget) {
         e.preventDefault();
         const tabs = ["chat", "cowork", "projects", "skills", "models", "cloud", "developer", "settings"];
         const idx = parseInt(e.key, 10) - 1;
@@ -29805,38 +32074,50 @@ async function loadCoworkData() {
       });
 
       tasksTable.querySelectorAll(".btn-pause-task").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          const tid = e.target.getAttribute("data-id");
-          await fetch("http://127.0.0.1:8765/api/cowork/tasks/pause", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: tid })
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-id");
+          const result = await runBridgeAction("/api/cowork/tasks/pause", {
+            body: { task_id: tid },
+            button: btn,
+            busyLabel: "Pausing...",
+            errorTitle: "Pause Task Failed",
+            errorMessage: "Could not pause the task.",
           });
-          loadCoworkData();
+          if (result.ok) {
+            await loadCoworkData();
+          }
         });
       });
 
       tasksTable.querySelectorAll(".btn-resume-task").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          const tid = e.target.getAttribute("data-id");
-          await fetch("http://127.0.0.1:8765/api/cowork/tasks/resume", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: tid })
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-id");
+          const result = await runBridgeAction("/api/cowork/tasks/resume", {
+            body: { task_id: tid },
+            button: btn,
+            busyLabel: "Resuming...",
+            errorTitle: "Resume Task Failed",
+            errorMessage: "Could not resume the task.",
           });
-          loadCoworkData();
+          if (result.ok) {
+            await loadCoworkData();
+          }
         });
       });
 
       tasksTable.querySelectorAll(".btn-cancel-task").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          const tid = e.target.getAttribute("data-id");
-          await fetch("http://127.0.0.1:8765/api/cowork/tasks/cancel", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: tid })
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-id");
+          const result = await runBridgeAction("/api/cowork/tasks/cancel", {
+            body: { task_id: tid },
+            button: btn,
+            busyLabel: "Cancelling...",
+            errorTitle: "Cancel Task Failed",
+            errorMessage: "Could not cancel the task.",
           });
-          loadCoworkData();
+          if (result.ok) {
+            await loadCoworkData();
+          }
         });
       });
 
@@ -29872,14 +32153,18 @@ async function loadCoworkData() {
       });
 
       tasksTable.querySelectorAll(".btn-complete-task").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          const tid = e.target.getAttribute("data-id");
-          await fetch("http://127.0.0.1:8765/api/cowork/tasks/complete", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: tid, summary: "Completed by user in UI" })
+        btn.addEventListener("click", async () => {
+          const tid = btn.getAttribute("data-id");
+          const result = await runBridgeAction("/api/cowork/tasks/complete", {
+            body: { task_id: tid, summary: "Completed by user in UI" },
+            button: btn,
+            busyLabel: "Completing...",
+            errorTitle: "Complete Task Failed",
+            errorMessage: "Could not mark the task complete.",
           });
-          loadCoworkData();
+          if (result.ok) {
+            await loadCoworkData();
+          }
         });
       });
     } else {
@@ -29910,6 +32195,8 @@ let _runtimeSseController = null;
 let _runtimeSseConnected = false;
 let _runtimeSseReconnectAttempt = 0;
 let _runtimeSseReconnectTimer = null;
+let _runtimeSsePaused = false;
+let _runtimeSseVisibilityBound = false;
 let _lastRuntimeSnapshot = null;
 let _lastResidencySig = "";
 
@@ -30026,38 +32313,6 @@ function _getRuntimeResidencySignature(snap) {
   return `${String(snap.state || "IDLE").toUpperCase()}|${snap.active_model || ""}|${resParts}`;
 }
 
-function updateModelTriggerStatusBadge() {
-  const badge = document.getElementById("cmd-model-status-badge");
-  if (!badge) return;
-  const current = (typeof activeModel !== "undefined" && activeModel)
-    ? activeModel
-    : (typeof headerModelSelect !== "undefined" && headerModelSelect ? headerModelSelect.value : "");
-  if (!_isLocalRuntimeModelName(current)) {
-    badge.classList.add("hidden");
-    badge.classList.remove("is-loaded", "is-loading", "is-standby");
-    return;
-  }
-  const snap = _lastRuntimeSnapshot || {};
-  const state = String(snap.state || "IDLE").toUpperCase();
-  const isLoading = state === "LOADING" && _rtModelNamesMatch(snap.active_model || "", current);
-  const isLoaded = Boolean(_getResidentEngineForModel(current, snap));
-
-  badge.classList.remove("hidden", "is-loaded", "is-loading", "is-standby");
-  if (isLoading) {
-    badge.textContent = "Loading";
-    badge.classList.add("is-loading");
-    badge.title = `Warming ${current} weights into memory...`;
-  } else if (isLoaded) {
-    badge.textContent = "Loaded";
-    badge.classList.add("is-loaded");
-    badge.title = `${current} is resident in GPU/RAM memory`;
-  } else {
-    badge.textContent = "Standby";
-    badge.classList.add("is-standby");
-    badge.title = `${current} is installed on disk (not loaded in VRAM)`;
-  }
-}
-
 function renderRuntimeTelemetry(data) {
   if (!data || typeof data !== "object") return;
   _lastRuntimeSnapshot = data;
@@ -30084,6 +32339,7 @@ function renderRuntimeTelemetry(data) {
   const progressWrap = document.getElementById("rt-load-progress-wrap");
   const progressFill = document.getElementById("rt-load-progress-fill");
   const progressText = document.getElementById("rt-load-progress-text");
+  const vramGaugeBtn = document.getElementById("rt-vram-gauge-btn");
   const vramFill = document.getElementById("rt-vram-fill");
   const vramText = document.getElementById("rt-vram-text");
   const ramText = document.getElementById("rt-ram-text");
@@ -30147,16 +32403,40 @@ function renderRuntimeTelemetry(data) {
 
   if (vramFill && vramText) {
     vramFill.classList.remove("vram-warn", "vram-crit");
+    vramText.classList.remove("vram-warn", "vram-crit");
     if (vramTotalMb && vramTotalMb > 0) {
       const usedGbStr = vramUsedMb != null ? _formatGbFromMb(vramUsedMb) : "0.0";
       const totalGbStr = _formatGbFromMb(vramTotalMb);
       vramFill.style.width = `${vramPct}%`;
-      if (vramPct >= 90) vramFill.classList.add("vram-crit");
-      else if (vramPct >= 75) vramFill.classList.add("vram-warn");
-      vramText.textContent = `VRAM ${usedGbStr} / ${totalGbStr} GB (${vramPct}%)`;
+      let vramSuffix = "";
+      let vramAriaState = "";
+      if (vramPct >= 90) {
+        vramFill.classList.add("vram-crit");
+        vramText.classList.add("vram-crit");
+        vramSuffix = " \u26a0 (Critical)";
+        vramAriaState = ", Critical VRAM";
+      } else if (vramPct >= 75) {
+        vramFill.classList.add("vram-warn");
+        vramText.classList.add("vram-warn");
+        vramSuffix = " \u26a0 (High)";
+        vramAriaState = ", High VRAM";
+      }
+      vramText.textContent = `VRAM ${usedGbStr} / ${totalGbStr} GB (${vramPct}%)${vramSuffix}`;
+      if (vramGaugeBtn) {
+        vramGaugeBtn.setAttribute(
+          "aria-label",
+          `VRAM ${usedGbStr} of ${totalGbStr} GB used (${vramPct}%)${vramAriaState}. Toggle VRAM and Engine Inspector drawer`
+        );
+      }
     } else {
       vramFill.style.width = "0%";
       vramText.textContent = "VRAM N/A (CPU)";
+      if (vramGaugeBtn) {
+        vramGaugeBtn.setAttribute(
+          "aria-label",
+          "VRAM not available (CPU mode). Toggle VRAM and Engine Inspector drawer"
+        );
+      }
     }
   }
 
@@ -30173,23 +32453,67 @@ function renderRuntimeTelemetry(data) {
   // 2. Collapsible Right-Side VRAM & Engine Inspector Drawer
   const drawerBarFill = document.getElementById("vram-drawer-bar-fill");
   const drawerBreakdown = document.getElementById("vram-drawer-breakdown");
+  const drawerStatusNote = document.getElementById("vram-drawer-status-note");
   const drawerRam = document.getElementById("vram-drawer-ram");
   const enginesListEl = document.getElementById("vram-drawer-engines-list");
   const evictAllBtn = document.getElementById("btn-vram-evict-all");
 
   if (drawerBarFill && drawerBreakdown) {
     drawerBarFill.classList.remove("vram-warn", "vram-crit");
+    drawerBreakdown.classList.remove("vram-warn", "vram-crit");
     if (vramTotalMb && vramTotalMb > 0) {
       drawerBarFill.style.width = `${vramPct}%`;
-      if (vramPct >= 90) drawerBarFill.classList.add("vram-crit");
-      else if (vramPct >= 75) drawerBarFill.classList.add("vram-warn");
+      let drawerSuffix = "";
+      let nextLevel = "normal";
+      if (vramPct >= 90) {
+        drawerBarFill.classList.add("vram-crit");
+        drawerBreakdown.classList.add("vram-crit");
+        drawerSuffix = " \u26a0 (Critical)";
+        nextLevel = "crit";
+      } else if (vramPct >= 75) {
+        drawerBarFill.classList.add("vram-warn");
+        drawerBreakdown.classList.add("vram-warn");
+        drawerSuffix = " \u26a0 (High)";
+        nextLevel = "warn";
+      }
       const usedGbStr = vramUsedMb != null ? _formatGbFromMb(vramUsedMb) : "0.0";
       const freeGbStr = vramFreeMb != null ? _formatGbFromMb(vramFreeMb) : _formatGbFromMb(vramTotalMb);
       const totalGbStr = _formatGbFromMb(vramTotalMb);
-      drawerBreakdown.textContent = `${usedGbStr} GB Used · ${freeGbStr} GB Free · ${totalGbStr} GB Total`;
+      drawerBreakdown.textContent = `${usedGbStr} GB Used · ${freeGbStr} GB Free · ${totalGbStr} GB Total${drawerSuffix}`;
+      if (drawerStatusNote) {
+        const prevLevel = drawerStatusNote.dataset.vramLevel || "normal";
+        drawerStatusNote.classList.remove("vram-warn", "vram-crit");
+        if (nextLevel === "crit") {
+          drawerStatusNote.classList.add("vram-crit");
+          drawerStatusNote.classList.remove("hidden");
+          if (prevLevel !== nextLevel) {
+            drawerStatusNote.textContent = `\u26a0 Critical VRAM usage (${vramPct}%): unload or switch to a smaller model to avoid memory errors.`;
+          }
+        } else if (nextLevel === "warn") {
+          drawerStatusNote.classList.add("vram-warn");
+          drawerStatusNote.classList.remove("hidden");
+          if (prevLevel !== nextLevel) {
+            drawerStatusNote.textContent = `\u26a0 High VRAM usage (${vramPct}%): available GPU memory headroom is tight.`;
+          }
+        } else {
+          drawerStatusNote.classList.add("hidden");
+          if (prevLevel !== nextLevel) {
+            drawerStatusNote.textContent = "";
+          }
+        }
+        drawerStatusNote.dataset.vramLevel = nextLevel;
+      }
     } else {
       drawerBarFill.style.width = "0%";
       drawerBreakdown.textContent = "No dedicated NVIDIA GPU detected (CPU / Shared RAM)";
+      if (drawerStatusNote) {
+        drawerStatusNote.classList.remove("vram-warn", "vram-crit");
+        drawerStatusNote.classList.add("hidden");
+        if ((drawerStatusNote.dataset.vramLevel || "normal") !== "normal") {
+          drawerStatusNote.textContent = "";
+        }
+        drawerStatusNote.dataset.vramLevel = "normal";
+      }
     }
   }
 
@@ -30315,6 +32639,20 @@ async function ejectLocalEngine(engine = "all", model = "", triggerBtn = null) {
   }
 }
 
+function _isRuntimeWindowHidden() {
+  if (typeof isAppWindowHidden === "function") {
+    return Boolean(isAppWindowHidden());
+  }
+  return typeof document !== "undefined" && Boolean(document.hidden);
+}
+
+function clearRuntimeSseReconnectTimer() {
+  if (_runtimeSseReconnectTimer) {
+    clearTimeout(_runtimeSseReconnectTimer);
+    _runtimeSseReconnectTimer = null;
+  }
+}
+
 function stopRuntimePollingFallback() {
   if (_memOptTimer) {
     clearTimeout(_memOptTimer);
@@ -30322,49 +32660,96 @@ function stopRuntimePollingFallback() {
   }
 }
 
+function disconnectRuntimeTelemetryStream({ paused = false } = {}) {
+  _runtimeSsePaused = Boolean(paused);
+  clearRuntimeSseReconnectTimer();
+  stopRuntimePollingFallback();
+  _runtimeSseConnected = false;
+  if (_runtimeSseController) {
+    const prevController = _runtimeSseController;
+    _runtimeSseController = null;
+    try { prevController.abort(); } catch (_) {}
+  }
+}
+
+function pauseRuntimeTelemetryStream() {
+  disconnectRuntimeTelemetryStream({ paused: true });
+}
+
+function resumeRuntimeTelemetryStream() {
+  _runtimeSsePaused = false;
+  _runtimeSseReconnectAttempt = 0;
+  if (_isRuntimeWindowHidden()) return;
+  clearRuntimeSseReconnectTimer();
+  if (!_runtimeSseConnected && !_runtimeSseController) {
+    connectRuntimeTelemetryStream();
+  }
+}
+
+function bindRuntimeTelemetryVisibility() {
+  if (_runtimeSseVisibilityBound || typeof registerVisibilityListener !== "function") {
+    return;
+  }
+  _runtimeSseVisibilityBound = true;
+  registerVisibilityListener((hidden) => {
+    if (hidden) {
+      pauseRuntimeTelemetryStream();
+    } else {
+      resumeRuntimeTelemetryStream();
+    }
+  });
+}
+
 function startRuntimePollingFallback() {
-  if (_runtimeSseConnected) return;
+  if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) return;
   updateRuntimeStreamBadge("polling");
   if (_memOptTimer) return;
   const scheduleNext = () => {
+    if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) {
+      stopRuntimePollingFallback();
+      return;
+    }
     _memOptTimer = setTimeout(async () => {
       _memOptTimer = null;
-      if (_runtimeSseConnected) {
+      if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) {
         stopRuntimePollingFallback();
         return;
       }
-      if (typeof document !== "undefined" && document.hidden) {
-        scheduleNext();
-        return;
-      }
       await refreshMemoryOptimizerPill(false);
-      if (!_runtimeSseConnected) {
+      if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
         scheduleNext();
       }
     }, 5000);
   };
   refreshMemoryOptimizerPill(false).finally(() => {
-    if (!_runtimeSseConnected && !_memOptTimer) {
+    if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden() && !_memOptTimer) {
       scheduleNext();
     }
   });
 }
 
 function scheduleRuntimeSseReconnect() {
-  if (_runtimeSseReconnectTimer) return;
+  if (_runtimeSseReconnectTimer || _runtimeSsePaused || _isRuntimeWindowHidden()) return;
   const delayMs = Math.min(30000, 1000 * Math.pow(2, Math.min(_runtimeSseReconnectAttempt, 5)));
   _runtimeSseReconnectAttempt += 1;
   startRuntimePollingFallback();
   _runtimeSseReconnectTimer = setTimeout(() => {
     _runtimeSseReconnectTimer = null;
+    if (_runtimeSsePaused || _isRuntimeWindowHidden()) return;
     connectRuntimeTelemetryStream();
   }, delayMs);
 }
 
 async function connectRuntimeTelemetryStream() {
+  clearRuntimeSseReconnectTimer();
+  if (_runtimeSsePaused || _isRuntimeWindowHidden()) {
+    disconnectRuntimeTelemetryStream({ paused: _runtimeSsePaused });
+    return;
+  }
   if (_runtimeSseController) {
-    try { _runtimeSseController.abort(); } catch (_) {}
+    const prevController = _runtimeSseController;
     _runtimeSseController = null;
+    try { prevController.abort(); } catch (_) {}
   }
   const controller = new AbortController();
   _runtimeSseController = controller;
@@ -30376,6 +32761,7 @@ async function connectRuntimeTelemetryStream() {
       headers: { Accept: "text/event-stream" },
       signal: controller.signal,
     });
+    if (controller.signal.aborted || _runtimeSseController !== controller) return;
     if (!res.ok || !res.body) {
       throw new Error(`SSE status ${res.status}`);
     }
@@ -30391,7 +32777,7 @@ async function connectRuntimeTelemetryStream() {
 
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done || controller.signal.aborted || _runtimeSseController !== controller) break;
       buffer += decoder.decode(value, { stream: true });
       let sepIdx;
       while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
@@ -30420,11 +32806,14 @@ async function connectRuntimeTelemetryStream() {
       }
     }
   } catch (err) {
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted || _runtimeSseController !== controller) return;
   }
 
+  if (_runtimeSseController === controller) {
+    _runtimeSseController = null;
+  }
   _runtimeSseConnected = false;
-  if (!controller.signal.aborted) {
+  if (!controller.signal.aborted && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
     scheduleRuntimeSseReconnect();
   }
 }
@@ -30607,6 +32996,7 @@ function updateUnifiedHeaderTrigger() {
   const fitSep = document.getElementById("cmd-trigger-fit-sep");
   const fitEl = document.getElementById("cmd-trigger-fit");
   const memEl = document.getElementById("cmd-trigger-mem");
+  const warnEl = document.getElementById("cmd-trigger-warn");
   const barFill = document.getElementById("header-vram-bar-fill");
 
   const displayName = _activeTriggerLabel || activeModel || "Auto (Balanced Routing)";
@@ -30661,18 +33051,64 @@ function updateUnifiedHeaderTrigger() {
       pct = Math.max(0, Math.min(100, (usedRamMb / totalRamMb) * 100));
     }
     memEl.textContent = `${availGb}G RAM · ${vramStr}`;
+    const vramTight = hasVram && vramFreeMb != null && (vramFreeMb < 1024 || (vramFreeMb / vramTotalMb) < 0.15);
+    const isMemLow = Boolean(availMb < 1500 || vramTight);
+    const isVramCrit = Boolean(hasVram && pct >= 95);
+    const isVramWarn = Boolean(hasVram && pct >= 80 && pct < 95);
     if (trigger) {
-      const vramTight = hasVram && vramFreeMb != null && (vramFreeMb < 1024 || (vramFreeMb / vramTotalMb) < 0.15);
-      trigger.classList.toggle("mem-low", Boolean(availMb < 1500 || vramTight));
+      trigger.classList.toggle("mem-low", isMemLow);
     }
     if (barFill) {
       barFill.style.width = `${pct.toFixed(0)}%`;
-      barFill.classList.toggle("vram-crit", pct >= 95);
-      barFill.classList.toggle("vram-warn", pct >= 80 && pct < 95);
+      barFill.classList.toggle("vram-crit", isVramCrit);
+      barFill.classList.toggle("vram-warn", isVramWarn);
+    }
+    if (warnEl) {
+      warnEl.classList.remove("is-crit");
+      warnEl.textContent = "";
+      if (isVramCrit || isVramWarn || isMemLow) {
+        const shortText = isVramCrit ? "\u26a0 Crit" : (isVramWarn ? "\u26a0 High" : "\u26a0 Low");
+        const detailText = isVramCrit ? "ical VRAM" : (isVramWarn ? " VRAM" : " memory");
+        warnEl.appendChild(document.createTextNode(shortText));
+        const detailSpan = document.createElement("span");
+        detailSpan.className = "cmd-trigger-warn-detail";
+        detailSpan.textContent = detailText;
+        warnEl.appendChild(detailSpan);
+        if (isVramCrit) {
+          warnEl.classList.add("is-crit");
+        }
+        warnEl.classList.remove("hidden");
+      } else {
+        warnEl.classList.add("hidden");
+      }
     }
   }
 
   updateModelTriggerStatusBadge();
+
+  if (trigger) {
+    const ariaParts = [`Model: ${displayName}`];
+    const statusBadge = document.getElementById("cmd-model-status-badge");
+    if (statusBadge && !statusBadge.classList.contains("hidden") && statusBadge.textContent.trim()) {
+      ariaParts.push(statusBadge.textContent.trim());
+    }
+    if (memEl && memEl.textContent.trim()) {
+      ariaParts.push(memEl.textContent.trim());
+    }
+    const warningLabels = [];
+    if (barFill && barFill.classList.contains("vram-crit")) {
+      warningLabels.push("Critical VRAM");
+    } else if (barFill && barFill.classList.contains("vram-warn")) {
+      warningLabels.push("High VRAM");
+    }
+    if (trigger.classList.contains("mem-low")) {
+      warningLabels.push("Low memory");
+    }
+    if (warningLabels.length > 0) {
+      ariaParts.push(`Warning: ${warningLabels.join(", ")}`);
+    }
+    trigger.setAttribute("aria-label", ariaParts.join(" · "));
+  }
 }
 
 function renderUnifiedMemoryPane(data) {
@@ -31331,16 +33767,27 @@ function setupMemoryOptimizer() {
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("beforeunload", () => {
-      if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
-        try { _runtimeSseController.abort(); } catch (_) {}
-      }
-      if (typeof stopRuntimePollingFallback === "function") {
-        stopRuntimePollingFallback();
+      if (typeof disconnectRuntimeTelemetryStream === "function") {
+        disconnectRuntimeTelemetryStream({ paused: true });
+      } else {
+        if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
+          try { _runtimeSseController.abort(); } catch (_) {}
+        }
+        if (typeof stopRuntimePollingFallback === "function") {
+          stopRuntimePollingFallback();
+        }
       }
     });
   }
 
-  if (typeof connectRuntimeTelemetryStream === "function") {
+  if (typeof bindRuntimeTelemetryVisibility === "function") {
+    bindRuntimeTelemetryVisibility();
+  }
+
+  if (
+    typeof connectRuntimeTelemetryStream === "function"
+    && !(typeof _isRuntimeWindowHidden === "function" && _isRuntimeWindowHidden())
+  ) {
     connectRuntimeTelemetryStream();
   }
 
@@ -31408,16 +33855,23 @@ function _formatBytesShort(bytes) {
   return `${b} B`;
 }
 
-function switchHubTab(tabName) {
+function switchHubTab(tabName, options = {}) {
+  const moveFocus = Boolean(options && options.moveFocus);
   _hubState.activeTab = tabName;
+  let activeBtn = null;
   document.querySelectorAll(".hub-tab-btn").forEach((btn) => {
     const active = btn.dataset.hubTab === tabName;
     btn.classList.toggle("active", active);
     btn.setAttribute("aria-selected", String(active));
+    btn.setAttribute("tabindex", active ? "0" : "-1");
+    if (active) activeBtn = btn;
   });
   document.querySelectorAll(".hub-tab-panel").forEach((panel) => {
     panel.classList.toggle("active", panel.id === `hub-panel-${tabName}`);
   });
+  if (moveFocus && activeBtn && typeof activeBtn.focus === "function") {
+    activeBtn.focus();
+  }
   if (tabName === "local") {
     loadHubWatchFolders();
     loadInstalledModels();
@@ -31429,8 +33883,25 @@ function switchHubTab(tabName) {
 }
 
 function initModelHub() {
-  document.querySelectorAll(".hub-tab-btn").forEach((btn) => {
+  const hubTabs = Array.from(document.querySelectorAll(".hub-tab-btn"));
+  hubTabs.forEach((btn, idx) => {
     btn.addEventListener("click", () => switchHubTab(btn.dataset.hubTab));
+    btn.addEventListener("keydown", (ev) => {
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") {
+        nextIdx = (idx + 1) % hubTabs.length;
+      } else if (ev.key === "ArrowLeft") {
+        nextIdx = (idx - 1 + hubTabs.length) % hubTabs.length;
+      } else if (ev.key === "Home") {
+        nextIdx = 0;
+      } else if (ev.key === "End") {
+        nextIdx = hubTabs.length - 1;
+      }
+      if (nextIdx !== -1 && hubTabs[nextIdx]) {
+        ev.preventDefault();
+        switchHubTab(hubTabs[nextIdx].dataset.hubTab, { moveFocus: true });
+      }
+    });
   });
 
   const searchInput = document.getElementById("hub-search-input");
@@ -31444,8 +33915,11 @@ function initModelHub() {
 
   document.querySelectorAll("#hub-registry-filter .hub-seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll("#hub-registry-filter .hub-seg-btn").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
+      document.querySelectorAll("#hub-registry-filter .hub-seg-btn").forEach((b) => {
+        const isSelected = b === btn;
+        b.classList.toggle("active", isSelected);
+        b.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      });
       _hubState.registry = btn.dataset.registry || "all";
       loadHubSearch();
     });
@@ -31612,27 +34086,30 @@ function renderHubModelList(models) {
   }
 
   models.forEach((m) => {
-    const card = document.createElement("article");
+    const card = document.createElement("button");
+    card.type = "button";
     const isSel = m.id === _hubState.selectedModelId && m.registry === _hubState.selectedRegistry;
     card.className = `hub-model-card${isSel ? " selected" : ""}`;
+    card.setAttribute("aria-pressed", isSel ? "true" : "false");
     card.dataset.modelId = m.id;
+    card.dataset.registry = m.registry || "";
 
     const fit = m.fit || { fit_badge: "CPU OFFLOAD", fit_level: "muted" };
     const regLabel = m.registry === "huggingface" ? "Hugging Face" : "Ollama";
     const countWord = m.registry === "ollama" ? "pulls" : "downloads";
 
     card.innerHTML = `
-      <div class="hub-model-card-top">
-        <div style="min-width:0;">
-          <h4 class="hub-model-title">${escapeHtml(m.name || m.id)}</h4>
-          <div class="hub-model-meta">
+      <span class="hub-model-card-top">
+        <span class="hub-model-card-body">
+          <span class="hub-model-title">${escapeHtml(m.name || m.id)}</span>
+          <span class="hub-model-meta">
             <span class="hub-pill">${escapeHtml(regLabel)}</span>
             <span class="hub-pill mono">${escapeHtml(m.params || "—")}</span>
             <span class="text-muted font-mono">${escapeHtml(_formatDownloads(m.downloads))} ${countWord}</span>
-          </div>
-        </div>
+          </span>
+        </span>
         <span class="hub-fit-badge ${escapeHtml(fit.fit_level || "muted")}">${escapeHtml(fit.fit_badge || "CPU OFFLOAD")}</span>
-      </div>
+      </span>
     `;
     card.addEventListener("click", () => selectHubModel(m));
     listEl.appendChild(card);
@@ -31646,8 +34123,11 @@ async function selectHubModel(modelSummary) {
   _hubState.includeMmproj = false;
   _hubState.targetRuntime = modelSummary.registry === "ollama" ? "ollama" : "llama.cpp";
 
+  const targetRegistry = modelSummary.registry || "";
   document.querySelectorAll(".hub-model-card").forEach((c) => {
-    c.classList.toggle("selected", c.dataset.modelId === modelSummary.id);
+    const isMatch = c.dataset.modelId === modelSummary.id && (c.dataset.registry || "") === targetRegistry;
+    c.classList.toggle("selected", isMatch);
+    c.setAttribute("aria-pressed", isMatch ? "true" : "false");
   });
 
   const insp = document.getElementById("hub-model-inspector");
@@ -31668,6 +34148,33 @@ async function selectHubModel(modelSummary) {
   } catch (err) {
     _hubState.selectedDetail = modelSummary;
     renderHubInspector(modelSummary);
+  }
+}
+
+function updateHubInspectorQuantFit(detail, insp) {
+  if (!detail || !insp) return;
+  const quants = detail.quantizations || [];
+  const activeQuant = quants[_hubState.selectedQuantIdx] || quants[0] || null;
+  const fit = (activeQuant && activeQuant.fit) || detail.fit || {
+    fit_badge: "CPU OFFLOAD",
+    fit_level: "muted",
+    gpu_layers: 0,
+    total_layers: detail.num_layers || 32,
+    estimated_vram_gb: 0,
+  };
+  const fitSummary = `${fit.fit_badge || "CPU OFFLOAD"} · ${fit.gpu_layers || 0}/${fit.total_layers || 32} GPU layers · ${fit.estimated_vram_gb || 0} GB VRAM`;
+  const fitBox = (typeof insp.querySelector === "function" && insp.querySelector("#hub-inspector-fit-box"))
+    || document.getElementById("hub-inspector-fit-box");
+  if (fitBox) {
+    fitBox.className = `hub-fit-readout ${fit.fit_level || "muted"}`;
+    fitBox.textContent = fitSummary;
+  }
+  if (typeof insp.querySelectorAll === "function") {
+    insp.querySelectorAll(".hub-quant-option").forEach((opt) => {
+      const radio = typeof opt.querySelector === "function" ? opt.querySelector('input[name="hub-quant-radio"]') : null;
+      const isSelected = radio ? (Number(radio.value) || 0) === _hubState.selectedQuantIdx : false;
+      opt.classList.toggle("active", isSelected);
+    });
   }
 }
 
@@ -31756,7 +34263,7 @@ function renderHubInspector(detail) {
   insp.querySelectorAll('input[name="hub-quant-radio"]').forEach((radio) => {
     radio.addEventListener("change", () => {
       _hubState.selectedQuantIdx = Number(radio.value) || 0;
-      renderHubInspector(detail);
+      updateHubInspectorQuantFit(detail, insp);
     });
   });
 
@@ -32080,9 +34587,10 @@ function renderHubQueue(jobs) {
 }
 
 let _modalA11yInitialized = false;
+let _modalA11yController = null;
 
 function setupModalAccessibilityController() {
-  if (_modalA11yInitialized) return;
+  if (_modalA11yInitialized) return _modalA11yController;
   _modalA11yInitialized = true;
 
   const FOCUSABLE_SELECTOR = [
@@ -32106,10 +34614,31 @@ function setupModalAccessibilityController() {
     "api-key-remove-modal",
   ]);
   const SKIP_INERT_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"]);
+  const INERT_EXEMPT_ATTR =
+    (typeof window !== "undefined" &&
+      window.HugurA11y &&
+      typeof window.HugurA11y.INERT_EXEMPT_ATTR === "string" &&
+      window.HugurA11y.INERT_EXEMPT_ATTR) ||
+    "data-a11y-inert-exempt";
+  const INERT_EXEMPT_SELECTOR = `[${INERT_EXEMPT_ATTR}="true"]`;
 
   const openStack = []; // [{ modal, previousFocus }]
   const focusHistory = [];
   const inertedElements = new Set();
+
+  function isInertExempt(el) {
+    if (!el) return false;
+    if (typeof el.getAttribute === "function" && el.getAttribute(INERT_EXEMPT_ATTR) === "true") {
+      return true;
+    }
+    if (typeof el.matches === "function" && el.matches(INERT_EXEMPT_SELECTOR)) {
+      return true;
+    }
+    if (typeof el.querySelector === "function" && el.querySelector(INERT_EXEMPT_SELECTOR)) {
+      return true;
+    }
+    return false;
+  }
 
   function recordFocus(el) {
     if (!el || el === document || el === window) return;
@@ -32138,6 +34667,8 @@ function setupModalAccessibilityController() {
       const topModal = openStack[openStack.length - 1].modal;
       if (topModal && isModalVisible(topModal)) {
         const toastContainer = document.getElementById("toast-container");
+        const livePolite = document.getElementById("hugur-a11y-live-polite");
+        const liveAssertive = document.getElementById("hugur-a11y-live-assertive");
         const ancestors = new Set();
 
         let cur = topModal;
@@ -32152,7 +34683,10 @@ function setupModalAccessibilityController() {
           for (const sibling of parent.children) {
             if (ancestors.has(sibling)) continue;
             if (SKIP_INERT_TAGS.has(sibling.tagName)) continue;
+            if (isInertExempt(sibling)) continue;
             if (toastContainer && (sibling === toastContainer || sibling.contains(toastContainer))) continue;
+            if (livePolite && (sibling === livePolite || sibling.contains(livePolite))) continue;
+            if (liveAssertive && (sibling === liveAssertive || sibling.contains(liveAssertive))) continue;
             desiredInert.add(sibling);
           }
         }
@@ -32213,6 +34747,7 @@ function setupModalAccessibilityController() {
     const nodes = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR));
     const visible = nodes.filter((el) => {
       if (!el || !el.isConnected) return false;
+      if (el.getAttribute("tabindex") === "-1" || el.tabIndex < 0) return false;
       if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
       if (el.closest(".hidden") || el.closest("[hidden]")) return false;
       if (el.closest("[inert]")) return false;
@@ -32335,16 +34870,32 @@ function setupModalAccessibilityController() {
     }
   }
 
-  function onModalClosed(modal) {
+  function onModalClosed(modal, options = {}) {
     if (modal.classList.contains("hidden") && modal.style && modal.style.display) {
       modal.style.display = "";
     }
     const idx = openStack.findIndex((entry) => entry.modal === modal);
-    if (idx === -1) return;
+    if (idx === -1) return null;
     const [entry] = openStack.splice(idx, 1);
     syncInertState();
-    restoreFocus(entry.previousFocus);
+    if (!options.skipRestoreFocus) {
+      restoreFocus(entry.previousFocus);
+    }
+    return entry.previousFocus || null;
   }
+
+  function closeModalSync(modal, options = {}) {
+    if (!modal) return null;
+    return onModalClosed(modal, options);
+  }
+
+  _modalA11yController = {
+    closeModalSync,
+    restoreFocus,
+    hasOpenModal: () =>
+      openStack.length > 0 ||
+      Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR)).some(isModalVisible),
+  };
 
   function syncOpenModals() {
     const allModals = Array.from(document.querySelectorAll(MANAGED_DIALOG_SELECTOR));
@@ -32462,6 +35013,12 @@ function setupModalAccessibilityController() {
           return;
         }
         break;
+      case "mcp-secret-modal":
+        if (typeof closeMcpSecretModal === "function") {
+          closeMcpSecretModal();
+          return;
+        }
+        break;
       case "skill-distill-modal": {
         const btn = document.getElementById("btn-close-skill-modal");
         if (btn) {
@@ -32470,6 +35027,24 @@ function setupModalAccessibilityController() {
         }
         break;
       }
+      case "attachment-preview-modal":
+        if (typeof closeAttachmentPreviewModal === "function") {
+          closeAttachmentPreviewModal();
+          return;
+        }
+        break;
+      case "command-palette-modal":
+        if (typeof closeCommandPalette === "function") {
+          closeCommandPalette();
+          return;
+        }
+        break;
+      case "shortcuts-help-modal":
+        if (typeof closeShortcutsHelpModal === "function") {
+          closeShortcutsHelpModal();
+          return;
+        }
+        break;
       default:
         break;
     }
@@ -32566,14 +35141,106 @@ function setupModalAccessibilityController() {
       }
     }
   }, true);
+
+  function getTopModal() {
+    syncOpenModals();
+    if (openStack.length === 0) return null;
+    const topModal = openStack[openStack.length - 1].modal;
+    return topModal && isModalVisible(topModal) ? topModal : null;
+  }
+
+  function hasOpenModal() {
+    return getTopModal() !== null;
+  }
+
+  function closeModal(modal, options = {}) {
+    if (!modal) return { closed: false, previousFocus: null };
+    const skipRestoreFocus = Boolean(
+      options && typeof options === "object" && !(options instanceof Event) && options.skipRestoreFocus
+    );
+
+    let idx = openStack.findIndex((entry) => entry.modal === modal);
+    let wasOpen = idx !== -1;
+    let previousFocus = null;
+
+    if (!wasOpen && isModalVisible(modal)) {
+      wasOpen = true;
+      previousFocus = findPreviousFocusFor(modal);
+    }
+
+    modal.classList.add("hidden");
+    if (modal.style && modal.style.display) {
+      modal.style.display = "";
+    }
+
+    idx = openStack.findIndex((entry) => entry.modal === modal);
+    if (idx !== -1) {
+      const [entry] = openStack.splice(idx, 1);
+      previousFocus = entry.previousFocus || previousFocus;
+    }
+
+    if (wasOpen) {
+      syncInertState();
+      if (!skipRestoreFocus) {
+        restoreFocus(previousFocus);
+      }
+    }
+
+    return { closed: wasOpen, previousFocus };
+  }
+
+  _modalA11yController = {
+    hasOpenModal,
+    getTopModal,
+    closeModal,
+    restoreFocus,
+  };
+  return _modalA11yController;
+}
+
+function shouldBlockGlobalShortcutForModal(e) {
+  const topModal = _modalA11yController
+    ? _modalA11yController.getTopModal()
+    : Array.from(document.querySelectorAll(".modal-backdrop, #chat-interactive-dock"))
+        .filter(isElementVisibleOverlay)
+        .pop() || null;
+  if (!topModal) return false;
+
+  const modKey = Boolean(e && (e.ctrlKey || e.metaKey));
+  const key = String((e && e.key) || "");
+
+  // Allow Ctrl+K / Cmd+K to close Command Palette when it is topmost
+  if (
+    topModal.id === "command-palette-modal" &&
+    modKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    (key === "k" || key === "K")
+  ) {
+    return false;
+  }
+
+  // Allow Ctrl+/ / Cmd+/ to close Keyboard Shortcuts Help modal when it is topmost
+  if (
+    topModal.id === "shortcuts-help-modal" &&
+    modKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    (key === "/" || (e && e.code === "Slash"))
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 // ==========================================================================
-// Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/ or ?)
+// Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/)
 // ==========================================================================
 
 let _paletteFlatItems = [];
 let _paletteActiveIndex = 0;
+let _paletteLastAnnouncedCount = null;
 
 function isEditableKeyboardTarget(target) {
   if (!target || !(target instanceof Element)) return false;
@@ -32680,14 +35347,22 @@ function buildCommandPaletteGroups(rawQuery) {
 
   // 2. SAVED CHATS
   const sessionItems = (chatSessions || [])
-    .filter((s) => matches(s.title || "New Conversation", getChatDraft(s.id)))
+    .filter((s) => {
+      if (!q) return true;
+      if (matches(s.title || "New Conversation", getChatDraft(s.id))) return true;
+      return typeof matchesChatSearch === "function" ? matchesChatSearch(s, rawQuery) : false;
+    })
     .slice(0, q ? 12 : 5)
     .map((s) => {
       const isCurrent = s.id === activeSessionId;
       const meta = isCurrent ? "Active" : (hasChatDraft(s.id) ? "Draft saved" : "");
+      const bodySnippet = q && typeof getChatSearchSnippet === "function"
+        ? getChatSearchSnippet(s, rawQuery, 84)
+        : "";
       return {
         id: `chat:${s.id}`,
         label: s.title || "New Conversation",
+        sub: bodySnippet || undefined,
         meta,
         run: () => {
           switchTab("chat");
@@ -32785,54 +35460,138 @@ function buildCommandPaletteGroups(rawQuery) {
 
 function updateCommandPaletteSelection(nextIndex) {
   const listEl = document.getElementById("command-palette-list");
-  if (!listEl || !_paletteFlatItems.length) return;
+  const input = document.getElementById("command-palette-input");
+  if (!listEl || !_paletteFlatItems.length) {
+    input?.removeAttribute("aria-activedescendant");
+    return;
+  }
   _paletteActiveIndex = ((nextIndex % _paletteFlatItems.length) + _paletteFlatItems.length) % _paletteFlatItems.length;
   const buttons = listEl.querySelectorAll(".command-palette-item");
+  let activeOptionId = "";
   buttons.forEach((btn, idx) => {
     const isAct = idx === _paletteActiveIndex;
     btn.classList.toggle("active", isAct);
     btn.setAttribute("aria-selected", isAct ? "true" : "false");
     if (isAct) {
+      activeOptionId = btn.id || "";
       btn.scrollIntoView({ block: "nearest" });
     }
   });
+  if (input) {
+    if (activeOptionId) {
+      input.setAttribute("aria-activedescendant", activeOptionId);
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
 }
 
 function executeCommandPaletteItem(item) {
   if (!item || typeof item.run !== "function") return;
-  closeCommandPalette();
+  const closeResult = closeCommandPalette({ skipRestoreFocus: true });
   item.run();
+
+  const hasOpenModal = Boolean(_modalA11yController && _modalA11yController.hasOpenModal());
+  const appContainer = document.querySelector(".app-container");
+  const active = document.activeElement;
+  const focusedInsideApp = Boolean(
+    appContainer &&
+    active &&
+    active !== document.body &&
+    appContainer.contains(active)
+  );
+
+  if (!hasOpenModal && !focusedInsideApp && closeResult && closeResult.previousFocus) {
+    if (_modalA11yController && typeof _modalA11yController.restoreFocus === "function") {
+      _modalA11yController.restoreFocus(closeResult.previousFocus);
+    } else if (typeof closeResult.previousFocus.focus === "function") {
+      try { closeResult.previousFocus.focus(); } catch (_) {}
+    }
+  }
 }
 
-function renderCommandPalette(rawQuery = "") {
+function renderCommandPalette(rawQuery = "", opts = {}) {
   const listEl = document.getElementById("command-palette-list");
+  const input = document.getElementById("command-palette-input");
   if (!listEl) return;
+
+  const trimmedQuery = String(rawQuery || "").trim();
+  const rerunPalette = () => {
+    const modal = document.getElementById("command-palette-modal");
+    const input = document.getElementById("command-palette-input");
+    if (modal && !modal.classList.contains("hidden")) {
+      renderCommandPalette(input ? input.value : rawQuery);
+    }
+    if (typeof renderChatHistorySidebar === "function") {
+      renderChatHistorySidebar();
+    }
+  };
+  if (
+    trimmedQuery &&
+    typeof chatHistoryStore !== "undefined" &&
+    typeof chatHistoryStore.needsSearchBackfill === "function" &&
+    chatHistoryStore.needsSearchBackfill(chatSessions)
+  ) {
+    chatHistoryStore.ensureSearchIndexBackfill(rerunPalette);
+  }
+
+  const backfillState =
+    typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
+      ? chatHistoryStore.getSearchBackfillState()
+      : { status: "idle", total: 0, indexed: 0, error: null };
+
+  let statusBannerHtml = "";
+  if (trimmedQuery && backfillState.status === "running") {
+    statusBannerHtml = `<div class="command-palette-status" role="status" aria-live="polite">Indexing saved chats...</div>`;
+  } else if (trimmedQuery && backfillState.status === "error") {
+    statusBannerHtml = `
+      <div class="command-palette-error" role="alert">
+        <span>Could not index all older chats for search.</span>
+        <button type="button" class="command-palette-retry-btn" aria-label="Retry indexing saved chats">Retry</button>
+      </div>
+    `;
+  }
 
   const groups = buildCommandPaletteGroups(rawQuery);
   _paletteFlatItems = [];
   _paletteActiveIndex = 0;
 
   if (!groups.length) {
+    if (statusBannerHtml) {
+      listEl.innerHTML = statusBannerHtml;
+      const retryBtn = listEl.querySelector(".command-palette-retry-btn");
+      retryBtn?.addEventListener("click", () => {
+        chatHistoryStore.ensureSearchIndexBackfill(rerunPalette, { forceRetry: true });
+      });
+      return;
+    }
     listEl.innerHTML = `<div class="command-palette-empty">No matching actions, chats, models, or commands.</div>`;
+    input?.removeAttribute("aria-activedescendant");
+    if (opts.announce !== false && _paletteLastAnnouncedCount !== 0) {
+      window.HugurA11y?.announceStatus("No matching commands found.");
+    }
+    _paletteLastAnnouncedCount = 0;
     return;
   }
 
-  let html = "";
+  let html = statusBannerHtml;
   let flatIdx = 0;
-  groups.forEach((group) => {
-    html += `<div class="command-palette-group">`;
-    html += `<div class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
+  groups.forEach((group, groupIdx) => {
+    const groupTitleId = `command-palette-group-title-${groupIdx}`;
+    html += `<div class="command-palette-group" role="group" aria-labelledby="${groupTitleId}">`;
+    html += `<div id="${groupTitleId}" class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
     html += `<div class="command-palette-items">`;
     group.items.forEach((item) => {
       const idx = flatIdx++;
       _paletteFlatItems.push(item);
       const isAct = idx === 0;
+      const optionId = `command-palette-option-${idx}`;
       const rightHtml = item.shortcut
         ? `<kbd class="command-palette-kbd">${escapeHtml(item.shortcut)}</kbd>`
         : (item.meta ? `<span class="command-palette-item-meta">${escapeHtml(item.meta)}</span>` : "");
       const subHtml = item.sub ? `<span class="command-palette-item-sub">${escapeHtml(item.sub)}</span>` : "";
       html += `
-        <button type="button" class="command-palette-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" data-palette-idx="${idx}">
+        <button type="button" id="${optionId}" class="command-palette-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" tabindex="-1" data-palette-idx="${idx}">
           <span class="command-palette-item-main">
             <span class="command-palette-item-label">${escapeHtml(item.label)}</span>
             ${subHtml}
@@ -32845,6 +35604,18 @@ function renderCommandPalette(rawQuery = "") {
   });
 
   listEl.innerHTML = html;
+  const retryBtn = listEl.querySelector(".command-palette-retry-btn");
+  retryBtn?.addEventListener("click", () => {
+    chatHistoryStore.ensureSearchIndexBackfill(rerunPalette, { forceRetry: true });
+  });
+  input?.setAttribute("aria-activedescendant", "command-palette-option-0");
+  const count = _paletteFlatItems.length;
+  if (opts.announce !== false && count !== _paletteLastAnnouncedCount) {
+    const msg = count === 1 ? "1 matching command available." : `${count} matching commands available.`;
+    window.HugurA11y?.announceStatus(msg);
+  }
+  _paletteLastAnnouncedCount = count;
+
   listEl.querySelectorAll(".command-palette-item").forEach((btn) => {
     const idx = parseInt(btn.getAttribute("data-palette-idx"), 10);
     btn.addEventListener("mouseenter", () => updateCommandPaletteSelection(idx));
@@ -32856,22 +35627,35 @@ function openCommandPalette() {
   const modal = document.getElementById("command-palette-modal");
   const input = document.getElementById("command-palette-input");
   if (!modal) return;
-  closeShortcutsHelpModal();
+  closeShortcutsHelpModal({ skipRestoreFocus: true });
   if (activeSessionId && chatInput) {
     setChatDraft(activeSessionId, chatInput.value);
   }
   modal.classList.remove("hidden");
+  _paletteLastAnnouncedCount = null;
   if (input) {
     input.value = "";
-    renderCommandPalette("");
+    input.setAttribute("aria-expanded", "true");
+    renderCommandPalette("", { announce: false });
     input.focus();
   }
 }
 
-function closeCommandPalette() {
+function closeCommandPalette(options = {}) {
   const modal = document.getElementById("command-palette-modal");
-  if (!modal) return;
+  const input = document.getElementById("command-palette-input");
+  if (input) {
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  _paletteLastAnnouncedCount = null;
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
   modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
 }
 
 function toggleCommandPalette() {
@@ -32915,15 +35699,20 @@ function renderShortcutsHelpModal() {
 function openShortcutsHelpModal() {
   const modal = document.getElementById("shortcuts-help-modal");
   if (!modal) return;
-  closeCommandPalette();
+  closeCommandPalette({ skipRestoreFocus: true });
   renderShortcutsHelpModal();
   modal.classList.remove("hidden");
 }
 
-function closeShortcutsHelpModal() {
+function closeShortcutsHelpModal(options = {}) {
   const modal = document.getElementById("shortcuts-help-modal");
-  if (!modal) return;
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
   modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
 }
 
 function toggleShortcutsHelpModal() {
@@ -32960,6 +35749,16 @@ function setupCommandPaletteAndShortcuts() {
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       updateCommandPaletteSelection(_paletteActiveIndex - 1);
+    } else if (e.key === "Home") {
+      if (_paletteFlatItems.length > 0) {
+        e.preventDefault();
+        updateCommandPaletteSelection(0);
+      }
+    } else if (e.key === "End") {
+      if (_paletteFlatItems.length > 0) {
+        e.preventDefault();
+        updateCommandPaletteSelection(_paletteFlatItems.length - 1);
+      }
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (_paletteFlatItems[_paletteActiveIndex]) {
@@ -32996,6 +35795,9 @@ const _devServerState = {
   suggestedPort: null,
   snippetTab: "cursor",
   logFilter: "all",
+  lastLogId: null,
+  lastRenderedFilter: null,
+  logRequestSeq: 0,
   logsPaused: false,
   pollTimer: null,
 };
@@ -33140,81 +35942,133 @@ function _devFormatLatency(ms) {
   return `${Math.round(n)}ms`;
 }
 
-function _devRenderLogs(payload) {
+function _devCreateEmptyLogRow(filter) {
+  const tr = document.createElement("tr");
+  const td = document.createElement("td");
+  td.colSpan = 6;
+  td.className = "dev-logs-empty";
+  td.textContent =
+    filter === "all"
+      ? "No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions."
+      : "No matching server logs for this filter.";
+  tr.appendChild(td);
+  return tr;
+}
+
+function _devCreateLogRow(entry) {
+  const tr = document.createElement("tr");
+
+  const tdTime = document.createElement("td");
+  tdTime.className = "dev-log-time";
+  tdTime.textContent = entry.time_display || "";
+  tr.appendChild(tdTime);
+
+  const tdMethod = document.createElement("td");
+  const mPill = document.createElement("span");
+  mPill.className = "dev-method-pill";
+  mPill.textContent = entry.method || "GET";
+  tdMethod.appendChild(mPill);
+  tr.appendChild(tdMethod);
+
+  const tdPath = document.createElement("td");
+  tdPath.textContent = entry.path || "";
+  if (entry.error) {
+    const errSpan = document.createElement("span");
+    errSpan.className = "dev-log-error-sub";
+    errSpan.title = entry.error;
+    errSpan.textContent = entry.error;
+    tdPath.appendChild(errSpan);
+  }
+  tr.appendChild(tdPath);
+
+  const tdModel = document.createElement("td");
+  const modelSpan = document.createElement("span");
+  modelSpan.textContent = entry.model || "-";
+  tdModel.appendChild(modelSpan);
+  if (entry.stream) {
+    const streamBadge = document.createElement("span");
+    streamBadge.className = "dev-stream-pill";
+    streamBadge.textContent = "stream";
+    tdModel.appendChild(streamBadge);
+  }
+  tr.appendChild(tdModel);
+
+  const tdStatus = document.createElement("td");
+  const st = Number(entry.status || 0);
+  tdStatus.className = st >= 400 ? "dev-status-err" : "dev-status-ok";
+  tdStatus.textContent = entry.status_text || String(st);
+  tr.appendChild(tdStatus);
+
+  const tdLatency = document.createElement("td");
+  tdLatency.className = "dev-col-right";
+  tdLatency.textContent = _devFormatLatency(entry.latency_ms);
+  tr.appendChild(tdLatency);
+
+  return tr;
+}
+
+function _devRenderLogs(payload, options = {}) {
   const tbody = document.getElementById("dev-logs-tbody");
   const countBadge = document.getElementById("dev-logs-count");
   if (!tbody) return;
   const logs = Array.isArray(payload?.logs) ? payload.logs : [];
   const total = Number(payload?.total ?? logs.length);
-  if (countBadge) {
-    countBadge.textContent = `${total} ${total === 1 ? "event" : "events"}`;
+  const latestId = typeof payload?.latest_id === "number" ? payload.latest_id : null;
+  const reset = Boolean(payload?.reset);
+  const filter = options.filter || _devServerState.logFilter || "all";
+  const incremental = Boolean(options.incremental) && !reset;
+
+  const badgeText = `${total} ${total === 1 ? "event" : "events"}`;
+  if (countBadge && countBadge.textContent !== badgeText) {
+    countBadge.textContent = badgeText;
   }
-  tbody.textContent = "";
-  if (logs.length === 0) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 6;
-    td.className = "dev-logs-empty";
-    td.textContent =
-      _devServerState.logFilter === "all"
-        ? "No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions."
-        : "No matching server logs for this filter.";
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+
+  const isShowingEmpty =
+    tbody.children.length === 1 &&
+    Boolean(tbody.firstElementChild?.querySelector(".dev-logs-empty"));
+
+  if (incremental) {
+    if (latestId !== null) {
+      _devServerState.lastLogId = latestId;
+    }
+    _devServerState.lastRenderedFilter = filter;
+    if (logs.length === 0) {
+      if (total === 0 && !isShowingEmpty) {
+        const frag = document.createDocumentFragment();
+        frag.appendChild(_devCreateEmptyLogRow(filter));
+        tbody.textContent = "";
+        tbody.appendChild(frag);
+      }
+      return;
+    }
+    const emptyRow = tbody.querySelector(".dev-logs-empty")?.closest("tr");
+    if (emptyRow && emptyRow.parentElement === tbody) {
+      emptyRow.remove();
+    }
+    const frag = document.createDocumentFragment();
+    for (const entry of logs) {
+      frag.appendChild(_devCreateLogRow(entry));
+    }
+    tbody.insertBefore(frag, tbody.firstChild);
+    while (tbody.children.length > 200) {
+      tbody.removeChild(tbody.lastElementChild);
+    }
     return;
   }
 
-  for (const entry of logs) {
-    const tr = document.createElement("tr");
+  _devServerState.lastLogId = latestId;
+  _devServerState.lastRenderedFilter = filter;
 
-    const tdTime = document.createElement("td");
-    tdTime.className = "dev-log-time";
-    tdTime.textContent = entry.time_display || "";
-    tr.appendChild(tdTime);
-
-    const tdMethod = document.createElement("td");
-    const mPill = document.createElement("span");
-    mPill.className = "dev-method-pill";
-    mPill.textContent = entry.method || "GET";
-    tdMethod.appendChild(mPill);
-    tr.appendChild(tdMethod);
-
-    const tdPath = document.createElement("td");
-    tdPath.textContent = entry.path || "";
-    if (entry.error) {
-      const errSpan = document.createElement("span");
-      errSpan.className = "dev-log-error-sub";
-      errSpan.title = entry.error;
-      errSpan.textContent = entry.error;
-      tdPath.appendChild(errSpan);
+  const frag = document.createDocumentFragment();
+  if (logs.length === 0) {
+    frag.appendChild(_devCreateEmptyLogRow(filter));
+  } else {
+    for (const entry of logs) {
+      frag.appendChild(_devCreateLogRow(entry));
     }
-    tr.appendChild(tdPath);
-
-    const tdModel = document.createElement("td");
-    const modelSpan = document.createElement("span");
-    modelSpan.textContent = entry.model || "-";
-    tdModel.appendChild(modelSpan);
-    if (entry.stream) {
-      const streamBadge = document.createElement("span");
-      streamBadge.className = "dev-stream-pill";
-      streamBadge.textContent = "stream";
-      tdModel.appendChild(streamBadge);
-    }
-    tr.appendChild(tdModel);
-
-    const tdStatus = document.createElement("td");
-    const st = Number(entry.status || 0);
-    tdStatus.className = st >= 400 ? "dev-status-err" : "dev-status-ok";
-    tdStatus.textContent = entry.status_text || String(st);
-    tr.appendChild(tdStatus);
-
-    const tdLatency = document.createElement("td");
-    tdLatency.className = "dev-col-right";
-    tdLatency.textContent = _devFormatLatency(entry.latency_ms);
-    tr.appendChild(tdLatency);
-
-    tbody.appendChild(tr);
   }
+  tbody.textContent = "";
+  tbody.appendChild(frag);
 }
 
 async function fetchDeveloperServerStatus() {
@@ -33228,12 +36082,30 @@ async function fetchDeveloperServerStatus() {
 
 async function fetchDeveloperServerLogs() {
   if (_devServerState.logsPaused) return;
+  const reqFilter = _devServerState.logFilter || "all";
+  const reqSeq = ++_devServerState.logRequestSeq;
+  const useCursor =
+    _devServerState.lastLogId !== null &&
+    _devServerState.lastRenderedFilter === reqFilter;
   try {
-    const q = encodeURIComponent(_devServerState.logFilter || "all");
-    const resp = await fetch(`${API_BASE}/api/local-server/logs?status=${q}&limit=200`);
+    const q = encodeURIComponent(reqFilter);
+    let url = `${API_BASE}/api/local-server/logs?status=${q}&limit=200&include_headers=false`;
+    if (useCursor) {
+      url += `&after_id=${encodeURIComponent(_devServerState.lastLogId)}`;
+    }
+    const resp = await fetch(url);
     if (!resp.ok) return;
     const data = await resp.json();
-    _devRenderLogs(data);
+    if (
+      reqSeq !== _devServerState.logRequestSeq ||
+      reqFilter !== (_devServerState.logFilter || "all")
+    ) {
+      return;
+    }
+    _devRenderLogs(data, {
+      incremental: useCursor && !data?.reset,
+      filter: reqFilter,
+    });
   } catch (_) {}
 }
 
@@ -33525,6 +36397,7 @@ function setupDeveloperLocalServer() {
       document.querySelectorAll("[data-dev-log-filter]").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       _devServerState.logFilter = btn.getAttribute("data-dev-log-filter") || "all";
+      _devServerState.lastLogId = null;
       fetchDeveloperServerLogs();
     });
   });
@@ -33541,12 +36414,18 @@ function setupDeveloperLocalServer() {
   if (clearBtn) {
     clearBtn.addEventListener("click", async () => {
       try {
+        _devServerState.logRequestSeq += 1;
+        _devServerState.lastLogId = null;
+        _devServerState.lastRenderedFilter = null;
         await fetch(`${API_BASE}/api/local-server/logs/clear`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
         });
-        _devRenderLogs({ total: 0, logs: [] });
+        _devRenderLogs(
+          { total: 0, logs: [], reset: true },
+          { incremental: false, filter: _devServerState.logFilter || "all" }
+        );
       } catch (_) {}
     });
   }
