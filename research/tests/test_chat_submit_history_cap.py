@@ -188,6 +188,7 @@ function getActiveSessionInferenceParams() {{
     custom_system_prompt: "",
   }};
 }}
+function ensureStructuredOutputValidBeforeSend() {{ return {{ ok: true }}; }}
 function isSessionGenerating() {{ return false; }}
 function stopCurrentChatGeneration() {{ stopCalled += 1; }}
 function appendAssistantPlaceholder() {{}}
