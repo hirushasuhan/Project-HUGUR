@@ -128,6 +128,9 @@
             </div>
           </div>
           <div class="engine-popover-actions">
+            <button type="button" class="engine-popover-action" id="popover-open-diagnostics-btn">
+              <span>Open System Diagnostics</span>
+            </button>
             <button type="button" class="engine-popover-action" id="popover-view-logs-btn">
               <span>View Live Logs</span>
               <span class="engine-popover-kbd">Ctrl+Shift+L</span>
@@ -2511,32 +2514,63 @@
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
                 <span>System Health &amp; Hardware Diagnostics</span>
               </h3>
-              <div class="flex-center-gap settings-health-actions" style="flex-wrap: wrap;">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-preflight-modal" title="Inspect Python, Ollama, local models, and cloud readiness">
-                  <span>System Preflight</span>
+              <div class="flex-center-gap settings-health-actions">
+                <div class="settings-health-menu-wrap">
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm settings-health-menu-trigger"
+                    id="btn-export-diagnostics-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="settings-export-diagnostics-menu"
+                    title="Export redacted diagnostics or report an issue"
+                  >
+                    <span>Export Diagnostics</span>
+                    <svg class="settings-health-menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="settings-health-dropdown hidden" id="settings-export-diagnostics-menu" role="menu" aria-label="Export Diagnostics Options">
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-export-diagnostics" title="Download redacted diagnostics ZIP bundle">
+                      <span>Download ZIP Bundle</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-export-diagnostics-json" title="Download a redacted JSON diagnostics snapshot">
+                      <span>Download JSON Snapshot</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-copy-diagnostics-summary" title="Copy a redacted plain-text diagnostic summary to clipboard">
+                      <span>Copy Summary</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-report-issue" title="Open HUGUR Studio issue tracker">
+                      <span>Report Issue</span>
+                    </button>
+                  </div>
+                </div>
+
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics" title="Refresh hardware telemetry, sidecars, and traces">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                  <span>Refresh</span>
                 </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-export-diagnostics-json" title="Download a redacted JSON diagnostics snapshot">
-                  <span>Export Diagnostics JSON</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
-                  <span>Deep Hardware &amp; KV Inspector</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                  <span>Refresh Diagnostics</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" title="Open live runtime log drawer (Ctrl+Shift+L)">
-                  <span>View Live Logs</span>
-                </button>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-export-diagnostics" title="Download redacted diagnostics ZIP bundle">
-                  <span>Export Diagnostics Bundle</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-diagnostics-summary" title="Copy a redacted plain-text diagnostic summary to clipboard">
-                  <span>Copy Summary</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-report-issue" title="Open HUGUR Studio issue tracker">
-                  <span>Report Issue</span>
-                </button>
+
+                <div class="settings-health-menu-wrap">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm settings-health-menu-trigger"
+                    id="btn-health-tools-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="settings-health-tools-menu"
+                    title="Open System Preflight or Deep Hardware &amp; KV Inspector"
+                  >
+                    <span>Tools</span>
+                    <svg class="settings-health-menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="settings-health-dropdown hidden" id="settings-health-tools-menu" role="menu" aria-label="System Health Tools">
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-open-preflight-modal" title="Inspect Python, Ollama, local models, and cloud readiness">
+                      <span>System Preflight</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
+                      <span>Deep Hardware &amp; KV Inspector</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
             <div id="doctor-telemetry-box" class="telemetry-grid">
@@ -2607,19 +2641,18 @@
             </div>
           </div>
 
-          <!-- Runtime Logs, Sidecars & Traces Console Card -->
+          <!-- Runtime Sidecars & Traces Console Card -->
           <div class="glass-card runtime-diag-card" id="settings-runtime-diagnostics-card">
             <div class="runtime-diag-title-row">
-              <h3 class="card-title">Runtime Logs, Sidecars &amp; Traces</h3>
-              <span class="runtime-diag-meta" id="diag-log-file-path">~/.pai/logs/bridge.log</span>
+              <h3 class="card-title">Runtime Sidecars &amp; Traces</h3>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" aria-controls="developer-log-drawer" title="Open live runtime log drawer (Ctrl+Shift+L)">
+                <span>Open Live Log Drawer</span>
+              </button>
             </div>
 
             <div class="runtime-diag-header">
               <div class="runtime-diag-tabs" role="tablist" aria-label="Runtime Diagnostics Views">
-                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" aria-controls="diag-panel-logs" tabindex="0" data-diag-tab="logs" id="diag-tab-logs">
-                  Runtime Logs
-                </button>
-                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" aria-controls="diag-panel-sidecars" tabindex="-1" data-diag-tab="sidecars" id="diag-tab-sidecars">
+                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" aria-controls="diag-panel-sidecars" tabindex="0" data-diag-tab="sidecars" id="diag-tab-sidecars">
                   Sidecars (0)
                 </button>
                 <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" aria-controls="diag-panel-traces" tabindex="-1" data-diag-tab="traces" id="diag-tab-traces">
@@ -2628,43 +2661,12 @@
               </div>
 
               <div class="runtime-diag-toolbar">
-                <select id="diag-log-level" class="select-field runtime-diag-select" aria-label="Filter log level">
-                  <option value="">All Levels</option>
-                  <option value="INFO">INFO</option>
-                  <option value="WARN">WARN</option>
-                  <option value="ERROR">ERROR</option>
-                  <option value="DEBUG">DEBUG</option>
-                </select>
-                <input type="search" id="diag-log-search" class="input-field runtime-diag-search" placeholder="Search logs..." aria-label="Search runtime logs" />
-                <label class="runtime-diag-autorefresh" title="Poll /api/logs every 5 seconds while Settings is active">
-                  <input type="checkbox" id="diag-auto-refresh" />
-                  <span>Auto-Refresh (5s)</span>
-                </label>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-diag-refresh">Refresh</button>
               </div>
             </div>
 
-            <!-- Sub-tab Panel: Runtime Logs -->
-            <div class="runtime-diag-panel" id="diag-panel-logs" role="tabpanel" aria-labelledby="diag-tab-logs">
-              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Runtime logs table">
-                <table class="runtime-diag-table" aria-label="Runtime Logs">
-                  <thead>
-                    <tr>
-                      <th class="col-time">TIME</th>
-                      <th class="col-level">LEVEL</th>
-                      <th class="col-source">SOURCE</th>
-                      <th class="col-msg">MESSAGE</th>
-                    </tr>
-                  </thead>
-                  <tbody id="diag-logs-tbody">
-                    <tr><td colspan="4" class="runtime-diag-empty">Click Refresh or switch to Settings to load runtime logs.</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
             <!-- Sub-tab Panel: Sidecars -->
-            <div class="runtime-diag-panel hidden" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
+            <div class="runtime-diag-panel" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
               <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Local sidecars table">
                 <table class="runtime-diag-table" aria-label="Local Sidecars Status">
                   <thead>
