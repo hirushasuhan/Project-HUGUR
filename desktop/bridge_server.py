@@ -5698,7 +5698,7 @@ def is_vision_model_installed() -> bool:
     return False
 
 
-_EMBEDDING_MODEL_TOKENS = memory_optimizer.EMBEDDING_MODEL_TOKENS
+_EMBEDDING_MODEL_TOKENS = _LazySymbolProxy(memory_optimizer, "EMBEDDING_MODEL_TOKENS")
 
 
 def get_rag_char_budget(override: Any = None) -> int:
