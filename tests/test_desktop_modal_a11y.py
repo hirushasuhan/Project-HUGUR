@@ -722,10 +722,19 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
                 const titlebar = document.getElementById('desktop-titlebar');
                 const appContainer = document.querySelector('.app-container');
                 const toastContainer = document.getElementById('toast-container');
+                const politeLive = document.getElementById('hugur-a11y-live-polite');
+                const assertiveLive = document.getElementById('hugur-a11y-live-assertive');
 
                 const titlebarInertOnOpen = Boolean(titlebar && titlebar.inert && titlebar.hasAttribute('inert'));
                 const appInertOnOpen = Boolean(appContainer && appContainer.inert && appContainer.hasAttribute('inert'));
                 const toastNonInertOnOpen = Boolean(toastContainer && !toastContainer.inert && !toastContainer.hasAttribute('inert'));
+                const politeNonInertOnOpen = Boolean(politeLive && !politeLive.inert && !politeLive.hasAttribute('inert'));
+                const assertiveNonInertOnOpen = Boolean(assertiveLive && !assertiveLive.inert && !assertiveLive.hasAttribute('inert'));
+                const exemptAttrsValid = Boolean(
+                    toastContainer?.getAttribute('data-a11y-inert-exempt') === 'true' &&
+                    politeLive?.getAttribute('data-a11y-inert-exempt') === 'true' &&
+                    assertiveLive?.getAttribute('data-a11y-inert-exempt') === 'true'
+                );
 
                 // Negative control: attempting to focus background control while modal is open
                 bgBtn.focus();
@@ -749,6 +758,8 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
                 const m2 = document.getElementById('pai-dialog-modal');
                 const lowerModalInertWhenStacked = Boolean(m1.inert && m1.hasAttribute('inert'));
                 const toastStillNonInertStacked = Boolean(!toastContainer.inert && !toastContainer.hasAttribute('inert'));
+                const politeStillNonInertStacked = Boolean(politeLive && !politeLive.inert && !politeLive.hasAttribute('inert'));
+                const assertiveStillNonInertStacked = Boolean(assertiveLive && !assertiveLive.inert && !assertiveLive.hasAttribute('inert'));
 
                 // Close stacked #pai-dialog-modal -> #api-key-modal un-inerted, .app-container still inert
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -773,12 +784,17 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
                     titlebarInertOnOpen,
                     appInertOnOpen,
                     toastNonInertOnOpen,
+                    politeNonInertOnOpen,
+                    assertiveNonInertOnOpen,
+                    exemptAttrsValid,
                     activeStayedInModal,
                     bgHasFocus,
                     bgClicks,
                     toastInteractive,
                     lowerModalInertWhenStacked,
                     toastStillNonInertStacked,
+                    politeStillNonInertStacked,
+                    assertiveStillNonInertStacked,
                     lowerModalUninertAfterPop,
                     appStillInertAfterPop,
                     titlebarInertAfterClose,
@@ -824,12 +840,17 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(state["titlebarInertOnOpen"])
         self.assertTrue(state["appInertOnOpen"])
         self.assertTrue(state["toastNonInertOnOpen"])
+        self.assertTrue(state["politeNonInertOnOpen"])
+        self.assertTrue(state["assertiveNonInertOnOpen"])
+        self.assertTrue(state["exemptAttrsValid"])
         self.assertTrue(state["activeStayedInModal"])
         self.assertFalse(state["bgHasFocus"])
         self.assertEqual(state["bgClicks"], 0)
         self.assertTrue(state["toastInteractive"])
         self.assertTrue(state["lowerModalInertWhenStacked"])
         self.assertTrue(state["toastStillNonInertStacked"])
+        self.assertTrue(state["politeStillNonInertStacked"])
+        self.assertTrue(state["assertiveStillNonInertStacked"])
         self.assertTrue(state["lowerModalUninertAfterPop"])
         self.assertTrue(state["appStillInertAfterPop"])
         self.assertFalse(state["titlebarInertAfterClose"])
@@ -837,6 +858,245 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(state["branchesInertPreserved"])
         self.assertTrue(state["m2Hidden"])
         self.assertTrue(state["m1Hidden"])
+
+    def test_live_regions_stay_non_inert_and_exposed_in_cdp_ax_tree_during_modals(
+        self,
+    ):
+        def _find_non_ignored_static_text(cdp_session, expected_text):
+            tree = cdp_session.send("Accessibility.getFullAXTree")
+            matches = []
+            for node in tree.get("nodes", []):
+                if node.get("ignored"):
+                    continue
+                role = (node.get("role") or {}).get("value")
+                name = (node.get("name") or {}).get("value")
+                if role == "StaticText" and name == expected_text:
+                    matches.append(node)
+            return matches
+
+        # 1. Verify inert-exemption contract across single managed dialogs and #chat-interactive-dock
+        dialog_checks = self.page.evaluate(
+            """async () => {
+                const results = [];
+                const checkLiveSurfaces = () => {
+                    const polite = document.getElementById('hugur-a11y-live-polite');
+                    const assertive = document.getElementById('hugur-a11y-live-assertive');
+                    const toast = document.getElementById('toast-container');
+                    return {
+                        exemptAttr: window.HugurA11y?.INERT_EXEMPT_ATTR || null,
+                        politeNonInert: Boolean(polite && !polite.inert && !polite.hasAttribute('inert')),
+                        assertiveNonInert: Boolean(assertive && !assertive.inert && !assertive.hasAttribute('inert')),
+                        toastNonInert: Boolean(toast && !toast.inert && !toast.hasAttribute('inert')),
+                        politeRole: polite?.getAttribute('role') || null,
+                        politeLive: polite?.getAttribute('aria-live') || null,
+                        assertiveRole: assertive?.getAttribute('role') || null,
+                        assertiveLive: assertive?.getAttribute('aria-live') || null,
+                    };
+                };
+
+                for (const modalId of [
+                    'command-palette-modal',
+                    'model-install-modal',
+                    'update-modal',
+                    'api-key-modal',
+                ]) {
+                    const m = document.getElementById(modalId);
+                    m.classList.remove('hidden');
+                    m.style.display = 'flex';
+                    await new Promise(r => setTimeout(r, 30));
+                    const appInert = Boolean(document.querySelector('.app-container')?.inert);
+                    results.push({ id: modalId, bgInert: appInert, ...checkLiveSurfaces() });
+                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                    await new Promise(r => setTimeout(r, 30));
+                }
+
+                showChatPermissionDock(
+                    {
+                        action_id: 'act-live-region-check',
+                        title: 'Inspect live region exemption',
+                        command: 'echo ok',
+                        safety: 'Verify command before approving.',
+                        options: ['Approve once', 'Deny'],
+                    },
+                    async () => {}
+                );
+                await new Promise(r => setTimeout(r, 30));
+                const titlebarInert = Boolean(document.getElementById('desktop-titlebar')?.inert);
+                results.push({ id: 'chat-interactive-dock', bgInert: titlebarInert, ...checkLiveSurfaces() });
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 30));
+
+                return results;
+            }"""
+        )
+
+        for entry in dialog_checks:
+            self.assertEqual(
+                entry["exemptAttr"],
+                "data-a11y-inert-exempt",
+                f"Unexpected INERT_EXEMPT_ATTR for {entry['id']}",
+            )
+            self.assertTrue(entry["bgInert"], f"Background not inert for {entry['id']}")
+            self.assertTrue(
+                entry["politeNonInert"], f"Polite region marked inert for {entry['id']}"
+            )
+            self.assertTrue(
+                entry["assertiveNonInert"],
+                f"Assertive region marked inert for {entry['id']}",
+            )
+            self.assertTrue(
+                entry["toastNonInert"],
+                f"Toast container marked inert for {entry['id']}",
+            )
+            self.assertEqual(entry["politeRole"], "status")
+            self.assertEqual(entry["politeLive"], "polite")
+            self.assertEqual(entry["assertiveRole"], "alert")
+            self.assertEqual(entry["assertiveLive"], "assertive")
+
+        # 2. Verify Chromium CDP Accessibility.getFullAXTree exposes non-ignored StaticText
+        #    for progress milestones, polite status, and assertive alerts during single and stacked modals
+        cdp = self.page.context.new_cdp_session(self.page)
+        try:
+            cdp.send("Accessibility.enable")
+
+            # Single modal: #model-install-modal + announceProgressMilestone()
+            self.page.evaluate(
+                """() => {
+                    const m = document.getElementById('model-install-modal');
+                    m.classList.remove('hidden');
+                    m.style.display = 'flex';
+                }"""
+            )
+            self.page.wait_for_function(
+                "() => Boolean(document.querySelector('.app-container')?.inert)"
+            )
+            self.page.evaluate(
+                """() => {
+                    window.HugurA11y.resetProgressMilestones('cdp-test-model');
+                    window.HugurA11y.announceProgressMilestone('cdp-test-model', {
+                        label: 'Llama3',
+                        status: 'progress',
+                        pct: 50,
+                    });
+                }"""
+            )
+            self.page.wait_for_function(
+                "() => document.getElementById('hugur-a11y-live-polite')?.textContent === 'Llama3: 50% complete.'"
+            )
+            milestone_nodes = _find_non_ignored_static_text(
+                cdp, "Llama3: 50% complete."
+            )
+            self.assertGreater(
+                len(milestone_nodes),
+                0,
+                "Expected non-ignored StaticText node in AXTree for progress milestone while #model-install-modal is open",
+            )
+            focus_in_install_modal = self.page.evaluate(
+                "() => document.getElementById('model-install-modal').contains(document.activeElement)"
+            )
+            self.assertTrue(focus_in_install_modal)
+
+            self.page.evaluate(
+                "() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"
+            )
+            self.page.wait_for_function(
+                "() => !document.querySelector('.app-container')?.inert"
+            )
+
+            # Stacked modals: #pai-dialog-modal over #api-key-modal + announceStatus() & announceAlert()
+            self.page.evaluate(
+                """() => {
+                    const m1 = document.getElementById('api-key-modal');
+                    m1.classList.remove('hidden');
+                    m1.style.display = 'flex';
+                    window.__stackedLivePromise = showPaiConfirm({
+                        title: 'Confirm Key Update',
+                        message: 'Proceed with stacked modal live-region verification?',
+                    });
+                }"""
+            )
+            self.page.wait_for_function(
+                """() => Boolean(
+                    document.getElementById('api-key-modal')?.inert &&
+                    !document.getElementById('pai-dialog-modal')?.classList.contains('hidden')
+                )"""
+            )
+            self.page.evaluate(
+                """() => {
+                    window.HugurA11y.announceStatus('Stacked status confirmation', {
+                        force: true,
+                        throttleMs: 0,
+                    });
+                    window.HugurA11y.announceAlert('Stacked error alert message', {
+                        force: true,
+                    });
+                }"""
+            )
+            self.page.wait_for_function(
+                """() => (
+                    document.getElementById('hugur-a11y-live-polite')?.textContent === 'Stacked status confirmation' &&
+                    document.getElementById('hugur-a11y-live-assertive')?.textContent === 'Stacked error alert message'
+                )"""
+            )
+            status_nodes = _find_non_ignored_static_text(
+                cdp, "Stacked status confirmation"
+            )
+            alert_nodes = _find_non_ignored_static_text(
+                cdp, "Stacked error alert message"
+            )
+            self.assertGreater(
+                len(status_nodes),
+                0,
+                "Expected non-ignored StaticText node for announceStatus() during stacked modals",
+            )
+            self.assertGreater(
+                len(alert_nodes),
+                0,
+                "Expected non-ignored StaticText node for announceAlert() during stacked modals",
+            )
+            focus_in_stacked_modal = self.page.evaluate(
+                "() => document.getElementById('pai-dialog-modal').contains(document.activeElement)"
+            )
+            self.assertTrue(focus_in_stacked_modal)
+
+            # Negative control: forcing inert=true on #hugur-a11y-live-polite removes its StaticText from non-ignored AXTree nodes
+            self.page.evaluate(
+                """() => {
+                    const polite = document.getElementById('hugur-a11y-live-polite');
+                    polite.inert = true;
+                    polite.setAttribute('inert', '');
+                }"""
+            )
+            inert_status_nodes = _find_non_ignored_static_text(
+                cdp, "Stacked status confirmation"
+            )
+            self.assertEqual(
+                len(inert_status_nodes),
+                0,
+                "Negative control failed: inert live region must not expose non-ignored StaticText in AXTree",
+            )
+            self.page.evaluate(
+                """() => {
+                    const polite = document.getElementById('hugur-a11y-live-polite');
+                    polite.inert = false;
+                    polite.removeAttribute('inert');
+                }"""
+            )
+
+            # Cleanly close both stacked modals
+            self.page.evaluate(
+                """async () => {
+                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                    if (window.__stackedLivePromise) await window.__stackedLivePromise;
+                    await new Promise(r => setTimeout(r, 20));
+                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                }"""
+            )
+            self.page.wait_for_function(
+                "() => !document.querySelector('.app-container')?.inert"
+            )
+        finally:
+            cdp.detach()
 
     def test_destructive_modals_never_default_focus_destructive_confirm_button(self):
         # 1. Static destructive modals (#model-delete-confirm-modal and #api-key-remove-modal)
