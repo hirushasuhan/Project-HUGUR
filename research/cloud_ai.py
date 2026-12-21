@@ -171,27 +171,158 @@ def _is_unconditionally_blocked_ip(
     return False
 
 
-def _is_vetted_loopback_candidate(url: str) -> bool:
-    """Return True if URL syntactically targets loopback on vetted ports (11434 Ollama, 3001 FreeLLMAPI)."""
+DEFAULT_VETTED_LOOPBACK_PORTS: Tuple[int, ...] = (
+    11434,
+    3001,
+    1234,
+    1337,
+    8000,
+    8080,
+    10000,
+)
+_DISCOVER_MODELS_MAX_BYTES = 1024 * 1024  # 1 MiB cap for /models responses
+_DISCOVER_MODELS_TIMEOUT_SEC = 12.0
+
+
+def _get_blocked_bridge_port() -> int:
+    """Return HUGUR's own bridge server port (default 8765), which must never be targeted."""
+    raw = (
+        os.environ.get("HUGUR_BRIDGE_PORT")
+        or os.environ.get("PAI_BRIDGE_PORT")
+        or "8765"
+    )
+    try:
+        port = int(str(raw).strip())
+        if 1 <= port <= 65535:
+            return port
+    except (TypeError, ValueError):
+        pass
+    return 8765
+
+
+def is_forbidden_loopback_port(port: int) -> Tuple[bool, str]:
+    """Return (True, reason) if a loopback port is privileged (<1024) or HUGUR's own bridge port."""
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        return True, "Invalid loopback port."
+    if p < 1024 or p > 65535:
+        return (
+            True,
+            f"Loopback port {p} is privileged or out of range (< 1024) and is blocked by outbound policy.",
+        )
+    bridge_port = _get_blocked_bridge_port()
+    if p == bridge_port:
+        return (
+            True,
+            f"Loopback port {p} is HUGUR's own bridge server port and is blocked by outbound SSRF policy.",
+        )
+    return False, ""
+
+
+def _extract_loopback_port(url: str) -> Optional[int]:
+    """Extract canonical port if URL syntactically targets loopback, else None."""
     clean = (url or "").strip()
     if not clean or not is_loopback_url(clean):
-        return False
+        return None
     try:
         parts = urlsplit(clean)
-        port = (
+        return (
             parts.port
             if parts.port is not None
             else (443 if parts.scheme.lower() == "https" else 80)
         )
     except ValueError:
+        return None
+
+
+def get_trusted_loopback_ports(cfg: Optional[Dict[str, Any]] = None) -> List[int]:
+    """Return sanitized list of user-approved custom loopback ports from cloud_ai.json."""
+    if cfg is None:
+        cfg = load_cloud_config()
+    raw = cfg.get("trusted_loopback_ports", []) if isinstance(cfg, dict) else []
+    if not isinstance(raw, list):
+        return []
+    trusted: List[int] = []
+    for item in raw:
+        try:
+            p = int(item)
+        except (TypeError, ValueError):
+            continue
+        forbidden, _ = is_forbidden_loopback_port(p)
+        if not forbidden and p not in trusted:
+            trusted.append(p)
+    trusted.sort()
+    return trusted
+
+
+def add_trusted_loopback_port(port: int) -> List[int]:
+    """Persist a user-approved custom non-privileged loopback port in cloud_ai.json."""
+    forbidden, reason = is_forbidden_loopback_port(port)
+    if forbidden:
+        raise UrlRejected(reason)
+    p = int(port)
+    cfg = load_cloud_config()
+    trusted = get_trusted_loopback_ports(cfg=cfg)
+    if p not in trusted:
+        trusted.append(p)
+        trusted.sort()
+        cfg["trusted_loopback_ports"] = trusted
+        save_cloud_config(cfg)
+    return trusted
+
+
+def get_allowed_loopback_ports(
+    cfg: Optional[Dict[str, Any]] = None,
+    extra_port: Optional[int] = None,
+) -> Tuple[int, ...]:
+    """Return effective allowlist of standard vetted + user-trusted loopback ports."""
+    ports: List[int] = []
+    for p in DEFAULT_VETTED_LOOPBACK_PORTS:
+        forbidden, _ = is_forbidden_loopback_port(p)
+        if not forbidden and p not in ports:
+            ports.append(p)
+    for p in get_trusted_loopback_ports(cfg=cfg):
+        if p not in ports:
+            ports.append(p)
+    if extra_port is not None:
+        forbidden, _ = is_forbidden_loopback_port(extra_port)
+        if not forbidden and int(extra_port) not in ports:
+            ports.append(int(extra_port))
+    return tuple(ports)
+
+
+def _is_vetted_loopback_candidate(
+    url: str,
+    allowed_ports: Optional[Iterable[int]] = None,
+) -> bool:
+    """Return True if URL syntactically targets loopback on vetted or user-trusted inference ports."""
+    port = _extract_loopback_port(url)
+    if port is None:
         return False
-    return port in (11434, 3001)
+    forbidden, _ = is_forbidden_loopback_port(port)
+    if forbidden:
+        return False
+    ports = (
+        tuple(allowed_ports)
+        if allowed_ports is not None
+        else get_allowed_loopback_ports()
+    )
+    return port in ports
 
 
-def _is_vetted_loopback_url(url: str) -> bool:
-    """Return True only if URL resolves strictly to loopback on vetted ports (11434 Ollama, 3001 FreeLLMAPI)."""
+def _is_vetted_loopback_url(
+    url: str,
+    allowed_ports: Optional[Iterable[int]] = None,
+) -> bool:
+    """Return True only if URL resolves strictly to loopback on vetted or user-trusted inference ports."""
     clean = (url or "").strip()
-    allow_loopback = _is_vetted_loopback_candidate(clean)
+    ports = (
+        tuple(allowed_ports)
+        if allowed_ports is not None
+        else get_allowed_loopback_ports()
+    )
+    allow_loopback = _is_vetted_loopback_candidate(clean, allowed_ports=ports)
     try:
         parts, raw_ips = (
             validate_url(clean, allow_private=True, allow_loopback=True)
@@ -204,22 +335,39 @@ def _is_vetted_loopback_url(url: str) -> bool:
             if parts.port is not None
             else (443 if parts.scheme.lower() == "https" else 80)
         )
+        forbidden, _ = is_forbidden_loopback_port(port)
         return (
             bool(resolved_ips)
             and all(ip.is_loopback for ip in resolved_ips)
-            and port in (11434, 3001)
+            and not forbidden
+            and port in ports
         )
     except Exception:
         return False
 
 
-def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
-    """Validate a cloud or vetted local Ollama/FreeLLMAPI endpoint URL against SSRF rules."""
+def _validate_cloud_endpoint_url(
+    url: str,
+    allow_private: bool = False,
+    trust_loopback_port: bool = False,
+) -> str:
+    """Validate a cloud or vetted local inference endpoint URL against SSRF rules."""
     clean = (url or "").strip()
     if not clean:
         raise UrlRejected("empty URL")
 
-    allow_loopback = _is_vetted_loopback_candidate(clean)
+    loopback_port = _extract_loopback_port(clean)
+    if loopback_port is not None:
+        forbidden, reason = is_forbidden_loopback_port(loopback_port)
+        if forbidden:
+            raise UrlRejected(reason)
+
+    allowed_ports = get_allowed_loopback_ports(
+        extra_port=loopback_port
+        if (trust_loopback_port and loopback_port is not None)
+        else None
+    )
+    allow_loopback = _is_vetted_loopback_candidate(clean, allowed_ports=allowed_ports)
     parts, raw_ips = (
         validate_url(clean, allow_private=True, allow_loopback=True)
         if allow_loopback
@@ -235,9 +383,13 @@ def _validate_cloud_endpoint_url(url: str, allow_private: bool = False) -> str:
         if parts.port is not None
         else (443 if parts.scheme.lower() == "https" else 80)
     )
-    is_vetted_loopback = all(ip.is_loopback for ip in resolved_ips) and port in (
-        11434,
-        3001,
+    if all(ip.is_loopback for ip in resolved_ips):
+        forbidden, reason = is_forbidden_loopback_port(port)
+        if forbidden:
+            raise UrlRejected(reason)
+
+    is_vetted_loopback = (
+        all(ip.is_loopback for ip in resolved_ips) and port in allowed_ports
     )
 
     if not is_vetted_loopback and not is_internet_enabled():
@@ -725,6 +877,10 @@ def load_cloud_config() -> Dict[str, Any]:
                 data["configured_models"] = []
             if "keys" not in data or not isinstance(data["keys"], dict):
                 data["keys"] = {}
+            if "trusted_loopback_ports" not in data or not isinstance(
+                data["trusted_loopback_ports"], list
+            ):
+                data["trusted_loopback_ports"] = []
 
             needs_migration = False
             decrypted_keys: Dict[str, Any] = {}
@@ -997,10 +1153,18 @@ def add_configured_model(
     model_type: str = "chat",
     provider: str = "custom",
     allow_private: bool = False,
+    trust_loopback_port: bool = False,
 ) -> Dict[str, Any]:
     """Add or update a custom external cloud/image model."""
     m_name = (model_name or "").strip()
-    p_url = _validate_cloud_endpoint_url(provider_url, allow_private=allow_private)
+    p_url = _validate_cloud_endpoint_url(
+        provider_url,
+        allow_private=allow_private,
+        trust_loopback_port=trust_loopback_port,
+    )
+    loopback_port = _extract_loopback_port(p_url)
+    if trust_loopback_port and loopback_port is not None:
+        add_trusted_loopback_port(loopback_port)
     key = (api_key or "").strip()
     m_type = (
         "image"
@@ -2270,7 +2434,10 @@ def _execute_single_cloud_request(
         method="POST",
     )
 
-    is_vetted_loopback = _is_vetted_loopback_url(target_url)
+    allowed_ports = get_allowed_loopback_ports()
+    is_vetted_loopback = _is_vetted_loopback_url(
+        target_url, allowed_ports=allowed_ports
+    )
     try:
         with _guarded_urlopen(
             req,
@@ -2279,7 +2446,7 @@ def _execute_single_cloud_request(
             redirect_allow_private=False,
             allow_loopback=is_vetted_loopback,
             redirect_allow_loopback=is_vetted_loopback,
-            allowed_loopback_ports=(11434, 3001) if is_vetted_loopback else None,
+            allowed_loopback_ports=allowed_ports if is_vetted_loopback else None,
         ) as resp:
             ctype = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
             if use_stream and "event-stream" in ctype and hasattr(resp, "readline"):
@@ -2594,6 +2761,238 @@ def _infer_provider_from_url(provider_url: str) -> str:
     return "custom"
 
 
+def _normalize_models_url(endpoint: str) -> str:
+    """Normalize an OpenAI-compatible or Gemini base/completions URL to its /models endpoint."""
+    base = (endpoint or "").strip().rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base[: -len("/chat/completions")] + "/models"
+    if base.endswith("/images/generations"):
+        return base[: -len("/images/generations")] + "/models"
+    if base.endswith("/models"):
+        return base
+    return base + "/models"
+
+
+def _parse_discovered_models_payload(payload: Any) -> List[str]:
+    """Extract sorted unique model IDs from OpenAI `data[].id` or Gemini `models[].name` payloads."""
+    found: set[str] = set()
+    if isinstance(payload, dict):
+        data_items = payload.get("data")
+        if isinstance(data_items, list):
+            for item in data_items:
+                if isinstance(item, dict):
+                    mid = str(item.get("id") or item.get("name") or "").strip()
+                    if mid:
+                        found.add(mid)
+                elif isinstance(item, str) and item.strip():
+                    found.add(item.strip())
+        models_items = payload.get("models")
+        if isinstance(models_items, list):
+            for item in models_items:
+                if isinstance(item, dict):
+                    raw_name = str(item.get("name") or item.get("id") or "").strip()
+                    if raw_name.startswith("models/"):
+                        raw_name = raw_name[len("models/") :].strip()
+                    if raw_name:
+                        found.add(raw_name)
+                elif isinstance(item, str) and item.strip():
+                    raw_name = item.strip()
+                    if raw_name.startswith("models/"):
+                        raw_name = raw_name[len("models/") :].strip()
+                    if raw_name:
+                        found.add(raw_name)
+    elif isinstance(payload, list):
+        for item in payload:
+            if isinstance(item, dict):
+                mid = str(item.get("id") or item.get("name") or "").strip()
+                if mid:
+                    found.add(mid)
+            elif isinstance(item, str) and item.strip():
+                found.add(item.strip())
+    return sorted(found)
+
+
+def discover_provider_models(
+    provider_url: str,
+    api_key: Optional[str] = None,
+    provider: str = "",
+    trust_loopback_port: bool = False,
+    allow_private: bool = False,
+) -> Dict[str, Any]:
+    """Query GET <base>/models to discover available models from a cloud or local server."""
+    raw_url = (provider_url or "").strip()
+    prov = (provider or "").strip().lower()
+    if not raw_url:
+        return {
+            "success": False,
+            "error": "Provider / Base URL is required.",
+            "models": [],
+            "latency_sec": 0.0,
+        }
+
+    ep, ep_err = _resolve_provider_endpoint(raw_url, provider=prov)
+    if ep_err:
+        return {
+            "success": False,
+            "error": ep_err,
+            "models": [],
+            "latency_sec": 0.0,
+        }
+
+    loopback_port = _extract_loopback_port(ep)
+    trusted_port_added: Optional[int] = None
+    if loopback_port is not None:
+        forbidden, reason = is_forbidden_loopback_port(loopback_port)
+        if forbidden:
+            return {
+                "success": False,
+                "error": reason,
+                "code": "forbidden_port",
+                "loopback_port": loopback_port,
+                "models": [],
+                "latency_sec": 0.0,
+            }
+        current_allowed = get_allowed_loopback_ports()
+        if loopback_port not in current_allowed:
+            if not trust_loopback_port:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Loopback port {loopback_port} is not in the default local server allowlist. "
+                        f"Enable 'Trust custom localhost port' to connect to port {loopback_port}."
+                    ),
+                    "needs_loopback_trust": True,
+                    "loopback_port": loopback_port,
+                    "models": [],
+                    "latency_sec": 0.0,
+                }
+            add_trusted_loopback_port(loopback_port)
+            trusted_port_added = loopback_port
+
+    models_url = _normalize_models_url(ep)
+    try:
+        target_url = _validate_cloud_endpoint_url(
+            models_url,
+            allow_private=allow_private,
+            trust_loopback_port=trust_loopback_port,
+        )
+    except OfflineModeRejected:
+        return {
+            "success": False,
+            "error": _OFFLINE_MODE_ERROR,
+            "models": [],
+            "latency_sec": 0.0,
+        }
+    except UrlRejected as exc:
+        return {
+            "success": False,
+            "error": f"URL rejected by outbound policy: {exc}",
+            "models": [],
+            "latency_sec": 0.0,
+        }
+
+    if not prov or prov == "custom":
+        inferred = _infer_provider_from_url(target_url)
+        prov = inferred if inferred != "custom" else "custom"
+
+    k = (api_key or "").strip() or (
+        get_provider_key(prov) if prov in CLOUD_PROVIDERS else ""
+    )
+    req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    is_gemini = _is_gemini_endpoint(target_url)
+    if k and k != "zero-key-open":
+        if is_gemini:
+            req_headers["x-goog-api-key"] = k
+        else:
+            req_headers["Authorization"] = f"Bearer {k}"
+
+    req = urllib.request.Request(target_url, headers=req_headers, method="GET")
+    allowed_ports = get_allowed_loopback_ports()
+    is_vetted_loopback = _is_vetted_loopback_url(
+        target_url, allowed_ports=allowed_ports
+    )
+    t0 = time.time()
+    try:
+        with _guarded_urlopen(
+            req,
+            timeout=_DISCOVER_MODELS_TIMEOUT_SEC,
+            allow_private=allow_private or is_vetted_loopback,
+            redirect_allow_private=False,
+            allow_loopback=is_vetted_loopback,
+            redirect_allow_loopback=is_vetted_loopback,
+            allowed_loopback_ports=allowed_ports if is_vetted_loopback else None,
+        ) as resp:
+            raw_bytes, truncated = _read_bounded(resp, _DISCOVER_MODELS_MAX_BYTES)
+            elapsed = round(time.time() - t0, 3)
+            if truncated:
+                return {
+                    "success": False,
+                    "error": "Model discovery response exceeded 1 MiB limit. Enter the model ID manually.",
+                    "models": [],
+                    "latency_sec": elapsed,
+                }
+            try:
+                parsed_json = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                return {
+                    "success": False,
+                    "error": "Endpoint did not return valid JSON for /models. Enter the model ID manually.",
+                    "unsupported": True,
+                    "models": [],
+                    "latency_sec": elapsed,
+                }
+            models = _parse_discovered_models_payload(parsed_json)
+            result: Dict[str, Any] = {
+                "success": True,
+                "models": models,
+                "count": len(models),
+                "latency_sec": elapsed,
+                "models_url": target_url,
+            }
+            if trusted_port_added is not None:
+                result["trusted_port"] = trusted_port_added
+            return result
+    except urllib.error.HTTPError as exc:
+        elapsed = round(time.time() - t0, 3)
+        if exc.code in (401, 403):
+            return {
+                "success": False,
+                "error": f"Authentication failed (HTTP {exc.code}): Check your API key.",
+                "models": [],
+                "latency_sec": elapsed,
+            }
+        if exc.code in (404, 405, 501):
+            return {
+                "success": False,
+                "error": f"Provider does not expose a /models discovery endpoint (HTTP {exc.code}). You can still type the model ID manually.",
+                "unsupported": True,
+                "models": [],
+                "latency_sec": elapsed,
+            }
+        return {
+            "success": False,
+            "error": f"Model discovery failed (HTTP {exc.code}): {exc.reason}",
+            "models": [],
+            "latency_sec": elapsed,
+        }
+    except urllib.error.URLError as exc:
+        elapsed = round(time.time() - t0, 3)
+        return {
+            "success": False,
+            "error": f"Connection failed: {exc.reason}",
+            "models": [],
+            "latency_sec": elapsed,
+        }
+    except Exception as exc:
+        elapsed = round(time.time() - t0, 3)
+        return {
+            "success": False,
+            "error": f"Model discovery failed: {exc}",
+            "models": [],
+            "latency_sec": elapsed,
+        }
+
+
 def _probe_image_or_models_endpoint(
     endpoint: str,
     key: str,
@@ -2602,20 +3001,14 @@ def _probe_image_or_models_endpoint(
 ) -> Tuple[bool, str, float]:
     """Perform a lightweight GET /models reachability & auth check for image or model-list endpoints."""
     parsed = urlsplit(endpoint)
-    base = endpoint.rstrip("/")
-    if base.endswith("/chat/completions"):
-        models_url = base[: -len("/chat/completions")] + "/models"
-    elif base.endswith("/images/generations"):
-        models_url = base[: -len("/images/generations")] + "/models"
-    elif base.endswith("/models"):
-        models_url = base
-    else:
-        models_url = base + "/models"
+    models_url = _normalize_models_url(endpoint)
 
     try:
         target_url = _validate_cloud_endpoint_url(
             models_url, allow_private=allow_private
         )
+    except OfflineModeRejected:
+        return False, _OFFLINE_MODE_ERROR, 0.0
     except UrlRejected as exc:
         return False, f"URL rejected by outbound policy: {exc}", 0.0
 
@@ -2628,7 +3021,10 @@ def _probe_image_or_models_endpoint(
             req_headers["Authorization"] = f"Bearer {key}"
 
     req = urllib.request.Request(target_url, headers=req_headers, method="GET")
-    is_vetted_loopback = _is_vetted_loopback_url(target_url)
+    allowed_ports = get_allowed_loopback_ports()
+    is_vetted_loopback = _is_vetted_loopback_url(
+        target_url, allowed_ports=allowed_ports
+    )
     t0 = time.time()
     try:
         with _guarded_urlopen(
@@ -2638,7 +3034,7 @@ def _probe_image_or_models_endpoint(
             redirect_allow_private=False,
             allow_loopback=is_vetted_loopback,
             redirect_allow_loopback=is_vetted_loopback,
-            allowed_loopback_ports=(11434, 3001) if is_vetted_loopback else None,
+            allowed_loopback_ports=allowed_ports if is_vetted_loopback else None,
         ) as resp:
             _read_bounded(resp, 128 * 1024)
             elapsed = round(time.time() - t0, 3)
@@ -2671,6 +3067,7 @@ def test_provider_connection(
     model_name: Optional[str] = None,
     model_type: str = "chat",
     allow_private: bool = False,
+    trust_loopback_port: bool = False,
 ) -> Tuple[bool, str, float]:
     """Test ping a cloud provider or custom model endpoint to verify connectivity, auth key, and latency."""
     prov = (provider or "").strip().lower()
@@ -2692,9 +3089,24 @@ def test_provider_connection(
     if ep_err:
         return False, ep_err, 0.0
 
+    loopback_port = _extract_loopback_port(ep)
+    if loopback_port is not None:
+        forbidden, reason = is_forbidden_loopback_port(loopback_port)
+        if forbidden:
+            return False, f"URL rejected by outbound policy: {reason}", 0.0
+        if trust_loopback_port and loopback_port not in get_allowed_loopback_ports():
+            try:
+                add_trusted_loopback_port(loopback_port)
+            except UrlRejected as exc:
+                return False, f"URL rejected by outbound policy: {exc}", 0.0
+
     if raw_url or used_custom_endpoint or not is_internet_enabled():
         try:
-            ep = _validate_cloud_endpoint_url(ep, allow_private=allow_private)
+            ep = _validate_cloud_endpoint_url(
+                ep,
+                allow_private=allow_private,
+                trust_loopback_port=trust_loopback_port,
+            )
         except OfflineModeRejected:
             return False, _OFFLINE_MODE_ERROR, 0.0
         except UrlRejected as exc:
@@ -2728,17 +3140,24 @@ def test_provider_connection(
 
     if not (raw_url or used_custom_endpoint or not is_internet_enabled()):
         try:
-            ep = _validate_cloud_endpoint_url(ep, allow_private=allow_private)
+            ep = _validate_cloud_endpoint_url(
+                ep,
+                allow_private=allow_private,
+                trust_loopback_port=trust_loopback_port,
+            )
         except OfflineModeRejected:
             return False, _OFFLINE_MODE_ERROR, 0.0
         except UrlRejected as exc:
             return False, f"URL rejected by outbound policy: {exc}", 0.0
 
     req_type = (model_type or meta.get("type") or "chat").strip().lower()
+    explicit_model = (model_name or "").strip()
     if req_type == "image" or _is_openai_image_endpoint(ep):
         return _probe_image_or_models_endpoint(ep, k, disp, allow_private=allow_private)
+    if not explicit_model and (raw_url or not meta.get("default_model")):
+        return _probe_image_or_models_endpoint(ep, k, disp, allow_private=allow_private)
 
-    m = (model_name or "").strip() or meta.get("default_model") or "test"
+    m = explicit_model or meta.get("default_model") or "test"
     models_to_try = [m]
     if prov == "gemini" and not (model_name or "").strip():
         for alt_m in [

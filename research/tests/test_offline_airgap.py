@@ -356,9 +356,19 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                     "http://localhost:3001/v1/chat/completions"
                 )
             )
-            self.assertFalse(
+            self.assertTrue(
                 cloud_ai._is_vetted_loopback_url(
                     "http://127.0.0.1:8080/v1/chat/completions"
+                )
+            )
+            self.assertFalse(
+                cloud_ai._is_vetted_loopback_url(
+                    "http://127.0.0.1:9090/v1/chat/completions"
+                )
+            )
+            self.assertFalse(
+                cloud_ai._is_vetted_loopback_url(
+                    "http://127.0.0.1:8765/v1/chat/completions"
                 )
             )
             self.assertFalse(
@@ -381,7 +391,7 @@ class TestOfflineAirGapDirect(unittest.TestCase):
             )
 
             for blocked in (
-                "http://127.0.0.1:8080/v1/chat/completions",
+                "http://127.0.0.1:9090/v1/chat/completions",
                 "https://api.openai.com/v1/chat/completions",
             ):
                 with self.assertRaises(OfflineModeRejected):
@@ -410,7 +420,10 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 _, kwargs = mock_open.call_args
                 self.assertTrue(kwargs.get("allow_loopback"))
                 self.assertTrue(kwargs.get("redirect_allow_loopback"))
-                self.assertEqual(kwargs.get("allowed_loopback_ports"), (11434, 3001))
+                self.assertEqual(
+                    kwargs.get("allowed_loopback_ports"),
+                    cloud_ai.DEFAULT_VETTED_LOOPBACK_PORTS,
+                )
                 self.assertFalse(kwargs.get("redirect_allow_private"))
 
             with patch.object(
@@ -426,7 +439,8 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 self.assertTrue(probe_kwargs.get("allow_loopback"))
                 self.assertTrue(probe_kwargs.get("redirect_allow_loopback"))
                 self.assertEqual(
-                    probe_kwargs.get("allowed_loopback_ports"), (11434, 3001)
+                    probe_kwargs.get("allowed_loopback_ports"),
+                    cloud_ai.DEFAULT_VETTED_LOOPBACK_PORTS,
                 )
                 self.assertFalse(probe_kwargs.get("redirect_allow_private"))
 
@@ -497,7 +511,7 @@ class TestOfflineAirGapDirect(unittest.TestCase):
             mock_open.reset_mock()
             for blocked_url in (
                 "https://api.openai.com/v1/chat/completions",
-                "http://127.0.0.1:8080/v1/chat/completions",
+                "http://127.0.0.1:9090/v1/chat/completions",
             ):
                 ok_bp, msg_bp, lat_bp = cloud_ai.test_provider_connection(
                     provider="custom",

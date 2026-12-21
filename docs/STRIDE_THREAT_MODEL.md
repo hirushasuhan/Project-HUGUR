@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T109`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -405,6 +405,17 @@ Residual: the published beta.4 archive remains affected. Beta.5 has a separately
 - **Elevation of privilege:** No new privilege is granted. The Python fallback has its existing boundary scope, and Rust parity claims must not be made for beta.5 installed slots.
 
 Residual: beta.5 remains published with this limitation. Verify the beta.6 candidate in an extracted installed-like slot with the packaged Rust binary before publication.
+
+### T109 — Inline Cloud/Local Model Discovery & Expanded Loopback Port Allowlist (B1 / B2 / B7)
+
+- **Spoofing:** A malicious or untrusted `/models` endpoint could return spoofed model IDs containing HTML/script payloads; `desktop/ui/app.js` renders all discovered model rows strictly via `document.createElement` + `textContent` under `script-src 'self'` CSP, preventing DOM injection.
+- **Tampering:** Requesting loopback SSRF against HUGUR's own bridge port (`HUGUR_BRIDGE_PORT` / `PAI_BRIDGE_PORT`, default `8765`) or privileged ports (`< 1024`) is unconditionally rejected by `is_forbidden_loopback_port()` in `research/cloud_ai.py` and HTTP `403` in `desktop/bridge_server.py`, even when `trust_loopback_port=True`. Custom loopback ports require explicit user opt-in before persisting to `trusted_loopback_ports` in `~/.pai/cloud_ai.json`.
+- **Repudiation:** User-approved custom ports are persisted explicitly in `trusted_loopback_ports` and surfaced via `GET /api/cloud/config`, while bridge requests remain authenticated with the per-session token.
+- **Information disclosure:** Remote hosts remain blocked in Offline Mode by `research/net_guard.py` (`OfflineModeRejected`), redirects to private/non-public addresses are blocked (`redirect_allow_private=False`), and API keys are masked or omitted from `/api/cloud/config` and `/api/cloud/save_model` responses.
+- **Denial of service:** `discover_provider_models()` enforces a 12-second timeout and a 1 MiB bounded read (`_read_bounded(..., 1024 * 1024)`), failing cleanly if a server hangs or streams an oversized `/models` response.
+- **Elevation of privilege:** Blocking HUGUR's own bridge port and privileged ports prevents self-targeting SSRF into authenticated bridge endpoints or system daemons; verified by `research/tests/test_cloud_model_discovery.py` and `research/tests/test_offline_airgap.py`.
+
+Residual: any local non-privileged service listening on a standard allowlisted port (`11434`, `3001`, `1234`, `1337`, `8000`, `8080`, `10000`) or a user-trusted custom port can be queried by authenticated Studio requests even in Offline Mode, and discovered model IDs are not semantically validated beyond string trimming.
 
 ## 4. Feature-Change Sync Protocol
 

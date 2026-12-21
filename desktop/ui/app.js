@@ -22729,8 +22729,171 @@ function setupCloudKeys() {
   const cloudConnDot = document.getElementById("cloud-conn-dot");
   const cloudConnStatus = document.getElementById("cloud-conn-status");
   const btnTestCloudLabel = document.getElementById("btn-test-cloud-label");
+  const btnFetchCloudModels = document.getElementById("btn-fetch-cloud-models");
+  const btnFetchCloudModelsLabel = document.getElementById("btn-fetch-cloud-models-label");
+  const cloudDiscoverStatus = document.getElementById("cloud-discover-status");
+  const cloudDiscoverNotice = document.getElementById("cloud-discover-notice");
+  const cloudModelPicker = document.getElementById("cloud-model-picker");
+  const btnToggleModelPicker = document.getElementById("btn-toggle-model-picker");
+  const cfgModelSearch = document.getElementById("cfg-model-search");
+  const cloudDiscoveredModelsList = document.getElementById("cloud-discovered-models-list");
+  const cloudTrustPortRow = document.getElementById("cloud-trust-port-row");
+  const cfgTrustLoopbackPort = document.getElementById("cfg-trust-loopback-port");
+  const cloudTrustPortText = document.getElementById("cloud-trust-port-text");
   let selectedPresetProv = "custom";
   let selectedPresetZero = false;
+  let discoveredCloudModels = [];
+
+  const DEFAULT_LOCAL_LOOPBACK_PORTS = [11434, 3001, 1234, 1337, 8000, 8080, 10000];
+
+  const parseLoopbackPort = (rawUrl) => {
+    const clean = (rawUrl || "").trim();
+    if (!clean) return null;
+    try {
+      const parsed = new URL(clean);
+      const host = (parsed.hostname || "").toLowerCase();
+      if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1" && host !== "[::1]") {
+        return null;
+      }
+      const port = parsed.port
+        ? Number(parsed.port)
+        : parsed.protocol === "https:"
+          ? 443
+          : 80;
+      return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const getAllowedLocalLoopbackPorts = () => {
+    const fromServer = Array.isArray(window.__allowedLoopbackPorts)
+      ? window.__allowedLoopbackPorts
+      : DEFAULT_LOCAL_LOOPBACK_PORTS;
+    const trusted = Array.isArray(window.__trustedLoopbackPorts)
+      ? window.__trustedLoopbackPorts
+      : [];
+    return new Set([...DEFAULT_LOCAL_LOOPBACK_PORTS, ...fromServer, ...trusted]);
+  };
+
+  const isAllowedLocalLoopbackUrl = (rawUrl) => {
+    const port = parseLoopbackPort(rawUrl);
+    if (port === null) return false;
+    if (getAllowedLocalLoopbackPorts().has(port)) return true;
+    return Boolean(cfgTrustLoopbackPort?.checked) && port >= 1024;
+  };
+
+  const syncCustomPortTrustVisibility = (forceShow = false, attention = false) => {
+    if (!cloudTrustPortRow) return;
+    const port = parseLoopbackPort(cfgProviderUrl?.value || "");
+    const allowed = getAllowedLocalLoopbackPorts();
+    const isCustomLoopback = port !== null && !allowed.has(port);
+    if (isCustomLoopback || forceShow) {
+      cloudTrustPortRow.hidden = false;
+      cloudTrustPortRow.classList.toggle("needs-attention", Boolean(attention));
+      if (cloudTrustPortText) {
+        cloudTrustPortText.textContent =
+          port !== null
+            ? `Trust custom localhost port :${port}`
+            : "Trust custom localhost port";
+      }
+    } else {
+      cloudTrustPortRow.hidden = true;
+      cloudTrustPortRow.classList.remove("needs-attention");
+      if (cfgTrustLoopbackPort) cfgTrustLoopbackPort.checked = false;
+    }
+  };
+
+  const setDiscoverStatus = (state, text = "") => {
+    if (!cloudDiscoverStatus) return;
+    cloudDiscoverStatus.textContent = "";
+    cloudDiscoverStatus.className = state
+      ? `cloud-discover-status ${state}`
+      : "cloud-discover-status";
+    if (!text) return;
+    const dot = document.createElement("span");
+    dot.className = "cloud-discover-status-dot";
+    dot.setAttribute("aria-hidden", "true");
+    cloudDiscoverStatus.appendChild(dot);
+    cloudDiscoverStatus.appendChild(document.createTextNode(text));
+  };
+
+  const setDiscoverNotice = (text = "", isError = false) => {
+    if (!cloudDiscoverNotice) return;
+    if (!text) {
+      cloudDiscoverNotice.hidden = true;
+      cloudDiscoverNotice.textContent = "";
+      cloudDiscoverNotice.classList.remove("error");
+      return;
+    }
+    cloudDiscoverNotice.hidden = false;
+    cloudDiscoverNotice.classList.toggle("error", Boolean(isError));
+    cloudDiscoverNotice.textContent = text;
+  };
+
+  const setPickerExpanded = (expanded) => {
+    if (!cloudModelPicker || !btnToggleModelPicker) return;
+    const show = Boolean(expanded) && discoveredCloudModels.length > 0;
+    cloudModelPicker.hidden = !show;
+    btnToggleModelPicker.setAttribute("aria-expanded", String(show));
+  };
+
+  const renderDiscoveredModelOptions = (filterQuery = "") => {
+    if (!cloudDiscoveredModelsList) return;
+    cloudDiscoveredModelsList.textContent = "";
+    const q = (filterQuery || "").trim().toLowerCase();
+    const currentSelected = (cfgModelName?.value || "").trim();
+    const filtered = discoveredCloudModels.filter((m) =>
+      !q ? true : m.toLowerCase().includes(q)
+    );
+    if (!filtered.length) {
+      const emptyLi = document.createElement("li");
+      emptyLi.className = "cloud-model-empty";
+      emptyLi.textContent = q
+        ? `No discovered models matching "${filterQuery.trim()}".`
+        : "No models returned by endpoint.";
+      cloudDiscoveredModelsList.appendChild(emptyLi);
+      return;
+    }
+    filtered.forEach((modelId) => {
+      const li = document.createElement("li");
+      li.setAttribute("role", "presentation");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cloud-model-option";
+      btn.setAttribute("role", "option");
+      const isSelected = modelId === currentSelected;
+      btn.setAttribute("aria-selected", String(isSelected));
+      if (isSelected) btn.classList.add("is-selected");
+
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = modelId;
+      btn.appendChild(labelSpan);
+
+      if (isSelected) {
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(svgNS, "svg");
+        svg.setAttribute("class", "cloud-model-option-check");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "2.2");
+        svg.setAttribute("aria-hidden", "true");
+        const poly = document.createElementNS(svgNS, "polyline");
+        poly.setAttribute("points", "20 6 9 17 4 12");
+        svg.appendChild(poly);
+        btn.appendChild(svg);
+      }
+
+      btn.addEventListener("click", () => {
+        if (cfgModelName) cfgModelName.value = modelId;
+        renderDiscoveredModelOptions(cfgModelSearch?.value || "");
+        resetCloudConnIndicator();
+      });
+      li.appendChild(btn);
+      cloudDiscoveredModelsList.appendChild(li);
+    });
+  };
 
   const setCloudConnIndicator = (state, text = "") => {
     if (cloudConnDot) {
@@ -22750,22 +22913,50 @@ function setupCloudKeys() {
   [cfgModelName, cfgProviderUrl, cfgApiKey].forEach((inp) => {
     inp?.addEventListener("input", resetCloudConnIndicator);
   });
+  cfgProviderUrl?.addEventListener("input", () => {
+    syncCustomPortTrustVisibility(false, false);
+    setDiscoverNotice("");
+  });
+  cfgModelName?.addEventListener("input", () => {
+    if (discoveredCloudModels.length > 0) {
+      renderDiscoveredModelOptions(cfgModelSearch?.value || "");
+    }
+  });
+  cfgModelSearch?.addEventListener("input", () => {
+    renderDiscoveredModelOptions(cfgModelSearch.value);
+  });
+  btnToggleModelPicker?.addEventListener("click", () => {
+    const isOpen = btnToggleModelPicker.getAttribute("aria-expanded") === "true";
+    setPickerExpanded(!isOpen);
+  });
   document.querySelectorAll('input[name="model-type"]').forEach((r) => {
     r.addEventListener("change", resetCloudConnIndicator);
   });
 
   document.querySelectorAll(".preset-pill").forEach((btn) => {
     btn.addEventListener("click", () => {
+      document.querySelectorAll(".preset-pill").forEach((other) => {
+        other.setAttribute("aria-pressed", String(other === btn));
+      });
       cfgModelName.value = btn.getAttribute("data-name") || "";
       cfgProviderUrl.value = btn.getAttribute("data-url") || "";
       selectedPresetProv = btn.getAttribute("data-prov") || "custom";
       selectedPresetZero = btn.getAttribute("data-zero") === "true";
+      const isLocalPreset = btn.getAttribute("data-local") === "true";
       cfgApiKey.dataset.zeroKey = selectedPresetZero ? "true" : "false";
       const mtype = btn.getAttribute("data-type") || "chat";
       const radio = document.querySelector(`input[name="model-type"][value="${mtype}"]`);
       if (radio) radio.checked = true;
+      discoveredCloudModels = [];
+      if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+      setPickerExpanded(false);
+      setDiscoverStatus("", "");
+      setDiscoverNotice("");
+      syncCustomPortTrustVisibility(false, false);
       resetCloudConnIndicator();
-      if (selectedPresetZero) {
+      if (isLocalPreset) {
+        cfgApiKey.value = "";
+      } else if (selectedPresetZero) {
         cfgApiKey.value = "zero-key-open";
       } else {
         cfgApiKey.value = "";
@@ -22774,12 +22965,108 @@ function setupCloudKeys() {
     });
   });
 
+  btnFetchCloudModels?.addEventListener("click", async () => {
+    const providerUrl = cfgProviderUrl.value.trim();
+    const apiKey = cfgApiKey.value.trim();
+    const trustPort = Boolean(cfgTrustLoopbackPort?.checked);
+    const isLoopbackTarget = parseLoopbackPort(providerUrl) !== null;
+
+    if (!providerUrl) {
+      setDiscoverStatus("fail", "Missing URL");
+      showToast("Please enter a Provider / Base URL first.", "warning");
+      return;
+    }
+
+    if (!isInternetOnline() && !isLoopbackTarget) {
+      openOnlineConsentModal("internet");
+      return;
+    }
+
+    btnFetchCloudModels.disabled = true;
+    if (btnFetchCloudModelsLabel) btnFetchCloudModelsLabel.textContent = "Fetching...";
+    setDiscoverStatus("loading", "Fetching /models...");
+    setDiscoverNotice("");
+
+    try {
+      const res = await fetch(`${API_BASE}/api/cloud/discover_models`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider_url: providerUrl,
+          api_key: apiKey,
+          provider: selectedPresetProv || "custom",
+          trust_loopback_port: trustPort,
+        }),
+      });
+      const data = await res.json();
+      const ms = Math.round((data.latency_sec || 0) * 1000);
+      if (data.success) {
+        discoveredCloudModels = Array.isArray(data.models) ? data.models : [];
+        if (typeof data.trusted_port === "number") {
+          const prev = Array.isArray(window.__trustedLoopbackPorts)
+            ? window.__trustedLoopbackPorts
+            : [];
+          if (!prev.includes(data.trusted_port)) {
+            window.__trustedLoopbackPorts = [...prev, data.trusted_port];
+          }
+          syncCustomPortTrustVisibility(false, false);
+        }
+        if (cfgModelSearch) cfgModelSearch.value = "";
+        if (discoveredCloudModels.length > 0) {
+          if (cfgModelName && !cfgModelName.value.trim()) {
+            cfgModelName.value = discoveredCloudModels[0];
+          }
+          if (btnToggleModelPicker) btnToggleModelPicker.hidden = false;
+          renderDiscoveredModelOptions("");
+          setPickerExpanded(true);
+          const plural = discoveredCloudModels.length === 1 ? "model" : "models";
+          setDiscoverStatus("ok", `${discoveredCloudModels.length} ${plural} found in ${ms}ms`);
+          setDiscoverNotice("");
+        } else {
+          if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+          setPickerExpanded(false);
+          setDiscoverStatus("warn", `0 models in ${ms}ms`);
+          setDiscoverNotice(
+            "Endpoint responded but returned no models. Enter a model ID manually in Model Name."
+          );
+        }
+      } else if (data.needs_loopback_trust) {
+        discoveredCloudModels = [];
+        if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+        setPickerExpanded(false);
+        syncCustomPortTrustVisibility(true, true);
+        setDiscoverStatus("warn", `Port :${data.loopback_port} needs trust`);
+        setDiscoverNotice(data.error || "Enable 'Trust custom localhost port' and retry Fetch Models.");
+      } else {
+        discoveredCloudModels = [];
+        if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+        setPickerExpanded(false);
+        const isUnsupported = Boolean(data.unsupported);
+        setDiscoverStatus(isUnsupported ? "warn" : "fail", isUnsupported ? "/models unavailable" : "Discovery failed");
+        setDiscoverNotice(
+          data.error || "Could not fetch /models. You can still type the model ID manually.",
+          !isUnsupported
+        );
+      }
+    } catch (err) {
+      discoveredCloudModels = [];
+      if (btnToggleModelPicker) btnToggleModelPicker.hidden = true;
+      setPickerExpanded(false);
+      setDiscoverStatus("fail", "Discovery error");
+      setDiscoverNotice(`Could not query /models (${err.message}). Enter the model ID manually.`, true);
+    } finally {
+      btnFetchCloudModels.disabled = false;
+      if (btnFetchCloudModelsLabel) btnFetchCloudModelsLabel.textContent = "Fetch Models";
+    }
+  });
+
   btnTestCloudModel?.addEventListener("click", async () => {
     const modelName = cfgModelName.value.trim();
     const providerUrl = cfgProviderUrl.value.trim();
     let apiKey = cfgApiKey.value.trim();
     const modelType = document.querySelector('input[name="model-type"]:checked')?.value || "chat";
-    const isLoopbackGw = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):(3001|11434)(\/|$)/i.test(providerUrl);
+    const trustPort = Boolean(cfgTrustLoopbackPort?.checked);
+    const isLoopbackGw = isAllowedLocalLoopbackUrl(providerUrl);
     if (!apiKey && (selectedPresetZero || isLoopbackGw)) {
       apiKey = "zero-key-open";
     }
@@ -22809,6 +23096,7 @@ function setupCloudKeys() {
           provider_url: providerUrl,
           api_key: apiKey,
           model_type: modelType,
+          trust_loopback_port: trustPort,
         }),
       });
       const data = await res.json();
@@ -22847,7 +23135,8 @@ function setupCloudKeys() {
     const providerUrl = cfgProviderUrl.value.trim();
     let apiKey = cfgApiKey.value.trim();
     const modelType = document.querySelector('input[name="model-type"]:checked')?.value || "chat";
-    const isLoopbackGw = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):(3001|11434)(\/|$)/i.test(providerUrl);
+    const trustPort = Boolean(cfgTrustLoopbackPort?.checked);
+    const isLoopbackGw = isAllowedLocalLoopbackUrl(providerUrl);
     if (!apiKey && (selectedPresetZero || isLoopbackGw)) {
       apiKey = "zero-key-open";
     }
@@ -22867,6 +23156,7 @@ function setupCloudKeys() {
           api_key: apiKey,
           model_type: modelType,
           provider: selectedPresetProv || "custom",
+          trust_loopback_port: trustPort,
         }),
       });
       const data = await res.json();
@@ -23225,6 +23515,12 @@ async function loadCloudModels() {
     }
     const customList = data.configured_models || [];
     window.__configuredCloudModels = customList;
+    window.__trustedLoopbackPorts = Array.isArray(data.trusted_loopback_ports)
+      ? data.trusted_loopback_ports
+      : [];
+    window.__allowedLoopbackPorts = Array.isArray(data.allowed_loopback_ports)
+      ? data.allowed_loopback_ports
+      : [11434, 3001, 1234, 1337, 8000, 8080, 10000];
     renderConfiguredCloudModels(customList, data.active_model, providersArr);
 
     populateModelSelectors(availableModels);
