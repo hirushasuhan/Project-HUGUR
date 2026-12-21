@@ -5362,11 +5362,17 @@ def _preload_local_model_worker(
     try:
         if runtime == "llama.cpp":
             mgr = _get_active_sidecar_manager()
-            mgr.ensure_llama_server(
-                model_path=gguf_path,
-                timeout=90.0,
-                force_restart=force_restart,
-            )
+            if force_restart:
+                mgr.ensure_llama_server(
+                    model_path=gguf_path,
+                    timeout=90.0,
+                    force_restart=True,
+                )
+            else:
+                mgr.ensure_llama_server(
+                    model_path=gguf_path,
+                    timeout=90.0,
+                )
         elif runtime == "ollama":
             payload = json.dumps(
                 {"model": model_name, "prompt": "", "stream": False}
@@ -5402,9 +5408,12 @@ def _preload_coordinator_loop() -> None:
             preload_failed = False
             preload_err = ""
             try:
-                _preload_local_model_worker(
-                    model_name, runtime, gguf_path, force_restart=force_restart
-                )
+                if force_restart:
+                    _preload_local_model_worker(
+                        model_name, runtime, gguf_path, force_restart=True
+                    )
+                else:
+                    _preload_local_model_worker(model_name, runtime, gguf_path)
             except Exception as exc:
                 preload_failed = True
                 preload_err = str(exc)
