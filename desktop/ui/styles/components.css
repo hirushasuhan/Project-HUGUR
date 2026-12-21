@@ -3169,10 +3169,10 @@
     gap: 6px;
     padding: 4px 10px;
     border-radius: 5px;
-    border: 1px solid var(--border-color);
-    background: var(--bg-surface, #0a0a0a);
+    border: 1px solid var(--border-frost);
+    background: var(--bg-surface);
     color: var(--text-secondary);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 500;
     line-height: 1.2;
     cursor: pointer;
@@ -3189,7 +3189,7 @@
   .compare-mode-toggle.is-active {
     border-color: var(--text-primary);
     color: var(--text-primary);
-    background: var(--bg-surface, #0a0a0a);
+    background: var(--bg-surface);
   }
 
   .compare-toggle-icon {
@@ -3203,10 +3203,10 @@
     gap: 8px;
     padding: 8px 10px;
     margin-bottom: 6px;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-subtle);
     border-radius: 5px;
-    background: var(--bg-surface, #0a0a0a);
-    font-size: 11px;
+    background: var(--bg-surface);
+    font-size: var(--text-xs);
     color: var(--text-secondary);
   }
 
@@ -3224,10 +3224,10 @@
   .cmd-compare-banner-btn {
     padding: 2px 8px;
     border-radius: 4px;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-frost);
     background: transparent;
     color: var(--text-secondary);
-    font-size: 10px;
+    font-size: var(--text-2xs);
     cursor: pointer;
   }
 
@@ -3238,7 +3238,7 @@
 
   .cmd-compare-banner-btn.is-primary {
     background: var(--text-primary);
-    color: var(--bg-main, #000000);
+    color: var(--text-inverse);
     border-color: var(--text-primary);
     font-weight: 600;
   }
@@ -3250,12 +3250,12 @@
     width: 14px;
     height: 14px;
     border-radius: 3px;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-control);
     background: transparent;
-    color: var(--bg-main, #000000);
+    color: var(--text-inverse);
     flex-shrink: 0;
     margin-right: 6px;
-    font-size: 10px;
+    font-size: var(--text-2xs);
     line-height: 1;
   }
 
@@ -3275,9 +3275,9 @@
 
   .compare-turn-card {
     width: 100%;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-subtle);
     border-radius: 6px;
-    background: var(--bg-main, #000000);
+    background: var(--bg-base);
     overflow: hidden;
   }
 
@@ -3287,8 +3287,8 @@
     justify-content: space-between;
     gap: 8px;
     padding: 6px 12px;
-    background: var(--bg-surface, #0a0a0a);
-    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-subtle);
     flex-wrap: wrap;
   }
 
@@ -3302,11 +3302,11 @@
   .compare-tab-pill {
     padding: 3px 8px;
     border-radius: 4px;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-frost);
     background: transparent;
     color: var(--text-secondary);
-    font-family: var(--font-mono, monospace);
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     cursor: pointer;
     transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
   }
@@ -3318,7 +3318,7 @@
 
   .compare-tab-pill.is-active {
     background: var(--text-primary);
-    color: var(--bg-main, #000000);
+    color: var(--text-inverse);
     border-color: var(--text-primary);
     font-weight: 600;
   }
@@ -3326,10 +3326,10 @@
   .compare-view-toggle-btn {
     padding: 3px 8px;
     border-radius: 4px;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-frost);
     background: transparent;
     color: var(--text-secondary);
-    font-size: 11px;
+    font-size: var(--text-xs);
     cursor: pointer;
   }
 
@@ -3372,8 +3372,8 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    background: var(--bg-main, #000000);
-    border-right: 1px solid var(--border-color);
+    background: var(--bg-base);
+    border-right: 1px solid var(--border-subtle);
   }
 
   .compare-column:last-child {
@@ -3390,8 +3390,8 @@
     justify-content: space-between;
     gap: 8px;
     padding: 9px 12px;
-    background: var(--bg-surface, #0a0a0a);
-    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-subtle);
   }
 
   .compare-col-meta {
@@ -3404,8 +3404,8 @@
   }
 
   .compare-col-model {
-    font-family: var(--font-mono, monospace);
-    font-size: 12px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     font-weight: 600;
     color: var(--text-primary);
     white-space: nowrap;
@@ -3415,8 +3415,8 @@
   }
 
   .compare-col-telemetry {
-    font-family: var(--font-mono, monospace);
-    font-size: 10px;
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
     color: var(--text-muted);
     white-space: nowrap;
     flex-shrink: 0;
@@ -3432,10 +3432,10 @@
   .compare-col-btn {
     padding: 4px 8px;
     border-radius: 4px;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-frost);
     background: transparent;
     color: var(--text-secondary);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 500;
     line-height: 1.2;
     cursor: pointer;
@@ -3455,19 +3455,19 @@
 
   .compare-col-btn.compare-btn-continue.is-selected {
     background: var(--text-primary);
-    color: var(--bg-main, #000000);
+    color: var(--text-inverse);
     border-color: var(--text-primary);
     font-weight: 600;
   }
 
   .compare-col-btn.compare-btn-stop {
-    border-color: var(--status-error-border, #7f1d1d);
-    color: var(--status-error-text, #f87171);
+    border-color: var(--status-danger-border);
+    color: var(--status-danger-fg);
   }
 
   .compare-col-body {
     padding: 14px;
-    font-size: 13px;
+    font-size: var(--text-sm);
     line-height: 1.6;
     color: var(--text-primary);
     overflow-wrap: anywhere;
@@ -3476,18 +3476,18 @@
   }
 
   .compare-col-status-line {
-    font-family: var(--font-mono, monospace);
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     color: var(--text-muted);
     margin-bottom: 8px;
   }
 
   .compare-col-error {
     padding: 10px 12px;
-    border: 1px solid var(--status-error-border, #7f1d1d);
+    border: 1px solid var(--status-danger-border);
     border-radius: 5px;
-    color: var(--status-error-text, #f87171);
-    font-size: 12px;
+    color: var(--status-danger-fg);
+    font-size: var(--text-xs);
   }
 
   .compare-footer-bar {
@@ -3496,22 +3496,22 @@
     justify-content: space-between;
     gap: 12px;
     padding: 8px 14px;
-    background: var(--bg-surface, #0a0a0a);
-    border-top: 1px solid var(--border-color);
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border-subtle);
   }
 
   .compare-footer-hint {
-    font-size: 11px;
+    font-size: var(--text-xs);
     color: var(--text-muted);
   }
 
   .compare-merge-btn {
     padding: 5px 12px;
     border-radius: 4px;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-frost);
     background: transparent;
     color: var(--text-primary);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
@@ -3521,7 +3521,7 @@
 
   .compare-merge-btn:hover:not(:disabled) {
     border-color: var(--text-primary);
-    background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+    background: var(--bg-hover);
   }
 
   .compare-merge-btn:disabled {
@@ -3530,9 +3530,9 @@
   }
 
   .compare-council-block {
-    border-top: 1px solid var(--border-color);
+    border-top: 1px solid var(--border-subtle);
     padding: 14px;
-    background: var(--bg-surface, #0a0a0a);
+    background: var(--bg-surface);
   }
 
   .compare-council-header {
@@ -3544,18 +3544,18 @@
   }
 
   .compare-council-badge {
-    font-family: var(--font-mono, monospace);
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     font-weight: 600;
     color: var(--text-primary);
     padding: 2px 8px;
-    border: 1px solid var(--border-color);
+    border: 1px solid var(--border-frost);
     border-radius: 4px;
-    background: var(--bg-main, #000000);
+    background: var(--bg-base);
   }
 
   .compare-council-body {
-    font-size: 13px;
+    font-size: var(--text-sm);
     line-height: 1.6;
     color: var(--text-primary);
   }
@@ -3567,7 +3567,7 @@
 
     .compare-column {
       border-right: none;
-      border-bottom: 1px solid var(--border-color);
+      border-bottom: 1px solid var(--border-subtle);
     }
 
     .compare-column:last-child {
