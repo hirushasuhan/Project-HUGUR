@@ -6120,6 +6120,9 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
     } else if (typeof toggleBranchesDrawer === "function") {
       toggleBranchesDrawer(false, { restoreFocus: false });
     }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
+      window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
+    }
     drawer.classList.remove("collapsed");
     drawer.removeAttribute("inert");
     drawer.inert = false;
@@ -7834,6 +7837,9 @@ function initChatHistory() {
 
   initBranchesDrawer();
   initDocumentsDrawer();
+  if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.init === "function") {
+    window.HugurArtifactPreviewHost.init();
+  }
 
   chatHistoryReadyPromise = (async () => {
     try {
@@ -7930,6 +7936,12 @@ function toggleBranchesDrawer(forceOpen, options = {}) {
   }
 
   if (shouldOpen) {
+    if (typeof setDocumentsDrawerOpen === "function") {
+      setDocumentsDrawerOpen(false);
+    }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
+      window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
+    }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
@@ -9193,6 +9205,9 @@ function loadSessionMessages(session) {
 
   if (activeDagState.sessionId !== session.id) {
     resetActiveDagState(session.id);
+  }
+  if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.setActiveSession === "function") {
+    window.HugurArtifactPreviewHost.setActiveSession(session.id, session.messages || []);
   }
 
   const ongoingJob = Array.from(activeChatJobs.values()).find(j => j.targetSessionId === session.id);
@@ -12852,6 +12867,19 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
       });
       if (res.is_team && activeProjectPath) {
         loadProjectFiles(activeProjectPath);
+      }
+    }
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.registerAssistantMessage === "function") {
+      const completedText =
+        (storedRecord && typeof storedRecord.text === "string" && storedRecord.text) ||
+        (assistantMsgRecord && typeof assistantMsgRecord.text === "string" && assistantMsgRecord.text) ||
+        "";
+      if (completedText) {
+        window.HugurArtifactPreviewHost.registerAssistantMessage(completedText, {
+          sessionId: jobInfo.targetSessionId,
+          messageId: (storedRecord && storedRecord.id) || jobInfo.botMsgId || "",
+          autoOpen: true,
+        });
       }
     }
     syncSendButtonForActiveSession();
@@ -31490,6 +31518,14 @@ function copyCodeBlock(btn) {
 // Delegated click handler for dynamic UI controls under strict script-src 'self' CSP
 document.addEventListener("click", (e) => {
   if (!e.target || typeof e.target.closest !== "function") return;
+
+  const previewBtn = e.target.closest(".btn-preview-code, [data-action='preview-code-block']");
+  if (previewBtn) {
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.openFromCodeBlockButton === "function") {
+      window.HugurArtifactPreviewHost.openFromCodeBlockButton(previewBtn);
+    }
+    return;
+  }
 
   const copyBtn = e.target.closest(".btn-copy-code, [data-action='copy-code-block']");
   if (copyBtn) {

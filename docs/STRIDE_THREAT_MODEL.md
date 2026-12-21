@@ -626,6 +626,17 @@ Verified by `tests/test_office_catalog_picker_a11y.py`, including negative contr
 
 Verified by `research/tests/test_multi_model_compare.py`. Residual: VRAM headroom estimation uses heuristic sizing when Ollama tags/GGUF metadata are unavailable, and cloud models selected in Online Mode transmit prompts to configured providers (`T23`).
 
+### 3.x Sandboxed HTML/SVG Side Preview Drawer (`desktop/ui/assets/artifact_preview_host.js`, `desktop/ui/markdown_core.js`, `desktop/ui/index.html`, `desktop/ui/app.js`, `T109`)
+
+- **Spoofing:** Model-generated HTML/SVG previews are visually separated inside `#artifact-preview-drawer` with a `Sandboxed · Local-only` footer and cannot navigate or impersonate the top-level Studio window (`allow-top-navigation` is omitted).
+- **Tampering:** Every `srcdoc` payload passes through `_injectCspMeta` (DOMParser + tokenizer fallback) which strips untrusted `meta[http-equiv*="content-security-policy"]` tags and prepends the strict local-only CSP policy. Source view renders via `textContent` and delegated click handlers avoid inline event attributes under `script-src 'self'`.
+- **Repudiation:** Preview versions are scoped in memory to the active conversation session (`v1`, `v2`, ...) and auto-open behavior is explicitly user-controlled via `#chk-auto-open-preview` (`hugur_artifact_preview_auto_open`).
+- **Information disclosure:** The preview iframe uses `sandbox="allow-scripts"` without `allow-same-origin`, isolating it in an opaque origin with no access to `window.parent.document`, `window.__TAURI__`, host `localStorage`, or cookies; `connect-src 'none'`, `frame-src 'none'`, and `img-src data:` block outbound network exfiltration.
+- **Denial of service:** Preview `srcdoc` is never updated per streaming token (only after a fenced block closes or on explicit click), and the drawer collapses cleanly into an overlay down to 380 px viewport width. Residual: a malicious infinite loop or heavy animation inside a previewed script can consume WebView renderer CPU until the user closes or reloads the preview.
+- **Elevation of privilege:** Opaque-origin sandboxing plus zero host-tool `postMessage` bridge (only numeric SVG zoom scale updates are accepted from the active iframe `contentWindow`) prevents previewed code from invoking Tauri commands or bridge APIs. Residual: files exported via Download (`.html`/`.svg`) execute outside HUGUR's sandbox if opened in an external browser.
+
+Verified by `tests/test_artifact_preview_drawer.py` (negative controls for `window.parent`, `window.__TAURI__`, outbound `fetch`, and CSP meta override injection).
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
