@@ -318,6 +318,62 @@ def _collect_known_runtime_secrets() -> List[str]:
     return found
 
 
+def _harden_log_file(path: Path) -> None:
+    """Enforce owner-only 0o600 permissions on POSIX log files (no-op on Windows)."""
+    if os.name == "nt":
+        return
+    try:
+        if path.is_symlink() or not path.exists():
+            return
+        mode = path.stat().st_mode
+        if (mode & 0o077) != 0:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+class _SecureRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """RotatingFileHandler enforcing owner-only 0o600 permissions on POSIX."""
+
+    def _open(self):
+        if os.name != "nt":
+            flags = os.O_CREAT | os.O_WRONLY
+            if "a" in self.mode:
+                flags |= os.O_APPEND
+            elif "w" in self.mode:
+                flags |= os.O_TRUNC
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(self.baseFilename, flags, 0o600)
+            try:
+                if hasattr(os, "fchmod"):
+                    try:
+                        os.fchmod(fd, 0o600)
+                    except OSError:
+                        pass
+                return os.fdopen(
+                    fd,
+                    self.mode,
+                    encoding=self.encoding,
+                    errors=self.errors,
+                )
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
+        return super()._open()
+
+    def doRollover(self) -> None:
+        super().doRollover()
+        if os.name != "nt":
+            _harden_log_file(Path(self.baseFilename))
+            for idx in range(1, self.backupCount + 1):
+                backup = Path(self.rotation_filename(f"{self.baseFilename}.{idx}"))
+                _harden_log_file(backup)
+
+
 class _BridgeLogStore:
     """Thread-safe bounded ring buffer + rotating file sink + bounded SSE fanout."""
 
@@ -325,6 +381,7 @@ class _BridgeLogStore:
         self, log_file: Optional[Path] = None, max_entries: int = _LOG_RING_BUFFER_MAX
     ) -> None:
         self._lock = threading.Lock()
+        self._tls = threading.local()
         self._entries: collections.deque = collections.deque(maxlen=max_entries)
         self._next_id: int = 0
         self._subscribers: Set[queue.Queue] = set()
@@ -376,9 +433,18 @@ class _BridgeLogStore:
             if not self._is_safe_log_path(self._log_file):
                 return
             self._log_file.parent.mkdir(parents=True, exist_ok=True)
+            if os.name != "nt":
+                try:
+                    if not self._log_file.parent.is_symlink():
+                        dir_mode = self._log_file.parent.stat().st_mode
+                        if (dir_mode & 0o077) != 0:
+                            os.chmod(self._log_file.parent, 0o700)
+                except OSError:
+                    pass
             if not self._is_safe_log_path(self._log_file):
                 return
-            handler = logging.handlers.RotatingFileHandler(
+            _harden_log_file(self._log_file)
+            handler = _SecureRotatingFileHandler(
                 str(self._log_file),
                 maxBytes=_LOG_FILE_MAX_BYTES,
                 backupCount=_LOG_FILE_BACKUP_COUNT,
@@ -405,8 +471,33 @@ class _BridgeLogStore:
         ts_display = f"{time.strftime('%H:%M:%S', lt)}.{ms:03d}"
         ts_iso = time.strftime("%Y-%m-%dT%H:%M:%S", lt) + f".{ms:03d}"
         norm_level = _normalize_log_level(level)
-        clean_source = (source or "bridge-server").strip() or "bridge-server"
-        clean_msg = str(message or "").rstrip("\r\n")
+        raw_source = (source or "bridge-server").strip() or "bridge-server"
+        raw_msg = str(message or "").rstrip("\r\n")
+
+        # Redact before acquiring self._lock so provider key lookups cannot deadlock
+        # or block concurrent writers, and guard against re-entrant debug logging.
+        if getattr(self._tls, "in_redact", False):
+            extra_secrets: Optional[List[str]] = None
+            clean_source = (
+                redact_diagnostics_text(raw_source, extra_secrets=None).strip()
+                or "bridge-server"
+            )
+            clean_msg = redact_diagnostics_text(raw_msg, extra_secrets=None)
+        else:
+            self._tls.in_redact = True
+            try:
+                extra_secrets = _collect_known_runtime_secrets()
+                clean_source = (
+                    redact_diagnostics_text(
+                        raw_source, extra_secrets=extra_secrets
+                    ).strip()
+                    or "bridge-server"
+                )
+                clean_msg = redact_diagnostics_text(
+                    raw_msg, extra_secrets=extra_secrets
+                )
+            finally:
+                self._tls.in_redact = False
 
         with self._lock:
             self._next_id += 1
@@ -1713,6 +1804,7 @@ def _redact_diagnostics_text(text: str) -> str:
     out = _DIAG_AUTH_HEADER_RE.sub(r"\1: [REDACTED_TOKEN]", out)
     out = _DIAG_SECRET_PREFIX_RE.sub("[REDACTED_SECRET]", out)
     out = _DIAG_KV_SECRET_RE.sub(r"\1\2[REDACTED_SECRET]", out)
+    out = out.replace("[REDACTED_API_KEY]", "[REDACTED_SECRET]")
     out = _redact_home_paths(out)
     try:
         if ingest.scan_secret_content(out) is not None:
@@ -18967,17 +19059,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         entries, total = _bridge_log_store.query(
             level=level,
-            source=source,
-            q=q_text,
-            limit=limit,
+            limit=_LOG_RING_BUFFER_MAX,
             after_id=after_id,
             since_seq=since_seq,
         )
         extra_secrets = _collect_known_runtime_secrets()
-        safe_entries = [
-            self._redact_log_entry(entry, extra_secrets=extra_secrets)
-            for entry in entries
-        ]
+        src_q = source.lower()
+        text_q = q_text.lower()
+        capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+        safe_entries: List[Dict[str, Any]] = []
+        for entry in entries:
+            safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
+            if src_q and src_q not in str(safe_entry.get("source", "")).lower():
+                continue
+            if text_q:
+                hay = f"{safe_entry.get('level', '')} {safe_entry.get('source', '')} {safe_entry.get('message', '')}".lower()
+                if text_q not in hay:
+                    continue
+            safe_entries.append(safe_entry)
+        if len(safe_entries) > capped_limit:
+            safe_entries = safe_entries[-capped_limit:]
         self._send_json(
             {
                 "success": True,
@@ -19093,20 +19194,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
             last_sent_id = after_id
             if tail > 0:
-                initial_entries, _ = _bridge_log_store.query(
+                candidate_entries, _ = _bridge_log_store.query(
                     level=level,
-                    source=source_f,
-                    q=q_f,
-                    limit=tail,
+                    limit=_LOG_RING_BUFFER_MAX,
                     after_id=after_id,
                 )
-                for item in initial_entries:
+                matched_initial: List[Dict[str, Any]] = []
+                for item in candidate_entries:
                     safe_item = self._redact_log_entry(
                         item, extra_secrets=extra_secrets
                     )
+                    if _matches(safe_item):
+                        matched_initial.append(safe_item)
+                if len(matched_initial) > tail:
+                    matched_initial = matched_initial[-tail:]
+                for safe_item in matched_initial:
                     payload = f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode()
                     self.wfile.write(payload)
-                    last_sent_id = max(last_sent_id, int(item.get("id", 0)))
+                    last_sent_id = max(last_sent_id, int(safe_item.get("id", 0)))
                 self.wfile.flush()
             else:
                 self.wfile.write(b": connected\n\n")
@@ -19141,9 +19246,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 eid = int(entry.get("id", 0))
                 if eid <= last_sent_id:
                     continue
-                if not _matches(entry):
+                live_secrets = _collect_known_runtime_secrets()
+                safe_entry = self._redact_log_entry(entry, extra_secrets=live_secrets)
+                if not _matches(safe_entry):
                     continue
-                safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
                 payload = (
                     f"data: {json.dumps(safe_entry, ensure_ascii=False)}\n\n".encode()
                 )
