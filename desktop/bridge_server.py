@@ -7355,8 +7355,10 @@ def _get_local_prompt_user_name() -> str:
         val = (getpass.getuser() or "").strip()
         if val:
             return val[:64]
-    except Exception:
-        pass
+    except Exception as exc:
+        _log.debug(
+            "_get_local_prompt_user_name fallback after getpass failure: %s", exc
+        )
     return "User"
 
 

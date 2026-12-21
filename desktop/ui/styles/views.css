@@ -10431,7 +10431,6 @@
     border-radius: var(--radius-md);
     color: var(--text-main);
     font-size: var(--text-xs);
-    outline: none;
     transition: border-color var(--trans-fast);
   }
 
@@ -10915,7 +10914,6 @@
     color: var(--text-main);
     font-size: var(--text-sm);
     font-family: var(--font-sans);
-    outline: none;
     transition: border-color var(--trans-fast);
   }
 

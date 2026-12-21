@@ -34565,8 +34565,9 @@ function setupPromptsDrawer() {
         _promptDrawerState.pendingImportItems = null;
         const panel = document.getElementById("prompt-import-preview-panel");
         if (panel) panel.classList.add("hidden");
+        const importedCount = Number(data.imported || 0);
         showToast(
-          `Imported ${data.imported || 0} prompt(s)${data.skipped ? ` (${data.skipped} existing skipped)` : ""}.`,
+          `Imported ${importedCount} ${importedCount === 1 ? "prompt template" : "prompt templates"}${data.skipped ? ` (${data.skipped} existing skipped)` : ""}.`,
           "success",
           "Import Prompts"
         );
