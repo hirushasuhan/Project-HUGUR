@@ -249,42 +249,48 @@ class TestBridgeCloudDiscoveryEndpoints(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "cloud_ai.json"
-            with patch.object(
-                cloud_ai, "get_cloud_credentials_path", return_value=cfg_path
+            with (
+                patch.object(
+                    cloud_ai, "get_cloud_credentials_path", return_value=cfg_path
+                ),
+                patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "0"}),
             ):
                 cloud_ai._invalidate_cloud_config_cache()
-                os.environ["PAI_INTERNET_ENABLED"] = "0"
-
-                # Test keyless save on LM Studio (:1234)
-                saved = cloud_ai.add_configured_model(
-                    "qwen2.5-coder",
-                    "http://127.0.0.1:1234/v1",
-                    "zero-key-open",
-                    "chat",
-                    "custom",
-                )
-                self.assertEqual(saved["provider_url"], "http://127.0.0.1:1234/v1")
-
-                # Verify bridge_server exposes lazy proxy for discover_provider_models
-                disc_res = bridge_server.discover_provider_models(
-                    provider_url="http://127.0.0.1:8765/v1",
-                    trust_loopback_port=True,
-                )
-                self.assertFalse(disc_res["success"])
-                self.assertEqual(disc_res.get("code"), "forbidden_port")
-
-                # Verify oversized (> 1 MiB) /models payload is rejected cleanly
-                oversized = b'{"data":[{"id":"' + (b"a" * (1024 * 1024 + 64)) + b'"}]}'
-                with patch.object(
-                    cloud_ai,
-                    "_guarded_urlopen",
-                    return_value=_FakeHTTPResponse(oversized),
-                ):
-                    res_big = cloud_ai.discover_provider_models(
-                        "http://127.0.0.1:1234/v1"
+                try:
+                    # Test keyless save on LM Studio (:1234)
+                    saved = cloud_ai.add_configured_model(
+                        "qwen2.5-coder",
+                        "http://127.0.0.1:1234/v1",
+                        "zero-key-open",
+                        "chat",
+                        "custom",
                     )
-                    self.assertFalse(res_big["success"])
-                    self.assertIn("1 MiB", res_big["error"])
+                    self.assertEqual(saved["provider_url"], "http://127.0.0.1:1234/v1")
+
+                    # Verify bridge_server exposes lazy proxy for discover_provider_models
+                    disc_res = bridge_server.discover_provider_models(
+                        provider_url="http://127.0.0.1:8765/v1",
+                        trust_loopback_port=True,
+                    )
+                    self.assertFalse(disc_res["success"])
+                    self.assertEqual(disc_res.get("code"), "forbidden_port")
+
+                    # Verify oversized (> 1 MiB) /models payload is rejected cleanly
+                    oversized = (
+                        b'{"data":[{"id":"' + (b"a" * (1024 * 1024 + 64)) + b'"}]}'
+                    )
+                    with patch.object(
+                        cloud_ai,
+                        "_guarded_urlopen",
+                        return_value=_FakeHTTPResponse(oversized),
+                    ):
+                        res_big = cloud_ai.discover_provider_models(
+                            "http://127.0.0.1:1234/v1"
+                        )
+                        self.assertFalse(res_big["success"])
+                        self.assertIn("1 MiB", res_big["error"])
+                finally:
+                    cloud_ai._invalidate_cloud_config_cache()
 
 
 if __name__ == "__main__":
