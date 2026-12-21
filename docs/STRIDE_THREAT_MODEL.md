@@ -581,17 +581,6 @@ Residual: confirmation callbacks that previously matched `req.tool == "Launch-To
 Residual: users on non-ANSI keyboard layouts where `/` requires `Shift` rely on physical `e.code === "Slash"` without `Shift`, the Command Palette (`Ctrl+K`), or `/help` to open `#shortcuts-help-modal`.
 
 
-### T110 — Desktop Right-Side Drawer Collision, Focus-Trap/Escape Gaps & Duplicate MCP Policy Mutation Surfaces (B1)
-
-- **Spoofing:** Duplicate MCP policy toggle controls with divergent labels and confirmation wording across `#security-verification-drawer` and MCP Studio could mislead operators about which policy state (`enabled`, `read_only`, `lockdown_mode`) is active. `#security-verification-drawer` now renders a read-only `MCP POLICY SUMMARY` with a per-server `Manage in MCP Studio` navigation button, leaving MCP Studio as the single interactive `role="switch"` editing surface.
-- **Tampering:** All MCP policy mutations from MCP Studio route through `TrustStateStore.toggleMcpPolicy()` using the single `securityScoped` confirmation modal (`showPaiConfirm`) and preserve the backend `POST /api/mcp/toggle` payload (`name`, `enabled`, `read_only`, `lockdown_mode`, `confirm: true`). Server-side `confirm: true` validation remains enforced in `desktop/bridge_server.py`.
-- **Repudiation:** Policy change confirmations and toast notifications use one consistent wording and flow; cancelling the confirmation modal issues zero `/api/mcp/toggle` requests and leaves `aria-checked` state unchanged (verified by negative control in `tests/test_desktop_drawer_coordination_and_mcp_policy.py`).
-- **Information disclosure:** No new data egress or bridge routes are introduced. Read-only MCP policy summary items render server names via `textContent` (no `innerHTML` interpolation of server names).
-- **Denial of service:** Uncoordinated right-side drawers previously stacked 640–648px on wide viewports and overlapped below 1320px, obscuring controls and trapping keyboard users without `Escape` dismissal or `inert` containment. `RightDrawerCoordinator` enforces mutual exclusion across `#security-verification-drawer`, `#branches-drawer`, `#documents-drawer`, `#vram-inspector-drawer`, and `#hugur-mcp-app-drawer`, aligns `<=1320px` overlay rules on `--z-drawer`, synchronizes `aria-hidden`/`inert`, and binds modal-aware `Escape` dismissal and focus restoration across `#security-verification-drawer` and `#developer-log-drawer`.
-- **Elevation of privilege:** Modal-aware `Escape` guards (`hasOpenModalForDrawerEscape()`) ensure pressing `Escape` dismisses active `.modal-backdrop` / `[role="dialog"][aria-modal="true"]` security confirmation dialogs before closing any underlying drawer, preventing accidental bypass or dismissal confusion.
-
-Residual: `confirm: true` on `POST /api/mcp/toggle` remains a caller-supplied UI interlock rather than a separate server-side cryptographic HITL token for callers that already hold `X-PAI-Token`; keyboard focus management for non-modal docked drawers intentionally does not trap `Tab` inside `#security-verification-drawer` so operators can still navigate Chat while the drawer is docked.
-
 ### T125 — Desktop Right-Side Drawer Collision, Focus-Trap/Escape Gaps & Duplicate MCP Policy Mutation Surfaces (B1)
 
 - **Spoofing:** Duplicate MCP policy toggle controls with divergent labels and confirmation wording across `#security-verification-drawer` and MCP Studio could mislead operators about which policy state (`enabled`, `read_only`, `lockdown_mode`) is active. `#security-verification-drawer` now renders a read-only `MCP POLICY SUMMARY` with a per-server `Manage in MCP Studio` navigation button, leaving MCP Studio as the single interactive `role="switch"` editing surface.
@@ -636,17 +625,6 @@ Verified by `research/tests/test_multi_model_compare.py`. Residual: VRAM headroo
 - **Elevation of privilege:** Opaque-origin sandboxing plus zero host-tool `postMessage` bridge (only numeric SVG zoom scale updates are accepted from the active iframe `contentWindow`) prevents previewed code from invoking Tauri commands or bridge APIs. Residual: files exported via Download (`.html`/`.svg`) execute outside HUGUR's sandbox if opened in an external browser.
 
 Verified by `tests/test_artifact_preview_drawer.py` (negative controls for `window.parent`, `window.__TAURI__`, outbound `fetch`, and CSP meta override injection).
-
-### T110 — Virtual Office & Agency Directory in-place DOM reconciliation and ARIA live-region semantics (B1)
-
-- **Spoofing:** No new identity or authentication boundary; Virtual Office and Agency Directory updates remain gated behind the existing `B1` loopback bridge token and `Origin`/`Host` checks.
-- **Tampering:** In-place patch helpers (`patchOfficeTicketRow`, `patchOfficeRoutineRow`, `patchAgencyDirectoryCard`, `_syncOfficeProgressBar`, `_syncOfficeStatusBanner`) update dynamic ticket, routine, agency, and status fields strictly via `textContent` and `setAttribute`, while `HugurA11y` writes announcements via `textContent`-only live regions; hostile HTML payloads are tested by negative controls in `tools/test_virtual_office_a11y_js.js`.
-- **Repudiation:** Sprint failure/cancellation (`#office-overall-status`) and budget hold (`#office-budget-status`) escalations switch to `role="alert"` / `aria-live="assertive"` and announce via `HugurA11y.announceAlert`, while baton handoffs announce via throttled `HugurA11y.announceStatus` without double-speaking.
-- **Information disclosure:** No new HTTP routes, storage channels, or outbound egress paths are introduced; announcements reflect only state already visible in the active Virtual Office view.
-- **Denial of service:** Keyed in-place reconciliation prevents live SSE ticks and hire actions from detaching focused controls or ejecting keyboard focus to `document.body`, and `HugurA11y.announceStatus` trailing-edge throttling prevents rapid baton bursts from flooding screen readers; failing negative controls in `tools/test_virtual_office_a11y_js.js` verify that `replaceWith` or `grid.innerHTML = ""` regressions are caught.
-- **Elevation of privilege:** No new Tauri commands, CSP relaxations, or inline event handlers are added; delegated listeners and `script-src 'self'` CSP remain enforced.
-
-Residual: initial row/card creation still builds escaped markup via `escapeHtml` under `script-src 'self'` CSP, and screen-reader utterance scheduling varies by OS/AT client.
 
 ### T129 — Virtual Office & Agency Directory in-place DOM reconciliation and ARIA live-region semantics (B1)
 
