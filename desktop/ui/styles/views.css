@@ -5559,12 +5559,14 @@
   }
 
   .office-hire-catalog-meta {
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
   }
 
   .office-hire-catalog-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
     gap: 6px;
     max-height: 176px;
     overflow-y: auto;
@@ -5644,6 +5646,23 @@
   @media (max-width: 960px) {
     .office-hire-grid {
       grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  @media (max-width: 480px) {
+    .office-hire-catalog-toolbar #hire-catalog-search,
+    .office-hire-catalog-toolbar #hire-catalog-division {
+      min-width: 0;
+      max-width: 100%;
+      width: 100%;
+    }
+
+    .office-hire-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .office-hire-grid > * {
+      min-width: 0;
     }
   }
 

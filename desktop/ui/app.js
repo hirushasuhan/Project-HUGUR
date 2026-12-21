@@ -15522,10 +15522,45 @@ function renderHireCatalogDivisionOptions() {
   divSelect.value = hasPrev ? currentVal : "all";
 }
 
+function getHireCatalogAgentKey(ag) {
+  if (!ag) return "";
+  return String(ag.id || ag.short_alias || "");
+}
+
+function setOfficeHireDrawerOpen(open, options = {}) {
+  const hireDrawer = document.getElementById("office-hire-drawer");
+  const triggerBtn = document.getElementById("btn-office-hire-agent");
+  if (!hireDrawer) return;
+  const isOpen = Boolean(open);
+  hireDrawer.classList.toggle("hidden", !isOpen);
+  if (triggerBtn) {
+    triggerBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+  }
+  if (isOpen) {
+    loadAgencyCatalog().then(() => {
+      renderHireCatalogDivisionOptions();
+      renderHireCatalogResults();
+    });
+    renderHireCatalogDivisionOptions();
+    renderHireCatalogResults();
+    if (options.focusSearch !== false) {
+      document.getElementById("hire-catalog-search")?.focus();
+    }
+  } else if (options.restoreFocus !== false && triggerBtn && triggerBtn.isConnected) {
+    triggerBtn.focus();
+  }
+}
+
 function clearHireCatalogSelection(clearInputs = false) {
+  const activeEl = document.activeElement;
+  const clearBtn = document.getElementById("btn-clear-hire-catalog");
+  const listEl = document.getElementById("hire-catalog-results");
+  const shouldFocusSearch = Boolean(
+    activeEl && (activeEl === clearBtn || (listEl && listEl.contains(activeEl)))
+  );
+
   _selectedHireCatalogAgent = null;
   const metaEl = document.getElementById("hire-catalog-meta");
-  const clearBtn = document.getElementById("btn-clear-hire-catalog");
   if (metaEl) metaEl.textContent = "Pick a catalog role or enter a custom specialist below";
   if (clearBtn) clearBtn.classList.add("hidden");
   if (clearInputs) {
@@ -15537,6 +15572,12 @@ function clearHireCatalogSelection(clearInputs = false) {
     if (skillsEl) skillsEl.value = "";
   }
   renderHireCatalogResults();
+  if (shouldFocusSearch) {
+    const searchEl = document.getElementById("hire-catalog-search");
+    if (searchEl && !searchEl.closest(".hidden")) {
+      searchEl.focus();
+    }
+  }
 }
 
 function selectHireCatalogAgent(ag) {
@@ -15558,33 +15599,74 @@ function selectHireCatalogAgent(ag) {
   renderHireCatalogResults();
 }
 
-function renderHireCatalogResults() {
+function renderHireCatalogResults(options = {}) {
   const listEl = document.getElementById("hire-catalog-results");
+  const emptyEl = document.getElementById("hire-catalog-empty");
   if (!listEl) return;
+
+  const activeEl = document.activeElement;
+  const hadFocusInList = Boolean(activeEl && listEl.contains(activeEl));
+  const focusedKey = hadFocusInList ? activeEl.getAttribute("data-agent-key") || "" : "";
+
   if (!agencyCatalogLoaded && agencyCatalog.length === 0) {
-    listEl.innerHTML = `<div class="text-xs text-muted p-2">Loading specialist catalog...</div>`;
+    listEl.innerHTML = "";
+    listEl.classList.add("hidden");
+    if (emptyEl) {
+      emptyEl.textContent = "Loading specialist catalog...";
+      emptyEl.classList.remove("hidden");
+    }
     return;
   }
+
   const searchEl = document.getElementById("hire-catalog-search");
   const divEl = document.getElementById("hire-catalog-division");
   const q = searchEl ? searchEl.value : "";
   const div = divEl ? divEl.value : "all";
   const matches = getFilteredAgencyAgents(q, div, 60);
+
   if (matches.length === 0) {
-    listEl.innerHTML = `<div class="text-xs text-muted p-2">No matching catalog roles. You can still enter a custom specialist below.</div>`;
+    listEl.innerHTML = "";
+    listEl.classList.add("hidden");
+    const emptyMsg = "No matching catalog roles. You can still enter a custom specialist below.";
+    if (emptyEl) {
+      emptyEl.textContent = emptyMsg;
+      emptyEl.classList.remove("hidden");
+    }
+    if (options.announce) {
+      window.HugurA11y?.announceStatus?.(`0 matching catalog roles. ${emptyMsg}`);
+    }
     return;
   }
-  const selectedId = _selectedHireCatalogAgent ? String(_selectedHireCatalogAgent.id || _selectedHireCatalogAgent.short_alias || "") : "";
+
+  if (emptyEl) emptyEl.classList.add("hidden");
+  listEl.classList.remove("hidden");
+
+  const selectedId = getHireCatalogAgentKey(_selectedHireCatalogAgent);
+  const matchKeys = matches.map((ag) => getHireCatalogAgentKey(ag));
+  let tabTargetKey = "";
+  if (hadFocusInList && focusedKey && matchKeys.includes(focusedKey)) {
+    tabTargetKey = focusedKey;
+  } else if (selectedId && matchKeys.includes(selectedId)) {
+    tabTargetKey = selectedId;
+  } else if (matchKeys.length > 0) {
+    tabTargetKey = matchKeys[0];
+  }
+
   listEl.innerHTML = "";
-  matches.forEach((ag) => {
+  let focusRestoreBtn = null;
+  matches.forEach((ag, idx) => {
+    const key = matchKeys[idx];
     const handle = ag.short_alias || ag.id;
     const isSelected = Boolean(selectedId && (ag.id === selectedId || ag.short_alias === selectedId));
+    const isTabTarget = key ? key === tabTargetKey : idx === 0;
     const staffed = isCatalogAgentStaffed(ag);
     const item = document.createElement("button");
     item.type = "button";
     item.className = `office-hire-catalog-item${isSelected ? " selected" : ""}`;
     item.setAttribute("role", "option");
     item.setAttribute("aria-selected", isSelected ? "true" : "false");
+    item.setAttribute("data-agent-key", key);
+    item.tabIndex = isTabTarget ? 0 : -1;
     item.innerHTML = `
       <div class="office-hire-catalog-item-head">
         <span class="office-hire-catalog-item-name">${escapeHtml(ag.name || handle)}</span>
@@ -15595,7 +15677,22 @@ function renderHireCatalogResults() {
     `;
     item.addEventListener("click", () => selectHireCatalogAgent(ag));
     listEl.appendChild(item);
+    if (hadFocusInList && isTabTarget) {
+      focusRestoreBtn = item;
+    }
   });
+
+  if (focusRestoreBtn && !listEl.closest(".hidden")) {
+    focusRestoreBtn.focus({ preventScroll: true });
+  }
+
+  if (options.announce) {
+    const countLabel =
+      matches.length === 1
+        ? "1 catalog role shown"
+        : `${matches.length} catalog roles shown`;
+    window.HugurA11y?.announceStatus?.(countLabel);
+  }
 }
 
 function bindOfficeControlPlaneEvents() {
@@ -15615,25 +15712,46 @@ function bindOfficeControlPlaneEvents() {
   const hireDrawer = document.getElementById("office-hire-drawer");
   document.getElementById("btn-office-hire-agent")?.addEventListener("click", () => {
     const isOpening = hireDrawer ? hireDrawer.classList.contains("hidden") : false;
-    hireDrawer?.classList.toggle("hidden");
-    if (isOpening) {
-      loadAgencyCatalog().then(() => {
-        renderHireCatalogDivisionOptions();
-        renderHireCatalogResults();
-      });
-      renderHireCatalogDivisionOptions();
-      renderHireCatalogResults();
-      document.getElementById("hire-catalog-search")?.focus();
-    }
+    setOfficeHireDrawerOpen(isOpening, { restoreFocus: !isOpening });
   });
   document.getElementById("btn-cancel-hire-agent")?.addEventListener("click", () => {
-    hireDrawer?.classList.add("hidden");
+    setOfficeHireDrawerOpen(false, { restoreFocus: true });
+  });
+  hireDrawer?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOfficeHireDrawerOpen(false, { restoreFocus: true });
+    }
+  });
+  document.getElementById("hire-catalog-results")?.addEventListener("keydown", (e) => {
+    const navKeys = ["ArrowDown", "ArrowUp", "Home", "End"];
+    if (!navKeys.includes(e.key)) return;
+    const listEl = e.currentTarget;
+    const options = Array.from(listEl.querySelectorAll('[role="option"]'));
+    if (options.length === 0) return;
+    const currentIdx = options.indexOf(document.activeElement);
+    let nextIdx = currentIdx;
+    if (e.key === "ArrowDown") {
+      nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % options.length;
+    } else if (e.key === "ArrowUp") {
+      nextIdx = currentIdx < 0 ? options.length - 1 : (currentIdx - 1 + options.length) % options.length;
+    } else if (e.key === "Home") {
+      nextIdx = 0;
+    } else if (e.key === "End") {
+      nextIdx = options.length - 1;
+    }
+    e.preventDefault();
+    options.forEach((opt, idx) => {
+      opt.tabIndex = idx === nextIdx ? 0 : -1;
+    });
+    options[nextIdx].focus();
   });
   document.getElementById("hire-catalog-search")?.addEventListener("input", () => {
-    renderHireCatalogResults();
+    renderHireCatalogResults({ announce: true });
   });
   document.getElementById("hire-catalog-division")?.addEventListener("change", () => {
-    renderHireCatalogResults();
+    renderHireCatalogResults({ announce: true });
   });
   document.getElementById("btn-clear-hire-catalog")?.addEventListener("click", () => {
     clearHireCatalogSelection(true);
@@ -15675,8 +15793,8 @@ function bindOfficeControlPlaneEvents() {
       const d = await res.json().catch(() => ({}));
       if (d.success) {
         if (d.org_chart) syncOfficeRosterSelectors(d.org_chart);
-        hireDrawer?.classList.add("hidden");
         clearHireCatalogSelection(true);
+        setOfficeHireDrawerOpen(false, { restoreFocus: true });
         showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
         await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
       } else {
