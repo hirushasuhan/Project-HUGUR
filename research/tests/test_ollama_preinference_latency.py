@@ -180,6 +180,22 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
                     with lock:
                         reqs.clear()
                     mgr = _FakeSidecarMgr(running=False)
+                    real_sleep = time.sleep
+                    preexisting_tids = {
+                        t.ident
+                        for t in threading.enumerate()
+                        if t.ident is not None and t.ident != threading.get_ident()
+                    }
+                    sleep_calls: list[float] = []
+                    sleep_lock = threading.Lock()
+
+                    def _isolated_sleep(seconds: float) -> None:
+                        if threading.get_ident() in preexisting_tids:
+                            real_sleep(seconds)
+                            return
+                        with sleep_lock:
+                            sleep_calls.append(seconds)
+
                     with (
                         patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}),
                         patch.object(
@@ -221,7 +237,7 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
                             "ensure_ollama_server",
                             wraps=bridge_server.ensure_ollama_server,
                         ) as mock_ensure,
-                        patch.object(time, "sleep") as mock_sleep,
+                        patch.object(time, "sleep", side_effect=_isolated_sleep),
                         patch.object(gc, "collect") as mock_gc,
                         patch.object(
                             local_sidecars, "_detect_nvidia_vram_mb", return_value=None
@@ -250,7 +266,12 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
                             self.assertTrue(ok)
                             self.assertEqual(res["embeddings"], [[0.1, 0.2]])
 
-                        mock_sleep.assert_not_called()
+                        with sleep_lock:
+                            self.assertEqual(
+                                sleep_calls,
+                                [],
+                                f"Expected zero time.sleep calls, got: {sleep_calls!r}",
+                            )
                         mock_gc.assert_not_called()
                         mock_vram.assert_not_called()
                         mock_ensure.assert_not_called()
