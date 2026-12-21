@@ -3920,7 +3920,7 @@ def _resolve_registered_workspace(
 class WorkspaceRoutePolicy(NamedTuple):
     """Declarative workspace boundary policy for a bridge HTTP API route."""
 
-    mode: str  # "workspace" | "registration" | "workspace_free"
+    mode: str  # "workspace" | "registration" | "model_root" | "workspace_free"
     param_names: Tuple[str, ...] = ()
     require_existing_dir: bool = True
     nested_param_paths: Tuple[Tuple[str, ...], ...] = ()
@@ -4220,7 +4220,9 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/rag/collections/upload"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/documents/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/reindex"): _WORKSPACE_FREE_POLICY,
-    ("POST", "/api/hub/queue"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/hub/queue"): WorkspaceRoutePolicy(
+        mode="model_root", param_names=("target_dir",), require_existing_dir=False
+    ),
 }
 
 BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
@@ -13212,6 +13214,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     stripped, require_existing_dir=policy.require_existing_dir
                 )
             )
+        elif policy.mode == "model_root":
+            ok_dir, dir_err, resolved_dir = _hub_download_mgr.validate_target_dir(
+                stripped
+            )
+            if not ok_dir or resolved_dir is None:
+                resolved, ws_status, ws_err = (
+                    None,
+                    403,
+                    dir_err
+                    or "Access denied: target_dir is outside approved model storage roots and watch folders.",
+                )
+            else:
+                resolved, ws_status, ws_err = resolved_dir, 200, None
         else:
             resolved, ws_status, ws_err = _resolve_registered_workspace(
                 stripped, require_existing_dir=policy.require_existing_dir
@@ -15294,6 +15309,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 quant = str(body.get("quantization") or "").strip()
                 runtime = str(body.get("runtime") or "llama.cpp").strip().lower()
                 target_dir = str(body.get("target_dir") or "").strip() or None
+                if target_dir is not None:
+                    ok_dir, dir_err, _resolved_dir = (
+                        _hub_download_mgr.validate_target_dir(target_dir)
+                    )
+                    if not ok_dir:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "error": dir_err
+                                or "Access denied: target_dir is outside approved model storage roots and watch folders.",
+                            },
+                            status=403,
+                        )
+                        return
                 res = _hub_download_mgr.enqueue(
                     model_id=model_id,
                     files=files,
