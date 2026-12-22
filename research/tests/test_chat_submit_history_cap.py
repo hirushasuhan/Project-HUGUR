@@ -139,6 +139,7 @@ const activeChatJobs = new Map();
 const MAX_FALLBACK_CHAT_HISTORY_MESSAGES = 20;
 let activeSessionId = "sess_1";
 let activeModel = "llama3.2:3b";
+let activePresetId = null;
 let activeProjectPath = "";
 let activeRagCollectionIds = [];
 let chatSessions = [];
@@ -186,8 +187,12 @@ function getActiveSessionInferenceParams() {{
     max_tokens: null,
     num_ctx: null,
     custom_system_prompt: "",
+    response_format: null,
   }};
 }}
+// Structured Output validation is covered by its own feature tests. These
+// history tests supply a valid, disabled format so submission reaches fetch.
+function ensureStructuredOutputValidBeforeSend() {{ return {{ ok: true }}; }}
 function isSessionGenerating() {{ return false; }}
 function stopCurrentChatGeneration() {{ stopCalled += 1; }}
 function appendAssistantPlaceholder() {{}}

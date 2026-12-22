@@ -40,6 +40,148 @@
       .replace(/'/g, "&#039;");
   }
 
+  function _unescapeHtml(text) {
+    if (!text) return "";
+    return String(text)
+      .replace(/&#039;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&gt;/g, ">")
+      .replace(/&lt;/g, "<")
+      .replace(/&amp;/g, "&");
+  }
+
+  function _getHljs() {
+    const h = global && global.hljs;
+    return h && typeof h.highlight === "function" && typeof h.getLanguage === "function" ? h : null;
+  }
+
+  function _getKatex() {
+    const k = global && global.katex;
+    return k && typeof k.renderToString === "function" ? k : null;
+  }
+
+  function highlightCode(code, lang) {
+    const rawCode = String(code || "");
+    const rawLang = String(lang || "").trim();
+    const hljs = _getHljs();
+    if (hljs && rawCode && rawLang) {
+      const normalized = rawLang.toLowerCase();
+      if (hljs.getLanguage(normalized)) {
+        try {
+          return {
+            html: hljs.highlight(rawCode, { language: normalized, ignoreIllegals: true }).value,
+            highlighted: true,
+          };
+        } catch (_) {
+          // Fall back to escaped plain text if tokenizer throws
+        }
+      }
+    }
+    return {
+      html: escapeHtml(rawCode),
+      highlighted: false,
+    };
+  }
+
+  function renderMath(rawLatex, displayMode) {
+    const trimmed = String(rawLatex || "").trim();
+    if (!trimmed) return null;
+    const katex = _getKatex();
+    if (!katex) return null;
+    try {
+      const rendered = katex.renderToString(trimmed, {
+        displayMode: !!displayMode,
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+      if (displayMode) {
+        return `<div class="hugur-math hugur-math-display a11y-scroll-region" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-label="Math equation (click to copy LaTeX)" title="Click to copy LaTeX">${rendered}</div>`;
+      }
+      return `<span class="hugur-math hugur-math-inline" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" title="Click to copy LaTeX">${rendered}</span>`;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function _isLikelyCurrencyExpr(inner) {
+    if (!inner) return true;
+    const t = inner.trim();
+    if (!t) return true;
+    // Pure number / currency-like expression without any LaTeX math operators or commands
+    if (/^\d[\d,.]*(?:\s*(?:k|m|b|usd|eur|gbp|cad|aud|jpy))?$/i.test(t)) return true;
+    if (/^\d[\d,.]*\s+(?:to|and|or|per|-|–|—)\b/i.test(t) && !/[\\^_={}]/.test(t)) return true;
+    return false;
+  }
+
+  function _replaceInlineDollarMath(input, mathSpans) {
+    if (!input || !input.includes("$")) return input;
+    let out = "";
+    let i = 0;
+    const len = input.length;
+    while (i < len) {
+      if (input[i] === "$" && (i === 0 || input[i - 1] !== "\\")) {
+        // Ignore $$ (display math handled separately)
+        if (i + 1 < len && input[i + 1] === "$") {
+          out += "$$";
+          i += 2;
+          continue;
+        }
+        // Opening $ must not be preceded by word/digit character or $
+        const prevCh = i > 0 ? input[i - 1] : "";
+        if (prevCh && /[\w$]/.test(prevCh)) {
+          out += "$";
+          i += 1;
+          continue;
+        }
+        // Char immediately after opening $ must not be whitespace
+        if (i + 1 >= len || /\s/.test(input[i + 1])) {
+          out += "$";
+          i += 1;
+          continue;
+        }
+        // Scan for matching closing $ on the same line
+        let j = i + 1;
+        let closeIdx = -1;
+        while (j < len) {
+          const ch = input[j];
+          if (ch === "\n") break;
+          if (ch === "\\" && j + 1 < len) {
+            j += 2;
+            continue;
+          }
+          if (ch === "$") {
+            // Closing $ must not be preceded by whitespace, and not followed by digit or $
+            const beforeClose = input[j - 1];
+            const afterClose = j + 1 < len ? input[j + 1] : "";
+            if (!/\s/.test(beforeClose) && !/[\d$]/.test(afterClose)) {
+              closeIdx = j;
+              break;
+            }
+          }
+          j++;
+        }
+        if (closeIdx !== -1) {
+          const rawInnerEscaped = input.slice(i + 1, closeIdx);
+          const rawInner = _unescapeHtml(rawInnerEscaped);
+          if (!_isLikelyCurrencyExpr(rawInner)) {
+            const rendered = renderMath(rawInner, false);
+            if (rendered) {
+              const idx = mathSpans.length;
+              mathSpans.push(rendered);
+              out += `__INLINE_MATH_${idx}__`;
+              i = closeIdx + 1;
+              continue;
+            }
+          }
+        }
+      }
+      out += input[i];
+      i++;
+    }
+    return out;
+  }
+
   function _renderColorProgressBar(pct, inverse = false, note = "") {
     const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
     let cls = "meter-good";
@@ -83,6 +225,32 @@
       codeSpans.push(`<code class="font-mono-target">${inner}</code>`);
       return `__INLINE_CODE_${idx}__`;
     });
+    // Inline and single-line LaTeX math (protected before bold/italic/links)
+    const mathSpans = [];
+    if (_getKatex()) {
+      s = s.replace(/\\\[([^\n]+?)\\\]/g, (match, inner) => {
+        const rendered = renderMath(_unescapeHtml(inner), true);
+        if (!rendered) return match;
+        const idx = mathSpans.length;
+        mathSpans.push(rendered);
+        return `__INLINE_MATH_${idx}__`;
+      });
+      s = s.replace(/\\\(([^\n]+?)\\\)/g, (match, inner) => {
+        const rendered = renderMath(_unescapeHtml(inner), false);
+        if (!rendered) return match;
+        const idx = mathSpans.length;
+        mathSpans.push(rendered);
+        return `__INLINE_MATH_${idx}__`;
+      });
+      s = s.replace(/\$\$([^\n$]+?)\$\$/g, (match, inner) => {
+        const rendered = renderMath(_unescapeHtml(inner), true);
+        if (!rendered) return match;
+        const idx = mathSpans.length;
+        mathSpans.push(rendered);
+        return `__INLINE_MATH_${idx}__`;
+      });
+      s = _replaceInlineDollarMath(s, mathSpans);
+    }
     // Markdown links [text](url)
     s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, lbl, rawUrl) => {
       const clean = sanitizeUrl(rawUrl.replace(/&amp;/g, "&"));
@@ -90,6 +258,7 @@
     });
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+    s = s.replace(/__INLINE_MATH_(\d+)__/g, (_, idx) => mathSpans[Number(idx)] || "");
     s = s.replace(/__INLINE_CODE_(\d+)__/g, (_, idx) => codeSpans[Number(idx)] || "");
     s = s.replace(/__COLOR_BAR_(\d+)__/g, (_, idx) => barSpans[Number(idx)] || "");
     return s;
@@ -155,19 +324,73 @@
     return `<div class="${escapeHtml(wrapClasses.join(" "))}" tabindex="0" role="region" ${regionNameAttr}><table${tableClassAttr}><caption class="sr-only">${escapeHtml(safeCaption)}</caption>${thead}${tbody}</table></div>`;
   }
 
-  function _buildCodeBlockHeaderInnerHtml(language) {
-    return `<span class="code-lang font-mono-target">${language}</span><button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+  function _isPreviewableCodeBlock(lang, code) {
+    const norm = String(lang || "").trim().toLowerCase();
+    if (norm === "html" || norm === "htm" || norm === "svg") return true;
+    if (norm === "xml" && /<svg(?:\s|>|\/)/i.test(String(code || ""))) return true;
+    return false;
   }
 
-  function _buildCodeBlockHtml(lang, code) {
+  function _buildCodeBlockHeaderInnerHtml(language, previewLang) {
+    const previewBtn = previewLang
+      ? `<button type="button" class="btn-preview-code" data-action="preview-code-block" data-preview-lang="${escapeHtml(previewLang)}" title="Open live sandboxed preview" aria-label="Preview ${escapeHtml(previewLang.toUpperCase())} code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Preview</span></button>`
+      : "";
+    const copyBtn = `<button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
+    return `<span class="code-lang font-mono-target">${language}</span><div class="code-block-actions">${previewBtn}${copyBtn}</div>`;
+  }
+
+  function _buildMermaidBlockHtml(code, isClosed = true) {
+    const trimmed = String(code || "").trim();
+    const streamingAttr = isClosed ? "" : ' data-mermaid-streaming="true"';
+    const sourceRegion = renderScrollableCodeRegion(escapeHtml(trimmed), {
+      label: "Mermaid diagram source",
+      preClass: "mermaid-source-view",
+      wrapInCode: true,
+      codeClass: "language-mermaid font-mono-target mermaid-source-code",
+    });
+    const headerHtml = [
+      '<div class="mermaid-header-left">',
+      '<span class="code-lang font-mono-target">mermaid</span>',
+      '<div class="mermaid-view-toggle" role="group" aria-label="Mermaid display mode">',
+      '<button type="button" class="mermaid-toggle-btn active" data-action="mermaid-view-diagram" aria-pressed="true">Diagram</button>',
+      '<button type="button" class="mermaid-toggle-btn" data-action="mermaid-view-source" aria-pressed="false">Source</button>',
+      "</div>",
+      "</div>",
+      '<div class="mermaid-header-controls">',
+      '<div class="mermaid-zoom-group" role="group" aria-label="Diagram zoom controls">',
+      '<button type="button" class="mermaid-zoom-btn" data-action="mermaid-zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>',
+      '<button type="button" class="mermaid-zoom-btn mermaid-zoom-reset" data-action="mermaid-zoom-reset" title="Reset zoom" aria-label="Reset zoom">100%</button>',
+      '<button type="button" class="mermaid-zoom-btn" data-action="mermaid-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>',
+      "</div>",
+      '<span class="mermaid-header-divider" aria-hidden="true"></span>',
+      '<button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy Mermaid source"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>',
+      "</div>",
+    ].join("");
+    return `<div class="code-block-wrapper mermaid-block-wrapper" data-mermaid-rendered="false" data-mermaid-view="diagram" data-mermaid-zoom="1"${streamingAttr}><div class="code-block-header mermaid-block-header">${headerHtml}</div><div class="mermaid-diagram-view a11y-scroll-region hidden" tabindex="0" role="region" aria-label="Mermaid diagram"><div class="mermaid-render-target"></div></div><div class="mermaid-error-banner hidden" role="alert"></div>${sourceRegion}</div>`;
+  }
+
+  function _buildCodeBlockHtml(lang, code, isClosed = true) {
     const rawLang = (lang || "").trim();
+    if (rawLang.toLowerCase() === "mermaid") {
+      return _buildMermaidBlockHtml(code, isClosed);
+    }
     const language = escapeHtml(rawLang || "code");
-    const codeRegion = renderScrollableCodeRegion(escapeHtml(String(code || "").trim()), {
+    const normLang = rawLang.toLowerCase();
+    const canPreview = isClosed && _isPreviewableCodeBlock(rawLang, code);
+    const previewLang = canPreview
+      ? (normLang === "svg" || normLang === "xml" ? "svg" : "html")
+      : "";
+    const trimmed = String(code || "").trim();
+    const hl = highlightCode(trimmed, rawLang);
+    const codeRegion = renderScrollableCodeRegion(hl.html, {
       label: rawLang ? `Code block (${rawLang})` : "Code block",
       wrapInCode: true,
-      codeClass: `language-${rawLang || "code"} font-mono-target`,
+      codeClass: `language-${rawLang || "code"} font-mono-target${hl.highlighted ? " hljs" : ""}`,
     });
-    return `<div class="code-block-wrapper"><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language)}</div>${codeRegion}</div>`;
+    const previewAttrs = canPreview
+      ? ` data-previewable="true" data-preview-lang="${escapeHtml(previewLang)}"`
+      : "";
+    return `<div class="code-block-wrapper"${previewAttrs}><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language, previewLang)}</div>${codeRegion}</div>`;
   }
 
   function _buildMdTableHeaderMeta(headers) {
@@ -205,15 +428,40 @@
     const codeBlocks = [];
     let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = codeBlocks.length;
-      codeBlocks.push(_buildCodeBlockHtml(lang, code));
+      codeBlocks.push(_buildCodeBlockHtml(lang, code, true));
       return `\n__CODE_BLOCK_${idx}__\n`;
     });
     // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
     withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
       const idx = codeBlocks.length;
-      codeBlocks.push(_buildCodeBlockHtml(lang, code));
+      codeBlocks.push(_buildCodeBlockHtml(lang, code, false));
       return `\n__CODE_BLOCK_${idx}__\n`;
     });
+
+    // Extract display math blocks ($$...$$ and \[...\]) before escaping/block parsing
+    const mathBlocks = [];
+    if (_getKatex()) {
+      withPlaceholders = withPlaceholders.replace(
+        /(^|\r?\n)[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?=\r?\n|$)/g,
+        (match, lead, expr) => {
+          const rendered = renderMath(expr, true);
+          if (!rendered) return match;
+          const idx = mathBlocks.length;
+          mathBlocks.push(rendered);
+          return `${lead}\n__MATH_BLOCK_${idx}__\n`;
+        }
+      );
+      withPlaceholders = withPlaceholders.replace(
+        /(^|\r?\n)[ \t]*\\\[([\s\S]+?)\\\][ \t]*(?=\r?\n|$)/g,
+        (match, lead, expr) => {
+          const rendered = renderMath(expr, true);
+          if (!rendered) return match;
+          const idx = mathBlocks.length;
+          mathBlocks.push(rendered);
+          return `${lead}\n__MATH_BLOCK_${idx}__\n`;
+        }
+      );
+    }
 
     const lines = escapeHtml(withPlaceholders).split(/\r?\n/);
     const out = [];
@@ -231,6 +479,13 @@
       const cbMatch = trimmed.match(/^__CODE_BLOCK_(\d+)__$/);
       if (cbMatch) {
         out.push(codeBlocks[Number(cbMatch[1])] || "");
+        i++;
+        continue;
+      }
+
+      const mbMatch = trimmed.match(/^__MATH_BLOCK_(\d+)__$/);
+      if (mbMatch) {
+        out.push(mathBlocks[Number(mbMatch[1])] || "");
         i++;
         continue;
       }
@@ -325,6 +580,7 @@
         if (
           !l ||
           /^__CODE_BLOCK_\d+__$/.test(l) ||
+          /^__MATH_BLOCK_\d+__$/.test(l) ||
           /^#{1,4}\s/.test(l) ||
           /^[-*_]{3,}$/.test(l) ||
           l.startsWith("&gt; ") ||
@@ -367,13 +623,29 @@
 
   /**
    * Split assistant text into ordered `{ type: "markdown" | "openui", content, complete }` segments.
+   * Supports both fenced ```openui-lang blocks (including unclosed blocks while streaming)
+   * and bare top-level `root = Card(...)` programs if the model omits fences.
+   * When an optional `scanState` object is supplied during streaming, completed prefix segments
+   * are reused without re-splitting from line 0.
    */
-  function parseHybridSegments(rawText, isStreaming) {
+  function parseHybridSegments(rawText, isStreaming, scanState) {
     const text = String(rawText || "");
-    if (!text.trim()) return [];
+    if (!text.trim()) {
+      if (scanState && typeof scanState === "object") {
+        scanState.committedOffset = 0;
+        scanState.committedPrefix = "";
+        scanState.committedSegments = [];
+      }
+      return [];
+    }
 
     // Fast path: bare openui-lang program without fences
     if (!text.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(text)) {
+      if (scanState && typeof scanState === "object") {
+        scanState.committedOffset = 0;
+        scanState.committedPrefix = "";
+        scanState.committedSegments = [];
+      }
       const m = text.match(/^\s*root\s*=\s*(?:Card|Stack)\s*\(/m);
       const idx = m ? m.index : 0;
       const prefix = text.slice(0, idx).trim();
@@ -384,12 +656,31 @@
       return segs;
     }
 
-    const lines = text.split(/\r?\n/);
-    const segments = [];
+    let startOffset = 0;
+    let segments = [];
+    if (
+      scanState &&
+      typeof scanState === "object" &&
+      scanState.committedOffset > 0 &&
+      typeof scanState.committedPrefix === "string" &&
+      scanState.committedPrefix.length === scanState.committedOffset &&
+      Array.isArray(scanState.committedSegments) &&
+      text.startsWith(scanState.committedPrefix)
+    ) {
+      startOffset = scanState.committedOffset;
+      segments = scanState.committedSegments.slice();
+    } else if (scanState && typeof scanState === "object") {
+      scanState.committedOffset = 0;
+      scanState.committedPrefix = "";
+      scanState.committedSegments = [];
+    }
+
     let mdBuf = [];
     let uiBuf = [];
     let inOpenUI = false;
     let inOtherFence = false;
+    let nextCommittedOffset = startOffset;
+    let nextCommittedSegments = null;
 
     const flushMd = () => {
       const joined = mdBuf.join("\n").trim();
@@ -403,17 +694,30 @@
       if (cleaned) segments.push({ type: "openui", content: cleaned, complete: !!complete });
     };
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
+    let pos = startOffset;
+    const len = text.length;
+    while (pos < len) {
+      const nlIdx = text.indexOf("\n", pos);
+      const hasNewline = nlIdx !== -1;
+      const lineEnd = hasNewline ? nlIdx + 1 : len;
+      const rawEnd = hasNewline && nlIdx > pos && text.charCodeAt(nlIdx - 1) === 13
+        ? nlIdx - 1
+        : (hasNewline ? nlIdx : len);
+      const line = text.slice(pos, rawEnd);
       const trimmed = line.trim();
 
       if (inOpenUI) {
         if (_FENCE_CLOSE.test(trimmed)) {
           inOpenUI = false;
           flushUi(true);
+          if (scanState && typeof scanState === "object" && (hasNewline || !isStreaming)) {
+            nextCommittedOffset = lineEnd;
+            nextCommittedSegments = segments.slice();
+          }
         } else {
           uiBuf.push(line);
         }
+        pos = lineEnd;
         continue;
       }
 
@@ -422,22 +726,30 @@
         if (_FENCE_CLOSE.test(trimmed)) {
           inOtherFence = false;
         }
+        pos = lineEnd;
         continue;
       }
 
       if (_OPENUI_FENCE_START.test(trimmed)) {
         flushMd();
+        if (scanState && typeof scanState === "object" && hasNewline) {
+          nextCommittedOffset = pos;
+          nextCommittedSegments = segments.slice();
+        }
         inOpenUI = true;
+        pos = lineEnd;
         continue;
       }
 
       if (trimmed.startsWith("```")) {
         inOtherFence = true;
         mdBuf.push(line);
+        pos = lineEnd;
         continue;
       }
 
       mdBuf.push(line);
+      pos = lineEnd;
     }
 
     if (inOpenUI) {
@@ -445,6 +757,13 @@
     } else {
       flushMd();
     }
+
+    if (scanState && typeof scanState === "object" && nextCommittedSegments && nextCommittedOffset > startOffset) {
+      scanState.committedOffset = nextCommittedOffset;
+      scanState.committedPrefix = text.slice(0, nextCommittedOffset);
+      scanState.committedSegments = nextCommittedSegments;
+    }
+
     return segments;
   }
 
@@ -814,7 +1133,10 @@
     renderScrollableCodeRegion,
     renderAccessibleTable,
     _buildCodeBlockHeaderInnerHtml,
+    _buildMermaidBlockHtml,
     _buildCodeBlockHtml,
+    highlightCode,
+    renderMath,
     _buildMdTableHeaderMeta,
     _renderMdTableRowCellsHtml,
     formatMarkdownBlocks,

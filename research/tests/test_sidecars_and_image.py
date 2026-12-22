@@ -3283,6 +3283,78 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             self.assertFalse(ok_ext)
             self.assertIn("unknown loaded model", msg_ext.lower())
 
+    def test_list_installed_gguf_models_skips_fit_matrix_and_hardware_probe(
+        self,
+    ) -> None:
+        import struct
+
+        import model_hub
+
+        def _make_gguf(name: str) -> bytes:
+            def _wstr(s: str) -> bytes:
+                b = s.encode("utf-8")
+                return struct.pack("<Q", len(b)) + b
+
+            kvs = [
+                ("general.architecture", 8, _wstr("qwen2")),
+                ("general.name", 8, _wstr(name)),
+                ("qwen2.block_count", 4, struct.pack("<I", 32)),
+                ("qwen2.context_length", 4, struct.pack("<I", 32768)),
+                ("qwen2.attention.head_count", 4, struct.pack("<I", 32)),
+                ("qwen2.attention.head_count_kv", 4, struct.pack("<I", 8)),
+                ("qwen2.embedding_length", 4, struct.pack("<I", 4096)),
+            ]
+            buf = bytearray(b"GGUF")
+            buf.extend(struct.pack("<IQQ", 3, 0, len(kvs)))
+            for k, vt, vbytes in kvs:
+                buf.extend(_wstr(k))
+                buf.extend(struct.pack("<I", vt))
+                buf.extend(vbytes)
+            return bytes(buf)
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            storage_root = Path(td) / "storage"
+            ext_root = Path(td) / "external_ggufs"
+            watch_root = Path(td) / "indexed_watch"
+            storage_root.mkdir()
+            ext_root.mkdir()
+            watch_root.mkdir()
+
+            (ext_root / "ext-model-Q4_K_M.gguf").write_bytes(_make_gguf("ExtModel"))
+            (watch_root / "idx-model-Q4_K_M.gguf").write_bytes(_make_gguf("IdxModel"))
+
+            indexer = model_hub.LocalGGUFIndexer()
+            add_res = indexer.add_watch_folder(str(watch_root), scan_now=True)
+            self.assertTrue(add_res["success"])
+
+            mgr = local_sidecars.SidecarRuntimeManager(
+                storage_root=storage_root,
+                external_gguf_roots=[ext_root],
+            )
+
+            with (
+                patch.object(
+                    local_sidecars.model_resource_manager,
+                    "build_model_fit_matrix",
+                    side_effect=AssertionError("Must not call build_model_fit_matrix"),
+                ),
+                patch.object(
+                    local_sidecars.hardware_deep_probe,
+                    "get_deep_hardware_snapshot",
+                    side_effect=AssertionError(
+                        "Must not call get_deep_hardware_snapshot"
+                    ),
+                ),
+            ):
+                models = mgr.list_installed_gguf_models()
+
+            names = {m["name"].lower() for m in models}
+            self.assertIn("ext-model-q4_k_m", names)
+            self.assertIn("idx-model-q4_k_m", names)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,7 @@ import sys
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (
@@ -376,6 +376,135 @@ COMMAND_TO_TASK_CLASS: Dict[str, str] = {
 }
 
 HEAVY_MODELS = {"qwen2.5-coder:7b", "qwen3.5:4b", "gemma4:e2b"}
+
+
+def _evaluate_heavy_candidate(
+    router: ModelRouter,
+    candidate: Optional[ModelCandidate],
+    *,
+    is_allowed: Callable[[str], bool],
+    tier: str,
+    reasons: Sequence[str],
+    avail_ram_mb: Optional[float],
+    valid_resident: Optional[str],
+    reason_codes: List[str],
+    rejected_models: List[Dict[str, str]],
+    make_decision: Callable[..., RouteDecision],
+    compressed_rejection: str,
+    low_battery_rejection: str,
+    cpu_saturated_rejection: str,
+    primary_reason_codes: Sequence[str],
+    explanation: str,
+    check_unverified_license: bool = False,
+) -> Optional[RouteDecision]:
+    """
+    Evaluates a primary heavy candidate against allow-list, resource pressure
+    signals (COMPRESSED, low-battery, cpu-saturated), and RAM fit in exact order.
+    Returns a RouteDecision if the candidate is selected, or records rejection
+    details in `rejected_models` and returns None.
+    """
+    can_use = True
+    rejection: List[str] = []
+
+    if candidate and not is_allowed(candidate.name):
+        can_use = False
+        rejection.append("NOT_IN_USER_ALLOWED_MODELS")
+    if tier == "COMPRESSED":
+        can_use = False
+        rejection.append(compressed_rejection)
+        reason_codes.append("COMPRESSED_FALLBACK")
+    if "low-battery" in reasons:
+        can_use = False
+        rejection.append(low_battery_rejection)
+        reason_codes.append("POWER_CONSERVATION")
+    if "cpu-saturated" in reasons:
+        can_use = False
+        rejection.append(cpu_saturated_rejection)
+        reason_codes.append("CPU_THROTTLE_FALLBACK")
+
+    if candidate:
+        fit, msg = router.check_candidate_fit(
+            candidate, avail_ram_mb, resident_model=valid_resident
+        )
+        if not fit:
+            can_use = False
+            rejection.append(msg)
+        elif "CALIBRATION_IMPLAUSIBLE" in msg:
+            rejection.append(msg)
+
+    if can_use and candidate:
+        switches_count = 1 if valid_resident != candidate.name else 0
+        reason_codes.extend(primary_reason_codes)
+        if check_unverified_license and candidate.license_id == "unverified":
+            reason_codes.append("UNVERIFIED_LICENCE")
+        return make_decision(
+            selected_model=candidate.name,
+            kind=candidate.kind,
+            data_leaves_machine=candidate.data_leaves_machine,
+            codes=reason_codes,
+            switches=switches_count,
+            thinking=False,
+            explanation=explanation,
+        )
+
+    if candidate:
+        rejected_models.append(
+            {candidate.name: "; ".join(rejection) if rejection else "downgraded"}
+        )
+    return None
+
+
+def _fallback_to_lightweight_or_refuse(
+    router: ModelRouter,
+    candidate: Optional[ModelCandidate],
+    *,
+    is_allowed: Callable[[str], bool],
+    avail_ram_mb: Optional[float],
+    valid_resident: Optional[str],
+    reason_codes: List[str],
+    rejected_models: List[Dict[str, str]],
+    make_decision: Callable[..., RouteDecision],
+    fallback_reason_codes: Sequence[str],
+    fallback_explanation: str,
+    refusal_explanation: str,
+) -> RouteDecision:
+    """
+    Evaluates the lightweight fallback candidate (qwen2.5-coder:1.5b) via
+    allow-list and RAM fit, returning a fallback RouteDecision or refusing
+    with INSUFFICIENT_HEADROOM.
+    """
+    if candidate:
+        if not is_allowed(candidate.name):
+            rejected_models.append({candidate.name: "NOT_IN_USER_ALLOWED_MODELS"})
+        else:
+            fit, msg = router.check_candidate_fit(
+                candidate, avail_ram_mb, resident_model=valid_resident
+            )
+            if fit:
+                switches_count = 1 if valid_resident != candidate.name else 0
+                reason_codes.extend(fallback_reason_codes)
+                return make_decision(
+                    selected_model=candidate.name,
+                    kind=candidate.kind,
+                    data_leaves_machine=candidate.data_leaves_machine,
+                    codes=reason_codes,
+                    switches=switches_count,
+                    thinking=False,
+                    explanation=fallback_explanation,
+                )
+            else:
+                rejected_models.append({candidate.name: msg})
+
+    reason_codes.append("INSUFFICIENT_HEADROOM")
+    return make_decision(
+        selected_model=None,
+        kind="none",
+        data_leaves_machine=False,
+        codes=reason_codes,
+        switches=0,
+        thinking=False,
+        explanation=refusal_explanation,
+    )
 
 
 class ModelRouter:
@@ -1058,94 +1187,50 @@ class ModelRouter:
             c7b = self.candidates.get("qwen2.5-coder:7b")
             c1b = self.candidates.get("qwen2.5-coder:1.5b")
 
-            can_use_7b = True
-            c7b_rejection = []
+            primary_decision = _evaluate_heavy_candidate(
+                self,
+                c7b,
+                is_allowed=is_allowed,
+                tier=tier,
+                reasons=reasons,
+                avail_ram_mb=avail_ram_mb,
+                valid_resident=valid_resident,
+                reason_codes=reason_codes,
+                rejected_models=rejected_models,
+                make_decision=make_decision,
+                compressed_rejection="tier is COMPRESSED (fallback to 1.5B)",
+                low_battery_rejection="battery level critical / low-battery (power conservation)",
+                cpu_saturated_rejection="cpu load saturated / throttled",
+                primary_reason_codes=("RAM_FIT", "PRIMARY_CODE_CANDIDATE"),
+                explanation=(
+                    f"Selected primary coding model '{c7b.name}' (sufficient headroom and normal operating conditions)."
+                    if c7b
+                    else ""
+                ),
+            )
+            if primary_decision is not None:
+                return primary_decision
 
-            if c7b and not is_allowed(c7b.name):
-                can_use_7b = False
-                c7b_rejection.append("NOT_IN_USER_ALLOWED_MODELS")
-            if tier == "COMPRESSED":
-                can_use_7b = False
-                c7b_rejection.append("tier is COMPRESSED (fallback to 1.5B)")
-                reason_codes.append("COMPRESSED_FALLBACK")
-            if "low-battery" in reasons:
-                can_use_7b = False
-                c7b_rejection.append(
-                    "battery level critical / low-battery (power conservation)"
-                )
-                reason_codes.append("POWER_CONSERVATION")
-            if "cpu-saturated" in reasons:
-                can_use_7b = False
-                c7b_rejection.append("cpu load saturated / throttled")
-                reason_codes.append("CPU_THROTTLE_FALLBACK")
-            if c7b:
-                fit_7b, msg_7b = self.check_candidate_fit(
-                    c7b, avail_ram_mb, resident_model=valid_resident
-                )
-                if not fit_7b:
-                    can_use_7b = False
-                    c7b_rejection.append(msg_7b)
-                elif "CALIBRATION_IMPLAUSIBLE" in msg_7b:
-                    c7b_rejection.append(msg_7b)
-
-            if can_use_7b and c7b:
-                switches_count = 1 if valid_resident != c7b.name else 0
-                reason_codes.extend(["RAM_FIT", "PRIMARY_CODE_CANDIDATE"])
-                return make_decision(
-                    selected_model=c7b.name,
-                    kind=c7b.kind,
-                    data_leaves_machine=c7b.data_leaves_machine,
-                    codes=reason_codes,
-                    switches=switches_count,
-                    thinking=False,
-                    explanation=f"Selected primary coding model '{c7b.name}' (sufficient headroom and normal operating conditions).",
-                )
-
-            # Record rejection of 7B
-            if c7b:
-                rejected_models.append(
-                    {
-                        c7b.name: "; ".join(c7b_rejection)
-                        if c7b_rejection
-                        else "downgraded"
-                    }
-                )
-
-            # Fallback to 1.5B coding model
-            if c1b:
-                if not is_allowed(c1b.name):
-                    rejected_models.append({c1b.name: "NOT_IN_USER_ALLOWED_MODELS"})
-                else:
-                    fit_1b, msg_1b = self.check_candidate_fit(
-                        c1b, avail_ram_mb, resident_model=valid_resident
-                    )
-                    if fit_1b:
-                        switches_count = 1 if valid_resident != c1b.name else 0
-                        reason_codes.extend(
-                            ["RAM_FIT_FALLBACK", "LIGHTWEIGHT_CODE_CANDIDATE"]
-                        )
-                        return make_decision(
-                            selected_model=c1b.name,
-                            kind=c1b.kind,
-                            data_leaves_machine=c1b.data_leaves_machine,
-                            codes=reason_codes,
-                            switches=switches_count,
-                            thinking=False,
-                            explanation=f"Graceful degradation to '{c1b.name}' due to hardware/power/thermal constraints.",
-                        )
-                    else:
-                        rejected_models.append({c1b.name: msg_1b})
-
-            # Refusal: No candidate fits
-            reason_codes.append("INSUFFICIENT_HEADROOM")
-            return make_decision(
-                selected_model=None,
-                kind="none",
-                data_leaves_machine=False,
-                codes=reason_codes,
-                switches=0,
-                thinking=False,
-                explanation="Refused: Available RAM is insufficient for all local coding models.",
+            # Fallback to 1.5B coding model or refuse
+            return _fallback_to_lightweight_or_refuse(
+                self,
+                c1b,
+                is_allowed=is_allowed,
+                avail_ram_mb=avail_ram_mb,
+                valid_resident=valid_resident,
+                reason_codes=reason_codes,
+                rejected_models=rejected_models,
+                make_decision=make_decision,
+                fallback_reason_codes=(
+                    "RAM_FIT_FALLBACK",
+                    "LIGHTWEIGHT_CODE_CANDIDATE",
+                ),
+                fallback_explanation=(
+                    f"Graceful degradation to '{c1b.name}' due to hardware/power/thermal constraints."
+                    if c1b
+                    else ""
+                ),
+                refusal_explanation="Refused: Available RAM is insufficient for all local coding models.",
             )
 
         # -------------------------------------------------------------
@@ -1197,58 +1282,30 @@ class ModelRouter:
 
             # Primary chat candidate: qwen3.5:4b (think: false)
             c4b = self.candidates.get("qwen3.5:4b")
-            can_use_4b = True
-            c4b_rejection = []
-
-            if c4b and not is_allowed(c4b.name):
-                can_use_4b = False
-                c4b_rejection.append("NOT_IN_USER_ALLOWED_MODELS")
-            if tier == "COMPRESSED":
-                can_use_4b = False
-                c4b_rejection.append("tier is COMPRESSED")
-                reason_codes.append("COMPRESSED_FALLBACK")
-            if "low-battery" in reasons:
-                can_use_4b = False
-                c4b_rejection.append("battery level critical / low-battery")
-                reason_codes.append("POWER_CONSERVATION")
-            if "cpu-saturated" in reasons:
-                can_use_4b = False
-                c4b_rejection.append("cpu load saturated")
-                reason_codes.append("CPU_THROTTLE_FALLBACK")
-
-            if c4b:
-                fit_4b, msg_4b = self.check_candidate_fit(
-                    c4b, avail_ram_mb, resident_model=valid_resident
-                )
-                if not fit_4b:
-                    can_use_4b = False
-                    c4b_rejection.append(msg_4b)
-                elif "CALIBRATION_IMPLAUSIBLE" in msg_4b:
-                    c4b_rejection.append(msg_4b)
-
-            if can_use_4b and c4b:
-                switches_count = 1 if valid_resident != c4b.name else 0
-                reason_codes.extend(["RAM_FIT", "PRIMARY_CHAT_CANDIDATE"])
-                if c4b.license_id == "unverified":
-                    reason_codes.append("UNVERIFIED_LICENCE")
-                return make_decision(
-                    selected_model=c4b.name,
-                    kind=c4b.kind,
-                    data_leaves_machine=c4b.data_leaves_machine,
-                    codes=reason_codes,
-                    switches=switches_count,
-                    thinking=False,
-                    explanation=f"Selected primary chat model '{c4b.name}' with thinking mode disabled.",
-                )
-
-            if c4b:
-                rejected_models.append(
-                    {
-                        c4b.name: "; ".join(c4b_rejection)
-                        if c4b_rejection
-                        else "downgraded"
-                    }
-                )
+            primary_decision = _evaluate_heavy_candidate(
+                self,
+                c4b,
+                is_allowed=is_allowed,
+                tier=tier,
+                reasons=reasons,
+                avail_ram_mb=avail_ram_mb,
+                valid_resident=valid_resident,
+                reason_codes=reason_codes,
+                rejected_models=rejected_models,
+                make_decision=make_decision,
+                compressed_rejection="tier is COMPRESSED",
+                low_battery_rejection="battery level critical / low-battery",
+                cpu_saturated_rejection="cpu load saturated",
+                primary_reason_codes=("RAM_FIT", "PRIMARY_CHAT_CANDIDATE"),
+                explanation=(
+                    f"Selected primary chat model '{c4b.name}' with thinking mode disabled."
+                    if c4b
+                    else ""
+                ),
+                check_unverified_license=True,
+            )
+            if primary_decision is not None:
+                return primary_decision
 
             # Fallback 1: llama3.2:3b
             c3b = self.candidates.get("llama3.2:3b")
@@ -1295,40 +1352,24 @@ class ModelRouter:
                     }
                 )
 
-            # Fallback 2: qwen2.5-coder:1.5b
+            # Fallback 2: qwen2.5-coder:1.5b or refusal
             c1b = self.candidates.get("qwen2.5-coder:1.5b")
-            if c1b:
-                if not is_allowed(c1b.name):
-                    rejected_models.append({c1b.name: "NOT_IN_USER_ALLOWED_MODELS"})
-                else:
-                    fit_1b, msg_1b = self.check_candidate_fit(
-                        c1b, avail_ram_mb, resident_model=valid_resident
-                    )
-                    if fit_1b:
-                        switches_count = 1 if valid_resident != c1b.name else 0
-                        reason_codes.extend(["LIGHTWEIGHT_FALLBACK"])
-                        return make_decision(
-                            selected_model=c1b.name,
-                            kind=c1b.kind,
-                            data_leaves_machine=c1b.data_leaves_machine,
-                            codes=reason_codes,
-                            switches=switches_count,
-                            thinking=False,
-                            explanation=f"Lightweight fallback to '{c1b.name}' under heavy memory/power pressure.",
-                        )
-                    else:
-                        rejected_models.append({c1b.name: msg_1b})
-
-            # Refusal
-            reason_codes.append("INSUFFICIENT_HEADROOM")
-            return make_decision(
-                selected_model=None,
-                kind="none",
-                data_leaves_machine=False,
-                codes=reason_codes,
-                switches=0,
-                thinking=False,
-                explanation="Refused: Available RAM is insufficient for all chat candidates.",
+            return _fallback_to_lightweight_or_refuse(
+                self,
+                c1b,
+                is_allowed=is_allowed,
+                avail_ram_mb=avail_ram_mb,
+                valid_resident=valid_resident,
+                reason_codes=reason_codes,
+                rejected_models=rejected_models,
+                make_decision=make_decision,
+                fallback_reason_codes=("LIGHTWEIGHT_FALLBACK",),
+                fallback_explanation=(
+                    f"Lightweight fallback to '{c1b.name}' under heavy memory/power pressure."
+                    if c1b
+                    else ""
+                ),
+                refusal_explanation="Refused: Available RAM is insufficient for all chat candidates.",
             )
 
         # -------------------------------------------------------------
@@ -1340,88 +1381,45 @@ class ModelRouter:
             c7b = self.candidates.get("qwen2.5-coder:7b")
             c1b = self.candidates.get("qwen2.5-coder:1.5b")
 
-            can_use_7b = True
-            c7b_rejection = []
+            primary_decision = _evaluate_heavy_candidate(
+                self,
+                c7b,
+                is_allowed=is_allowed,
+                tier=tier,
+                reasons=reasons,
+                avail_ram_mb=avail_ram_mb,
+                valid_resident=valid_resident,
+                reason_codes=reason_codes,
+                rejected_models=rejected_models,
+                make_decision=make_decision,
+                compressed_rejection="tier is COMPRESSED",
+                low_battery_rejection="battery level critical / low-battery",
+                cpu_saturated_rejection="cpu load saturated / throttled",
+                primary_reason_codes=("RAM_FIT",),
+                explanation=(
+                    f"Selected '{c7b.name}' for unmeasured class '{task_class}'."
+                    if c7b
+                    else ""
+                ),
+            )
+            if primary_decision is not None:
+                return primary_decision
 
-            if c7b and not is_allowed(c7b.name):
-                can_use_7b = False
-                c7b_rejection.append("NOT_IN_USER_ALLOWED_MODELS")
-            if tier == "COMPRESSED":
-                can_use_7b = False
-                c7b_rejection.append("tier is COMPRESSED")
-                reason_codes.append("COMPRESSED_FALLBACK")
-            if "low-battery" in reasons:
-                can_use_7b = False
-                c7b_rejection.append("battery level critical / low-battery")
-                reason_codes.append("POWER_CONSERVATION")
-            if "cpu-saturated" in reasons:
-                can_use_7b = False
-                c7b_rejection.append("cpu load saturated / throttled")
-                reason_codes.append("CPU_THROTTLE_FALLBACK")
-
-            if c7b:
-                fit_7b, msg_7b = self.check_candidate_fit(
-                    c7b, avail_ram_mb, resident_model=valid_resident
-                )
-                if not fit_7b:
-                    can_use_7b = False
-                    c7b_rejection.append(msg_7b)
-                elif "CALIBRATION_IMPLAUSIBLE" in msg_7b:
-                    c7b_rejection.append(msg_7b)
-
-            if can_use_7b and c7b:
-                switches_count = 1 if valid_resident != c7b.name else 0
-                reason_codes.append("RAM_FIT")
-                return make_decision(
-                    selected_model=c7b.name,
-                    kind=c7b.kind,
-                    data_leaves_machine=c7b.data_leaves_machine,
-                    codes=reason_codes,
-                    switches=switches_count,
-                    thinking=False,
-                    explanation=f"Selected '{c7b.name}' for unmeasured class '{task_class}'.",
-                )
-
-            if c7b:
-                rejected_models.append(
-                    {
-                        c7b.name: "; ".join(c7b_rejection)
-                        if c7b_rejection
-                        else "downgraded"
-                    }
-                )
-
-            # Fallback to 1.5B
-            if c1b:
-                if not is_allowed(c1b.name):
-                    rejected_models.append({c1b.name: "NOT_IN_USER_ALLOWED_MODELS"})
-                else:
-                    fit_1b, msg_1b = self.check_candidate_fit(
-                        c1b, avail_ram_mb, resident_model=valid_resident
-                    )
-                    if fit_1b:
-                        switches_count = 1 if valid_resident != c1b.name else 0
-                        reason_codes.append("LIGHTWEIGHT_FALLBACK")
-                        return make_decision(
-                            selected_model=c1b.name,
-                            kind=c1b.kind,
-                            data_leaves_machine=c1b.data_leaves_machine,
-                            codes=reason_codes,
-                            switches=switches_count,
-                            thinking=False,
-                            explanation=f"Selected lightweight '{c1b.name}' for unmeasured class '{task_class}'.",
-                        )
-                    else:
-                        rejected_models.append({c1b.name: msg_1b})
-
-            # Refusal
-            reason_codes.append("INSUFFICIENT_HEADROOM")
-            return make_decision(
-                selected_model=None,
-                kind="none",
-                data_leaves_machine=False,
-                codes=reason_codes,
-                switches=0,
-                thinking=False,
-                explanation=f"Refused: Available RAM is insufficient for '{task_class}'.",
+            # Fallback to 1.5B or refusal
+            return _fallback_to_lightweight_or_refuse(
+                self,
+                c1b,
+                is_allowed=is_allowed,
+                avail_ram_mb=avail_ram_mb,
+                valid_resident=valid_resident,
+                reason_codes=reason_codes,
+                rejected_models=rejected_models,
+                make_decision=make_decision,
+                fallback_reason_codes=("LIGHTWEIGHT_FALLBACK",),
+                fallback_explanation=(
+                    f"Selected lightweight '{c1b.name}' for unmeasured class '{task_class}'."
+                    if c1b
+                    else ""
+                ),
+                refusal_explanation=f"Refused: Available RAM is insufficient for '{task_class}'.",
             )

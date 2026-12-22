@@ -1,0 +1,18 @@
+{
+  "name": "hugur-rich-bundle",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted worker-safe Highlight.js, KaTeX (with mhchem + woff2 fonts), and Mermaid vendor bundle for HUGUR Studio",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "highlight.js": "^11.11.1",
+    "katex": "^0.16.22",
+    "mermaid": "^11.12.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  }
+}
