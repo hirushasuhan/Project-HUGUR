@@ -2057,6 +2057,98 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
         self.assertEqual(res_2arg, (None, ["93.184.216.34"]))
         self.assertEqual(seen_calls, [("https://example.com/", False)])
 
+    def test_pinned_http_and_https_handlers_share_mixin_policy_and_resolution(
+        self,
+    ) -> None:
+        import os
+
+        import net_guard
+
+        # Both handlers inherit the single shared _resolve_pinned_ips implementation
+        self.assertIs(
+            net_guard.PinnedHTTPHandler._resolve_pinned_ips,
+            net_guard.PinnedHTTPSHandler._resolve_pinned_ips,
+        )
+        self.assertIs(
+            net_guard.PinnedHTTPHandler._resolve_pinned_ips,
+            net_guard._PinnedHandlerMixin._resolve_pinned_ips,
+        )
+        self.assertIs(
+            net_guard.PinnedHTTPHandler._init_pinned_policy,
+            net_guard.PinnedHTTPSHandler._init_pinned_policy,
+        )
+        self.assertTrue(
+            issubclass(net_guard.PinnedHTTPHandler, urllib.request.HTTPHandler)
+        )
+        self.assertTrue(
+            issubclass(net_guard.PinnedHTTPSHandler, urllib.request.HTTPSHandler)
+        )
+
+        # PinnedHTTPSHandler super().__init__ still handles both default (None) and int debuglevel
+        https_default = net_guard.PinnedHTTPSHandler(allow_private=False)
+        https_debug = net_guard.PinnedHTTPSHandler(debuglevel=1, allow_private=False)
+        self.assertEqual(https_default._debuglevel, 0)
+        self.assertEqual(https_debug._debuglevel, 1)
+
+        handlers = [
+            net_guard.PinnedHTTPHandler(
+                allow_private=False,
+                allow_loopback=True,
+                allowed_loopback_ports=(11434, 3001),
+            ),
+            net_guard.PinnedHTTPSHandler(
+                allow_private=False,
+                allow_loopback=True,
+                allowed_loopback_ports=(11434, 3001),
+            ),
+        ]
+
+        for handler in handlers:
+            self.assertFalse(handler.allow_private)
+            self.assertTrue(handler.allow_loopback)
+            self.assertEqual(handler.allowed_loopback_ports, frozenset({11434, 3001}))
+
+            # Offline gating blocks non-loopback URLs identically
+            with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "0"}):
+                with self.assertRaises(net_guard.OfflineModeRejected):
+                    handler._resolve_pinned_ips(
+                        urllib.request.Request("https://example.com/data")
+                    )
+
+                # Explicit loopback on an allowed port succeeds offline and attaches pinned IPs
+                req_allowed = urllib.request.Request("http://127.0.0.1:11434/api/tags")
+                ips = handler._resolve_pinned_ips(req_allowed)
+                self.assertEqual(ips, ["127.0.0.1"])
+                self.assertEqual(net_guard._get_pinned_ips(req_allowed), ["127.0.0.1"])
+
+                # Disallowed loopback port is rejected identically
+                with self.assertRaises(net_guard.UrlRejected):
+                    handler._resolve_pinned_ips(
+                        urllib.request.Request("http://127.0.0.1:8080/admin")
+                    )
+
+                # Cached pinned-IP fast path returns pre-pinned IPs without re-validating
+                req_cached = urllib.request.Request("https://example.com/cached")
+                net_guard._attach_pinned_ips(req_cached, ["93.184.216.34"])
+                self.assertEqual(
+                    handler._resolve_pinned_ips(req_cached), ["93.184.216.34"]
+                )
+
+        # Empty-IP rejection behaves identically on both handlers
+        empty_handlers = [
+            net_guard.PinnedHTTPHandler(validator=lambda url, **kw: (None, [])),
+            net_guard.PinnedHTTPSHandler(validator=lambda url, **kw: (None, [])),
+        ]
+        with patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}):
+            for handler in empty_handlers:
+                with self.assertRaisesRegex(
+                    net_guard.UrlRejected,
+                    "no validated IP addresses returned by URL validator",
+                ):
+                    handler._resolve_pinned_ips(
+                        urllib.request.Request("https://example.com/empty")
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

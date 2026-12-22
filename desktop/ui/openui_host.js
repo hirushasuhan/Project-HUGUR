@@ -11,178 +11,23 @@
   let _currentThemeMode = () =>
     document.documentElement && document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
 
-  const _OPENUI_FENCE_START = /^```(?:openui-lang|openui)\s*$/i;
-  const _FENCE_CLOSE = /^```\s*$/;
-  const _SCRIPTS_MARKER_RE = /^\]\]>openui:scripts\b[\s\S]*$/m;
-
   /**
    * Strip any `]]>openui:scripts` blocks (HUGUR blocks dynamic script payloads).
    */
   function stripScriptsMarker(dsl) {
-    if (global.HugurMarkdownCore && typeof global.HugurMarkdownCore.stripScriptsMarker === "function") {
-      return global.HugurMarkdownCore.stripScriptsMarker(dsl);
-    }
-    if (!dsl) return "";
-    return String(dsl).replace(_SCRIPTS_MARKER_RE, "").trim();
+    return global.HugurMarkdownCore.stripScriptsMarker(dsl);
   }
 
   /**
    * Split assistant text into ordered `{ type: "markdown" | "openui", content, complete }` segments.
-   * Supports both fenced ```openui-lang blocks (including unclosed blocks while streaming)
-   * and bare top-level `root = Card(...)` programs if the model omits fences.
-   * When an optional `scanState` object is supplied during streaming, completed prefix segments
-   * are reused without re-splitting from line 0.
+   * Delegates to the shared HugurMarkdownCore implementation, including optional incremental `scanState`.
    */
   function parseHybridSegments(rawText, isStreaming, scanState) {
-    if (!scanState && global.HugurMarkdownCore && typeof global.HugurMarkdownCore.parseHybridSegments === "function") {
-      return global.HugurMarkdownCore.parseHybridSegments(rawText, isStreaming);
-    }
-    const text = String(rawText || "");
-    if (!text.trim()) {
-      if (scanState && typeof scanState === "object") {
-        scanState.committedOffset = 0;
-        scanState.committedPrefix = "";
-        scanState.committedSegments = [];
-      }
-      return [];
-    }
-
-    // Fast path: bare openui-lang program without fences
-    if (!text.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(text)) {
-      if (scanState && typeof scanState === "object") {
-        scanState.committedOffset = 0;
-        scanState.committedPrefix = "";
-        scanState.committedSegments = [];
-      }
-      const m = text.match(/^\s*root\s*=\s*(?:Card|Stack)\s*\(/m);
-      const idx = m ? m.index : 0;
-      const prefix = text.slice(0, idx).trim();
-      const dsl = stripScriptsMarker(text.slice(idx));
-      const segs = [];
-      if (prefix) segs.push({ type: "markdown", content: prefix, complete: true });
-      if (dsl) segs.push({ type: "openui", content: dsl, complete: !isStreaming });
-      return segs;
-    }
-
-    let startOffset = 0;
-    let segments = [];
-    if (
-      scanState &&
-      typeof scanState === "object" &&
-      scanState.committedOffset > 0 &&
-      typeof scanState.committedPrefix === "string" &&
-      scanState.committedPrefix.length === scanState.committedOffset &&
-      Array.isArray(scanState.committedSegments) &&
-      text.startsWith(scanState.committedPrefix)
-    ) {
-      startOffset = scanState.committedOffset;
-      segments = scanState.committedSegments.slice();
-    } else if (scanState && typeof scanState === "object") {
-      scanState.committedOffset = 0;
-      scanState.committedPrefix = "";
-      scanState.committedSegments = [];
-    }
-
-    let mdBuf = [];
-    let uiBuf = [];
-    let inOpenUI = false;
-    let inOtherFence = false;
-    let nextCommittedOffset = startOffset;
-    let nextCommittedSegments = null;
-
-    const flushMd = () => {
-      const joined = mdBuf.join("\n").trim();
-      mdBuf = [];
-      if (joined) segments.push({ type: "markdown", content: joined, complete: true });
-    };
-
-    const flushUi = (complete) => {
-      const cleaned = stripScriptsMarker(uiBuf.join("\n"));
-      uiBuf = [];
-      if (cleaned) segments.push({ type: "openui", content: cleaned, complete: !!complete });
-    };
-
-    let pos = startOffset;
-    const len = text.length;
-    while (pos < len) {
-      const nlIdx = text.indexOf("\n", pos);
-      const hasNewline = nlIdx !== -1;
-      const lineEnd = hasNewline ? nlIdx + 1 : len;
-      const rawEnd = hasNewline && nlIdx > pos && text.charCodeAt(nlIdx - 1) === 13
-        ? nlIdx - 1
-        : (hasNewline ? nlIdx : len);
-      const line = text.slice(pos, rawEnd);
-      const trimmed = line.trim();
-
-      if (inOpenUI) {
-        if (_FENCE_CLOSE.test(trimmed)) {
-          inOpenUI = false;
-          flushUi(true);
-          if (scanState && typeof scanState === "object" && (hasNewline || !isStreaming)) {
-            nextCommittedOffset = lineEnd;
-            nextCommittedSegments = segments.slice();
-          }
-        } else {
-          uiBuf.push(line);
-        }
-        pos = lineEnd;
-        continue;
-      }
-
-      if (inOtherFence) {
-        mdBuf.push(line);
-        if (_FENCE_CLOSE.test(trimmed)) {
-          inOtherFence = false;
-        }
-        pos = lineEnd;
-        continue;
-      }
-
-      if (_OPENUI_FENCE_START.test(trimmed)) {
-        flushMd();
-        if (scanState && typeof scanState === "object" && hasNewline) {
-          nextCommittedOffset = pos;
-          nextCommittedSegments = segments.slice();
-        }
-        inOpenUI = true;
-        pos = lineEnd;
-        continue;
-      }
-
-      if (trimmed.startsWith("```")) {
-        inOtherFence = true;
-        mdBuf.push(line);
-        pos = lineEnd;
-        continue;
-      }
-
-      mdBuf.push(line);
-      pos = lineEnd;
-    }
-
-    if (inOpenUI) {
-      flushUi(!isStreaming);
-    } else {
-      flushMd();
-    }
-
-    if (scanState && typeof scanState === "object" && nextCommittedSegments && nextCommittedOffset > startOffset) {
-      scanState.committedOffset = nextCommittedOffset;
-      scanState.committedPrefix = text.slice(0, nextCommittedOffset);
-      scanState.committedSegments = nextCommittedSegments;
-    }
-
-    return segments;
+    return global.HugurMarkdownCore.parseHybridSegments(rawText, isStreaming, scanState);
   }
 
   function hasOpenUISegments(rawText) {
-    if (global.HugurMarkdownCore && typeof global.HugurMarkdownCore.hasOpenUISegments === "function") {
-      return global.HugurMarkdownCore.hasOpenUISegments(rawText);
-    }
-    if (!rawText) return false;
-    if (/```(?:openui-lang|openui)\b/i.test(rawText)) return true;
-    if (!rawText.includes("```") && /^\s*root\s*=\s*(?:Card|Stack)\s*\(/m.test(rawText)) return true;
-    return false;
+    return global.HugurMarkdownCore.hasOpenUISegments(rawText);
   }
 
   function _formatFormSubmissionMessage(event) {
@@ -396,22 +241,186 @@
   let _pendingFlushAttached = false;
   const _pendingMounts = new Map();
 
-  function _renderFallback(containerEl, opts) {
+  function _notifySlotStateChange(containerEl, state) {
+    if (!containerEl || typeof containerEl.dispatchEvent !== "function") return;
+    try {
+      let ev;
+      if (typeof global.CustomEvent === "function") {
+        ev = new global.CustomEvent("hugur-openui-state-change", {
+          bubbles: true,
+          detail: { state, slot: containerEl },
+        });
+      } else if (typeof document !== "undefined" && typeof document.createEvent === "function") {
+        ev = document.createEvent("CustomEvent");
+        ev.initCustomEvent("hugur-openui-state-change", true, false, { state, slot: containerEl });
+      }
+      if (ev) containerEl.dispatchEvent(ev);
+    } catch (_) {}
+  }
+
+  function _setSlotState(containerEl, state) {
     if (!containerEl) return;
-    const normalizedResponse = stripScriptsMarker((opts && opts.response) || "");
+    const prev = typeof containerEl.getAttribute === "function"
+      ? containerEl.getAttribute("data-openui-state")
+      : null;
+    if (typeof containerEl.setAttribute === "function") {
+      containerEl.setAttribute("data-openui-state", state);
+      containerEl.setAttribute("aria-busy", state === "loading" ? "true" : "false");
+    }
+    if (prev !== state) {
+      _notifySlotStateChange(containerEl, state);
+    }
+  }
+
+  function _renderLoadingSkeleton(containerEl) {
+    if (!containerEl) return;
+    _setSlotState(containerEl, "loading");
+    if (containerEl.querySelector && containerEl.querySelector(".hugur-openui-skeleton")) {
+      return;
+    }
+    delete containerEl._hugurFallbackResponse;
+    const skel = document.createElement("div");
+    skel.className = "hugur-openui-skeleton";
+    skel.setAttribute("role", "status");
+    skel.setAttribute("aria-live", "polite");
+    skel.setAttribute("aria-label", "Loading interactive view");
+
+    const hdr = document.createElement("div");
+    hdr.className = "hugur-openui-skeleton-hdr";
+    const titleBar = document.createElement("div");
+    titleBar.className = "hugur-openui-skeleton-bar hugur-openui-skeleton-title";
+    const label = document.createElement("span");
+    label.className = "hugur-openui-skeleton-label";
+    label.textContent = "Loading interactive view...";
+    hdr.appendChild(titleBar);
+    hdr.appendChild(label);
+
+    const body = document.createElement("div");
+    body.className = "hugur-openui-skeleton-body";
+    const line1 = document.createElement("div");
+    line1.className = "hugur-openui-skeleton-bar hugur-openui-skeleton-line-lg";
+    const line2 = document.createElement("div");
+    line2.className = "hugur-openui-skeleton-bar hugur-openui-skeleton-line-md";
+    const block = document.createElement("div");
+    block.className = "hugur-openui-skeleton-block";
+    body.appendChild(line1);
+    body.appendChild(line2);
+    body.appendChild(block);
+
+    skel.appendChild(hdr);
+    skel.appendChild(body);
+    containerEl.replaceChildren(skel);
+  }
+
+  function _formatErrorCode(err) {
+    const msg = String((err && err.message) || err || "").toLowerCase();
+    if (msg.includes("stylesheet") || msg.includes("css")) return "ERR_STYLESHEET_LOAD";
+    if (msg.includes("timeout")) return "ERR_BUNDLE_TIMEOUT";
+    if (msg.includes("bundle")) return "ERR_BUNDLE_LOAD";
+    return "ERR_OPENUI_LOAD";
+  }
+
+  function _renderFallback(containerEl, opts, err) {
+    if (!containerEl) return;
+    const safeOpts = opts || {};
+    const normalizedResponse = stripScriptsMarker(safeOpts.response || "");
+    const errorCode = _formatErrorCode(err);
+    _setSlotState(containerEl, "error");
+
     if (
       containerEl._hugurFallbackResponse === normalizedResponse &&
-      containerEl.querySelector("pre.hugur-openui-source-pre")
+      containerEl.querySelector &&
+      containerEl.querySelector(".hugur-openui-error-fallback")
     ) {
       return;
     }
-    containerEl.innerHTML = `<pre class="hugur-openui-source-pre a11y-scroll-region" tabindex="0" role="region" aria-label="OpenUI fallback source"></pre>`;
-    const pre = containerEl.querySelector("pre");
-    if (pre) pre.textContent = normalizedResponse;
+
+    const card = document.createElement("section");
+    card.className = "hugur-openui-error-fallback";
+    card.setAttribute("role", "region");
+    card.setAttribute("aria-label", "OpenUI Interactive View Error");
+
+    const top = document.createElement("div");
+    top.className = "hugur-openui-error-top";
+
+    const headLeft = document.createElement("div");
+    headLeft.className = "hugur-openui-error-head";
+
+    const icon = document.createElement("span");
+    icon.className = "hugur-openui-error-icon";
+    icon.setAttribute("aria-hidden", "true");
+    icon.textContent = "!";
+
+    const textWrap = document.createElement("div");
+    textWrap.className = "hugur-openui-error-copy";
+
+    const title = document.createElement("strong");
+    title.className = "hugur-openui-error-title";
+    title.textContent = "Interactive view could not load";
+
+    const desc = document.createElement("p");
+    desc.className = "hugur-openui-error-desc";
+    desc.textContent = "The OpenUI bundle could not be loaded right now.";
+
+    textWrap.appendChild(title);
+    textWrap.appendChild(desc);
+    headLeft.appendChild(icon);
+    headLeft.appendChild(textWrap);
+
+    const codeBadge = document.createElement("span");
+    codeBadge.className = "hugur-openui-error-code";
+    codeBadge.textContent = errorCode;
+
+    top.appendChild(headLeft);
+    top.appendChild(codeBadge);
+
+    const actions = document.createElement("div");
+    actions.className = "hugur-openui-error-actions";
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "btn btn-primary btn-sm hugur-openui-retry-btn";
+    retryBtn.textContent = "Retry Load";
+    retryBtn.addEventListener("click", () => {
+      if (retryBtn.getAttribute("aria-busy") === "true") return;
+      retryBtn.setAttribute("aria-busy", "true");
+      retryBtn.setAttribute("aria-disabled", "true");
+      _renderLoadingSkeleton(containerEl);
+      Host.ensureLoaded().then(
+        () => {
+          if (!containerEl || containerEl.isConnected === false) return;
+          Host.mountOrUpdate(containerEl, safeOpts);
+        },
+        (retryErr) => {
+          if (!containerEl || containerEl.isConnected === false) return;
+          _renderFallback(containerEl, safeOpts, retryErr);
+        }
+      );
+    });
+    actions.appendChild(retryBtn);
+
+    const details = document.createElement("details");
+    details.className = "hugur-openui-source-details";
+    const summary = document.createElement("summary");
+    summary.textContent = "View OpenUI Source";
+    const pre = document.createElement("pre");
+    pre.className = "hugur-openui-source-pre a11y-scroll-region";
+    pre.setAttribute("tabindex", "0");
+    pre.setAttribute("role", "region");
+    pre.setAttribute("aria-label", "OpenUI fallback source");
+    pre.textContent = normalizedResponse;
+    details.appendChild(summary);
+    details.appendChild(pre);
+
+    card.appendChild(top);
+    card.appendChild(actions);
+    card.appendChild(details);
+    containerEl.replaceChildren(card);
     containerEl._hugurFallbackResponse = normalizedResponse;
+
     if (global.HugurA11y && typeof global.HugurA11y.announceAlert === "function") {
       global.HugurA11y.announceAlert(
-        "OpenUI interactive renderer failed to load. Displaying raw OpenUI source."
+        "OpenUI interactive renderer failed to load. You can retry loading or view the collapsed OpenUI source."
       );
     }
   }
@@ -505,18 +514,23 @@
     }
   }
 
-  function _renderPendingFallbacks() {
+  function _renderPendingFallbacks(err) {
     const entries = Array.from(_pendingMounts.entries());
     _pendingMounts.clear();
     for (const [containerEl, latestOpts] of entries) {
       if (!containerEl || containerEl.isConnected === false) continue;
-      _renderFallback(containerEl, latestOpts);
+      _renderFallback(containerEl, latestOpts, err);
     }
   }
 
   const Host = {
     isAvailable() {
       return !!(global.__HugurOpenUI && global.__HugurOpenUI.Renderer && global.__HugurOpenUI.createRoot);
+    },
+
+    getSlotState(containerEl) {
+      if (!containerEl || typeof containerEl.getAttribute !== "function") return null;
+      return containerEl.getAttribute("data-openui-state");
     },
 
     ensureLoaded() {
@@ -544,6 +558,7 @@
       const safeOpts = opts || {};
       if (!this.isAvailable() || (_loadPromise && !_stylesLoaded)) {
         containerEl.classList.add("hugur-openui-slot");
+        _renderLoadingSkeleton(containerEl);
         _pendingMounts.set(containerEl, safeOpts);
         if (!_pendingFlushAttached) {
           _pendingFlushAttached = true;
@@ -552,9 +567,9 @@
               _pendingFlushAttached = false;
               _flushPendingMounts();
             },
-            () => {
+            (err) => {
               _pendingFlushAttached = false;
-              _renderPendingFallbacks();
+              _renderPendingFallbacks(err);
             }
           );
         }
@@ -570,6 +585,10 @@
       let record = _mountedRoots.get(containerEl);
       if (!record) {
         containerEl.classList.add("hugur-openui-slot");
+        delete containerEl._hugurFallbackResponse;
+        if (typeof containerEl.replaceChildren === "function") {
+          containerEl.replaceChildren();
+        }
         const reactRoot = OUI.createRoot(containerEl);
         const callbacksRef = {
           onContinueChat: safeOpts.onContinueChat,
@@ -608,6 +627,7 @@
         record.callbacksRef.onError = safeOpts.onError;
       }
       containerEl._hugurOpenUIOwner = true;
+      _setSlotState(containerEl, "ready");
 
       // Memoize renders: skip redundant React render when DSL, streaming flag, theme, and initialState are unchanged
       if (
@@ -678,6 +698,10 @@
         }
         if (node && "_hugurFallbackResponse" in node) {
           delete node._hugurFallbackResponse;
+        }
+        if (node && typeof node.removeAttribute === "function") {
+          node.removeAttribute("data-openui-state");
+          node.removeAttribute("aria-busy");
         }
       }
 
