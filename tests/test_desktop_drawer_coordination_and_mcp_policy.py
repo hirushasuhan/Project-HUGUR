@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -240,7 +241,8 @@ class TestDrawerCoordinationAndMcpPolicy(unittest.TestCase):
                         el.id !== "branches-drawer" &&
                         el.id !== "documents-drawer" &&
                         el.id !== "vram-inspector-drawer" &&
-                        el.id !== "developer-log-drawer"
+                        el.id !== "developer-log-drawer" &&
+                        el.id !== "chat-params-inspector"
                     ) {
                         el.removeAttribute("inert");
                     }
@@ -255,6 +257,8 @@ class TestDrawerCoordinationAndMcpPolicy(unittest.TestCase):
         return self.page.evaluate(
             """() => {
                 const open = [];
+                const params = document.getElementById("chat-params-inspector");
+                if (params && !params.classList.contains("collapsed")) open.push("params");
                 const sec = document.getElementById("security-verification-drawer");
                 if (sec && !sec.classList.contains("collapsed")) open.push("security");
                 const br = document.getElementById("branches-drawer");
@@ -565,6 +569,207 @@ class TestDrawerCoordinationAndMcpPolicy(unittest.TestCase):
                 "confirm": True,
             },
         )
+
+    def test_params_inspector_distinct_header_icon_inert_coordination_and_escape(
+        self,
+    ) -> None:
+        # 1. Distinct SVG icons with aria-hidden="true" on Params vs Chat Options
+        icons = self.page.evaluate(
+            """() => {
+                const paramsSvg = document.querySelector("#btn-toggle-params-inspector svg");
+                const optionsSvg = document.querySelector("#btn-chat-options svg");
+                return {
+                    paramsAriaHidden: paramsSvg ? paramsSvg.getAttribute("aria-hidden") : null,
+                    optionsAriaHidden: optionsSvg ? optionsSvg.getAttribute("aria-hidden") : null,
+                    paramsInner: paramsSvg ? paramsSvg.innerHTML.trim() : "",
+                    optionsInner: optionsSvg ? optionsSvg.innerHTML.trim() : "",
+                };
+            }"""
+        )
+        self.assertEqual(icons["paramsAriaHidden"], "true")
+        self.assertEqual(icons["optionsAriaHidden"], "true")
+        self.assertTrue(icons["paramsInner"])
+        self.assertTrue(icons["optionsInner"])
+        self.assertNotEqual(icons["paramsInner"], icons["optionsInner"])
+
+        # 2. Collapsed #chat-params-inspector is inert, aria-hidden="true", and visibility: hidden
+        initial = self.page.evaluate(
+            """() => {
+                const el = document.getElementById("chat-params-inspector");
+                const btn = document.getElementById("btn-toggle-params-inspector");
+                const cs = window.getComputedStyle(el);
+                return {
+                    collapsed: el.classList.contains("collapsed"),
+                    ariaHidden: el.getAttribute("aria-hidden"),
+                    hasInert: el.hasAttribute("inert"),
+                    inertProp: Boolean(el.inert),
+                    visibility: cs.visibility,
+                    ariaPressed: btn.getAttribute("aria-pressed"),
+                };
+            }"""
+        )
+        self.assertTrue(initial["collapsed"])
+        self.assertEqual(initial["ariaHidden"], "true")
+        self.assertTrue(initial["hasInert"])
+        self.assertTrue(initial["inertProp"])
+        self.assertEqual(initial["visibility"], "hidden")
+        self.assertEqual(initial["ariaPressed"], "false")
+
+        # 3. Open via toggle button -> non-inert, aria-hidden="false", aria-pressed="true", focus inside
+        self.page.click("#btn-toggle-params-inspector")
+        opened = self.page.evaluate(
+            """() => {
+                const el = document.getElementById("chat-params-inspector");
+                const btn = document.getElementById("btn-toggle-params-inspector");
+                return {
+                    collapsed: el.classList.contains("collapsed"),
+                    ariaHidden: el.getAttribute("aria-hidden"),
+                    hasInert: el.hasAttribute("inert"),
+                    inertProp: Boolean(el.inert),
+                    ariaPressed: btn.getAttribute("aria-pressed"),
+                    activeClass: btn.classList.contains("active"),
+                    focusInside: el.contains(document.activeElement),
+                };
+            }"""
+        )
+        self.assertFalse(opened["collapsed"])
+        self.assertEqual(opened["ariaHidden"], "false")
+        self.assertFalse(opened["hasInert"])
+        self.assertFalse(opened["inertProp"])
+        self.assertEqual(opened["ariaPressed"], "true")
+        self.assertTrue(opened["activeClass"])
+        self.assertTrue(opened["focusInside"])
+        self.assertEqual(self._open_right_drawer_ids(), ["params"])
+
+        # 4. Mutual exclusion with existing RightDrawerCoordinator drawers + narrow viewport overlay
+        self.page.set_viewport_size({"width": 900, "height": 800})
+        overlay = self.page.evaluate(
+            """() => {
+                const el = document.getElementById("chat-params-inspector");
+                const cs = window.getComputedStyle(el);
+                return { position: cs.position, zIndex: cs.zIndex };
+            }"""
+        )
+        self.assertEqual(overlay["position"], "absolute")
+        self.assertEqual(overlay["zIndex"], "9000")
+
+        self.page.evaluate("() => toggleBranchesDrawer(true)")
+        self.assertEqual(self._open_right_drawer_ids(), ["branches"])
+        self.assertTrue(
+            self.page.evaluate(
+                '() => document.getElementById("chat-params-inspector").hasAttribute("inert")'
+            )
+        )
+
+        self.page.evaluate("() => setParamsInspectorOpen(true)")
+        self.assertEqual(self._open_right_drawer_ids(), ["params"])
+        self.assertTrue(
+            self.page.evaluate(
+                '() => document.getElementById("chat-params-inspector").contains(document.activeElement)'
+            )
+        )
+
+        self.page.click("#security-drawer-toggle")
+        self.assertEqual(self._open_right_drawer_ids(), ["security"])
+
+        self.page.set_viewport_size({"width": 1440, "height": 900})
+        self.page.click("#btn-toggle-params-inspector")
+        self.assertEqual(self._open_right_drawer_ids(), ["params"])
+
+        # 5. Negative control: Escape closes #chat-options-popover first and keeps Params open
+        self.page.click("#btn-chat-options")
+        self.page.wait_for_selector("#chat-options-popover:not(.hidden)")
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_selector("#chat-options-popover.hidden", state="attached")
+        self.assertEqual(self._open_right_drawer_ids(), ["params"])
+
+        # 6. Negative control: Escape closes open modal first and keeps Params open
+        self.page.evaluate(
+            """() => {
+                window._testParamsModalPromise = showPaiConfirm({
+                    title: "Params Modal Guard",
+                    message: "Verify Escape closes modal before params inspector.",
+                });
+            }"""
+        )
+        self.page.wait_for_selector("#pai-dialog-modal:not(.hidden)")
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_selector("#pai-dialog-modal.hidden", state="attached")
+        self.assertEqual(self._open_right_drawer_ids(), ["params"])
+
+        # 7. Escape with no popover/modal open closes Params and restores focus to toggle button
+        self.page.keyboard.press("Escape")
+        closed_esc = self.page.evaluate(
+            """() => {
+                const el = document.getElementById("chat-params-inspector");
+                const btn = document.getElementById("btn-toggle-params-inspector");
+                return {
+                    collapsed: el.classList.contains("collapsed"),
+                    ariaHidden: el.getAttribute("aria-hidden"),
+                    hasInert: el.hasAttribute("inert"),
+                    ariaPressed: btn.getAttribute("aria-pressed"),
+                    activeId: document.activeElement ? document.activeElement.id : "",
+                };
+            }"""
+        )
+        self.assertTrue(closed_esc["collapsed"])
+        self.assertEqual(closed_esc["ariaHidden"], "true")
+        self.assertTrue(closed_esc["hasInert"])
+        self.assertEqual(closed_esc["ariaPressed"], "false")
+        self.assertEqual(closed_esc["activeId"], "btn-toggle-params-inspector")
+
+        # 8. Close button also restores focus to #btn-toggle-params-inspector
+        self.page.click("#btn-toggle-params-inspector")
+        self.assertEqual(self._open_right_drawer_ids(), ["params"])
+        self.page.click("#btn-close-params-inspector")
+        self.assertEqual(self._open_right_drawer_ids(), [])
+        self.assertEqual(
+            self.page.evaluate(
+                '() => (document.activeElement ? document.activeElement.id : "")'
+            ),
+            "btn-toggle-params-inspector",
+        )
+
+    def test_params_inspector_inert_distinct_header_icons_and_coordinator_contract(
+        self,
+    ) -> None:
+        html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        css = (UI_DIR / "styles" / "views.css").read_text(encoding="utf-8")
+        js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+
+        self.assertRegex(
+            html,
+            r'<aside[^>]*id="chat-params-inspector"[^>]*\binert\b',
+        )
+        self.assertRegex(
+            css,
+            r"\.chat-params-inspector\.collapsed\s*\{[^}]*visibility:\s*hidden;",
+        )
+        for selector in (
+            ".btn-toggle-params:focus-visible",
+            ".btn-params-reset:focus-visible",
+            ".btn-params-close:focus-visible",
+        ):
+            self.assertIn(selector, css)
+
+        params_btn = re.search(
+            r'id="btn-toggle-params-inspector".*?</button>', html, re.S
+        )
+        options_btn = re.search(r'id="btn-chat-options".*?</button>', html, re.S)
+        self.assertIsNotNone(params_btn)
+        self.assertIsNotNone(options_btn)
+        params_svg = re.search(r"<svg\b[^>]*>.*?</svg>", params_btn.group(0), re.S)
+        options_svg = re.search(r"<svg\b[^>]*>.*?</svg>", options_btn.group(0), re.S)
+        self.assertIsNotNone(params_svg)
+        self.assertIsNotNone(options_svg)
+        self.assertIn('aria-hidden="true"', params_svg.group(0))
+        self.assertIn('aria-hidden="true"', options_svg.group(0))
+        self.assertNotEqual(params_svg.group(0), options_svg.group(0))
+
+        self.assertEqual(js.count("const RightDrawerCoordinator = {"), 1)
+        self.assertIn('RightDrawerCoordinator.register("params"', js)
+        self.assertIn('RightDrawerCoordinator.beforeOpen("params")', js)
+        self.assertIn("paramsInspectorEscBound", js)
 
 
 if __name__ == "__main__":

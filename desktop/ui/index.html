@@ -363,8 +363,15 @@
               <div class="chat-history-header">
                 <div class="chat-history-header-top">
                   <button type="button" class="btn btn-primary btn-sm btn-new-chat" id="btn-new-chat" title="Start a fresh conversation">
-                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     <span>New Chat</span>
+                  </button>
+                  <button type="button" class="btn-new-temp-chat" id="btn-new-temp-chat" title="New Temporary Chat (Ctrl+Shift+&apos;)" aria-label="New Temporary Chat">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                      <path d="M9 10h.01"></path>
+                      <path d="M15 10h.01"></path>
+                      <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"></path>
+                    </svg>
                   </button>
                   <button type="button" class="btn-close-history-drawer" id="btn-close-history-drawer" title="Close History Drawer" aria-label="Close History Drawer">&times;</button>
                 </div>
@@ -427,6 +434,14 @@
                   <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
                   <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
                 </div>
+                <button type="button" id="btn-toggle-temp-chat" class="btn-toggle-temp-chat" aria-pressed="false" aria-label="Toggle Temporary Chat mode" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
+                  <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M9 10h.01"></path>
+                    <path d="M15 10h.01"></path>
+                    <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"></path>
+                  </svg>
+                  <span>Temp Chat</span>
+                </button>
                 <div class="chat-header-export-wrap" id="chat-header-export-wrap">
                   <button type="button" class="btn-chat-header-export" id="btn-export-current-chat" title="Export current conversation" aria-label="Export current conversation" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-header-export-menu">
                     <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -460,7 +475,7 @@
                 </button>
                 <div class="chat-header-actions flex-center-gap">
                   <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
-                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
                     <span>Params</span>
                     <span class="params-active-dot hidden" id="params-active-dot" aria-hidden="true"></span>
                   </button>
@@ -470,7 +485,7 @@
                   <div class="chat-active-mode-chips" id="chat-active-mode-chips" aria-label="Active chat modes"></div>
                   <div class="chat-options-wrapper" id="chat-options-wrapper">
                     <button type="button" id="btn-chat-options" class="btn-chat-options" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-options-popover" title="Configure chat grounding, reasoning, output, and session options">
-                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="7" rx="3.5"></rect><circle cx="8" cy="7.5" r="1.5" fill="currentColor"></circle><rect x="2" y="13" width="20" height="7" rx="3.5"></rect><circle cx="16" cy="16.5" r="1.5" fill="currentColor"></circle></svg>
                       <span>Chat Options</span>
                       <span class="chat-options-badge hidden" id="chat-options-badge">0</span>
                     </button>
@@ -562,6 +577,21 @@
                 <span>Workspace: <strong id="chat-project-name">None</strong></span>
                 <span class="banner-path" id="chat-project-path"></span>
                 <button type="button" class="btn-clear-proj" id="btn-clear-chat-proj" title="Detach project" aria-label="Detach active project"><span aria-hidden="true">&times;</span></button>
+              </div>
+
+              <!-- Temporary Chat Banner -->
+              <div id="temporary-chat-banner" class="temporary-chat-banner hidden" role="status" aria-live="polite">
+                <div class="temporary-chat-banner-copy">
+                  <svg class="temporary-chat-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+                    <line x1="1" y1="1" x2="23" y2="23"></line>
+                  </svg>
+                  <span>Temporary Chat &middot; Not saved to history or memory</span>
+                </div>
+                <button type="button" id="btn-save-temp-chat" class="btn-save-temp-chat" aria-label="Save temporary chat to history">
+                  Save Chat
+                </button>
               </div>
 
               <!-- Consolidated Inline Onboarding & Zero-Key Cloud / Local AI Setup Banner -->
@@ -830,7 +860,7 @@
                 </div><!-- /.chat-main-column -->
 
                 <!-- Collapsible Right-Side Inference Parameters Inspector -->
-                <aside id="chat-params-inspector" class="chat-params-inspector collapsed" aria-label="Inference Parameters" aria-hidden="true">
+                <aside id="chat-params-inspector" class="chat-params-inspector collapsed" aria-label="Inference Parameters" aria-hidden="true" inert>
                   <div class="params-inspector-header">
                     <h2 class="params-inspector-title">Inference Parameters</h2>
                     <div class="params-inspector-header-actions">
@@ -1649,12 +1679,6 @@
                 <span class="hub-tab-count font-mono" id="hub-queue-count-badge">0</span>
               </button>
             </div>
-            <div class="hub-tab-actions">
-              <button type="button" class="btn btn-secondary btn-sm hub-outline-btn" id="btn-hub-import-folder" title="Connect a local GGUF folder or LM Studio models directory">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"></path></svg>
-                <span>Import Folder</span>
-              </button>
-            </div>
           </div>
 
           <!-- TAB 1: DISCOVER -->
@@ -1671,6 +1695,7 @@
                 <button type="button" class="hub-seg-btn active" data-registry="all" aria-pressed="true">All</button>
                 <button type="button" class="hub-seg-btn" data-registry="huggingface" aria-pressed="false">Hugging Face</button>
                 <button type="button" class="hub-seg-btn" data-registry="ollama" aria-pressed="false">Ollama</button>
+                <button type="button" class="hub-seg-btn" data-registry="curated" aria-pressed="false">Curated</button>
               </div>
 
               <div class="hub-select-wrap">
@@ -1689,6 +1714,11 @@
                   <span class="hub-switch-knob"></span>
                 </button>
               </label>
+
+              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-hub-check-updates" title="Fetch latest remote catalog and refresh search results">
+                <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                <span>Check for Updates</span>
+              </button>
             </div>
 
             <div id="hub-offline-banner" class="hub-offline-banner hidden">
@@ -1707,74 +1737,11 @@
                 </div>
               </aside>
             </div>
-
-            <!-- Recommended Models (1-Click Install & Curated Catalog Refresh) -->
-            <div class="glass-card mt-4 mb-4">
-              <div class="rec-card-header-row">
-                <div>
-                  <h3 class="card-title flex-center-gap" style="margin-bottom: 4px;">
-                    <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-                    <span>Recommended Models for Coding, Reasoning &amp; Vision (1-Click Install)</span>
-                  </h3>
-                  <p class="text-muted mb-0">High-performance open weights calibrated for coding, fast chat, deep multi-agent reasoning, and multimodal computer vision.</p>
-                </div>
-                <div class="rec-header-actions">
-                  <span class="rec-sync-status font-mono-target" id="recommended-sync-status">Cached defaults</span>
-                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-recommended" title="Fetch latest remote catalog and refresh recommended models">
-                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                    <span>Check for Updates</span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Compact Filter Toolbar -->
-              <div class="rec-filter-toolbar">
-                <div class="rec-filter-search-wrap">
-                  <svg class="rec-filter-search-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
-                  <input type="text" id="recommended-filter-input" class="form-input font-mono-target rec-filter-input" placeholder="Filter models by name or tag..." aria-label="Filter recommended models by name, tag, or description" />
-                </div>
-                <div class="rec-category-pills" id="recommended-category-pills" role="group" aria-label="Model categories">
-                  <button type="button" class="rec-category-pill active" data-category="all" aria-pressed="true">All</button>
-                  <button type="button" class="rec-category-pill" data-category="coding" aria-pressed="false">Coding</button>
-                  <button type="button" class="rec-category-pill" data-category="reasoning" aria-pressed="false">Reasoning</button>
-                  <button type="button" class="rec-category-pill" data-category="vision" aria-pressed="false">Vision</button>
-                </div>
-              </div>
-
-              <div class="recommended-models-grid" id="recommended-models-grid">
-                <div class="loading-spinner">Checking models...</div>
-              </div>
-            </div>
-
-            <!-- Direct Hugging Face GGUF Live Search & Hardware Fit Explorer -->
-            <div class="glass-card mt-4" id="discover-models-card">
-              <div class="flex-between mb-3" style="flex-wrap: wrap; gap: 10px;">
-                <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
-                  <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg>
-                  <span>Discover &amp; Search GGUF Models</span>
-                </h3>
-                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-discover-refresh" title="Refresh catalog and re-run active search">
-                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                  <span>Check for Updates</span>
-                </button>
-              </div>
-              <div class="hf-search-bar mb-3">
-                <input type="text" id="hf-search-input" class="form-input font-mono-target" placeholder="Search Hugging Face GGUF models... (e.g. qwen2.5-coder, llama-3.2)" aria-label="Search Hugging Face GGUF models" />
-                <button type="button" id="btn-hf-search" class="btn btn-primary btn-sm">Search</button>
-              </div>
-              <div id="hf-offline-notice" class="hf-offline-notice hidden" role="status">
-                <span class="hf-offline-dot"></span>
-                <span id="hf-offline-notice-text">Offline Mode is active. Enable Internet in the top bar to search Hugging Face GGUF models.</span>
-              </div>
-              <div id="hf-search-results" class="hf-search-results">
-                <div class="text-muted text-xs font-mono">Search Hugging Face for GGUF repositories to compare quantizations and live GPU/RAM fit badges.</div>
-              </div>
-            </div>
           </div>
 
           <!-- TAB 2: LOCAL LIBRARIES -->
           <div class="hub-tab-panel" id="hub-panel-local" role="tabpanel" aria-labelledby="hub-tab-local">
-            <!-- Watch Folders & LM Studio One-Click Import -->
+            <!-- Watch Folders & External GGUF Libraries -->
             <div class="hub-watch-bar">
               <div class="hub-watch-header">
                 <div>
@@ -1782,24 +1749,25 @@
                   <p class="text-muted text-xs">Index nested .gguf weights incrementally with hardware fit telemetry. Unlinking a folder only removes index records and never deletes disk files.</p>
                 </div>
                 <div class="hub-watch-actions">
-                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-import-local-gguf" title="Link an existing local folder of .gguf weights without copying files">
-                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                    <span>Import Local GGUF</span>
+                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-models">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                    <span>Refresh All</span>
                   </button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-add-watch-folder">+ Add Watch Folder</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-reindex">Re-index</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-models">Refresh All</button>
+                  <button type="button" class="btn btn-primary btn-sm flex-center-gap" id="btn-hub-import-local-model" title="Link a watch folder or register a single local .gguf file">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    <span>Import Local Model</span>
+                  </button>
                 </div>
               </div>
 
               <div id="hub-detected-folders-bar" class="hub-detected-bar hidden"></div>
-              <div id="hub-watch-folders-list" class="hub-watch-chips"></div>
-              <div class="linked-gguf-roots-bar" id="linked-gguf-roots-bar" aria-label="Linked External GGUF Folders"></div>
+              <div id="hub-watch-folders-list" class="hub-watch-chips" aria-label="Linked Watch Folders"></div>
             </div>
             <!-- Indexed External GGUF Models -->
             <div class="hub-local-section">
               <div class="hub-local-section-header">
-                <h3 class="hub-section-title">Indexed GGUF Models (Watch Folders)</h3>
+                <h3 class="hub-section-title">Indexed GGUF Models</h3>
                 <span class="text-xs font-mono text-muted" id="hub-indexed-summary">0 indexed</span>
               </div>
               <div id="hub-indexed-gguf-list" class="hub-local-grid"></div>
@@ -1830,20 +1798,15 @@
               <div class="hub-empty-state">No downloads in queue. Select a model in Discover to queue a download.</div>
             </div>
 
-            <!-- Install Any Custom Model Card (Tabbed: Pull Remote Tag | Import Local GGUF) -->
+            <!-- Pull Remote Tag Card -->
             <div class="glass-card mt-4 mb-4" id="custom-model-install-card">
               <div class="custom-model-card-header">
                 <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
                   <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                  <span>Install Any Custom Model</span>
+                  <span>Pull Remote Tag</span>
                 </h3>
-                <div class="custom-model-tabs" role="tablist" aria-label="Custom model install method">
-                  <button type="button" id="tab-custom-pull" class="custom-model-tab active" role="tab" aria-selected="true" aria-controls="panel-custom-pull">Pull Remote Tag</button>
-                  <button type="button" id="tab-custom-gguf" class="custom-model-tab" role="tab" aria-selected="false" aria-controls="panel-custom-gguf">Import Local GGUF</button>
-                </div>
               </div>
-              <!-- Tab 1: Pull Remote Tag (Ollama or hf.co GGUF) -->
-              <div id="panel-custom-pull" class="custom-model-tabpanel" role="tabpanel" aria-labelledby="tab-custom-pull">
+              <div id="panel-custom-pull" class="custom-model-tabpanel">
                 <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or Hugging Face GGUF registry (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>hf.co/&lt;user&gt;/&lt;repo&gt;:&lt;quant&gt;</code> such as <code>hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M</code>) into your selected storage path.</p>
                 <div class="custom-pull-form-grid mb-3">
                   <div class="form-group mb-2">
@@ -1860,7 +1823,7 @@
                   </div>
                 </div>
                 <button type="button" id="btn-pull-model" class="btn btn-primary btn-sm flex-center-gap">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                   <span>Start Download &amp; Install</span>
                 </button>
 
@@ -1874,47 +1837,88 @@
                   </div>
                   <div class="progress-page-actions flex-between">
                     <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-expand-download-modal" title="View detailed progress popup">
-                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                      <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
                       <span>View Details Popup</span>
                     </button>
                     <button type="button" class="btn btn-secondary btn-xs flex-center-gap text-danger" id="btn-page-pause-download" title="Pause or cancel active download">
-                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                      <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
                       <span>Pause / Cancel</span>
                     </button>
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
 
-              <!-- Tab 2: Import Local GGUF -->
-              <div id="panel-custom-gguf" class="custom-model-tabpanel hidden" role="tabpanel" aria-labelledby="tab-custom-gguf">
-                <div class="gguf-picker-row">
-                  <input type="text" id="gguf-import-path" class="form-input font-mono-target" placeholder="Select .gguf file or folder..." aria-label="Local GGUF file or folder path" />
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf">Browse GGUF</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf-folder" title="Select a folder containing .gguf files">Browse Folder</button>
+          <!-- Unified Import Local Model Slide-Over Drawer (Single GGUF File | Watch Folder) -->
+          <div id="hub-import-drawer-backdrop" class="hub-import-drawer-backdrop hidden" aria-hidden="true"></div>
+          <aside id="hub-import-drawer" class="hub-import-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="hub-import-drawer-title">
+            <div class="hub-import-drawer-body">
+              <div class="hub-import-drawer-header">
+                <h2 id="hub-import-drawer-title" class="hub-import-drawer-title">Import Local Model</h2>
+                <button type="button" id="btn-close-hub-import-drawer" class="hub-import-drawer-close" aria-label="Close Import Local Model drawer">
+                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              </div>
+
+              <div class="hub-import-mode-toggle" role="tablist" aria-label="Local model import mode">
+                <button type="button" id="tab-import-single-gguf" class="hub-import-mode-btn active" role="tab" aria-selected="true" aria-controls="panel-import-single-gguf">Single GGUF File</button>
+                <button type="button" id="tab-import-watch-folder" class="hub-import-mode-btn" role="tab" aria-selected="false" aria-controls="panel-import-watch-folder">Watch Folder</button>
+              </div>
+
+              <!-- Mode 1: Single GGUF File -->
+              <div id="panel-import-single-gguf" class="hub-import-mode-panel" role="tabpanel" aria-labelledby="tab-import-single-gguf">
+                <div class="hub-import-field">
+                  <label class="hub-import-label" for="gguf-import-path">GGUF File Path</label>
+                  <div class="gguf-picker-row">
+                    <input type="text" id="gguf-import-path" class="form-input font-mono-target" placeholder="Select a local .gguf file..." aria-label="Local GGUF file path" />
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf">Browse GGUF</button>
+                  </div>
                 </div>
 
                 <div id="gguf-import-error" class="gguf-inline-error hidden" role="alert"></div>
 
                 <div id="gguf-inspect-preview" class="gguf-inspect-preview hidden" aria-live="polite"></div>
 
-                <div class="gguf-runtime-row">
-                  <span class="gguf-runtime-label font-mono-target">TARGET RUNTIME:</span>
-                  <label class="gguf-runtime-option">
-                    <input type="radio" name="gguf-runtime" value="ollama" checked />
-                    <span>Register in Ollama</span>
-                  </label>
-                  <label class="gguf-runtime-option">
-                    <input type="radio" name="gguf-runtime" value="llamacpp" />
-                    <span>Link to llama.cpp</span>
-                  </label>
+                <div class="hub-import-field">
+                  <span class="hub-import-label">Target Runtime</span>
+                  <div class="hub-import-runtime-group" role="radiogroup" aria-label="Target Runtime">
+                    <label class="hub-import-runtime-card selected">
+                      <input type="radio" name="gguf-runtime" value="ollama" checked />
+                      <span>Register in Ollama</span>
+                    </label>
+                    <label class="hub-import-runtime-card">
+                      <input type="radio" name="gguf-runtime" value="llamacpp" />
+                      <span>Link to llama.cpp</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Mode 2: Watch Folder -->
+              <div id="panel-import-watch-folder" class="hub-import-mode-panel hidden" role="tabpanel" aria-labelledby="tab-import-watch-folder">
+                <div class="hub-import-field">
+                  <label class="hub-import-label" for="hub-watch-folder-path">Watch Folder Path</label>
+                  <div class="gguf-picker-row">
+                    <input type="text" id="hub-watch-folder-path" class="form-input font-mono-target" placeholder="e.g. ~/.lmstudio/models or /Volumes/AI/gguf" aria-label="Watch folder path" />
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-watch-folder">Browse Folder</button>
+                  </div>
                 </div>
 
-                <div class="gguf-actions-row">
-                  <button type="button" id="btn-register-gguf" class="btn btn-primary btn-sm">Register Local Model</button>
+                <div id="hub-watch-folder-error" class="gguf-inline-error hidden" role="alert"></div>
+
+                <div class="hub-import-info-box">
+                  <span class="hub-import-label">Zero-Copy Indexing</span>
+                  <p class="text-muted text-xs mb-0">Recursively indexes <code>.gguf</code> weights into your local library with hardware fit telemetry. Unlinking a watch folder only removes index records and never deletes files on disk.</p>
                 </div>
               </div>
             </div>
-          </div>
+
+            <div class="hub-import-drawer-footer">
+              <button type="button" id="btn-register-gguf" class="btn btn-primary hub-import-submit-btn">Register Local Model</button>
+              <button type="button" id="btn-submit-watch-folder" class="btn btn-primary hub-import-submit-btn hidden">Add Watch Folder</button>
+            </div>
+          </aside>
 
           <!-- Fine-Tuning Lab (Opt-in via Settings -> Labs & Optional Modules) -->
           <div class="glass-card mt-4 hidden" id="finetune-lab-card">
@@ -2543,6 +2547,17 @@
                 <span id="lifecycle-notify-label" style="font-size: 13px;">Show Desktop Notification when a background task or Cowork sprint completes</span>
               </label>
               <span class="field-hint hidden" id="lifecycle-notify-disabled-reason" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);"></span>
+            </div>
+
+            <div class="form-group mb-3">
+              <span class="form-label" style="font-weight: 600;">Chat Privacy</span>
+              <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <input type="checkbox" id="setting-temp-chat-default" />
+                <span id="setting-temp-chat-default-label" style="font-size: 13px;">Temporary Chat by Default — open new sessions in unsaved temporary mode automatically</span>
+              </label>
+              <span class="field-hint" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);">
+                Temporary chats write zero entries to browser storage, disk session files, or automatic memory unless you click Save Chat.
+              </span>
             </div>
             <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
           </div>

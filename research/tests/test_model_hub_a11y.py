@@ -122,7 +122,12 @@ class TestModelHubAccessibility(unittest.TestCase):
         buttons = self.parser.registry_buttons
         self.assertEqual(
             [(b.get("data-registry"), b.get("aria-pressed")) for b in buttons],
-            [("all", "true"), ("huggingface", "false"), ("ollama", "false")],
+            [
+                ("all", "true"),
+                ("huggingface", "false"),
+                ("ollama", "false"),
+                ("curated", "false"),
+            ],
         )
 
     def test_discover_cards_use_native_buttons_and_phrasing_markup(self) -> None:
@@ -376,6 +381,7 @@ const regBtns = [
   makeEl("button", {{ className: "hub-seg-btn active", dataset: {{ registry: "all" }}, attrs: {{ "aria-pressed": "true" }} }}),
   makeEl("button", {{ className: "hub-seg-btn", dataset: {{ registry: "huggingface" }}, attrs: {{ "aria-pressed": "false" }} }}),
   makeEl("button", {{ className: "hub-seg-btn", dataset: {{ registry: "ollama" }}, attrs: {{ "aria-pressed": "false" }} }}),
+  makeEl("button", {{ className: "hub-seg-btn", dataset: {{ registry: "curated" }}, attrs: {{ "aria-pressed": "false" }} }}),
 ];
 const listEl = makeEl("section", {{ id: "hub-model-list" }});
 const inspEl = makeEl("aside", {{ id: "hub-model-inspector" }});
@@ -468,6 +474,11 @@ regBtns[1].dispatch("click");
 assert.strictEqual(regBtns[0].getAttribute("aria-pressed"), "false");
 assert.strictEqual(regBtns[1].getAttribute("aria-pressed"), "true");
 assert.strictEqual(regBtns[2].getAttribute("aria-pressed"), "false");
+assert.strictEqual(regBtns[3].getAttribute("aria-pressed"), "false");
+regBtns[3].dispatch("click");
+assert.strictEqual(sandbox._hubState.registry, "curated");
+assert.strictEqual(regBtns[1].getAttribute("aria-pressed"), "false");
+assert.strictEqual(regBtns[3].getAttribute("aria-pressed"), "true");
 
 // 3. Discover cards: native <button>, same ID across two registries
 const models = [

@@ -1,4 +1,4 @@
-"""Unit, HTTP integration, and negative-control tests for Guided Chat Import (T134)."""
+"""Unit, HTTP integration, and negative-control tests for Guided Chat Import (T137)."""
 
 from __future__ import annotations
 
