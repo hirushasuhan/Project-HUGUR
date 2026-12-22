@@ -112,6 +112,9 @@ jobs:
   trust-root-guard:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,6 +130,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
@@ -198,6 +203,51 @@ jobs:
               fi
             fi
             if [ -n "$BASE_REF" ]; then
+              if [ -z "${PR_LABELS:-}" ] && [ -n "${GH_TOKEN:-}" ] && [ -n "${REPO:-}" ] && [ -n "${PUSH_HEAD_SHA:-}" ]; then
+                PR_LABELS="$(python - <<'PY'
+          import json
+          import os
+          import urllib.request
+
+          repo = os.environ.get("REPO", "").strip()
+          sha = os.environ.get("PUSH_HEAD_SHA", "").strip()
+          ref_name = os.environ.get("REF_NAME", "").strip()
+          token = os.environ.get("GH_TOKEN", "").strip()
+          labels: set[str] = set()
+          if repo and sha and ref_name and token:
+              url = f"https://api.github.com/repos/{repo}/commits/{sha}/pulls"
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "hugur-trust-root-guard",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      if resp.status == 200:
+                          pulls = json.loads(resp.read().decode("utf-8"))
+                          if isinstance(pulls, list):
+                              for pr in pulls:
+                                  if not isinstance(pr, dict):
+                                      continue
+                                  if not pr.get("merged_at"):
+                                      continue
+                                  base_ref = ((pr.get("base") or {}).get("ref") or "").strip()
+                                  if base_ref != ref_name:
+                                      continue
+                                  for item in pr.get("labels") or []:
+                                      name = (item.get("name") or "").strip() if isinstance(item, dict) else ""
+                                      if name:
+                                          labels.add(name)
+              except Exception:
+                  labels = set()
+          print(",".join(sorted(labels)))
+          PY
+          )"
+                export PR_LABELS
+              fi
               run_base_guard "$BASE_REF"
             else
               echo "Initial branch commit with no parent; running trust-root integrity check without diff range."
@@ -216,6 +266,9 @@ jobs:
     if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -234,6 +287,9 @@ jobs:
       - name: Verify Threat-Model Synchronization for Boundary Changes
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
@@ -253,6 +309,57 @@ jobs:
                 echo "Initial branch commit with no parent; skipping commit-range threat-model diff."
                 exit 0
               fi
+            fi
+            if [ -n "${GH_TOKEN:-}" ] && [ -n "${REPO:-}" ] && [ -n "${PUSH_HEAD_SHA:-}" ] && [ -n "${REF_NAME:-}" ]; then
+              eval "$(python - <<'PY'
+          import json
+          import os
+          import shlex
+          import urllib.request
+
+          repo = os.environ.get("REPO", "").strip()
+          sha = os.environ.get("PUSH_HEAD_SHA", "").strip()
+          ref_name = os.environ.get("REF_NAME", "").strip()
+          token = os.environ.get("GH_TOKEN", "").strip()
+          bodies: list[str] = []
+          labels: set[str] = set()
+          if repo and sha and ref_name and token:
+              url = f"https://api.github.com/repos/{repo}/commits/{sha}/pulls"
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {token}",
+                      "Accept": "application/vnd.github+json",
+                      "User-Agent": "hugur-threat-model-sync",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      if resp.status == 200:
+                          pulls = json.loads(resp.read().decode("utf-8"))
+                          if isinstance(pulls, list):
+                              for pr in pulls:
+                                  if not isinstance(pr, dict) or not pr.get("merged_at"):
+                                      continue
+                                  base_ref = ((pr.get("base") or {}).get("ref") or "").strip()
+                                  if base_ref != ref_name:
+                                      continue
+                                  body = pr.get("body") or ""
+                                  if body:
+                                      bodies.append(body)
+                                  for item in pr.get("labels") or []:
+                                      name = (item.get("name") or "").strip() if isinstance(item, dict) else ""
+                                      if name:
+                                          labels.add(name)
+              except Exception:
+                  bodies = []
+                  labels = set()
+          if bodies:
+              print(f"export PR_BODY={shlex.quote(chr(10).join(bodies))}")
+          if labels:
+              print(f"export PR_LABELS={shlex.quote(','.join(sorted(labels)))}")
+          PY
+          )"
             fi
           else
             echo "::error title=threat-model-sync unsupported event::Unexpected EVENT_NAME=${EVENT_NAME}"
