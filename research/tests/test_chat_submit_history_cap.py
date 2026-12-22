@@ -139,6 +139,7 @@ const activeChatJobs = new Map();
 const MAX_FALLBACK_CHAT_HISTORY_MESSAGES = 20;
 let activeSessionId = "sess_1";
 let activeModel = "llama3.2:3b";
+let activePresetId = null;
 let activeProjectPath = "";
 let activeRagCollectionIds = [];
 let chatSessions = [];
