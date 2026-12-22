@@ -55,7 +55,12 @@ class TestRuffTypingGate(unittest.TestCase):
         protected_tools = {
             p for p in PROTECTED_TRUST_ROOT_FILES if p.startswith("tools/")
         }
-        for pattern in protected_tools:
+        deferred_legacy_protected_tools = {
+            "tools/check_threat_model_sync.py",
+            "tools/check_codeowners_parity.py",
+        }
+        self.assertTrue(deferred_legacy_protected_tools.issubset(protected_tools))
+        for pattern in deferred_legacy_protected_tools:
             self.assertIn(pattern, per_file)
             for rule in TYPING_RULES:
                 self.assertIn(rule, per_file[pattern])
