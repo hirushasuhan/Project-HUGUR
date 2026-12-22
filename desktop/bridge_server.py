@@ -25412,7 +25412,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         global _ACTIVE_HUB_QUEUE_SSE_CLIENTS
         with _HUB_QUEUE_SSE_LOCK:
-            if _ACTIVE_HUB_QUEUE_SSE_CLIENTS >= _MAX_HUB_QUEUE_SSE_CLIENTS:
+            at_capacity = _ACTIVE_HUB_QUEUE_SSE_CLIENTS >= _MAX_HUB_QUEUE_SSE_CLIENTS
+            if not at_capacity:
+                _ACTIVE_HUB_QUEUE_SSE_CLIENTS += 1
+        if at_capacity:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Too many concurrent hub queue stream clients",
+                },
+                status=429,
+            )
+            return
+
+        sub_q: Optional[_queue.Queue] = None
+        try:
+            sub_q = _hub_download_mgr.subscribe()
+            if sub_q is None:
                 self._send_json(
                     {
                         "success": False,
@@ -25421,11 +25437,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=429,
                 )
                 return
-            _ACTIVE_HUB_QUEUE_SSE_CLIENTS += 1
-
-        sub_q: Optional[_queue.Queue] = None
-        try:
-            sub_q = _hub_download_mgr.subscribe()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")

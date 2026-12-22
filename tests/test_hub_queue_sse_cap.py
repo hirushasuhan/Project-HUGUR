@@ -173,6 +173,213 @@ class TestHubQueueSSESubscriberCap(unittest.TestCase):
             with bridge_server._HUB_QUEUE_SSE_LOCK:
                 self.assertEqual(bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS, 0)
 
+    def test_slow_429_write_does_not_hold_sse_lock(self) -> None:
+        """Negative control: a slow HTTP 429 write must not hold _HUB_QUEUE_SSE_LOCK or block teardown/admission."""
+        with tempfile.TemporaryDirectory() as td:
+            mgr = model_hub.HubDownloadManager(
+                queue_path=Path(td) / "download_queue.json",
+                storage_root_fn=lambda: Path(td),
+                internet_enabled_fn=lambda: False,
+            )
+            entered_429 = threading.Event()
+            release_429 = threading.Event()
+            recorded_responses: list[tuple[dict, int]] = []
+
+            handler = bridge_server.PAIBridgeHandler.__new__(
+                bridge_server.PAIBridgeHandler
+            )
+
+            def _slow_send_json(payload: dict, status: int = 200) -> None:
+                recorded_responses.append((payload, status))
+                entered_429.set()
+                release_429.wait(timeout=5.0)
+
+            handler._send_json = _slow_send_json  # type: ignore[method-assign]
+
+            with bridge_server._HUB_QUEUE_SSE_LOCK:
+                bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS = (
+                    bridge_server._MAX_HUB_QUEUE_SSE_CLIENTS
+                )
+
+            worker_exc: list[BaseException] = []
+
+            def _run_handler() -> None:
+                try:
+                    handler._handle_hub_queue_stream()
+                except BaseException as exc:  # pragma: no cover - defensive capture
+                    worker_exc.append(exc)
+
+            with patch.object(bridge_server, "_hub_download_mgr", mgr):
+                worker = threading.Thread(target=_run_handler, daemon=True)
+                worker.start()
+                try:
+                    self.assertTrue(
+                        entered_429.wait(timeout=3.0),
+                        "Handler never reached _send_json(..., status=429)",
+                    )
+                    # While the slow 429 client write is blocked, another thread must be
+                    # able to acquire _HUB_QUEUE_SSE_LOCK immediately for teardown/admission.
+                    acquired = bridge_server._HUB_QUEUE_SSE_LOCK.acquire(blocking=False)
+                    self.assertTrue(
+                        acquired,
+                        "_HUB_QUEUE_SSE_LOCK was held while writing HTTP 429 response",
+                    )
+                    try:
+                        bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS -= 1
+                    finally:
+                        bridge_server._HUB_QUEUE_SSE_LOCK.release()
+                finally:
+                    release_429.set()
+                    worker.join(timeout=3.0)
+
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(worker_exc, [])
+            self.assertEqual(len(recorded_responses), 1)
+            payload, status = recorded_responses[0]
+            self.assertEqual(status, 429)
+            self.assertFalse(payload.get("success", True))
+            self.assertEqual(mgr.active_subscriber_count(), 0)
+            with bridge_server._HUB_QUEUE_SSE_LOCK:
+                self.assertEqual(
+                    bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS,
+                    bridge_server._MAX_HUB_QUEUE_SSE_CLIENTS - 1,
+                )
+
+    def test_manager_direct_subscriptions_enforce_cap_and_bridge_returns_429(
+        self,
+    ) -> None:
+        """Negative control: direct HubDownloadManager.subscribe() callers bound subscriber queues and trigger bridge HTTP 429."""
+        with tempfile.TemporaryDirectory() as td:
+            mgr = model_hub.HubDownloadManager(
+                queue_path=Path(td) / "download_queue.json",
+                storage_root_fn=lambda: Path(td),
+                internet_enabled_fn=lambda: False,
+                max_subscribers=3,
+            )
+            server = http.server.ThreadingHTTPServer(
+                ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+            )
+            port = server.server_address[1]
+            base_url = f"http://127.0.0.1:{port}"
+            srv_thread = threading.Thread(target=server.serve_forever, daemon=True)
+            srv_thread.start()
+
+            held_queues = []
+            try:
+                for expected_count in range(1, 4):
+                    q = mgr.subscribe()
+                    self.assertIsNotNone(q)
+                    held_queues.append(q)
+                    self.assertEqual(mgr.active_subscriber_count(), expected_count)
+
+                # Direct manager caller at cap receives None
+                self.assertIsNone(mgr.subscribe())
+                self.assertEqual(mgr.active_subscriber_count(), 3)
+
+                with patch.object(bridge_server, "_hub_download_mgr", mgr):
+                    headers = {"X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN}
+
+                    # Bridge counter is 0, but manager cap is full: ?stream=1 must return HTTP 429
+                    # before SSE headers and release the bridge counter cleanly in finally:.
+                    sse_req = urllib.request.Request(
+                        f"{base_url}/api/hub/queue?stream=1", headers=headers
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(sse_req, timeout=5)
+                    self.assertEqual(ctx.exception.code, 429)
+                    err_body = json.loads(ctx.exception.read().decode("utf-8"))
+                    self.assertFalse(err_body.get("success", True))
+                    self.assertIn("Too many concurrent", err_body.get("error", ""))
+
+                    # Accept: text/event-stream must also return HTTP 429 when manager cap is full
+                    accept_req = urllib.request.Request(
+                        f"{base_url}/api/hub/queue",
+                        headers={**headers, "Accept": "text/event-stream"},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as accept_ctx:
+                        urllib.request.urlopen(accept_req, timeout=5)
+                    self.assertEqual(accept_ctx.exception.code, 429)
+
+                    self.assertEqual(mgr.active_subscriber_count(), 3)
+                    with bridge_server._HUB_QUEUE_SSE_LOCK:
+                        self.assertEqual(bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS, 0)
+
+                    # Also verify manager-cap 429 write does not hold _HUB_QUEUE_SSE_LOCK
+                    entered_mgr_429 = threading.Event()
+                    release_mgr_429 = threading.Event()
+                    slow_handler = bridge_server.PAIBridgeHandler.__new__(
+                        bridge_server.PAIBridgeHandler
+                    )
+                    mgr_429_statuses: list[int] = []
+
+                    def _slow_mgr_send_json(payload: dict, status: int = 200) -> None:
+                        mgr_429_statuses.append(status)
+                        entered_mgr_429.set()
+                        release_mgr_429.wait(timeout=5.0)
+
+                    slow_handler._send_json = _slow_mgr_send_json  # type: ignore[method-assign]
+                    mgr_worker = threading.Thread(
+                        target=slow_handler._handle_hub_queue_stream, daemon=True
+                    )
+                    mgr_worker.start()
+                    try:
+                        self.assertTrue(entered_mgr_429.wait(timeout=3.0))
+                        acquired = bridge_server._HUB_QUEUE_SSE_LOCK.acquire(
+                            blocking=False
+                        )
+                        self.assertTrue(
+                            acquired,
+                            "_HUB_QUEUE_SSE_LOCK was held during manager-cap HTTP 429 write",
+                        )
+                        bridge_server._HUB_QUEUE_SSE_LOCK.release()
+                    finally:
+                        release_mgr_429.set()
+                        mgr_worker.join(timeout=3.0)
+                    self.assertEqual(mgr_429_statuses, [429])
+                    with bridge_server._HUB_QUEUE_SSE_LOCK:
+                        self.assertEqual(bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS, 0)
+
+                    # Freeing one direct manager subscription allows HTTP 200 SSE stream
+                    mgr.unsubscribe(held_queues.pop())
+                    sse_req_ok = urllib.request.Request(
+                        f"{base_url}/api/hub/queue?stream=1", headers=headers
+                    )
+                    with urllib.request.urlopen(sse_req_ok, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn(
+                            "text/event-stream",
+                            resp.headers.get("Content-Type", ""),
+                        )
+                        first_line = resp.readline().decode("utf-8").strip()
+                        self.assertTrue(first_line.startswith("data: "))
+                        snapshot = json.loads(first_line[len("data: ") :])
+                        self.assertEqual(snapshot.get("type"), "snapshot")
+
+                    deadline = time.monotonic() + 3.0
+                    while time.monotonic() < deadline:
+                        with bridge_server._HUB_QUEUE_SSE_LOCK:
+                            active_count = bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS
+                        if (
+                            mgr.active_subscriber_count() == len(held_queues)
+                            and active_count == 0
+                        ):
+                            break
+                        mgr._emit_event(
+                            "ping",
+                            {"job_id": "disconnect-probe", "status": "completed"},
+                        )
+                        time.sleep(0.05)
+
+                    self.assertEqual(mgr.active_subscriber_count(), len(held_queues))
+                    with bridge_server._HUB_QUEUE_SSE_LOCK:
+                        self.assertEqual(bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS, 0)
+            finally:
+                for q in held_queues:
+                    mgr.unsubscribe(q)
+                server.shutdown()
+                server.server_close()
+                srv_thread.join(timeout=3.0)
+
 
 if __name__ == "__main__":
     unittest.main()
