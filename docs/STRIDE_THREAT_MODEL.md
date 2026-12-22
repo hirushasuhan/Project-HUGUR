@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T129`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T134`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -664,6 +664,17 @@ Residual: complex or adversarial Mermaid graphs still consume main-thread SVG la
 - **Elevation of privilege:** All telemetry, switch, and eject routes retain `X-PAI-Token`/`X-HUGUR-Token` (`B1`) + loopback `Host`/`Origin` enforcement and `_validate_model_name_param` bounds; `Retry Load` reuses authenticated `POST /api/models/switch`.
 
 Residual: authenticated local processes holding the per-launch `X-PAI-Token` can still trigger model preloads or evictions, and `_sanitize_preload_error_message` preserves the first non-traceback summary line (up to 180 chars) for unrecognized local runtime errors.
+
+### T134 — Consolidated NVIDIA VRAM probing, malformed metric rejection, and cached fallback parity (B5)
+
+- **Spoofing:** Divergent `nvidia-smi` lookup logic across sidecar and telemetry modules could drift from T53 binary pinning or misattribute non-NVIDIA GPUs as CUDA VRAM. `hardware_deep_probe.probe_nvidia_vram_metrics()` centralizes Windows `SystemRoot`/`ProgramW6432` lookup with `ingest._is_symlink_or_reparse()` and Linux `_LINUX_TRUSTED_BIN_ROOTS` (`require_executable=True`) via `_query_gpus_via_nvidia_smi()`, and `_extract_max_nvidia_vram_metrics()` filters non-NVIDIA vendors before selecting the largest NVIDIA GPU.
+- **Tampering:** Malformed, non-finite (`NaN`/`±Inf`), boolean, negative, or zero VRAM metrics from NVML or `nvidia-smi` output could corrupt telemetry percentages or sidecar hardware-fit admission. `_extract_max_nvidia_vram_metrics()` validates finiteness and non-negativity on every numeric field, rejects booleans and non-positive totals, safely derives a missing used/free half when only one side is valid, and falls back to `_query_gpus_via_nvidia_smi()` when NVML yields unusable data; verified by negative-control tests in `research/tests/test_runtime_telemetry.py` (`TestNvidiaVramMetrics`).
+- **Repudiation:** Read-only hardware telemetry probing performs no privileged state mutation and emits debug diagnostics on probe failures without altering existing audit trails.
+- **Information disclosure:** `probe_nvidia_vram_metrics()` defaults to lightweight `_query_gpu_vram_via_nvml()` (device count + memory info only, omitting per-PID process names and CLI command lines) and exposes only aggregate MB/percentage metrics on authenticated `B1` routes.
+- **Denial of service:** Repeated NVML-unavailable or GPU-less telemetry polls could otherwise cascade into uncached `nvidia-smi` subprocess storms. `local_sidecars._probe_nvidia_vram_uncached()` delegates to `hardware_deep_probe.probe_nvidia_vram_metrics()` inside `_probe_nvidia_vram_cached()` (preserving single-flight coalescing, 1.5 s positive TTL, and 5.0 s negative backoff) while `_query_gpus_via_nvidia_smi()` enforces `stdin=subprocess.DEVNULL`, `shell=False`, a 2.5 s timeout, and `_SMI_CACHE`, and unsupported platforms exit before probing; verified by `research/tests/test_runtime_telemetry.py` (`TestNvidiaVramMetrics`).
+- **Elevation of privilege:** No new routes, shell invocations, or privilege boundaries are introduced; `nvidia-smi` execution remains `shell=False` with pinned OS paths and no `PATH` lookup.
+
+Residual: Linux path validation before `subprocess.run` retains a local check-then-exec TOCTOU window without `fexecve`, and compromised host NVML/driver binaries remain outside Phase 1 scope.
 
 
 ### T133 — Prompt Template Drawer, Local/Workspace Storage, Clipboard Read & Variable Modal (B1 / B3)
