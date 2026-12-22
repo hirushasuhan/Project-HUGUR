@@ -2517,6 +2517,20 @@
   .active-file-info { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 8px; }
   .editor-actions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 8px; }
   .open-filename { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-main); font-weight: 600; overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+  .editor-dirty-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    background: var(--status-warn-bg);
+    border: 1px solid var(--status-warn-border);
+    color: var(--status-warn-fg);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    line-height: 1.2;
+    flex-shrink: 0;
+  }
   .editor-split-body { flex: 1; display: grid; grid-template-columns: 230px 1fr; min-height: 0; background: var(--bg-base); }
   .file-tree-pane {
     border-right: 1px solid var(--border-subtle);
@@ -2557,8 +2571,44 @@
     color: var(--btn-primary-fg);
     font-weight: 600;
   }
+  .file-item-dirty-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-full);
+    background: var(--status-warn);
+    flex-shrink: 0;
+    margin-left: auto;
+  }
   .file-item svg { width: 13px; height: 13px; stroke: currentColor; flex-shrink: 0; }
   .code-editor-pane { display: flex; flex-direction: column; min-height: 0; background: var(--bg-base); }
+  .editor-load-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    background: var(--status-danger-bg);
+    border-bottom: 1px solid var(--status-danger-border);
+    color: var(--status-danger-fg);
+    font-size: var(--text-xs);
+    flex-shrink: 0;
+  }
+  .editor-load-error-body {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .editor-load-error-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+  }
+  .editor-load-error-text {
+    font-family: var(--font-mono);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
   .code-editor-pane:focus-within {
     outline: var(--focus-ring-width) solid var(--focus-ring-color);
     outline-offset: var(--focus-ring-offset);

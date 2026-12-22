@@ -924,21 +924,23 @@
               <div class="glass-card editor-card">
                 <div class="editor-header flex-between">
                   <div class="active-file-info flex-center-gap">
-                    <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>
+                    <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>
                     <span id="current-open-filename" class="open-filename">Select a file to view or edit</span>
+                    <span id="editor-dirty-badge" class="editor-dirty-badge hidden">Unsaved</span>
+                    <span id="editor-status-live" class="hidden-accessible" role="status" aria-live="polite" aria-atomic="true"></span>
                   </div>
                   <div class="editor-actions flex-center-gap">
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-files" title="Refresh file list">
-                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
                       <span>Refresh</span>
                     </button>
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-new-file" title="Create a new file">
-                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                       <span>New File</span>
                     </button>
                     <button type="button" class="btn btn-primary btn-sm" id="btn-save-file" disabled>
-                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
-                      <span>Save Changes</span>
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
+                      <span id="btn-save-file-label">Save Changes</span>
                     </button>
                   </div>
                 </div>
@@ -957,6 +959,13 @@
 
                   <!-- Code Content Textarea -->
                   <div class="code-editor-pane">
+                    <div id="editor-load-error-banner" class="editor-load-error-banner hidden" role="alert" aria-live="assertive" aria-atomic="true">
+                      <div class="editor-load-error-body">
+                        <svg class="editor-load-error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                        <span id="editor-load-error-text" class="editor-load-error-text"></span>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-sm" id="btn-retry-open-file">Retry</button>
+                    </div>
                     <label class="hidden-accessible" for="code-editor-textarea">Code editor</label>
                     <textarea id="code-editor-textarea" class="code-editor-textarea font-mono-target" placeholder="File content will appear here when opened..." spellcheck="false" readonly></textarea>
                   </div>
@@ -3892,6 +3901,7 @@
         <button type="button" class="btn btn-secondary btn-sm hidden" id="pai-dialog-copy">Copy Content</button>
         <div class="flex-center-gap" style="margin-left: auto;">
           <button type="button" class="btn btn-secondary" id="pai-dialog-cancel">Cancel</button>
+          <button type="button" class="btn btn-danger-outline hidden" id="pai-dialog-secondary">Discard Changes</button>
           <button type="button" class="btn btn-primary" id="pai-dialog-confirm">Confirm</button>
         </div>
       </div>

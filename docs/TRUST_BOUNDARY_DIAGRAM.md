@@ -213,6 +213,8 @@ At B8/B2, the signed beta.5 desktop archive included the Rust core binary but om
 
 At B5, HUGUR checks the local Ollama executable with Windows Authenticode before starting it. An inherited `PSModulePath` can select an incompatible `Microsoft.PowerShell.Security` module and make that check unavailable while the Ollama signature itself is valid (T109). The verifier now invokes the System32 PowerShell executable with only its built-in module directory and reports module initialization failures separately from certificate mismatches. The already published beta.6 slot is unchanged; its local service-start path can still show this error when launched from a contaminated environment.
 
+At B1/B3, the Projects workspace editor (`desktop/ui/app.js`, `desktop/ui/index.html`) now scopes open buffers to `projectEditorState` (`projectPath`, `filePath`, `savedContent`, `isDirty`, `isNewUnsaved`, `isLoading`, `isSaving`, `loadError`), resets editor state on every `activateProject` workspace switch or Global mode transition, blocks cross-project saves when `projectEditorState.projectPath` does not match `activeProjectPath`, guards file/project/new-file transitions with a 3-action `showPaiModal` confirmation (`Cancel`, `Discard Changes`, `Save & Continue`), warns on new-file collisions against `activeProjectFiles`, renders `textContent`-only load failures in `#editor-load-error-banner` with Retry instead of mutating `#code-editor-textarea`, and registers a `beforeunload` dirty guard (T110). Backend `/api/projects/file/content` and `/api/projects/file/save` contracts remain unchanged.
+
 ## 3. Trust Boundary Inventory
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |

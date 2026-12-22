@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T106`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T110`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -416,6 +416,17 @@ Residual: beta.5 remains published with this limitation. The beta.6 signed relea
 - **Elevation of privilege:** The verifier uses the System32 `powershell.exe` and its built-in Security module, and fails closed if either is absent. It does not run an unverified Ollama binary.
 
 Residual: the published beta.6 desktop slot remains immutable and can still report this failure when launched from a contaminated parent environment. A later signed release is needed to deliver the verifier fix to installed users. Ollama may also remain offline for independent reasons, including user consent or daemon startup failure.
+
+### T110 — Projects editor cross-project save, silent edit loss, collision overwrite, and load-error DOM hygiene (B1 / B3)
+
+- **Spoofing:** Stale `currentOpenFile` state across workspace switches misrepresented which project owned the open editor buffer. `projectEditorState` now binds `projectPath` and `filePath` explicitly and clears on every `activateProject` switch or Global mode transition.
+- **Tampering:** Unchecked saves after switching workspaces could create or overwrite files in the wrong project via `/api/projects/file/save` (`must_exist=False`), `#btn-new-file` could overwrite existing workspace files on save, and failed file loads wrote error comments directly into `#code-editor-textarea`. `saveCurrentProjectFile()` now rejects mismatched `projectEditorState.projectPath` vs `activeProjectPath` with zero POST requests, `#btn-new-file` checks normalized collisions against `activeProjectFiles`, and load failures render `textContent`-only messages in `#editor-load-error-banner` under `script-src 'self'` CSP while keeping `#code-editor-textarea` read-only and empty.
+- **Repudiation:** Dirty state (`#editor-dirty-badge`), in-flight save state (`Saving...` + `aria-busy`), and accessible status updates (`#editor-status-live` and `HugurA11y`) make pending edits, saves, and load errors explicit before any destructive transition.
+- **Information disclosure:** No new HTTP routes, external egress, or persistent local draft storage are added; error messages are rendered strictly via `textContent`.
+- **Denial of service:** Concurrent save requests are blocked by `projectEditorState.isSaving`, stale `/api/projects/file/content` responses are discarded via monotonic `projectEditorLoadSeq`, and failed loads provide an inline `#btn-retry-open-file` control.
+- **Elevation of privilege:** No new backend permissions or route expansions; `/api/projects/file/content` and `/api/projects/file/save` retain their existing B1 token and B3 registered-workspace containment checks.
+
+Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=False`), so any local caller already holding `X-PAI-Token` retains direct loopback write authority within registered workspaces (`B1`/`B3`). Verified by `tests/test_desktop_project_editor_guardrails.py`.
 
 ## 4. Feature-Change Sync Protocol
 
