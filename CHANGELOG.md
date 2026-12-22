@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.4-beta.8] — 2026-12-22 — Stitch Integration, Security Hardening & Governance Candidate
+
+- Integrates the reviewed Stitch feature, security, and performance waves (`#397`, `#407`, `#398`, `#413`, `#411`), including Temporary Chat compare/job-list isolation (T136), chat import hardening (T137), nested IndexedDB v2 chat folders (T138), per-model GGUF load settings with RAM spillover checks (T140), bounded client chat history uploads (T142), project-scoped editor unsaved-change guardrails (T143), and bounded Model Hub queue SSE subscribers with lock-free HTTP 429 writes (T144).
+- Tightens `netsh wlan show` to a strict positive argument allowlist (`#399`, T42/B6), keeps foreground SSE Ollama health polling inside the 15-second probe-cache expiry (T110), hardens `trust-root-guard` with shared CODEOWNERS parity parsing and base-ref execution (`#410`), adds Dependabot lockfile-only `threat-model-exempt` handling (`#408`), and introduces solo-maintainer ruleset governance tooling (`#383`).
+- Updates dependencies (`#409`, `#403`, `#404`, `#405`, `#402` incl. `windows-sys 0.101.0`) and refreshes matching `core/`, `research/`, and Windows CI `pai-core.exe` pins.
+- Keep the published `v1.5.4-beta.7` tag and signed release slot immutable. Requires fresh CI, offline `rel-1` manifest signing, and signed-archive verification before beta.8 publication and desktop installation.
+
 ## [1.5.4-beta.7] — 2026-12-21 — Local Ollama Signature Verifier Recovery
 
 - Invoke the System32 PowerShell Security module for Ollama Authenticode checks without inheriting an unrelated `PSModulePath`. Keep the pinned publisher subject and thumbprint checks and fail closed if the verifier cannot initialize.
