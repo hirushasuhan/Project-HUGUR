@@ -1,4 +1,4 @@
-"""Unit, integration, and security negative-control tests for per-model GGUF load settings (T134)."""
+"""Unit, integration, and security negative-control tests for per-model GGUF load settings (T140)."""
 
 from __future__ import annotations
 

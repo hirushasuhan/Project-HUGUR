@@ -747,8 +747,11 @@ def _vram_probe_cache_key() -> Tuple[Any, ...]:
         sys.platform,
         id(hardware_deep_probe._query_gpus_via_nvml),
         id(getattr(hardware_deep_probe, "_query_gpu_vram_via_nvml", None)),
+        id(getattr(hardware_deep_probe, "probe_nvidia_vram_metrics", None)),
+        id(hardware_deep_probe._query_gpus_via_nvidia_smi),
         id(_find_nvidia_smi_binary),
         id(hardware_deep_probe._resolve_trusted_linux_path),
+        id(hardware_deep_probe.subprocess.run),
         id(subprocess.run),
     )
 
@@ -757,49 +760,14 @@ def _extract_max_nvidia_vram_stats(
     probe_res: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Optional[int]]]:
     """Extracts live used/free/total VRAM (MB) for the largest NVIDIA GPU from hardware_deep_probe output."""
-    if not isinstance(probe_res, dict):
+    metrics = hardware_deep_probe._extract_max_nvidia_vram_metrics(probe_res)
+    if metrics is None:
         return None
-    gpus = probe_res.get("gpus")
-    if not isinstance(gpus, list):
-        return None
-
-    def _opt_mb(raw: Any, *, truncate: bool = False) -> Optional[int]:
-        if raw is None or isinstance(raw, bool):
-            return None
-        try:
-            parsed = float(raw)
-        except (TypeError, ValueError):
-            return None
-        if math.isfinite(parsed) and parsed >= 0:
-            return int(parsed) if truncate else int(round(parsed))
-        return None
-
-    best: Optional[Dict[str, Optional[int]]] = None
-    for gpu in gpus:
-        if not isinstance(gpu, dict):
-            continue
-        vendor = str(gpu.get("vendor") or "").strip().lower()
-        if vendor and vendor != "nvidia":
-            continue
-        total_mb = _opt_mb(gpu.get("vram_total_mb"), truncate=True)
-        if total_mb is None or total_mb <= 0:
-            continue
-        used_mb = _opt_mb(gpu.get("vram_used_mb"))
-        free_mb = _opt_mb(gpu.get("vram_free_mb"))
-        if used_mb is not None and free_mb is None:
-            free_mb = max(0, total_mb - used_mb)
-        elif free_mb is not None and used_mb is None:
-            used_mb = max(0, total_mb - free_mb)
-        cand: Dict[str, Optional[int]] = {
-            "vram_used_mb": used_mb,
-            "vram_free_mb": free_mb,
-            "vram_total_mb": total_mb,
-        }
-        if best is None or int(cand["vram_total_mb"] or 0) > int(
-            best["vram_total_mb"] or 0
-        ):
-            best = cand
-    return best
+    return {
+        "vram_used_mb": metrics["vram_used_mb"],
+        "vram_free_mb": metrics["vram_free_mb"],
+        "vram_total_mb": metrics["vram_total_mb"],
+    }
 
 
 def _extract_max_nvidia_vram_mb(probe_res: Optional[Dict[str, Any]]) -> Optional[int]:
@@ -909,10 +877,31 @@ def _parse_nvidia_smi_vram_csv(stdout: str) -> Optional[Dict[str, Optional[int]]
     return best
 
 
+_ORIG_FIND_NVIDIA_SMI_BINARY = _find_nvidia_smi_binary
+_ORIG_SUBPROCESS_RUN = subprocess.run
+
+
 def _probe_nvidia_vram_uncached() -> Optional[Dict[str, Optional[int]]]:
     """Executes one NVML-first (memory-only) or pinned nvidia-smi VRAM probe (never shell=True)."""
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return None
+
+    # Delegate to hardware_deep_probe.probe_nvidia_vram_metrics() in production
+    # (retaining Windows ProgramW6432 fallback, symlink/reparse guards, Linux
+    # _LINUX_TRUSTED_BIN_ROOTS, stdin=DEVNULL, shell=False, and _SMI_CACHE)
+    # unless a test explicitly monkeypatched local_sidecars's nvidia-smi hooks.
+    if (
+        _find_nvidia_smi_binary is _ORIG_FIND_NVIDIA_SMI_BINARY
+        and subprocess.run is _ORIG_SUBPROCESS_RUN
+    ):
+        metrics = hardware_deep_probe.probe_nvidia_vram_metrics()
+        if not isinstance(metrics, dict) or metrics.get("vram_total_mb") is None:
+            return None
+        return {
+            "vram_used_mb": metrics.get("vram_used_mb"),
+            "vram_free_mb": metrics.get("vram_free_mb"),
+            "vram_total_mb": metrics.get("vram_total_mb"),
+        }
 
     nvml_res: Optional[Dict[str, Any]] = None
     try:
@@ -1607,6 +1596,8 @@ class SidecarRuntimeManager:
             except OSError:
                 continue
 
+        managed_dirs: List[Path] = []
+        external_dirs: List[Path] = []
         for gdir in self._gguf_search_dirs():
             if not gdir.is_dir() or ingest._is_symlink_or_reparse(str(gdir)):
                 continue
@@ -1614,56 +1605,70 @@ class SidecarRuntimeManager:
                 is_external = os.path.normcase(str(gdir.resolve())) in ext_norm_set
             except OSError:
                 is_external = False
+            if is_external:
+                external_dirs.append(gdir)
+            else:
+                managed_dirs.append(gdir)
+
+        def _scan_dir_list(dir_list: List[Path], *, is_external: bool) -> None:
             max_depth = 3 if is_external else 1
-            for f in _iter_safe_gguf_files(gdir, max_depth=max_depth):
-                if ingest._is_symlink_or_reparse(str(f)):
-                    continue
-                gguf_meta = model_resource_manager.inspect_gguf_metadata(f)
-                if is_external and not gguf_meta.get("valid"):
-                    continue
-                meta = meta_by_file.get(f.name.lower())
-                name = meta["name"] if meta else f.stem.lower()
-                if name in seen:
-                    continue
-                seen.add(name)
-                try:
-                    raw_bytes = f.stat().st_size
-                except OSError:
-                    continue
-                size_gb = round(raw_bytes / (1024**3), 2)
-                file_size_gb = (
-                    float(gguf_meta["file_size_gb"])
-                    if gguf_meta.get("valid")
-                    else round(raw_bytes / (1024**3), 3)
-                )
-                entry: Dict[str, Any] = {
-                    "name": name,
-                    "path": str(f),
-                    "size_gb": size_gb,
-                    "file_size_gb": file_size_gb,
-                    "runtime": meta.get("runtime", "llama.cpp")
-                    if meta
-                    else "llama.cpp",
-                    "model_type": "text",
-                    "quantization": parse_gguf_quantization(f.name),
-                    "is_external": is_external,
-                    "external": is_external,
-                    "source_root": str(gdir),
-                    "mmproj_path": "",
-                    "category": (
-                        meta.get("category", "Coding & Agentic Reasoning (Ternary 27B)")
+            for gdir in dir_list:
+                for f in _iter_safe_gguf_files(gdir, max_depth=max_depth):
+                    if ingest._is_symlink_or_reparse(str(f)):
+                        continue
+                    gguf_meta = model_resource_manager.inspect_gguf_metadata(f)
+                    if is_external and not gguf_meta.get("valid"):
+                        continue
+                    meta = meta_by_file.get(f.name.lower())
+                    name = meta["name"] if meta else f.stem.lower()
+                    if name.lower() in seen or name in seen:
+                        continue
+                    seen.add(name.lower())
+                    try:
+                        raw_bytes = f.stat().st_size
+                    except OSError:
+                        continue
+                    size_gb = round(raw_bytes / (1024**3), 2)
+                    file_size_gb = (
+                        float(gguf_meta["file_size_gb"])
+                        if gguf_meta.get("valid")
+                        else round(raw_bytes / (1024**3), 3)
+                    )
+                    entry: Dict[str, Any] = {
+                        "name": name,
+                        "path": str(f),
+                        "size_gb": size_gb,
+                        "file_size_gb": file_size_gb,
+                        "runtime": meta.get("runtime", "llama.cpp")
                         if meta
-                        else (
-                            "Imported Local GGUF" if is_external else "Local GGUF Model"
-                        )
-                    ),
-                }
-                if gguf_meta.get("valid"):
-                    entry["arch"] = str(gguf_meta.get("arch") or "llama")
-                    entry["native_ctx"] = int(gguf_meta.get("native_ctx") or 8192)
-                    entry["gguf_name"] = str(gguf_meta.get("name") or f.stem)
-                out.append(entry)
-        # Merge externally indexed GGUF models from ~/.pai/gguf_index.json
+                        else "llama.cpp",
+                        "model_type": "text",
+                        "quantization": parse_gguf_quantization(f.name),
+                        "is_external": is_external,
+                        "external": is_external,
+                        "source_root": str(gdir),
+                        "mmproj_path": "",
+                        "category": (
+                            meta.get(
+                                "category", "Coding & Agentic Reasoning (Ternary 27B)"
+                            )
+                            if meta
+                            else (
+                                "Imported Local GGUF"
+                                if is_external
+                                else "Local GGUF Model"
+                            )
+                        ),
+                    }
+                    if gguf_meta.get("valid"):
+                        entry["arch"] = str(gguf_meta.get("arch") or "llama")
+                        entry["native_ctx"] = int(gguf_meta.get("native_ctx") or 8192)
+                        entry["gguf_name"] = str(gguf_meta.get("name") or f.stem)
+                    out.append(entry)
+
+        _scan_dir_list(managed_dirs, is_external=False)
+
+        # Merge externally indexed GGUF models from ~/.pai/gguf_index.json before raw external scan
         try:
             if __package__:
                 from . import model_hub
@@ -1686,6 +1691,7 @@ class SidecarRuntimeManager:
                         "name": iname,
                         "path": ipath,
                         "size_gb": round(float(im.get("size_gb") or 0.0), 2),
+                        "file_size_gb": float(im.get("size_gb") or 0.0),
                         "runtime": str(
                             im.get("preferred_runtime")
                             or im.get("runtime")
@@ -1694,6 +1700,9 @@ class SidecarRuntimeManager:
                         "model_type": "text",
                         "category": f"Local GGUF ({im.get('quantization') or 'GGUF'})",
                         "quantization": im.get("quantization") or "GGUF",
+                        "arch": str(im.get("arch") or "llama"),
+                        "native_ctx": int(im.get("native_ctx") or 8192),
+                        "gguf_name": str(im.get("gguf_name") or iname),
                         "mmproj_path": str(im.get("mmproj_path") or ""),
                         "watch_folder": str(im.get("watch_folder") or ""),
                         "source_root": str(im.get("watch_folder") or ""),
@@ -1703,6 +1712,8 @@ class SidecarRuntimeManager:
                 )
         except Exception as _exc:
             _log.debug("Skipping LocalGGUFIndexer merge: %s", _exc)
+
+        _scan_dir_list(external_dirs, is_external=True)
         return out
 
     def list_installed_local_image_models(self) -> List[Dict[str, Any]]:
