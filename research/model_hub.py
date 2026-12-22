@@ -1925,7 +1925,6 @@ class LocalGGUFIndexer:
 
 
 ALLOWED_DOWNLOAD_EXTENSIONS: Tuple[str, ...] = (".gguf",)
-_MAX_HUB_QUEUE_SUBSCRIBERS = 8
 
 
 def _validate_download_path_syntax(path_str: str) -> Optional[str]:
@@ -1988,7 +1987,6 @@ class HubDownloadManager:
         internet_enabled_fn: Optional[Callable[[], bool]] = None,
         indexer: Optional[LocalGGUFIndexer] = None,
         allow_private_for_tests: bool = False,
-        max_subscribers: int = _MAX_HUB_QUEUE_SUBSCRIBERS,
     ) -> None:
         self._queue_path = queue_path
         self._storage_root_fn = storage_root_fn
@@ -1997,7 +1995,6 @@ class HubDownloadManager:
         )
         self._indexer = indexer
         self._allow_private = bool(allow_private_for_tests)
-        self._max_subscribers = max(1, int(max_subscribers))
         self._lock = threading.RLock()
         self._jobs: Dict[str, Dict[str, Any]] = {}
         self._controls: Dict[str, Dict[str, threading.Event]] = {}
@@ -2249,24 +2246,16 @@ class HubDownloadManager:
         except Exception:
             pass
 
-    def subscribe(self) -> Optional[queue.Queue]:
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=128)
         with self._lock:
-            if len(self._subscribers) >= self._max_subscribers:
-                return None
-            q: queue.Queue = queue.Queue(maxsize=128)
             self._subscribers.append(q)
-            return q
+        return q
 
-    def unsubscribe(self, q: Optional[queue.Queue]) -> None:
-        if q is None:
-            return
+    def unsubscribe(self, q: queue.Queue) -> None:
         with self._lock:
             if q in self._subscribers:
                 self._subscribers.remove(q)
-
-    def active_subscriber_count(self) -> int:
-        with self._lock:
-            return len(self._subscribers)
 
     def _emit_event(
         self,

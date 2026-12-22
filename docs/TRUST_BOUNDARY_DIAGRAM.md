@@ -270,7 +270,7 @@ At B1, diagnostics export redacts known runtime secrets and prompt fields before
 
 At B1, client-side nested IndexedDB v2 chat folders (`hugur_chat_db` `folders` store) enforce cycle and 5-level depth bounds, escape folder labels, coordinate `#folder-settings-drawer` through `RightDrawerCoordinator` with focus restoration on close and inline rename, and reparent contents non-destructively on delete while preserving existing chat state and search digests (T138).
 
-At B1, `GET /api/hub/queue?stream=1` (`PAIBridgeHandler._handle_hub_queue_stream` and `HubDownloadManager.subscribe`) enforces a thread-safe concurrent subscriber cap (`_MAX_HUB_QUEUE_SUBSCRIBERS = 8`), rejecting excess SSE connections with HTTP `429` JSON before writing SSE headers and releasing acquired slots in `finally:` on disconnect or write error while keeping non-streaming `GET /api/hub/queue` JSON requests unaffected (T144).
+At B1, `GET /api/hub/queue?stream=1` (`PAIBridgeHandler._handle_hub_queue_stream` in `desktop/bridge_server.py`) enforces a thread-safe concurrent client cap (`_MAX_HUB_QUEUE_SSE_CLIENTS = 8` under `_HUB_QUEUE_SSE_LOCK`), rejecting excess SSE connections with HTTP `429` JSON before subscribing or writing SSE headers and releasing acquired slots and subscriber queues in `finally:` on disconnect or write error while keeping non-streaming `GET /api/hub/queue` JSON requests unaffected (T144).
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |
 |---|---|---|---|---|---|---|

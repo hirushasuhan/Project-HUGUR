@@ -4968,6 +4968,9 @@ _RUNTIME_SSE_WAIT_SLICE_SEC = 0.5
 _CHAT_SSE_LOCK = threading.Lock()
 _ACTIVE_CHAT_SSE_CLIENTS = 0
 _MAX_CHAT_SSE_CLIENTS = 16
+_HUB_QUEUE_SSE_LOCK = threading.Lock()
+_ACTIVE_HUB_QUEUE_SSE_CLIENTS = 0
+_MAX_HUB_QUEUE_SSE_CLIENTS = 8
 _MODEL_SWITCH_SEQ_LOCK = threading.Lock()
 _MODEL_SWITCH_SEQ = 0
 
@@ -25407,18 +25410,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         """Streams Model Hub download queue progress & SHA-256 verification events via SSE."""
         import queue as _queue
 
-        sub_q = _hub_download_mgr.subscribe()
-        if sub_q is None:
-            self._send_json(
-                {
-                    "success": False,
-                    "error": "Too many concurrent hub queue stream clients",
-                },
-                status=429,
-            )
-            return
+        global _ACTIVE_HUB_QUEUE_SSE_CLIENTS
+        with _HUB_QUEUE_SSE_LOCK:
+            if _ACTIVE_HUB_QUEUE_SSE_CLIENTS >= _MAX_HUB_QUEUE_SSE_CLIENTS:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Too many concurrent hub queue stream clients",
+                    },
+                    status=429,
+                )
+                return
+            _ACTIVE_HUB_QUEUE_SSE_CLIENTS += 1
 
+        sub_q: Optional[_queue.Queue] = None
         try:
+            sub_q = _hub_download_mgr.subscribe()
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -25447,7 +25454,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             append_log(f"[HubQueueSSE] Stream closed: {exc}")
         finally:
-            _hub_download_mgr.unsubscribe(sub_q)
+            if sub_q is not None:
+                _hub_download_mgr.unsubscribe(sub_q)
+            with _HUB_QUEUE_SSE_LOCK:
+                _ACTIVE_HUB_QUEUE_SSE_CLIENTS = max(
+                    0, _ACTIVE_HUB_QUEUE_SSE_CLIENTS - 1
+                )
 
     def _handle_pull_model(self, body: Dict[str, Any]) -> None:
         """Stream model download progress back to frontend via SSE."""
