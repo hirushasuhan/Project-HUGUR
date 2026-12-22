@@ -906,6 +906,14 @@ def solve_optimal_runtime_profile(
                     > vram_free_mb
                 )
             )
+            vram_overflow_mb = (
+                max(0.0, vram_needed_mb + dwm_reserve_mb - max(0.0, vram_free_mb))
+                if vram_spill_risk
+                else 0.0
+            )
+            ram_absorbs_spill = (effective_ram_mb - os_ram_reserve_mb) >= (
+                cpu_weight_mb + vram_overflow_mb
+            )
             if full_gpu and ram_fits and not vram_spill_risk:
                 fit_mode = "GPU_FULL"
                 ngl_out = ngl if ovr_ngl is not None else 999
@@ -915,7 +923,13 @@ def solve_optimal_runtime_profile(
             elif ngl == 0 and ram_fits and not vram_spill_risk:
                 fit_mode = "CPU_RAM_ONLY"
                 ngl_out = 0
-            elif ngl > 0 and ram_fits and vram_spill_risk:
+            elif (
+                ngl > 0
+                and ram_fits
+                and vram_spill_risk
+                and vram_free_mb > 0
+                and ram_absorbs_spill
+            ):
                 fit_mode = "HYBRID_GPU_RAM_OFFLOAD"
                 ngl_out = ngl
             else:

@@ -593,7 +593,8 @@ def prepare_memory_for_engine(
     only applies to `target_engine == "ollama"` when `stop_all_sidecars` is False and
     host free RAM is at least `CORESIDENCY_MIN_AVAIL_RAM_MB` (1500 MB). Under low RAM or
     cross-engine switches (`sd.cpp`, `llama.cpp`, `manual`, `stop_all_sidecars=True`),
-    strict eviction is always enforced.
+    strict eviction is always enforced unless `auto_evict` is explicitly disabled for a
+    non-manual switch.
     """
     before = get_host_ram_stats()
     actions: List[str] = []
@@ -623,7 +624,7 @@ def prepare_memory_for_engine(
 
     if not effective_auto_evict:
         auto_evict_skipped = True
-        if before["avail_ram_mb"] < 1500.0:
+        if before["avail_ram_mb"] < CORESIDENCY_MIN_AVAIL_RAM_MB:
             actions.append(
                 "Auto-Evict disabled: competing engines kept resident (low host RAM headroom warning)"
             )
@@ -640,6 +641,7 @@ def prepare_memory_for_engine(
             and not stop_all_sidecars
             and before["avail_ram_mb"] >= CORESIDENCY_MIN_AVAIL_RAM_MB
         )
+
         evict_kwargs: Dict[str, Any] = {"except_model": except_model}
         if can_coreside:
             if preserve_models:
