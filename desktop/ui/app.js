@@ -3333,6 +3333,8 @@ const SLASH_COMMANDS = [
   { cmd: "/projects", desc: "Open Project Workspace context & in-app file editor", cat: "System" },
   { cmd: "/settings", desc: "Open developer font typography, color mode, integrations & Labs", cat: "System" },
   { cmd: "/clear", desc: "Clear current conversation history", cat: "Chat" },
+  { cmd: "/temporary", desc: "Start an unsaved temporary chat (not saved to history or memory)", cat: "Chat" },
+  { cmd: "/temp", desc: "Short alias for /temporary chat mode", cat: "Chat" },
   { cmd: "/wifi", desc: "Scan & report currently connected Wi-Fi and all nearby networks", cat: "PC Diagnostics" },
   { cmd: "/doctor", desc: "Full workstation diagnostics (CPU, GPU, RAM, Disk, Battery, Wi-Fi, Ollama)", cat: "PC Diagnostics" },
   { cmd: "/disk", desc: "Show disk & storage free/used report across all mounted drives", cat: "PC Diagnostics" },
@@ -3361,6 +3363,7 @@ let _scanExternalWorkspaceSkills = false;
 const KEYBOARD_SHORTCUTS = [
   { keys: "Ctrl+K", desc: "Open or close Command Palette (search chats, models, tabs, commands)", category: "Navigation & Workspace" },
   { keys: "Ctrl+N", desc: "Start a new chat conversation", category: "Navigation & Workspace" },
+  { keys: "Ctrl+Shift+'", desc: "Toggle Temporary Chat mode (unsaved)", category: "Navigation & Workspace" },
   { keys: "Ctrl+/", desc: "Open or close Keyboard Shortcuts help", category: "Navigation & Workspace" },
   { keys: "Ctrl+B", desc: "Toggle collapsible left sidebar rail", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+D", desc: "Toggle Dark / Light monochrome theme", category: "Navigation & Workspace" },
@@ -3413,6 +3416,7 @@ function hasChatDraft(sessionId) {
 
 function setChatDraft(sessionId, text) {
   if (!sessionId) return;
+  if (typeof isTemporarySession === "function" && isTemporarySession(sessionId)) return;
   const str = typeof text === "string" ? text : "";
   if (str.trim().length > 0) {
     if (chatDrafts[sessionId] === str) return;
@@ -3598,7 +3602,7 @@ function setupPcControlBar() {
 }
 
 const ZERO_ARG_SLASH_COMMANDS = new Set([
-  "/clear", "/team", "/supervisor", "/antigravity",
+  "/clear", "/temporary", "/temp", "/team", "/supervisor", "/antigravity",
   "/internet on", "/internet off", "/factcheck on", "/factcheck off",
   "/mcp", "/plugins", "/skills", "/models", "/settings",
   "/search", "/web", "/tools", "/humanize", "/humanizer", "/detector",
@@ -7271,14 +7275,28 @@ const chatHistoryStore = (() => {
   }
 
   function markDirty(sessionId, options = {}) {
-    if (activeSessionId) {
+    const isEphemeralId = (sid) => {
+      if (!sid) return false;
+      if (typeof isTemporarySession === "function") {
+        return isTemporarySession(sid);
+      }
+      if (Array.isArray(chatSessions)) {
+        const found = chatSessions.find((s) => s && s.id === sid);
+        return Boolean(found && found.ephemeral);
+      }
+      return false;
+    };
+    const targetId = sessionId || activeSessionId;
+    if (isEphemeralId(targetId)) {
+      return pendingFlushPromise;
+    }
+    if (activeSessionId && !isEphemeralId(activeSessionId)) {
       try {
         localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
       } catch (err) {
         reportStorageError("active session save", err);
       }
     }
-    const targetId = sessionId || activeSessionId;
     if (targetId) {
       dirtySessionIds.add(targetId);
     }
@@ -7309,7 +7327,7 @@ const chatHistoryStore = (() => {
     const sessionsToWrite = [];
     for (const id of ids) {
       const ses = chatSessions.find((s) => s.id === id);
-      if (ses) sessionsToWrite.push(ses);
+      if (ses && !ses.ephemeral) sessionsToWrite.push(ses);
     }
     if (sessionsToWrite.length === 0) {
       return pendingFlushPromise;
@@ -7903,13 +7921,40 @@ function initChatHistory() {
 
   btnNewChat?.addEventListener("click", async () => {
     await ensureChatHistoryReady();
+    if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
     if (typeof clearChatHistorySearch === "function") {
       clearChatHistorySearch(false);
     }
+    const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+    if (prevTemp) discardTemporarySession(prevTemp.id);
     createNewChatSession();
     if (window.innerWidth <= 900) {
       setChatHistoryCollapsed(true);
     }
+  });
+
+  document.getElementById("btn-new-temp-chat")?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+    if (typeof clearChatHistorySearch === "function") {
+      clearChatHistorySearch(false);
+    }
+    const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+    if (prevTemp) discardTemporarySession(prevTemp.id);
+    createNewTemporaryChatSession(true);
+    if (window.innerWidth <= 900) {
+      setChatHistoryCollapsed(true);
+    }
+  });
+
+  document.getElementById("btn-toggle-temp-chat")?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    await toggleTemporaryChatMode();
+  });
+
+  document.getElementById("btn-save-temp-chat")?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    await promoteTemporaryChatSession();
   });
 
   btnClearAllHistory?.addEventListener("click", async () => {
@@ -7953,8 +7998,14 @@ function initChatHistory() {
     }
 
     const savedActiveId = localStorage.getItem(ACTIVE_CHAT_SESSION_KEY);
-    if (!chatSessions || chatSessions.length === 0) {
-      createNewChatSession(false);
+    const launchInTempMode = (
+      (typeof isTemporaryChatUrlParamEnabled === "function" && isTemporaryChatUrlParamEnabled()) ||
+      (typeof isTemporaryChatDefaultEnabled === "function" && isTemporaryChatDefaultEnabled())
+    );
+    if (launchInTempMode && typeof createNewTemporaryChatSession === "function") {
+      createNewTemporaryChatSession(false);
+    } else if (!chatSessions || chatSessions.length === 0) {
+      createNewChatSession(false, { ephemeral: false });
     } else {
       const targetSession = chatSessions.find(s => s.id === savedActiveId) || chatSessions[0];
       activeSessionId = targetSession.id;
@@ -8954,20 +9005,186 @@ function clearChatHistorySearch(rerender = true) {
   }
 }
 
+const TEMP_CHAT_DEFAULT_KEY = "pai_temp_chat_default";
+
+function isTemporaryChatDefaultEnabled() {
+  try {
+    return localStorage.getItem(TEMP_CHAT_DEFAULT_KEY) === "true";
+  } catch (_) {
+    return false;
+  }
+}
+
+function isTemporaryChatUrlParamEnabled() {
+  try {
+    if (typeof window === "undefined" || !window.location) return false;
+    const params = new URLSearchParams(window.location.search || "");
+    return String(params.get("temporary-chat") || "").toLowerCase() === "true";
+  } catch (_) {
+    return false;
+  }
+}
+
+function isTemporarySession(sessionOrId) {
+  if (!sessionOrId) return false;
+  if (typeof sessionOrId === "object") {
+    return Boolean(sessionOrId.ephemeral);
+  }
+  const found = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === sessionOrId) : null;
+  return Boolean(found && found.ephemeral);
+}
+
+function syncTemporaryChatUi(sessionOverride = null) {
+  const ses = sessionOverride || (Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null);
+  const isTemp = Boolean(ses && ses.ephemeral);
+  const banner = document.getElementById("temporary-chat-banner");
+  const btnHeaderToggle = document.getElementById("btn-toggle-temp-chat");
+  const btnSidebarTemp = document.getElementById("btn-new-temp-chat");
+
+  if (banner) {
+    banner.classList.toggle("hidden", !isTemp);
+  }
+  if (btnHeaderToggle) {
+    btnHeaderToggle.setAttribute("aria-pressed", isTemp ? "true" : "false");
+    btnHeaderToggle.classList.toggle("is-active", isTemp);
+  }
+  if (btnSidebarTemp) {
+    btnSidebarTemp.classList.toggle("is-active", isTemp);
+  }
+  if (currentChatTitle && ses) {
+    currentChatTitle.textContent = isTemp ? (ses.title || "Temporary Chat") : (ses.title || "New Conversation");
+  }
+}
+
+function discardTemporarySession(sessionId) {
+  if (!sessionId || !Array.isArray(chatSessions)) return;
+  const idx = chatSessions.findIndex((s) => s && s.id === sessionId && s.ephemeral);
+  if (idx >= 0) {
+    chatSessions.splice(idx, 1);
+  }
+}
+
+async function confirmLeaveTemporaryChatIfNeeded() {
+  const activeSes = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null;
+  if (!activeSes || !activeSes.ephemeral) return true;
+  const hasMessages = Array.isArray(activeSes.messages) && activeSes.messages.length > 0;
+  if (!hasMessages) return true;
+  if (typeof showPaiConfirm === "function") {
+    return await showPaiConfirm({
+      title: "Leave Temporary Chat?",
+      badge: "Unsaved",
+      badgeTone: "warning",
+      message: "This temporary chat is not saved to history or memory. Leaving now will discard its messages unless you click Save Chat first.",
+      confirmText: "Discard & Leave",
+      cancelText: "Stay",
+      danger: true,
+    });
+  }
+  return true;
+}
+
+function createNewTemporaryChatSession(render = true) {
+  return createNewChatSession(render, { ephemeral: true });
+}
+
+async function toggleTemporaryChatMode() {
+  const activeSes = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null;
+  if (activeSes && activeSes.ephemeral) {
+    if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+    discardTemporarySession(activeSes.id);
+    const saved = chatSessions.filter((s) => s && !s.ephemeral);
+    if (saved.length > 0) {
+      await switchChatSession(saved[0].id, { skipTempConfirm: true });
+    } else {
+      createNewChatSession(true, { ephemeral: false });
+    }
+    return;
+  }
+  createNewTemporaryChatSession(true);
+}
+
+async function promoteTemporaryChatSession() {
+  const ses = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null;
+  if (!ses || !ses.ephemeral) return false;
+
+  const saveBtn = document.getElementById("btn-save-temp-chat");
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+  }
+  try {
+    const messagesPayload = Array.isArray(ses.messages) ? ses.messages.map((m) => ({ ...m })) : [];
+    const res = await fetch(`${API_BASE}/api/chat/sessions/promote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: ses.id,
+        title: ses.title || "",
+        created_at: ses.createdAt || new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        messages: messagesPayload,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+
+    ses.ephemeral = false;
+    if (data.title && (!ses.titleEdited || ses.title === "Temporary Chat")) {
+      ses.title = data.title;
+    } else if (ses.title === "Temporary Chat") {
+      const firstUser = messagesPayload.find((m) => m && m.role === "user" && String(m.text || "").trim());
+      if (firstUser) {
+        const cleanT = String(firstUser.text).replace(/^[\/\#\*\-\s]+/, "").trim();
+        ses.title = cleanT.length > 28 ? `${cleanT.slice(0, 28)}...` : (cleanT || "New Conversation");
+      } else {
+        ses.title = "New Conversation";
+      }
+    }
+    ses.updatedAt = new Date().toISOString();
+    await saveChatSessions(ses.id, { immediate: true });
+    syncTemporaryChatUi(ses);
+    renderChatHistorySidebar();
+    if (typeof showToast === "function") {
+      showToast("Temporary chat promoted and saved to history.", "success", "Chat Saved");
+    }
+    return true;
+  } catch (err) {
+    console.warn("Failed to promote temporary chat:", err);
+    if (typeof showToast === "function") {
+      showToast(`Could not save temporary chat: ${err.message || "Unknown error"}`, "error", "Save Failed");
+    }
+    return false;
+  } finally {
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save Chat";
+    }
+  }
+}
+
 function createNewChatSession(render = true) {
-  if (activeSessionId && chatInput) {
+  const opts = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
+  const isEphemeral = typeof opts.ephemeral === "boolean"
+    ? opts.ephemeral
+    : (typeof isTemporaryChatDefaultEnabled === "function" ? isTemporaryChatDefaultEnabled() : false);
+  const activeIsTemp = typeof isTemporarySession === "function" && isTemporarySession(activeSessionId);
+  if (activeSessionId && chatInput && !activeIsTemp) {
     setChatDraft(activeSessionId, chatInput.value);
   }
-  const newId = "session_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
+  const newId = (isEphemeral ? "temp_session_" : "session_") + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
+  const defaultTitle = isEphemeral ? "Temporary Chat" : "New Conversation";
   const newSession = {
     id: newId,
-    title: "New Conversation",
+    title: defaultTitle,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     pinned: false,
     titleEdited: false,
     searchText: "",
     searchIndexed: true,
+    ephemeral: isEphemeral,
     messages: [],
     _messagesLoaded: true,
     inferenceParams:
@@ -8983,12 +9200,18 @@ function createNewChatSession(render = true) {
   };
   chatSessions.unshift(newSession);
   activeSessionId = newId;
-  saveChatSessions(newId);
+  if (!isEphemeral) {
+    saveChatSessions(newId);
+  }
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(newSession);
   }
   if (typeof restoreChatDraftForSession === "function") {
-    restoreChatDraftForSession(newId);
+    if (isEphemeral && chatInput) {
+      chatInput.value = "";
+    } else {
+      restoreChatDraftForSession(newId);
+    }
   }
 
   chatHistory = [];
@@ -9012,7 +9235,10 @@ function createNewChatSession(render = true) {
   `;
 
   if (currentChatTitle) {
-    currentChatTitle.textContent = "New Conversation";
+    currentChatTitle.textContent = defaultTitle;
+  }
+  if (typeof syncTemporaryChatUi === "function") {
+    syncTemporaryChatUi(newSession);
   }
   resetActiveDagState(newId);
 
@@ -9300,6 +9526,9 @@ function loadSessionMessages(session) {
   if (currentChatTitle) {
     currentChatTitle.textContent = session.title || "New Conversation";
   }
+  if (typeof syncTemporaryChatUi === "function") {
+    syncTemporaryChatUi(session);
+  }
 
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
@@ -9417,25 +9646,39 @@ function loadSessionMessages(session) {
 }
 
 async function switchChatSession(id) {
+  const options = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
   await ensureChatHistoryReady();
   if (id === activeSessionId) return;
   const session = chatSessions.find(s => s.id === id);
   if (!session) return;
+  if (!options.skipTempConfirm) {
+    if (typeof confirmLeaveTemporaryChatIfNeeded === "function" && !(await confirmLeaveTemporaryChatIfNeeded())) return;
+    const prevTemp = chatSessions.find(s => s.id === activeSessionId && s.ephemeral);
+    if (prevTemp && prevTemp.id !== id && typeof discardTemporarySession === "function") {
+      discardTemporarySession(prevTemp.id);
+    }
+  }
   if (typeof _invalidateStreamingMarkdownAll === "function") {
     _invalidateStreamingMarkdownAll();
   }
-  if (activeSessionId && chatInput) {
+  const activeIsTemp = typeof isTemporarySession === "function" && isTemporarySession(activeSessionId);
+  if (activeSessionId && chatInput && !activeIsTemp) {
     setChatDraft(activeSessionId, chatInput.value);
   }
   activeSessionId = id;
-  try {
-    localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, id);
-  } catch (_) {}
+  if (!session.ephemeral) {
+    try {
+      localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, id);
+    } catch (_) {}
+  }
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(id);
+  }
+  if (typeof syncTemporaryChatUi === "function") {
+    syncTemporaryChatUi(session);
   }
   renderChatHistorySidebar();
   await ensureSessionMessagesLoaded(session);
@@ -10274,16 +10517,17 @@ async function exportChatSession(sessionId, format = "md") {
 
 async function exportAllChatSessions() {
   await ensureChatHistoryReady();
-  if (!Array.isArray(chatSessions) || chatSessions.length === 0) {
+  const savedSessions = Array.isArray(chatSessions) ? chatSessions.filter((s) => s && !s.ephemeral) : [];
+  if (savedSessions.length === 0) {
     showToast("No saved conversations to export.", "info");
     return;
   }
-  await Promise.all(chatSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  await Promise.all(savedSessions.map((s) => ensureSessionMessagesLoaded(s)));
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = sanitizeExportFilename(`hugur-chats-backup-${dateTag}`, "hugur-chats-backup") + ".json";
-  const jsonText = formatAllSessionsAsJson(chatSessions);
+  const jsonText = formatAllSessionsAsJson(savedSessions);
   triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
-  showToast(`Exported ${chatSessions.length} saved conversation${chatSessions.length === 1 ? "" : "s"} as JSON`, "success");
+  showToast(`Exported ${savedSessions.length} saved conversation${savedSessions.length === 1 ? "" : "s"} as JSON`, "success");
 }
 
 function hasOpenChatExportMenu() {
@@ -10567,7 +10811,8 @@ function renderChatHistorySidebar(options = {}) {
   const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery : "";
   const trimmedQuery = query.trim();
 
-  if (!chatSessions || chatSessions.length === 0) {
+  const savedSessions = Array.isArray(chatSessions) ? chatSessions.filter((s) => s && !s.ephemeral) : [];
+  if (savedSessions.length === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No saved conversations</div>`;
     if (announceSearch) {
       announceChatHistorySearchStatus(
@@ -10625,8 +10870,8 @@ function renderChatHistorySidebar(options = {}) {
   }
 
   const filtered = typeof matchesChatSearch === "function"
-    ? chatSessions.filter(s => matchesChatSearch(s, query))
-    : chatSessions.slice();
+    ? savedSessions.filter(s => matchesChatSearch(s, query))
+    : savedSessions.slice();
   if (filtered.length === 0) {
     if (trimmedQuery && (backfillState.status === "running" || backfillState.status === "error")) {
       return;
@@ -11618,6 +11863,15 @@ function setupChat() {
       showToast("Conversation cleared", "info");
       return;
     }
+    if (lowerPrompt === "/temporary" || lowerPrompt === "/temp") {
+      chatInput.value = "";
+      if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+      const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+      if (prevTemp) discardTemporarySession(prevTemp.id);
+      createNewTemporaryChatSession(true);
+      showToast("Started Temporary Chat (not saved to history or memory)", "info", "Temporary Chat");
+      return;
+    }
     if (lowerPrompt === "/team") {
       chatInput.value = "";
       switchTab("cowork");
@@ -12209,6 +12463,8 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     }
     pendingJobInfo.structuredOutputActive = Boolean(activeInfParams.response_format);
     pendingJobInfo.responseFormat = activeInfParams.response_format || null;
+    const targetSessionObj = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === targetSessionId) : null;
+    const isEphemeralSession = Boolean(targetSessionObj && targetSessionObj.ephemeral);
     const payload = {
       prompt: promptToSend,
       model: activeModel,
@@ -12231,6 +12487,9 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     };
     if (!omitClientHistory) {
       payload.history = effectiveHistory;
+    }
+    if (isEphemeralSession) {
+      payload.ephemeral = true;
     }
     if (dagOptions.hasExplicitParent) {
       payload.parent_turn_id = dagOptions.parentTurnId ?? null;
@@ -30383,6 +30642,9 @@ function setupSettings() {
     localStorage.removeItem("pai_reduced_motion");
     localStorage.removeItem(AUDIO_SETTINGS_STORAGE_KEY);
     syncAudioSettingsControls(DEFAULT_AUDIO_SETTINGS);
+    localStorage.removeItem(TEMP_CHAT_DEFAULT_KEY);
+    const chkTempReset = document.getElementById("setting-temp-chat-default");
+    if (chkTempReset) chkTempReset.checked = false;
     showToast("Settings reset to defaults", "info");
   });
 
@@ -30397,6 +30659,7 @@ function setupSettings() {
     const ttsVoice = document.getElementById("setting-audio-tts-voice")?.value || DEFAULT_AUDIO_SETTINGS.ttsVoice;
     const ttsSpeed = Number(document.getElementById("setting-audio-tts-speed")?.value || DEFAULT_AUDIO_SETTINGS.ttsSpeed);
     const autoRead = Boolean(document.getElementById("setting-audio-auto-read")?.checked);
+    const tempChatDefault = document.getElementById("setting-temp-chat-default") ? document.getElementById("setting-temp-chat-default").checked : false;
 
     setColorMode(colorMode);
     setMotionMode(motionMode);
@@ -30405,8 +30668,23 @@ function setupSettings() {
     localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
     localStorage.setItem("pai_close_behavior", closeBehavior);
     localStorage.setItem("pai_notify_complete", notifyComplete ? "true" : "false");
+    localStorage.setItem(TEMP_CHAT_DEFAULT_KEY, tempChatDefault ? "true" : "false");
     invokeTauri("set_close_behavior", { toTray: closeBehavior === "tray" });
     showToast("Settings and background lifecycle options updated!", "success", "Settings Saved");
+  });
+
+  document.getElementById("setting-temp-chat-default")?.addEventListener("change", (e) => {
+    const enabled = Boolean(e.target && e.target.checked);
+    try {
+      localStorage.setItem(TEMP_CHAT_DEFAULT_KEY, enabled ? "true" : "false");
+    } catch (_) {}
+    showToast(
+      enabled
+        ? "New sessions will open in Temporary Chat mode by default"
+        : "Temporary Chat by Default disabled",
+      "info",
+      "Chat Privacy"
+    );
   });
 
   // Real-time listener on close behavior radio buttons
@@ -30555,6 +30833,10 @@ function applyStoredSettings() {
     const savedNotify = localStorage.getItem("pai_notify_complete") !== "false";
     const chkNotify = document.getElementById("setting-notify-complete");
     if (chkNotify) chkNotify.checked = savedNotify;
+
+    const savedTempDefault = localStorage.getItem(TEMP_CHAT_DEFAULT_KEY) === "true";
+    const chkTempDefault = document.getElementById("setting-temp-chat-default");
+    if (chkTempDefault) chkTempDefault.checked = savedTempDefault;
   } catch (e) {
     console.warn("Could not read stored settings:", e);
   }
@@ -33486,7 +33768,22 @@ function setupDesktopContextMenu() {
       closeCommandPalette();
       closeShortcutsHelpModal();
       switchTab("chat");
-      createNewChatSession();
+      (async () => {
+        if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+        if (prevTemp) discardTemporarySession(prevTemp.id);
+        createNewChatSession();
+      })();
+      return;
+    }
+
+    // 2b-temp. Toggle Temporary Chat: Ctrl + Shift + ' (Cmd + Shift + ' on macOS)
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "'" || e.key === '"' || e.code === "Quote")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
+      switchTab("chat");
+      toggleTemporaryChatMode();
       return;
     }
 
@@ -37470,9 +37767,25 @@ function buildCommandPaletteGroups(rawQuery) {
       label: "New Chat",
       shortcut: "Ctrl+N",
       keywords: "new conversation session start chat",
-      run: () => {
+      run: async () => {
         switchTab("chat");
+        if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+        if (prevTemp) discardTemporarySession(prevTemp.id);
         createNewChatSession();
+      },
+    },
+    {
+      id: "action:new-temp-chat",
+      label: "New Temporary Chat",
+      shortcut: "Ctrl+Shift+'",
+      keywords: "temporary temp incognito ephemeral private unsaved chat",
+      run: async () => {
+        switchTab("chat");
+        if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+        if (prevTemp) discardTemporarySession(prevTemp.id);
+        createNewTemporaryChatSession(true);
       },
     },
     {
@@ -37517,6 +37830,7 @@ function buildCommandPaletteGroups(rawQuery) {
 
   // 2. SAVED CHATS
   const sessionItems = (chatSessions || [])
+    .filter((s) => s && !s.ephemeral)
     .filter((s) => {
       if (!q) return true;
       if (matches(s.title || "New Conversation", getChatDraft(s.id))) return true;

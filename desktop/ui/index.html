@@ -363,8 +363,15 @@
               <div class="chat-history-header">
                 <div class="chat-history-header-top">
                   <button type="button" class="btn btn-primary btn-sm btn-new-chat" id="btn-new-chat" title="Start a fresh conversation">
-                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     <span>New Chat</span>
+                  </button>
+                  <button type="button" class="btn-new-temp-chat" id="btn-new-temp-chat" title="New Temporary Chat (Ctrl+Shift+&apos;)" aria-label="New Temporary Chat">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                      <path d="M9 10h.01"></path>
+                      <path d="M15 10h.01"></path>
+                      <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"></path>
+                    </svg>
                   </button>
                   <button type="button" class="btn-close-history-drawer" id="btn-close-history-drawer" title="Close History Drawer" aria-label="Close History Drawer">&times;</button>
                 </div>
@@ -420,6 +427,14 @@
                   <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
                   <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
                 </div>
+                <button type="button" id="btn-toggle-temp-chat" class="btn-toggle-temp-chat" aria-pressed="false" aria-label="Toggle Temporary Chat mode" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
+                  <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M9 10h.01"></path>
+                    <path d="M15 10h.01"></path>
+                    <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"></path>
+                  </svg>
+                  <span>Temp Chat</span>
+                </button>
                 <div class="chat-header-export-wrap" id="chat-header-export-wrap">
                   <button type="button" class="btn-chat-header-export" id="btn-export-current-chat" title="Export current conversation" aria-label="Export current conversation" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-header-export-menu">
                     <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -555,6 +570,21 @@
                 <span>Workspace: <strong id="chat-project-name">None</strong></span>
                 <span class="banner-path" id="chat-project-path"></span>
                 <button type="button" class="btn-clear-proj" id="btn-clear-chat-proj" title="Detach project" aria-label="Detach active project"><span aria-hidden="true">&times;</span></button>
+              </div>
+
+              <!-- Temporary Chat Banner -->
+              <div id="temporary-chat-banner" class="temporary-chat-banner hidden" role="status" aria-live="polite">
+                <div class="temporary-chat-banner-copy">
+                  <svg class="temporary-chat-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+                    <line x1="1" y1="1" x2="23" y2="23"></line>
+                  </svg>
+                  <span>Temporary Chat &middot; Not saved to history or memory</span>
+                </div>
+                <button type="button" id="btn-save-temp-chat" class="btn-save-temp-chat" aria-label="Save temporary chat to history">
+                  Save Chat
+                </button>
               </div>
 
               <!-- Consolidated Inline Onboarding & Zero-Key Cloud / Local AI Setup Banner -->
@@ -2510,6 +2540,17 @@
                 <span id="lifecycle-notify-label" style="font-size: 13px;">Show Desktop Notification when a background task or Cowork sprint completes</span>
               </label>
               <span class="field-hint hidden" id="lifecycle-notify-disabled-reason" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);"></span>
+            </div>
+
+            <div class="form-group mb-3">
+              <span class="form-label" style="font-weight: 600;">Chat Privacy</span>
+              <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <input type="checkbox" id="setting-temp-chat-default" />
+                <span id="setting-temp-chat-default-label" style="font-size: 13px;">Temporary Chat by Default — open new sessions in unsaved temporary mode automatically</span>
+              </label>
+              <span class="field-hint" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);">
+                Temporary chats write zero entries to browser storage, disk session files, or automatic memory unless you click Save Chat.
+              </span>
             </div>
             <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
           </div>
