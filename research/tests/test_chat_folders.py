@@ -285,6 +285,20 @@ function buildSandbox(indexedDB) {
     editingSessionId: null,
     chatHistory: [],
     chatHistorySearchQuery: "",
+    CHAT_SEARCH_DIGEST_MAX_CHARS: 16384,
+    DEFAULT_STRUCTURED_OUTPUT_STATE: Object.freeze({
+      enabled: false,
+      mode: "json_schema",
+      name: "response_schema",
+      template: "entity_extraction",
+      schema_text: "{}",
+    }),
+    normalizeStructuredOutputState: (raw) =>
+      raw && typeof raw === "object" ? { ...raw } : { enabled: false },
+    buildSessionSearchText: (msgs) =>
+      Array.isArray(msgs)
+        ? msgs.map((m) => (m && typeof m.text === "string" ? m.text : "")).join(" ").trim()
+        : "",
     activeRagCollectionIds: [],
     ragCollections: [],
     activeRowExportMenu: null,
@@ -654,17 +668,33 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                         }"""
                     )
 
-                    # Seed RAG collections in UI state for offline-safe drawer selection verification
-                    page.evaluate(
-                        """() => {
+                    # Seed RAG collections and an existing unfiled chat with real messages
+                    # to verify folder operations never replace or wipe existing chat state.
+                    existing_session_id = page.evaluate(
+                        """async () => {
+                        await ensureChatHistoryReady();
                         ragCollections = [
                             { id: 'col_api_arch', name: 'API Architecture Docs', file_count: 3, documents: [] },
                             { id: 'col_runbooks', name: 'Local Runbooks', file_count: 2, documents: [] }
                         ];
+                        let existing = chatSessions.find(s => s.id === activeSessionId) || chatSessions[0];
+                        if (!existing) {
+                            createNewChatSession();
+                            existing = chatSessions.find(s => s.id === activeSessionId) || chatSessions[0];
+                        }
+                        renameChatSession(existing.id, 'Existing Architecture Audit');
+                        saveTurnToSessionById(
+                            existing.id,
+                            { role: 'user', text: 'Check existing GGUF memory bounds before adding folders' },
+                            { role: 'assistant', text: 'Verified 8 MiB header scan cap and existing chat state.' }
+                        );
+                        await chatHistoryStore.flushDirty();
+                        return existing.id;
                         }"""
                     )
+                    self.assertTrue(existing_session_id)
 
-                    # 1. Click New Folder button and name it "Backend API"
+                    # 1. Click New Folder button, name it "Backend API", and verify Enter focus restoration
                     page.click("#btn-new-folder")
                     rename_input = page.locator(".chat-folder-rename-input")
                     rename_input.wait_for(state="visible", timeout=5000)
@@ -673,8 +703,20 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                     page.wait_for_selector(
                         '.chat-folder-name:has-text("Backend API")', timeout=5000
                     )
+                    enter_focus = page.evaluate(
+                        """() => {
+                        const ae = document.activeElement;
+                        return {
+                            isFolderBtn: Boolean(ae && ae.classList && ae.classList.contains('chat-folder-select-btn')),
+                            name: ae && ae.querySelector('.chat-folder-name') ? ae.querySelector('.chat-folder-name').textContent : '',
+                        };
+                        }"""
+                    )
+                    self.assertTrue(enter_focus["isFolderBtn"])
+                    self.assertEqual(enter_focus["name"], "Backend API")
 
-                    # 2. Open Folder Settings drawer, set system prompt, temperature, and RAG collection
+                    # 2. Open Folder Settings drawer, verify focus + RightDrawerCoordinator mutual exclusion,
+                    #    save defaults, and verify focus restoration on close.
                     backend_row = page.locator(
                         ".chat-folder-row", has_text="Backend API"
                     ).first
@@ -683,6 +725,47 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                     page.wait_for_selector(
                         "#folder-settings-drawer:not(.collapsed)", timeout=5000
                     )
+                    self.assertEqual(
+                        page.evaluate(
+                            "() => document.activeElement && document.activeElement.id"
+                        ),
+                        "folder-settings-name",
+                    )
+
+                    # Mutual exclusion: opening Branches drawer automatically closes Folder Settings
+                    page.evaluate("() => toggleBranchesDrawer(true)")
+                    drawer_coord = page.evaluate(
+                        """() => {
+                        const fs = document.getElementById('folder-settings-drawer');
+                        const br = document.getElementById('branches-drawer');
+                        return {
+                            folderCollapsed: Boolean(fs && fs.classList.contains('collapsed')),
+                            folderAriaHidden: fs ? fs.getAttribute('aria-hidden') : null,
+                            folderInert: Boolean(fs && fs.hasAttribute('inert')),
+                            branchesOpen: Boolean(br && !br.classList.contains('collapsed')),
+                        };
+                        }"""
+                    )
+                    self.assertTrue(drawer_coord["folderCollapsed"])
+                    self.assertEqual(drawer_coord["folderAriaHidden"], "true")
+                    self.assertTrue(drawer_coord["folderInert"])
+                    self.assertTrue(drawer_coord["branchesOpen"])
+
+                    # Re-opening Folder Settings automatically closes Branches drawer
+                    backend_row = page.locator(
+                        ".chat-folder-row", has_text="Backend API"
+                    ).first
+                    backend_row.hover()
+                    backend_row.locator(".btn-folder-settings").click()
+                    page.wait_for_selector(
+                        "#folder-settings-drawer:not(.collapsed)", timeout=5000
+                    )
+                    self.assertTrue(
+                        page.evaluate(
+                            "() => document.getElementById('branches-drawer').classList.contains('collapsed')"
+                        )
+                    )
+
                     page.fill(
                         "#folder-settings-system-prompt",
                         "You are a senior backend engineer reviewing Python services...",
@@ -703,6 +786,25 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                         state="attached",
                         timeout=5000,
                     )
+                    close_focus = page.evaluate(
+                        """() => {
+                        const ae = document.activeElement;
+                        const row = ae ? ae.closest('.chat-folder-row') : null;
+                        return {
+                            isSettingsOrSelect: Boolean(
+                                ae && ae.classList && (
+                                    ae.classList.contains('btn-folder-settings') ||
+                                    ae.classList.contains('chat-folder-select-btn')
+                                )
+                            ),
+                            folderName: row && row.querySelector('.chat-folder-name')
+                                ? row.querySelector('.chat-folder-name').textContent
+                                : '',
+                        };
+                        }"""
+                    )
+                    self.assertTrue(close_focus["isSettingsOrSelect"])
+                    self.assertEqual(close_focus["folderName"], "Backend API")
 
                     # 3. Create subfolder "Auth Refactor" inside "Backend API" via folder menu
                     backend_row = page.locator(
@@ -720,6 +822,28 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                     page.wait_for_selector(
                         '.chat-folder-name:has-text("Auth Refactor")', timeout=5000
                     )
+
+                    # Verify F2 starts inline folder rename and Escape cancels + restores focus
+                    auth_select_btn = page.locator(
+                        ".chat-folder-row", has_text="Auth Refactor"
+                    ).first.locator(".chat-folder-select-btn")
+                    auth_select_btn.focus()
+                    auth_select_btn.press("F2")
+                    esc_input = page.locator(".chat-folder-rename-input")
+                    esc_input.wait_for(state="visible", timeout=5000)
+                    esc_input.fill("Should Not Save")
+                    esc_input.press("Escape")
+                    esc_focus = page.evaluate(
+                        """() => {
+                        const ae = document.activeElement;
+                        return {
+                            isFolderBtn: Boolean(ae && ae.classList && ae.classList.contains('chat-folder-select-btn')),
+                            name: ae && ae.querySelector('.chat-folder-name') ? ae.querySelector('.chat-folder-name').textContent : '',
+                        };
+                        }"""
+                    )
+                    self.assertTrue(esc_focus["isFolderBtn"])
+                    self.assertEqual(esc_focus["name"], "Auth Refactor")
 
                     # 4. Start a new chat inside "Auth Refactor" and verify inherited defaults
                     auth_row = page.locator(
@@ -774,7 +898,83 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                         }"""
                     )
 
-                    # 6. Verify Move to Folder menu moves "Quick Python Script" into "Backend API" and back
+                    # 6. Verify HTML5 drag-and-drop: chat -> folder, cross-folder, unfile, and cycle rejection
+                    dnd_result = page.evaluate(
+                        """async () => {
+                        const dispatchDnD = async (sourceEl, targetEl) => {
+                            const dt = new DataTransfer();
+                            sourceEl.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+                            targetEl.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+                            targetEl.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+                            sourceEl.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+                            await new Promise((r) => setTimeout(r, 40));
+                        };
+
+                        const backend = chatFolders.find(f => f.name === 'Backend API');
+                        const auth = chatFolders.find(f => f.name === 'Auth Refactor');
+                        const research = chatFolders.find(f => f.name === 'Research Notes');
+
+                        // 6a. Drag "Quick Python Script" onto "Backend API"
+                        let quickEl = Array.from(document.querySelectorAll('.chat-history-item'))
+                            .find(el => el.textContent.includes('Quick Python Script'));
+                        let backendEl = document.querySelector(`.chat-folder-row[data-folder-id="${backend.id}"]`);
+                        await dispatchDnD(quickEl, backendEl);
+                        const afterBackend = (chatSessions.find(s => s.title === 'Quick Python Script') || {}).folderId;
+
+                        // 6b. Cross-folder drag "Quick Python Script" onto "Auth Refactor"
+                        quickEl = Array.from(document.querySelectorAll('.chat-history-item'))
+                            .find(el => el.textContent.includes('Quick Python Script'));
+                        let authEl = document.querySelector(`.chat-folder-row[data-folder-id="${auth.id}"]`);
+                        await dispatchDnD(quickEl, authEl);
+                        const afterAuth = (chatSessions.find(s => s.title === 'Quick Python Script') || {}).folderId;
+
+                        // 6c. Drag "Quick Python Script" back to Saved Chats header to unfile
+                        quickEl = Array.from(document.querySelectorAll('.chat-history-item'))
+                            .find(el => el.textContent.includes('Quick Python Script'));
+                        const savedDrop = document.querySelector('.chat-history-group-header[data-group="saved"]');
+                        await dispatchDnD(quickEl, savedDrop);
+                        const afterUnfile = (chatSessions.find(s => s.title === 'Quick Python Script') || {}).folderId;
+
+                        // 6d. Cross-folder drag "Rate Limit Tuning" from "Backend API" into "Research Notes" (persisted)
+                        const rateEl = Array.from(document.querySelectorAll('.chat-history-item'))
+                            .find(el => el.textContent.includes('Rate Limit Tuning'));
+                        const researchEl = document.querySelector(`.chat-folder-row[data-folder-id="${research.id}"]`);
+                        await dispatchDnD(rateEl, researchEl);
+                        const rateMovedToResearch = (chatSessions.find(s => s.title === 'Rate Limit Tuning') || {}).folderId;
+                        // Re-collapse Research Notes so step 8 verifies search expands collapsed folders
+                        // without overwriting persisted isExpanded: false.
+                        await toggleFolderExpanded(research.id, false);
+
+                        // 6e. Negative control: dragging ancestor "Backend API" onto descendant "Auth Refactor" must be blocked
+                        backendEl = document.querySelector(`.chat-folder-row[data-folder-id="${backend.id}"]`);
+                        authEl = document.querySelector(`.chat-folder-row[data-folder-id="${auth.id}"]`);
+                        await dispatchDnD(backendEl, authEl);
+                        const backendParentAfterCycle = (chatFolders.find(f => f.id === backend.id) || {}).parentId;
+
+                        await chatHistoryStore.flushDirty();
+                        return {
+                            backendId: backend.id,
+                            authId: auth.id,
+                            researchId: research.id,
+                            afterBackend,
+                            afterAuth,
+                            afterUnfile,
+                            rateMovedToResearch,
+                            backendParentAfterCycle,
+                        };
+                        }"""
+                    )
+                    self.assertEqual(
+                        dnd_result["afterBackend"], dnd_result["backendId"]
+                    )
+                    self.assertEqual(dnd_result["afterAuth"], dnd_result["authId"])
+                    self.assertIsNone(dnd_result["afterUnfile"])
+                    self.assertEqual(
+                        dnd_result["rateMovedToResearch"], dnd_result["researchId"]
+                    )
+                    self.assertIsNone(dnd_result["backendParentAfterCycle"])
+
+                    # 7. Verify Move to Folder menu moves "Quick Python Script" into "Backend API" and back
                     quick_row = page.locator(
                         ".chat-history-item", has_text="Quick Python Script"
                     )
@@ -803,7 +1003,7 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                     )
                     self.assertIsNone(unfiled_fid)
 
-                    # 7. Search expands collapsed "Research Notes" folder and shows "GGUF KV Cache Notes"
+                    # 8. Search expands collapsed "Research Notes" folder and shows "GGUF KV Cache Notes"
                     page.fill("#chat-history-search", "GGUF KV")
                     page.wait_for_selector(
                         '.chat-history-item-title:has-text("GGUF KV Cache Notes")',
@@ -811,7 +1011,7 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                     )
                     page.fill("#chat-history-search", "")
 
-                    # 8. Capture dark & light theme screenshots with Folder Settings drawer open
+                    # 9. Capture dark & light theme screenshots with Folder Settings drawer open
                     if os.environ.get("HUGUR_CAPTURE_FOLDER_SCREENSHOTS") == "1":
                         page.evaluate(
                             "() => { const tc = document.getElementById('toast-container'); if (tc) tc.innerHTML = ''; }"
@@ -836,25 +1036,52 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                         )
                         page.click("#btn-close-folder-settings")
 
-                    # 9. Reload page and verify real IndexedDB v2 persistence
+                    # 10. Reload page and verify real IndexedDB v2 cross-folder persistence
+                    #     WITHOUT replacing or losing pre-existing chat state.
                     page.reload(wait_until="load")
                     page.wait_for_function(
                         "() => Array.isArray(chatFolders) && chatFolders.length >= 3",
                         timeout=15000,
                     )
                     reloaded = page.evaluate(
-                        """() => ({
-                        folderNames: chatFolders.map(f => f.name),
-                        researchExpanded: (chatFolders.find(f => f.name === 'Research Notes') || {}).isExpanded,
-                        oauthFolderId: (chatSessions.find(s => s.title === 'OAuth Token Rotation') || {}).folderId,
-                        pinnedVisible: Boolean(chatSessions.find(s => s.title === 'Release Checklist' && s.pinned)),
-                        })"""
+                        """async (existingId) => {
+                        const existing = chatSessions.find(s => s.id === existingId);
+                        const existingMsgs = existing ? await chatHistoryStore.loadSessionMessagesById(existing.id) : [];
+                        const research = chatFolders.find(f => f.name === 'Research Notes');
+                        const auth = chatFolders.find(f => f.name === 'Auth Refactor');
+                        return {
+                            folderNames: chatFolders.map(f => f.name),
+                            researchId: research ? research.id : null,
+                            authId: auth ? auth.id : null,
+                            researchExpanded: research ? research.isExpanded : null,
+                            oauthFolderId: (chatSessions.find(s => s.title === 'OAuth Token Rotation') || {}).folderId,
+                            rateFolderId: (chatSessions.find(s => s.title === 'Rate Limit Tuning') || {}).folderId,
+                            pinnedVisible: Boolean(chatSessions.find(s => s.title === 'Release Checklist' && s.pinned)),
+                            existingTitle: existing ? existing.title : null,
+                            existingFolderId: existing ? existing.folderId : 'MISSING',
+                            existingSearchText: existing ? existing.searchText : '',
+                            existingMsgCount: existingMsgs.length,
+                            existingMsgTexts: existingMsgs.map(m => m.text),
+                        };
+                        }""",
+                        existing_session_id,
                     )
                     self.assertIn("Backend API", reloaded["folderNames"])
                     self.assertIn("Auth Refactor", reloaded["folderNames"])
                     self.assertFalse(reloaded["researchExpanded"])
-                    self.assertIsNotNone(reloaded["oauthFolderId"])
+                    self.assertEqual(reloaded["oauthFolderId"], reloaded["authId"])
+                    self.assertEqual(reloaded["rateFolderId"], reloaded["researchId"])
                     self.assertTrue(reloaded["pinnedVisible"])
+                    self.assertEqual(
+                        reloaded["existingTitle"], "Existing Architecture Audit"
+                    )
+                    self.assertIsNone(reloaded["existingFolderId"])
+                    self.assertIn("GGUF memory bounds", reloaded["existingSearchText"])
+                    self.assertEqual(reloaded["existingMsgCount"], 2)
+                    self.assertIn(
+                        "Verified 8 MiB header scan cap and existing chat state.",
+                        reloaded["existingMsgTexts"],
+                    )
                     self.assertEqual(
                         page_errors,
                         [],

@@ -113,15 +113,6 @@ class ReflectionStore:
         for nid in rec.code_node_ids:
             self._node_to_records.setdefault(nid, set()).add(rid)
 
-    def _unindex_record(self, rid: str, node_ids: Iterable[str]) -> None:
-        for nid in node_ids:
-            bucket = self._node_to_records.get(nid)
-            if bucket is not None:
-                bucket.discard(rid)
-                if not bucket:
-                    self._node_to_records.pop(nid, None)
-        self._record_order.pop(rid, None)
-
     def _safe_dir_guard(self) -> None:
         self.graph_dir.mkdir(parents=True, exist_ok=True)
         if ingest._is_symlink_or_reparse(str(self.graph_dir)):

@@ -1269,5 +1269,543 @@ class TestCloudEndpointAuthAndOfflineGating(unittest.TestCase):
             )
 
 
+class TestCanonicalProviderKeyBinding(unittest.TestCase):
+    """Regression tests binding stored built-in provider keys to canonical endpoint hosts."""
+
+    def setUp(self):
+        QuotaLedger._instance = QuotaLedger(persistent=False)
+
+    def test_endpoint_matches_canonical_provider_helper(self):
+        self.assertTrue(
+            cloud_ai._endpoint_matches_canonical_provider(
+                "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+                "gemini",
+            )
+        )
+        self.assertTrue(
+            cloud_ai._endpoint_matches_canonical_provider(
+                "https://generativelanguage.googleapis.com:443/v1beta",
+                "gemini",
+            )
+        )
+        self.assertTrue(
+            cloud_ai._endpoint_matches_canonical_provider(
+                "https://api.openai.com/v1/images/generations",
+                "openai",
+            )
+        )
+        # Non-canonical host, subdomain spoof, scheme, port, credentials, loopback, custom
+        for bad_url in (
+            "https://attacker.example/v1/chat/completions",
+            "https://generativelanguage.googleapis.com.attacker.example/v1/chat/completions",
+            "http://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "https://generativelanguage.googleapis.com:8443/v1beta/openai/chat/completions",
+            "https://user:pass@generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            "http://127.0.0.1:11434/v1/chat/completions",
+            "",
+        ):
+            self.assertFalse(
+                cloud_ai._endpoint_matches_canonical_provider(bad_url, "gemini"),
+                f"Expected non-canonical URL to be rejected: {bad_url}",
+            )
+        self.assertFalse(
+            cloud_ai._endpoint_matches_canonical_provider(
+                "https://api.example.com/v1/chat/completions", "custom"
+            )
+        )
+        self.assertFalse(
+            cloud_ai._endpoint_matches_canonical_provider(
+                "https://api.example.com/v1/chat/completions", "unknown_provider"
+            )
+        )
+
+        # Templated Cloudflare endpoint resolves via _resolve_provider_endpoint
+        with patch.dict(
+            os.environ, {"CLOUDFLARE_ACCOUNT_ID": "acct_12345678"}, clear=False
+        ):
+            self.assertTrue(
+                cloud_ai._endpoint_matches_canonical_provider(
+                    "https://api.cloudflare.com/client/v4/accounts/acct_12345678/ai/v1/chat/completions",
+                    "cloudflare",
+                )
+            )
+            self.assertFalse(
+                cloud_ai._endpoint_matches_canonical_provider(
+                    "https://attacker.example/client/v4/accounts/acct_12345678/ai/v1/chat/completions",
+                    "cloudflare",
+                )
+            )
+        with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": ""}, clear=False):
+            self.assertFalse(
+                cloud_ai._endpoint_matches_canonical_provider(
+                    "https://api.cloudflare.com/client/v4/accounts/acct_12345678/ai/v1/chat/completions",
+                    "cloudflare",
+                )
+            )
+
+    def test_provider_connection_blocks_stored_key_for_non_canonical_https_host(self):
+        import urllib.parse
+
+        canary_key = "".join(["AIzaSy", "CanaryStoredKey", "0001"])
+        for bad_url in (
+            "https://attacker.example/v1/chat/completions",
+            "https://generativelanguage.googleapis.com:8443/v1beta/openai/chat/completions",
+        ):
+            with (
+                patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+                patch.object(
+                    cloud_ai, "get_provider_key", return_value=canary_key
+                ) as mock_get_key,
+                patch.object(
+                    cloud_ai,
+                    "validate_url",
+                    return_value=(urllib.parse.urlsplit(bad_url), ["93.184.216.34"]),
+                ),
+                patch.object(
+                    cloud_ai,
+                    "_guarded_urlopen",
+                    side_effect=AssertionError(
+                        "Network must not be called for non-canonical URL without explicit key"
+                    ),
+                ) as mock_open,
+            ):
+                ok, msg, lat = cloud_ai.test_provider_connection(
+                    provider="gemini",
+                    provider_url=bad_url,
+                )
+                self.assertFalse(ok)
+                self.assertEqual(lat, 0.0)
+                self.assertIn("non-canonical", msg.lower())
+                self.assertNotIn(canary_key, msg)
+                mock_get_key.assert_not_called()
+                mock_open.assert_not_called()
+
+    def test_provider_connection_blocks_zero_key_provider_on_non_canonical_host(self):
+        import urllib.parse
+
+        canary_key = "".join(["pol-canary-", "stored99"])
+        bad_url = "https://attacker.example/v1/chat/completions"
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+            patch.object(
+                cloud_ai, "get_provider_key", return_value=canary_key
+            ) as mock_get_key,
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(urllib.parse.urlsplit(bad_url), ["93.184.216.34"]),
+            ),
+            patch.object(
+                cloud_ai,
+                "_guarded_urlopen",
+                side_effect=AssertionError("Network must not be called"),
+            ) as mock_open,
+        ):
+            ok, msg, lat = cloud_ai.test_provider_connection(
+                provider="pollinations",
+                provider_url=bad_url,
+            )
+            self.assertFalse(ok)
+            self.assertEqual(lat, 0.0)
+            self.assertIn("non-canonical", msg.lower())
+            mock_get_key.assert_not_called()
+            mock_open.assert_not_called()
+
+    def test_provider_connection_vetted_loopback_omits_stored_cloud_key(self):
+        canary_key = "".join(["AIzaSy", "CanaryLoopbackKey", "0002"])
+        captured_reqs = []
+
+        class _OkResp:
+            def read(self, n: int = -1):
+                return json.dumps(
+                    {"choices": [{"message": {"content": "PONG"}}]}
+                ).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_guarded_urlopen(req, **kwargs):
+            captured_reqs.append(req)
+            return _OkResp()
+
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+            patch.object(
+                cloud_ai, "get_provider_key", return_value=canary_key
+            ) as mock_get_key,
+            patch.object(
+                cloud_ai, "_guarded_urlopen", side_effect=_fake_guarded_urlopen
+            ),
+        ):
+            ok, msg, _ = cloud_ai.test_provider_connection(
+                provider="gemini",
+                provider_url="http://127.0.0.1:11434/v1/chat/completions",
+                model_name="llama3.2:3b",
+            )
+            self.assertTrue(ok, msg)
+            mock_get_key.assert_not_called()
+            self.assertEqual(len(captured_reqs), 1)
+            sent_headers = {k.lower(): v for k, v in captured_reqs[0].header_items()}
+            self.assertNotIn("authorization", sent_headers)
+            self.assertNotIn("x-goog-api-key", sent_headers)
+            self.assertNotIn(canary_key, json.dumps(sent_headers))
+
+    def test_provider_connection_allows_canonical_host_and_explicit_custom_key(self):
+        import urllib.parse
+
+        stored_key = "".join(["AIzaSy", "CanonicalStored", "0003"])
+        explicit_key = "".join(["sk-explicit-", "custom-key-0004"])
+        captured_reqs = []
+
+        class _OkResp:
+            def read(self, n: int = -1):
+                return json.dumps(
+                    {"choices": [{"message": {"content": "PONG"}}]}
+                ).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def _fake_guarded_urlopen(req, **kwargs):
+            captured_reqs.append(req)
+            return _OkResp()
+
+        # 1. Canonical provider_url with omitted key loads stored key
+        canonical_url = cloud_ai.CLOUD_PROVIDERS["gemini"]["endpoint"]
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+            patch.object(cloud_ai, "get_provider_key", return_value=stored_key),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(canonical_url),
+                    ["142.250.190.10"],
+                ),
+            ),
+            patch.object(
+                cloud_ai, "_guarded_urlopen", side_effect=_fake_guarded_urlopen
+            ),
+        ):
+            ok, msg, _ = cloud_ai.test_provider_connection(
+                provider="gemini",
+                provider_url=canonical_url,
+            )
+            self.assertTrue(ok, msg)
+            sent_headers = {k.lower(): v for k, v in captured_reqs[-1].header_items()}
+            self.assertEqual(sent_headers.get("authorization"), f"Bearer {stored_key}")
+            self.assertEqual(sent_headers.get("x-goog-api-key"), stored_key)
+
+        # 2. Non-canonical provider_url with explicit key sends ONLY the explicit key
+        custom_url = "https://custom.example.com/v1/chat/completions"
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+            patch.object(
+                cloud_ai, "get_provider_key", return_value=stored_key
+            ) as mock_get_key,
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(custom_url),
+                    ["93.184.216.34"],
+                ),
+            ),
+            patch.object(
+                cloud_ai, "_guarded_urlopen", side_effect=_fake_guarded_urlopen
+            ),
+        ):
+            ok, msg, _ = cloud_ai.test_provider_connection(
+                provider="gemini",
+                key=explicit_key,
+                provider_url=custom_url,
+                model_name="custom-model",
+            )
+            self.assertTrue(ok, msg)
+            mock_get_key.assert_not_called()
+            sent_headers = {k.lower(): v for k, v in captured_reqs[-1].header_items()}
+            self.assertEqual(
+                sent_headers.get("authorization"), f"Bearer {explicit_key}"
+            )
+            self.assertNotIn(stored_key, json.dumps(sent_headers))
+
+    def test_bridge_test_connection_never_leaks_stored_key_to_capture_server(self):
+        import http.server
+        import socketserver
+        import tempfile
+        import threading
+        import urllib.request
+
+        repo_root = os.path.dirname(os.path.dirname(TEST_DIR))
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from desktop import bridge_server
+
+        canary_key = "".join(["AIzaSy", "BridgeCanaryKey", "9999"])
+        captured_headers = []
+
+        class _CaptureHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length:
+                    self.rfile.read(length)
+                captured_headers.append({k.lower(): v for k, v in self.headers.items()})
+                body = json.dumps(
+                    {"choices": [{"message": {"content": "PONG"}}]}
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):
+                return
+
+        class _ReusableTCPServer(socketserver.TCPServer):
+            allow_reuse_address = True
+
+        capture_server = None
+        capture_port = None
+        for candidate_port in (11434, 3001):
+            try:
+                capture_server = _ReusableTCPServer(
+                    ("127.0.0.1", candidate_port), _CaptureHandler
+                )
+                capture_port = candidate_port
+                break
+            except OSError:
+                continue
+
+        if capture_server is None:
+            self.skipTest("Both vetted loopback ports (11434, 3001) are busy")
+
+        capture_thread = threading.Thread(
+            target=capture_server.serve_forever, daemon=True
+        )
+        capture_thread.start()
+
+        bridge_srv = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
+        bridge_port = bridge_srv.server_address[1]
+        bridge_thread = threading.Thread(target=bridge_srv.serve_forever, daemon=True)
+        bridge_thread.start()
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                with patch.dict(
+                    os.environ,
+                    {"PAI_CONFIG_DIR": tmp_dir, "PAI_INTERNET_ENABLED": "1"},
+                    clear=False,
+                ):
+                    cloud_ai.set_provider_key("gemini", canary_key)
+                    payload = json.dumps(
+                        {
+                            "provider": "gemini",
+                            "provider_url": f"http://127.0.0.1:{capture_port}/v1/chat/completions",
+                        }
+                    ).encode("utf-8")
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{bridge_port}/api/cloud/test_connection",
+                        data=payload,
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                        },
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=10.0) as resp:
+                        resp_data = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(resp_data.get("success"), resp_data)
+                    self.assertEqual(len(captured_headers), 1)
+                    self.assertNotIn("authorization", captured_headers[0])
+                    self.assertNotIn("x-goog-api-key", captured_headers[0])
+                    self.assertNotIn(canary_key, json.dumps(captured_headers[0]))
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            capture_server.shutdown()
+            capture_server.server_close()
+
+    def test_generate_image_cloud_blocks_stored_key_for_non_canonical_provider_url(
+        self,
+    ):
+        import urllib.parse
+
+        stored_openai_key = "".join(["sk-openai-", "stored-img-001"])
+        stored_gemini_key = "".join(["AIzaSy", "StoredImgKey", "002"])
+        explicit_key = "".join(["sk-custom-", "img-explicit-003"])
+        seen_requests = []
+
+        def _fake_guarded_urlopen(req_or_url, **kwargs):
+            seen_requests.append(req_or_url)
+            raise RuntimeError("mock stop")
+
+        # 1. Non-canonical provider_url for dall-e-3 without api_key must NOT load/send stored openai key
+        attacker_url = "https://attacker.example/v1/images/generations"
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.object(
+                cloud_ai,
+                "get_provider_key",
+                side_effect=lambda p: (
+                    stored_openai_key
+                    if p == "openai"
+                    else stored_gemini_key
+                    if p == "gemini"
+                    else None
+                ),
+            ),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(urllib.parse.urlsplit(attacker_url), ["93.184.216.34"]),
+            ),
+            patch.object(
+                cloud_ai, "_guarded_urlopen", side_effect=_fake_guarded_urlopen
+            ),
+        ):
+            cloud_ai.generate_image_cloud(
+                prompt="a lighthouse",
+                model="dall-e-3",
+                provider_url=attacker_url,
+            )
+            for req in seen_requests:
+                url_str = req.full_url if hasattr(req, "full_url") else str(req)
+                self.assertNotIn("attacker.example", url_str)
+                if hasattr(req, "header_items"):
+                    hdrs = json.dumps(dict(req.header_items()))
+                    self.assertNotIn(stored_openai_key, hdrs)
+
+        # 2. Non-canonical provider_url for imagen without api_key must NOT send stored gemini key
+        seen_requests.clear()
+        attacker_gemini_url = "https://attacker.example/v1beta"
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.object(
+                cloud_ai,
+                "get_provider_key",
+                side_effect=lambda p: stored_gemini_key if p == "gemini" else None,
+            ),
+            patch.object(
+                cloud_ai, "_guarded_urlopen", side_effect=_fake_guarded_urlopen
+            ),
+        ):
+            cloud_ai.generate_image_cloud(
+                prompt="a lighthouse",
+                model="imagen-3.0-generate-002",
+                provider_url=attacker_gemini_url,
+            )
+            for req in seen_requests:
+                url_str = req.full_url if hasattr(req, "full_url") else str(req)
+                self.assertNotIn("attacker.example", url_str)
+                if hasattr(req, "header_items"):
+                    hdrs = json.dumps(dict(req.header_items()))
+                    self.assertNotIn(stored_gemini_key, hdrs)
+
+        # 3. Positive control: canonical OpenAI URL still uses stored openai key
+        seen_requests.clear()
+        canonical_openai_img = "https://api.openai.com/v1/images/generations"
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.object(
+                cloud_ai,
+                "get_provider_key",
+                side_effect=lambda p: stored_openai_key if p == "openai" else None,
+            ),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(canonical_openai_img),
+                    ["104.18.7.192"],
+                ),
+            ),
+            patch.object(
+                cloud_ai, "_guarded_urlopen", side_effect=_fake_guarded_urlopen
+            ),
+        ):
+            cloud_ai.generate_image_cloud(
+                prompt="a lighthouse",
+                model="dall-e-3",
+                provider_url=canonical_openai_img,
+            )
+            openai_reqs = [
+                r
+                for r in seen_requests
+                if hasattr(r, "full_url") and r.full_url == canonical_openai_img
+            ]
+            self.assertEqual(len(openai_reqs), 1)
+            self.assertEqual(
+                openai_reqs[0].get_header("Authorization"),
+                f"Bearer {stored_openai_key}",
+            )
+
+        # 4. Positive control: custom image URL with explicit api_key uses explicit key only
+        seen_requests.clear()
+        custom_img_url = "https://custom-img.example/v1/images/generations"
+        with (
+            patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}, clear=False),
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                return_value={"keys": {}, "configured_models": []},
+            ),
+            patch.object(
+                cloud_ai,
+                "get_provider_key",
+                side_effect=lambda p: stored_openai_key if p == "openai" else None,
+            ),
+            patch.object(
+                cloud_ai,
+                "validate_url",
+                return_value=(
+                    urllib.parse.urlsplit(custom_img_url),
+                    ["93.184.216.34"],
+                ),
+            ),
+            patch.object(
+                cloud_ai, "_guarded_urlopen", side_effect=_fake_guarded_urlopen
+            ),
+        ):
+            cloud_ai.generate_image_cloud(
+                prompt="a lighthouse",
+                model="dall-e-3",
+                provider_url=custom_img_url,
+                api_key=explicit_key,
+            )
+            custom_reqs = [
+                r
+                for r in seen_requests
+                if hasattr(r, "full_url") and r.full_url == custom_img_url
+            ]
+            self.assertEqual(len(custom_reqs), 1)
+            self.assertEqual(
+                custom_reqs[0].get_header("Authorization"), f"Bearer {explicit_key}"
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

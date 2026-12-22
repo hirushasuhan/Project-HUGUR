@@ -13,19 +13,28 @@ Storage convention:
 
 from __future__ import annotations
 
+import array
 import hashlib
+import heapq
 import logging
 import math
+import operator
 import os
 import re
 import sqlite3
 import struct
+import sys
 import threading
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+try:
+    import numpy as _np  # type: ignore[import-not-found]
+except ImportError:
+    _np = None
 
 try:
     from data_verifier import DataVerifier
@@ -137,9 +146,56 @@ def get_rag_db_path() -> Path:
     return db_path
 
 
+_IS_BIG_ENDIAN = sys.byteorder == "big"
+_FLOAT32_ARRAY_OK = array.array("f").itemsize == 4
+_VECTOR_BATCH_SIZE = 256
+
+
+def _dot_product_fallback(a: Sequence[float], b: Sequence[float]) -> float:
+    """Compute dot product on Python versions without math.sumprod."""
+    return float(sum(map(operator.mul, a, b)))
+
+
+_dot_product = getattr(math, "sumprod", _dot_product_fallback)
+
+
+def _vector_norm(vec: Sequence[float]) -> float:
+    """Compute finite L2 norm of a vector, returning 0.0 for empty/zero/non-finite."""
+    if not vec:
+        return 0.0
+    sq_sum = float(_dot_product(vec, vec))
+    if sq_sum <= 0.0 or not math.isfinite(sq_sum):
+        return 0.0
+    norm = math.sqrt(sq_sum)
+    return norm if math.isfinite(norm) else 0.0
+
+
 def _pack_vector(vec: Sequence[float]) -> bytes:
     """Pack a sequence of floats into compact little-endian float32 bytes."""
+    if _FLOAT32_ARRAY_OK:
+        arr = array.array("f", (float(v) for v in vec))
+        if _IS_BIG_ENDIAN:
+            arr.byteswap()
+        return arr.tobytes()
     return struct.pack(f"<{len(vec)}f", *(float(v) for v in vec))
+
+
+def _unpack_vector_array(blob: Any, expected_bytes: int) -> Optional[Sequence[float]]:
+    """Unpack little-endian float32 bytes into an array('f') (or tuple fallback)."""
+    if (
+        expected_bytes <= 0
+        or not isinstance(blob, (bytes, bytearray, memoryview))
+        or len(blob) != expected_bytes
+    ):
+        return None
+    if _FLOAT32_ARRAY_OK:
+        arr = array.array("f")
+        arr.frombytes(blob)
+        if _IS_BIG_ENDIAN:
+            arr.byteswap()
+        return arr
+    dim = expected_bytes // 4
+    return struct.unpack(f"<{dim}f", blob)
 
 
 def _unpack_vector(blob: bytes, dim: int) -> Tuple[float, ...]:
@@ -153,16 +209,74 @@ def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     """Compute cosine similarity between two equal-length vectors."""
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = 0.0
-    na = 0.0
-    nb = 0.0
-    for x, y in zip(a, b):
-        dot += x * y
-        na += x * x
-        nb += y * y
-    if na <= 0.0 or nb <= 0.0:
+    na = float(_dot_product(a, a))
+    nb = float(_dot_product(b, b))
+    if na <= 0.0 or nb <= 0.0 or not (math.isfinite(na) and math.isfinite(nb)):
         return 0.0
-    return dot / (math.sqrt(na) * math.sqrt(nb))
+    cos = float(_dot_product(a, b)) / (math.sqrt(na) * math.sqrt(nb))
+    return cos if math.isfinite(cos) else 0.0
+
+
+def _prepare_query_unit_vector(
+    query_vec: Sequence[float], np_mod: Any = None
+) -> Optional[Any]:
+    """Normalize query_vec to unit L2 length once before candidate scoring."""
+    if not query_vec:
+        return None
+    if np_mod is not None:
+        q_arr = np_mod.asarray(query_vec, dtype=np_mod.float64)
+        q_norm = float(np_mod.linalg.norm(q_arr))
+        if q_norm <= 0.0 or not math.isfinite(q_norm):
+            return None
+        return (q_arr / q_norm).astype(np_mod.float32, copy=False)
+    q_norm = _vector_norm(query_vec)
+    if q_norm <= 0.0:
+        return None
+    return [float(x) / q_norm for x in query_vec]
+
+
+def _score_vector_blob(
+    blob: Any,
+    expected_bytes: int,
+    stored_norm: Any,
+    q_unit: Any,
+    np_mod: Any = None,
+    np_dtype: Any = None,
+) -> Optional[float]:
+    """Score a stored float32 BLOB against a pre-normalized query vector."""
+    if (
+        expected_bytes <= 0
+        or not isinstance(blob, (bytes, bytearray, memoryview))
+        or len(blob) != expected_bytes
+    ):
+        return None
+    try:
+        norm = float(stored_norm or 0.0)
+    except (TypeError, ValueError):
+        norm = 0.0
+
+    if np_mod is not None:
+        dtype = np_dtype if np_dtype is not None else np_mod.dtype("<f4")
+        vec_np = np_mod.frombuffer(blob, dtype=dtype)
+        if norm <= 0.0 or not math.isfinite(norm):
+            norm = float(np_mod.linalg.norm(vec_np))
+            if norm <= 0.0 or not math.isfinite(norm):
+                return None
+        dot = float(np_mod.dot(q_unit, vec_np))
+    else:
+        vec = _unpack_vector_array(blob, expected_bytes)
+        if vec is None:
+            return None
+        if norm <= 0.0 or not math.isfinite(norm):
+            norm = _vector_norm(vec)
+            if norm <= 0.0:
+                return None
+        dot = float(_dot_product(q_unit, vec))
+
+    cos = dot / norm
+    if not math.isfinite(cos):
+        return None
+    return cos
 
 
 def _detect_heading(line: str) -> Optional[str]:
@@ -465,6 +579,7 @@ class LocalRAGStore:
                         token_est INTEGER NOT NULL DEFAULT 1,
                         embedding BLOB,
                         embedding_dim INTEGER NOT NULL DEFAULT 0,
+                        embedding_norm REAL NOT NULL DEFAULT 0.0,
                         embedding_model TEXT NOT NULL DEFAULT ''
                     );
 
@@ -497,6 +612,14 @@ class LocalRAGStore:
                     END;
                     """
                 )
+                chunk_cols = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(chunks)").fetchall()
+                }
+                if "embedding_norm" not in chunk_cols:
+                    conn.execute(
+                        "ALTER TABLE chunks ADD COLUMN embedding_norm REAL NOT NULL DEFAULT 0.0"
+                    )
                 conn.commit()
             finally:
                 conn.close()
@@ -690,26 +813,34 @@ class LocalRAGStore:
         embed_model_used = ""
         if callable(embed_fn):
             try:
-                batch_vectors: List[List[float]] = []
-                batch_size = 16
-                ok_all = True
-                for i in range(0, len(drafts), batch_size):
-                    batch_texts = [d.text for d in drafts[i : i + batch_size]]
-                    vecs, model_used = embed_fn(batch_texts)
-                    if (
-                        vecs is None
-                        or not isinstance(vecs, list)
-                        or len(vecs) != len(batch_texts)
-                    ):
-                        ok_all = False
-                        break
-                    batch_vectors.extend(vecs)
-                    if model_used:
-                        embed_model_used = model_used
-                if ok_all and len(batch_vectors) == len(drafts):
-                    vectors = batch_vectors
-                else:
-                    embed_model_used = ""
+                batch_embed_fn: Optional[EmbedFn] = embed_fn
+                fn_dict = getattr(embed_fn, "__dict__", None)
+                prepare_batch = (
+                    fn_dict.get("prepare_batch") if isinstance(fn_dict, dict) else None
+                )
+                if callable(prepare_batch):
+                    batch_embed_fn = prepare_batch()
+                if callable(batch_embed_fn):
+                    batch_vectors: List[List[float]] = []
+                    batch_size = 16
+                    ok_all = True
+                    for i in range(0, len(drafts), batch_size):
+                        batch_texts = [d.text for d in drafts[i : i + batch_size]]
+                        vecs, model_used = batch_embed_fn(batch_texts)
+                        if (
+                            vecs is None
+                            or not isinstance(vecs, list)
+                            or len(vecs) != len(batch_texts)
+                        ):
+                            ok_all = False
+                            break
+                        batch_vectors.extend(vecs)
+                        if model_used:
+                            embed_model_used = model_used
+                    if ok_all and len(batch_vectors) == len(drafts):
+                        vectors = batch_vectors
+                    else:
+                        embed_model_used = ""
             except Exception:
                 _log.debug(
                     "local_rag.index_document: embedding failed, falling back to FTS5 BM25",
@@ -750,11 +881,13 @@ class LocalRAGStore:
                 for idx, draft in enumerate(drafts):
                     emb_blob: Optional[bytes] = None
                     emb_dim = 0
+                    emb_norm = 0.0
                     if vectors is not None:
                         vec = vectors[idx]
                         if vec:
                             emb_blob = _pack_vector(vec)
                             emb_dim = len(vec)
+                            emb_norm = _vector_norm(vec)
                     chunk_rows.append(
                         (
                             doc_id,
@@ -766,6 +899,7 @@ class LocalRAGStore:
                             draft.token_est,
                             emb_blob,
                             emb_dim,
+                            emb_norm,
                             embed_model_used if emb_blob is not None else "",
                         )
                     )
@@ -774,8 +908,8 @@ class LocalRAGStore:
                     INSERT INTO chunks(
                         doc_id, chunk_index, heading, text,
                         char_start, char_end, token_est,
-                        embedding, embedding_dim, embedding_model
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        embedding, embedding_dim, embedding_norm, embedding_model
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     chunk_rows,
                 )
@@ -877,121 +1011,192 @@ class LocalRAGStore:
             scope_params.extend(clean_col_ids)
         scope_sql = " OR ".join(scope_clauses)
 
-        # 1. Check whether scoped chunks have embeddings
-        with self._lock:
-            conn = self._connect()
-            try:
-                emb_rows = conn.execute(
-                    f"""
-                    SELECT c.id, c.doc_id, c.chunk_index, c.heading, c.text,
-                           c.embedding, c.embedding_dim, c.embedding_model,
-                           d.filename, d.collection_id,
-                           COALESCE(col.name, '') AS collection_name
-                    FROM chunks c
-                    JOIN documents d ON d.id = c.doc_id
-                    LEFT JOIN collections col ON col.id = d.collection_id
-                    WHERE ({scope_sql}) AND c.embedding IS NOT NULL AND c.embedding_dim > 0
-                    """,
-                    scope_params,
-                ).fetchall()
-            finally:
-                conn.close()
-
-        # 2. Vector similarity path if embeddings exist and query embedding succeeds
-        query_vec: Optional[List[float]] = None
-        query_embed_model = ""
-        if emb_rows and callable(embed_fn) and (query or "").strip():
-            try:
-                vecs, model_used = embed_fn([query.strip()])
-                if vecs and isinstance(vecs, list) and len(vecs) == 1 and vecs[0]:
-                    query_vec = [float(x) for x in vecs[0]]
-                    query_embed_model = model_used or ""
-            except Exception:
-                _log.debug(
-                    "local_rag.retrieve: query embedding failed, falling back to FTS5 BM25",
-                    exc_info=True,
-                )
-                query_vec = None
-
-        if query_vec is not None and emb_rows:
-            q_dim = len(query_vec)
-            # Optional small FTS5 lexical boost for exact section/identifier matches
-            fts_boost: Dict[int, float] = {}
-            fts_expr, _ = _build_safe_fts5_query(query)
-            if fts_expr:
-                with self._lock:
-                    conn = self._connect()
-                    try:
-                        bm_rows = conn.execute(
-                            f"""
-                            SELECT c.id, bm25(chunks_fts) AS rank
-                            FROM chunks_fts
-                            JOIN chunks c ON c.id = chunks_fts.rowid
-                            JOIN documents d ON d.id = c.doc_id
-                            WHERE chunks_fts MATCH ? AND ({scope_sql})
-                            ORDER BY rank ASC
-                            LIMIT ?
-                            """,
-                            [fts_expr] + scope_params + [top_k * 3],
-                        ).fetchall()
-                        for r in bm_rows:
-                            raw_rank = abs(float(r["rank"] or 0.0))
-                            fts_boost[int(r["id"])] = 0.08 * (
-                                raw_rank / (1.0 + raw_rank)
-                            )
-                    except sqlite3.OperationalError:
-                        _log.debug(
-                            "local_rag.retrieve: FTS5 boost query skipped",
-                            exc_info=True,
-                        )
-                    finally:
-                        conn.close()
-
-            scored: List[Tuple[float, Dict[str, Any]]] = []
-            for r in emb_rows:
-                dim = int(r["embedding_dim"] or 0)
-                if dim != q_dim:
-                    continue
-                vec = _unpack_vector(r["embedding"], dim)
-                if not vec:
-                    continue
-                cos = _cosine_similarity(query_vec, vec)
-                # Map cosine [-1, 1] -> [0, 1] and add modest lexical boost
-                norm_score = max(
-                    0.0, min(1.0, (cos + 1.0) / 2.0 + fts_boost.get(int(r["id"]), 0.0))
-                )
-                scored.append(
-                    (
-                        norm_score,
-                        {
-                            "chunk_id": int(r["id"]),
-                            "doc_id": r["doc_id"],
-                            "filename": r["filename"],
-                            "chunk_index": int(r["chunk_index"]),
-                            "heading": r["heading"] or "",
-                            "text": r["text"],
-                            "score": round(norm_score, 4),
-                            "collection_id": r["collection_id"] or "",
-                            "collection_name": r["collection_name"] or "",
-                            "retrieval_mode": "vector",
-                        },
-                    )
-                )
-            if scored:
-                scored.sort(key=lambda pair: (-pair[0], pair[1]["chunk_index"]))
-                return {
-                    "passages": [p for _, p in scored[:top_k]],
-                    "retrieval_mode": "vector",
-                    "embedding_model": query_embed_model
-                    or str(emb_rows[0]["embedding_model"] or ""),
-                }
-
-        # 3. Offline SQLite FTS5 BM25 fallback
+        query_str = (query or "").strip()
         fts_expr, tokens = _build_safe_fts5_query(query)
         passages: List[Dict[str, Any]] = []
-        with self._lock:
-            conn = self._connect()
-            try:
+
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            # 1. Gate embedding existence check on callable(embed_fn) and non-empty query
+            has_embeddings = False
+            with self._lock:
+                conn = self._connect()
+                if callable(embed_fn) and query_str:
+                    exists_row = conn.execute(
+                        f"""
+                        SELECT 1
+                        FROM chunks c
+                        JOIN documents d ON d.id = c.doc_id
+                        WHERE ({scope_sql}) AND c.embedding IS NOT NULL AND c.embedding_dim > 0
+                        LIMIT 1
+                        """,
+                        scope_params,
+                    ).fetchone()
+                    has_embeddings = exists_row is not None
+
+            # 2. Vector similarity path if embeddings exist and query embedding succeeds
+            query_vec: Optional[List[float]] = None
+            query_embed_model = ""
+            if has_embeddings and callable(embed_fn):
+                try:
+                    vecs, model_used = embed_fn([query_str])
+                    if vecs and isinstance(vecs, list) and len(vecs) == 1 and vecs[0]:
+                        query_vec = [float(x) for x in vecs[0]]
+                        query_embed_model = model_used or ""
+                except Exception:
+                    _log.debug(
+                        "local_rag.retrieve: query embedding failed, falling back to FTS5 BM25",
+                        exc_info=True,
+                    )
+                    query_vec = None
+
+            np_mod = _np
+            q_unit = (
+                _prepare_query_unit_vector(query_vec, np_mod=np_mod)
+                if query_vec is not None
+                else None
+            )
+
+            # 3. Reuse the single SQLite connection for vector scoring, hydration, and FTS5 fallback
+            with self._lock:
+                assert conn is not None
+                if query_vec is not None and q_unit is not None:
+                    q_dim = len(query_vec)
+                    expected_bytes = q_dim * 4
+                    np_dtype = np_mod.dtype("<f4") if np_mod is not None else None
+
+                    # Optional small FTS5 lexical boost for exact section/identifier matches
+                    fts_boost: Dict[int, float] = {}
+                    if fts_expr:
+                        try:
+                            bm_rows = conn.execute(
+                                f"""
+                                SELECT c.id, bm25(chunks_fts) AS rank
+                                FROM chunks_fts
+                                JOIN chunks c ON c.id = chunks_fts.rowid
+                                JOIN documents d ON d.id = c.doc_id
+                                WHERE chunks_fts MATCH ? AND ({scope_sql})
+                                ORDER BY rank ASC
+                                LIMIT ?
+                                """,
+                                [fts_expr] + scope_params + [top_k * 3],
+                            ).fetchall()
+                            for r in bm_rows:
+                                raw_rank = abs(float(r["rank"] or 0.0))
+                                fts_boost[int(r["id"])] = 0.08 * (
+                                    raw_rank / (1.0 + raw_rank)
+                                )
+                        except sqlite3.OperationalError:
+                            _log.debug(
+                                "local_rag.retrieve: FTS5 boost query skipped",
+                                exc_info=True,
+                            )
+
+                    # Stream minimal vector rows and keep only top_k candidates in a bounded min-heap
+                    top_heap: List[Tuple[float, int, int, int]] = []
+                    first_chunk_embed_model = ""
+                    seq = 0
+                    cur = conn.cursor()
+                    cur.row_factory = None
+                    try:
+                        cur.execute(
+                            f"""
+                            SELECT c.id, c.chunk_index, c.embedding, c.embedding_norm, c.embedding_model
+                            FROM chunks c
+                            JOIN documents d ON d.id = c.doc_id
+                            WHERE ({scope_sql}) AND c.embedding IS NOT NULL AND c.embedding_dim = ?
+                            """,
+                            scope_params + [q_dim],
+                        )
+                        while True:
+                            batch = cur.fetchmany(_VECTOR_BATCH_SIZE)
+                            if not batch:
+                                break
+                            for (
+                                chunk_id,
+                                chunk_index,
+                                blob,
+                                stored_norm,
+                                emb_model,
+                            ) in batch:
+                                if not first_chunk_embed_model and emb_model:
+                                    first_chunk_embed_model = str(emb_model)
+                                cos = _score_vector_blob(
+                                    blob,
+                                    expected_bytes,
+                                    stored_norm,
+                                    q_unit,
+                                    np_mod=np_mod,
+                                    np_dtype=np_dtype,
+                                )
+                                if cos is None:
+                                    continue
+                                cid = int(chunk_id)
+                                cidx = int(chunk_index)
+                                # Map cosine [-1, 1] -> [0, 1] and add modest lexical boost
+                                norm_score = max(
+                                    0.0,
+                                    min(
+                                        1.0,
+                                        (cos + 1.0) / 2.0 + fts_boost.get(cid, 0.0),
+                                    ),
+                                )
+                                entry = (norm_score, -cidx, -seq, cid)
+                                seq += 1
+                                if len(top_heap) < top_k:
+                                    heapq.heappush(top_heap, entry)
+                                elif entry > top_heap[0]:
+                                    heapq.heapreplace(top_heap, entry)
+                    finally:
+                        cur.close()
+
+                    if top_heap:
+                        top_candidates = sorted(
+                            top_heap, key=lambda item: (-item[0], -item[1], -item[2])
+                        )
+                        top_ids = [item[3] for item in top_candidates]
+                        id_ph = ",".join("?" for _ in top_ids)
+                        hydrated_rows = conn.execute(
+                            f"""
+                            SELECT c.id, c.doc_id, c.chunk_index, c.heading, c.text,
+                                   d.filename, d.collection_id,
+                                   COALESCE(col.name, '') AS collection_name
+                            FROM chunks c
+                            JOIN documents d ON d.id = c.doc_id
+                            LEFT JOIN collections col ON col.id = d.collection_id
+                            WHERE c.id IN ({id_ph})
+                            """,
+                            top_ids,
+                        ).fetchall()
+                        rows_by_id = {int(r["id"]): r for r in hydrated_rows}
+                        vec_passages: List[Dict[str, Any]] = []
+                        for norm_score, _neg_cidx, _neg_seq, cid in top_candidates:
+                            r = rows_by_id.get(cid)
+                            if r is None:
+                                continue
+                            vec_passages.append(
+                                {
+                                    "chunk_id": cid,
+                                    "doc_id": r["doc_id"],
+                                    "filename": r["filename"],
+                                    "chunk_index": int(r["chunk_index"]),
+                                    "heading": r["heading"] or "",
+                                    "text": r["text"],
+                                    "score": round(norm_score, 4),
+                                    "collection_id": r["collection_id"] or "",
+                                    "collection_name": r["collection_name"] or "",
+                                    "retrieval_mode": "vector",
+                                }
+                            )
+                        if vec_passages:
+                            return {
+                                "passages": vec_passages,
+                                "retrieval_mode": "vector",
+                                "embedding_model": query_embed_model
+                                or first_chunk_embed_model,
+                            }
+
+                # 4. Offline SQLite FTS5 BM25 fallback
                 if fts_expr:
                     try:
                         rows = conn.execute(
@@ -1080,7 +1285,8 @@ class LocalRAGStore:
                         )
                     scored_fb.sort(key=lambda pair: (-pair[0], pair[1]["chunk_index"]))
                     passages = [p for _, p in scored_fb[:top_k]]
-            finally:
+        finally:
+            if conn is not None:
                 conn.close()
 
         return {
