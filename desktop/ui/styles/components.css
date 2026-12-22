@@ -1302,6 +1302,15 @@
   .btn-danger-solid:hover {
     filter: brightness(0.92);
   }
+  .btn-danger-outline {
+    background: transparent;
+    color: var(--status-danger-fg);
+    border: 1px solid var(--status-danger-border);
+  }
+  .btn-danger-outline:hover:not(:disabled) {
+    background: var(--status-danger-bg);
+    border-color: var(--status-danger-border-strong);
+  }
   .btn-sm { padding: 6px 12px; font-size: var(--text-xs); }
   .btn-xs {
     display: inline-flex;

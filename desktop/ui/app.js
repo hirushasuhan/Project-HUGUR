@@ -833,7 +833,20 @@ const COMPARE_MIN_MODELS = 2;
 const COMPARE_MAX_MODELS = 4;
 let activeProjectPath = "";
 let activeProjectName = "";
-let currentOpenFile = "";
+const projectEditorState = {
+  projectPath: "",
+  filePath: "",
+  savedContent: "",
+  isDirty: false,
+  isNewUnsaved: false,
+  isLoading: false,
+  isSaving: false,
+  loadError: "",
+};
+let activeProjectFiles = [];
+let activeProjectFilesPath = "";
+let projectEditorLoadSeq = 0;
+let lastAnnouncedEditorState = "";
 let chatHistory = [];
 let availableModels = [];
 let lastSentPrompt = "";
@@ -953,10 +966,16 @@ const btnEmptyBrowseFolder = document.getElementById("btn-empty-browse-folder");
 const projectsListContainer = document.getElementById("projects-list-container");
 const savedProjectsCount = document.getElementById("saved-projects-count");
 const currentOpenFilename = document.getElementById("current-open-filename");
+const editorDirtyBadge = document.getElementById("editor-dirty-badge");
+const editorStatusLive = document.getElementById("editor-status-live");
 const btnRefreshFiles = document.getElementById("btn-refresh-files");
 const btnNewFile = document.getElementById("btn-new-file");
 const btnSaveFile = document.getElementById("btn-save-file");
+const btnSaveFileLabel = document.getElementById("btn-save-file-label");
 const fileTreeContainer = document.getElementById("file-tree-container");
+const editorLoadErrorBanner = document.getElementById("editor-load-error-banner");
+const editorLoadErrorText = document.getElementById("editor-load-error-text");
+const btnRetryOpenFile = document.getElementById("btn-retry-open-file");
 const codeEditorTextarea = document.getElementById("code-editor-textarea");
 
 // Team DOM
@@ -2645,17 +2664,26 @@ function setupNavigation() {
 
   headerProjectSelect.addEventListener("change", async (e) => {
     const selectedPath = e.target.value;
-    if (selectedPath === "__NEW_PROJECT__") {
+    const syncHeaderProjectSelection = () => {
       for (let i = 0; i < headerProjectSelect.options.length; i++) {
         if (pathsMatch(headerProjectSelect.options[i].value, activeProjectPath)) {
           headerProjectSelect.selectedIndex = i;
           break;
         }
       }
+    };
+    if (selectedPath === "__NEW_PROJECT__") {
+      syncHeaderProjectSelection();
       await browseAndActivateProjectFolder();
       return;
     }
-    await activateProject(selectedPath);
+    if (pathsMatch(selectedPath, activeProjectPath)) {
+      return;
+    }
+    const activated = await activateProject(selectedPath);
+    if (!activated) {
+      syncHeaderProjectSelection();
+    }
   });
 
   btnHeaderBrowseFolder.addEventListener("click", async () => {
@@ -6274,6 +6302,26 @@ RightDrawerCoordinator.register("prompts", {
   close: (opts = {}) => setPromptsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false }),
 });
 
+RightDrawerCoordinator.register("folder-settings", {
+  isOpen: () => {
+    const el = document.getElementById("folder-settings-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof closeFolderSettingsDrawer === "function") {
+      closeFolderSettingsDrawer({ restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("model-load-settings", {
+  isOpen: () => {
+    const el = document.getElementById("model-load-settings-drawer");
+    return Boolean(el && !el.classList.contains("hidden"));
+  },
+  close: (opts = {}) => closeModelLoadSettingsDrawer({ restoreFocus: opts.restoreFocus !== false }),
+});
+
 RightDrawerCoordinator.register("preset-editor", {
   isOpen: () => {
     const el = document.getElementById("preset-editor-drawer");
@@ -8642,7 +8690,6 @@ const chatHistoryStore = (() => {
 
     searchBackfillPromise = runPromise;
     return runPromise;
-
   }
 
   async function importSessions(sessionsToImport) {
@@ -8704,6 +8751,7 @@ const chatHistoryStore = (() => {
     pendingFlushPromise = importOp.catch(() => {});
     return importOp;
   }
+
   async function loadAllFolders() {
     const db = await openDb();
     if (!db || !db.objectStoreNames.contains(CHAT_STORE_FOLDERS)) {
@@ -8849,8 +8897,16 @@ function initChatHistory() {
     window.addEventListener("pagehide", () => {
       chatHistoryStore.flushDirty();
     });
-    window.addEventListener("beforeunload", () => {
+    window.addEventListener("beforeunload", (event) => {
       chatHistoryStore.flushDirty();
+      if (typeof projectEditorState !== "undefined" && projectEditorState && projectEditorState.isDirty) {
+        if (event && typeof event.preventDefault === "function") {
+          event.preventDefault();
+        }
+        if (event) {
+          event.returnValue = "";
+        }
+      }
     });
   }
 
@@ -11232,6 +11288,7 @@ async function reconcileBackendChatJobs() {
 
     for (const job of jobsOldestFirst) {
       if (!job || !job.task_id || !job.session_id) continue;
+      if (job.ephemeral) continue;
       const taskId = job.task_id;
       const existingJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
       if (job.compare_group_id || (existingJob && existingJob.isCompareChild)) continue;
@@ -13566,21 +13623,29 @@ function syncFolderSettingsFormFromParams(params) {
   if (ctxEl) ctxEl.value = p.num_ctx !== null ? String(p.num_ctx) : "";
 }
 
+let folderSettingsReturnFolderId = null;
+
 function openFolderSettingsDrawer(folderId) {
   const folder = getFolderById(folderId);
   const drawer = document.getElementById("folder-settings-drawer");
   if (!folder || !drawer) return;
 
-  // Close competing right-side drawers cleanly
+  // Close competing right-side drawers cleanly via the shared coordinator
+  if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("folder-settings");
+  }
   const paramsDrawer = document.getElementById("chat-params-inspector");
   if (paramsDrawer && !paramsDrawer.classList.contains("collapsed")) {
-    paramsDrawer.classList.add("collapsed");
-    paramsDrawer.setAttribute("aria-hidden", "true");
+    if (typeof setParamsInspectorOpen === "function") {
+      setParamsInspectorOpen(false);
+    } else {
+      paramsDrawer.classList.add("collapsed");
+      paramsDrawer.setAttribute("aria-hidden", "true");
+    }
   }
-  if (typeof toggleBranchesDrawer === "function") toggleBranchesDrawer(false);
-  if (typeof toggleDocumentsDrawer === "function") toggleDocumentsDrawer(false);
 
   activeFolderSettingsId = folder.id;
+  folderSettingsReturnFolderId = folder.id;
   const titleEl = document.getElementById("folder-settings-title");
   const nameEl = document.getElementById("folder-settings-name");
   if (titleEl) titleEl.textContent = `Folder Settings: ${folder.name}`;
@@ -13605,15 +13670,34 @@ function openFolderSettingsDrawer(folderId) {
   nameEl?.focus();
 }
 
-function closeFolderSettingsDrawer() {
+function closeFolderSettingsDrawer(options = {}) {
   const drawer = document.getElementById("folder-settings-drawer");
+  const returnFolderId = activeFolderSettingsId || folderSettingsReturnFolderId;
   activeFolderSettingsId = null;
+  folderSettingsReturnFolderId = null;
   if (drawer) {
     drawer.classList.add("collapsed");
     drawer.setAttribute("aria-hidden", "true");
     drawer.setAttribute("inert", "");
   }
   renderChatHistorySidebar();
+  if (options.restoreFocus !== false && typeof document !== "undefined") {
+    let target = null;
+    if (returnFolderId && chatHistoryList) {
+      const safeSelectorId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(returnFolderId)
+        : String(returnFolderId).replace(/"/g, '\\"');
+      target =
+        chatHistoryList.querySelector(`.chat-folder-row[data-folder-id="${safeSelectorId}"] .btn-folder-settings`) ||
+        chatHistoryList.querySelector(`.chat-folder-row[data-folder-id="${safeSelectorId}"] .chat-folder-select-btn`);
+    }
+    if (!target) {
+      target = document.getElementById("btn-new-folder") || document.getElementById("btn-new-chat");
+    }
+    if (target && typeof target.focus === "function") {
+      try { target.focus(); } catch (_) {}
+    }
+  }
 }
 
 async function saveFolderSettingsFromDrawer() {
@@ -14185,37 +14269,53 @@ function createChatFolderNodeElement(folder, depth, ctx) {
     input.maxLength = 80;
 
     let finished = false;
-    const commit = () => {
+    const restoreFolderFocus = () => {
+      if (!chatHistoryList) return;
+      const safeSelectorId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(folder.id)
+        : String(folder.id).replace(/"/g, '\\"');
+      const target =
+        chatHistoryList.querySelector(`.chat-folder-row[data-folder-id="${safeSelectorId}"] .chat-folder-select-btn`) ||
+        document.getElementById("btn-new-folder");
+      if (target && typeof target.focus === "function") {
+        try { target.focus(); } catch (_) {}
+      }
+    };
+    const commit = (restoreFocus = false) => {
       if (finished) return;
       finished = true;
       const next = input.value.trim();
       const prev = folder.name || "New Folder";
       editingFolderId = null;
       if (next && next !== prev) {
-        renameChatFolder(folder.id, next);
+        Promise.resolve(renameChatFolder(folder.id, next)).finally(() => {
+          if (restoreFocus) restoreFolderFocus();
+        });
       } else {
         renderChatHistorySidebar();
+        if (restoreFocus) restoreFolderFocus();
       }
     };
-    const cancel = () => {
+    const cancel = (restoreFocus = false) => {
       if (finished) return;
       finished = true;
       editingFolderId = null;
       renderChatHistorySidebar();
+      if (restoreFocus) restoreFolderFocus();
     };
     input.addEventListener("click", (e) => e.stopPropagation());
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
-        commit();
+        commit(true);
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        cancel();
+        cancel(true);
       }
     });
-    input.addEventListener("blur", () => commit());
+    input.addEventListener("blur", () => commit(false));
     row.appendChild(input);
     node.appendChild(row);
     return node;
@@ -14357,7 +14457,6 @@ function renderChatHistorySidebar(options = {}) {
   const isSearching = query.length > 0;
   const queryLower = query.toLowerCase();
   const trimmedQuery = query;
-
   const backfillState =
     typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
       ? chatHistoryStore.getSearchBackfillState()
@@ -19733,7 +19832,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === currentOpenFile ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof currentOpenFile !== "undefined" ? currentOpenFile : "")) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -19785,13 +19884,11 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   `;
 
   body.querySelectorAll(".team-file-pill").forEach((pillBtn) => {
-    pillBtn.addEventListener("click", () => {
+    pillBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
       const projPath = pillBtn.getAttribute("data-project-path") || activeProjectPath;
       const filePath = pillBtn.getAttribute("data-file-path");
-      switchTab("projects");
-      if (filePath) {
-        openProjectFile(projPath, filePath);
-      }
+      await openDeliverableProjectFile(projPath, filePath);
     });
   });
 
@@ -20175,52 +20272,107 @@ function setupProjects() {
     }
   });
 
+  if (codeEditorTextarea) {
+    codeEditorTextarea.addEventListener("input", () => {
+      if (!projectEditorState.filePath || projectEditorState.isLoading || projectEditorState.loadError) {
+        return;
+      }
+      const wasDirty = projectEditorState.isDirty;
+      const nextDirty = codeEditorTextarea.value !== projectEditorState.savedContent;
+      projectEditorState.isDirty = nextDirty;
+      syncProjectEditorUI();
+      if (nextDirty && !wasDirty) {
+        announceProjectEditorState(`Unsaved changes in ${projectEditorState.filePath}.`);
+      } else if (!nextDirty && wasDirty && !projectEditorState.isNewUnsaved) {
+        announceProjectEditorState(`All changes reverted in ${projectEditorState.filePath}.`);
+      }
+    });
+  }
+
+  if (btnRetryOpenFile) {
+    btnRetryOpenFile.addEventListener("click", async () => {
+      if (!projectEditorState.projectPath || !projectEditorState.filePath) return;
+      await openProjectFile(projectEditorState.projectPath, projectEditorState.filePath, null, {
+        skipUnsavedGuard: true,
+        forceReload: true,
+      });
+    });
+  }
+
   btnNewFile.addEventListener("click", async () => {
     if (!activeProjectPath) {
       showToast("Please activate a project first", "warning");
       return;
     }
-    const fname = await showPaiPrompt({
-      title: "Create New File",
-      badge: "Workspace",
-      message: "Enter a new filename inside the active workspace.",
-      placeholder: "e.g. index.html or utils.js",
-      confirmText: "Create File",
-      cancelText: "Cancel",
-    });
-    if (fname && fname.trim()) {
-      currentOpenFile = fname.trim();
-      currentOpenFilename.textContent = currentOpenFile;
-      codeEditorTextarea.value = "";
-      codeEditorTextarea.removeAttribute("readonly");
-      btnSaveFile.removeAttribute("disabled");
-      codeEditorTextarea.focus();
+    const canProceed = await confirmProjectEditorTransition("creating a new file");
+    if (!canProceed) return;
+
+    await ensureActiveProjectFilesLoaded(activeProjectPath);
+
+    let defaultName = "";
+    while (true) {
+      const fname = await showPaiPrompt({
+        title: "Create New File",
+        badge: "Workspace",
+        message: "Enter a new filename inside the active workspace.",
+        placeholder: "e.g. index.html or utils.js",
+        defaultValue: defaultName,
+        confirmText: "Create File",
+        cancelText: "Cancel",
+      });
+      if (!fname || !fname.trim()) return;
+
+      const normalizedName = normalizeWorkspaceRelPath(fname);
+      if (!normalizedName) return;
+
+      const existingMatch = findMatchingWorkspaceFile(normalizedName);
+      if (existingMatch) {
+        const collisionChoice = await showPaiModal({
+          title: "File Already Exists",
+          badge: "Workspace",
+          message: `"${existingMatch}" already exists in ${activeProjectName || "this workspace"}. Opening a blank buffer would overwrite it on save.`,
+          cancelText: "Cancel",
+          cancelResult: "cancel",
+          secondaryText: "Choose Different Name",
+          secondaryDanger: false,
+          secondaryResult: "rename",
+          confirmText: "Open Existing File",
+          confirmResult: "open",
+        });
+        if (collisionChoice === "open") {
+          await openProjectFile(activeProjectPath, existingMatch, null, { skipUnsavedGuard: true });
+          return;
+        }
+        if (collisionChoice === "rename") {
+          defaultName = normalizedName;
+          continue;
+        }
+        return;
+      }
+
+      projectEditorLoadSeq += 1;
+      projectEditorState.projectPath = activeProjectPath;
+      projectEditorState.filePath = normalizedName;
+      projectEditorState.savedContent = "";
+      projectEditorState.isDirty = false;
+      projectEditorState.isNewUnsaved = true;
+      projectEditorState.isLoading = false;
+      projectEditorState.isSaving = false;
+      projectEditorState.loadError = "";
+
+      if (codeEditorTextarea) {
+        codeEditorTextarea.value = "";
+        codeEditorTextarea.placeholder = "File content will appear here when opened...";
+      }
+      syncProjectEditorUI();
+      announceProjectEditorState(`Created unsaved file ${normalizedName}.`);
+      codeEditorTextarea?.focus();
+      return;
     }
   });
 
   btnSaveFile.addEventListener("click", async () => {
-    if (!activeProjectPath || !currentOpenFile) return;
-    const content = codeEditorTextarea.value;
-    try {
-      const res = await fetch(`${API_BASE}/api/projects/file/save`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          path: activeProjectPath,
-          file: currentOpenFile,
-          content: content,
-        }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        showToast(`Saved file "${currentOpenFile}" successfully!`, "success", "File Saved");
-        loadProjectFiles(activeProjectPath);
-      } else {
-        showToast(data.error || "Failed to save file", "error");
-      }
-    } catch (err) {
-      showToast(`Save error: ${err.message}`, "error");
-    }
+    await saveCurrentProjectFile();
   });
 }
 
@@ -20315,6 +20467,10 @@ async function loadProjects() {
     activeProjectPath = data.active_project || "";
     const activeObj = (data.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
     activeProjectName = activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
+
+    if (projectEditorState.projectPath && !pathsMatch(projectEditorState.projectPath, activeProjectPath)) {
+      resetProjectEditorState();
+    }
 
     BridgeConnectionStore.clearFailedPanel("projects");
     renderProjectsList(data.projects || [], activeProjectPath);
@@ -20429,7 +20585,19 @@ function renderProjectsList(projects, activePath) {
   });
 }
 
-async function activateProject(folderPath) {
+async function activateProject(folderPath, options = {}) {
+  const nextPath = folderPath || "";
+  const isSwitchingWorkspace = !pathsMatch(nextPath, activeProjectPath || "");
+  if (isSwitchingWorkspace && !options.skipUnsavedGuard) {
+    const targetObj = (projectsData.projects || []).find(p => pathsMatch(p.path, nextPath));
+    const targetLabel = nextPath
+      ? (targetObj ? targetObj.name : (nextPath.split(/[\/\\]/).filter(Boolean).pop() || nextPath))
+      : "Global mode";
+    const actionDesc = nextPath ? `switching to ${targetLabel}` : "switching to Global mode";
+    const canProceed = await confirmProjectEditorTransition(actionDesc);
+    if (!canProceed) return false;
+  }
+
   try {
     const res = await fetch(`${API_BASE}/api/projects/set_active`, {
       method: "POST",
@@ -20438,8 +20606,10 @@ async function activateProject(folderPath) {
     });
     const data = await res.json();
     if (data && (data.success || data.active_project !== undefined)) {
-      activeProjectPath = data.active_project !== undefined ? data.active_project : folderPath;
-      
+      const resolvedPath = data.active_project !== undefined ? data.active_project : folderPath;
+      const didChangeProject = !pathsMatch(resolvedPath || "", activeProjectPath || "");
+      activeProjectPath = resolvedPath;
+
       // Refresh projects list to keep all components completely synchronized
       try {
         const listRes = await fetch(`${API_BASE}/api/projects`);
@@ -20448,9 +20618,15 @@ async function activateProject(folderPath) {
           projectsData = listData;
         }
       } catch (_) {}
-      
+
       const projObj = (projectsData.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
       activeProjectName = projObj ? projObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
+
+      if (didChangeProject || !activeProjectPath) {
+        activeProjectFiles = [];
+        activeProjectFilesPath = "";
+        resetProjectEditorState();
+      }
 
       updateActiveProjectUI();
       renderProjectsList(projectsData.projects || [], activeProjectPath);
@@ -20472,14 +20648,14 @@ async function activateProject(folderPath) {
           </div>
         `;
         document.getElementById("btn-empty-browse-folder-2")?.addEventListener("click", browseAndActivateProjectFolder);
-        codeEditorTextarea.value = "";
-        codeEditorTextarea.setAttribute("readonly", "true");
-        btnSaveFile.setAttribute("disabled", "true");
-        currentOpenFilename.textContent = "Select a file to view or edit";
+        resetProjectEditorState();
       }
+      return true;
     }
+    return false;
   } catch (err) {
     showToast(`Failed to activate project: ${err.message}`, "error");
+    return false;
   }
 }
 
@@ -21245,6 +21421,7 @@ function showPaiModal(options = {}) {
   const inputToggleEl = document.getElementById("pai-dialog-input-toggle");
   const copyBtn = document.getElementById("pai-dialog-copy");
   const cancelBtn = document.getElementById("pai-dialog-cancel");
+  const secondaryBtn = document.getElementById("pai-dialog-secondary");
   const confirmBtn = document.getElementById("pai-dialog-confirm");
   const closeBtn = document.getElementById("pai-dialog-close");
 
@@ -21363,6 +21540,18 @@ function showPaiModal(options = {}) {
     }
   }
 
+  if (secondaryBtn) {
+    secondaryBtn.classList.remove("btn-danger-outline", "btn-secondary");
+    if (options.secondaryText) {
+      secondaryBtn.textContent = options.secondaryText;
+      secondaryBtn.classList.add(options.secondaryDanger ? "btn-danger-outline" : "btn-secondary");
+      secondaryBtn.classList.remove("hidden");
+    } else {
+      secondaryBtn.textContent = "";
+      secondaryBtn.classList.add("hidden");
+    }
+  }
+
   if (confirmBtn) {
     confirmBtn.textContent = options.confirmText || (mode === "alert" ? "OK" : "Confirm");
     confirmBtn.classList.remove("btn-danger-solid");
@@ -21395,8 +21584,12 @@ function showPaiModal(options = {}) {
       }
       modal.classList.add("hidden");
       modal.setAttribute("role", "dialog");
+      if (secondaryBtn) {
+        secondaryBtn.classList.add("hidden");
+      }
       modal.removeEventListener("click", onBackdropClick);
       confirmBtn?.removeEventListener("click", onConfirm);
+      secondaryBtn?.removeEventListener("click", onSecondary);
       cancelBtn?.removeEventListener("click", onCancel);
       closeBtn?.removeEventListener("click", onCancel);
       copyBtn?.removeEventListener("click", onCopy);
@@ -21412,12 +21605,18 @@ function showPaiModal(options = {}) {
     _paiModalActiveClose = cleanup;
 
     const onConfirm = () => {
-      if (mode === "prompt") {
+      if (options.confirmResult !== undefined) {
+        cleanup(options.confirmResult);
+      } else if (mode === "prompt") {
         const promptValue = inputEl ? inputEl.value : "";
         cleanup(promptValue);
       } else {
         cleanup(true);
       }
+    };
+
+    const onSecondary = () => {
+      cleanup(options.secondaryResult !== undefined ? options.secondaryResult : "secondary");
     };
 
     const onInputToggle = () => {
@@ -21429,7 +21628,11 @@ function showPaiModal(options = {}) {
     };
 
     const onCancel = () => {
-      cleanup(mode === "prompt" ? null : false);
+      if (options.cancelResult !== undefined) {
+        cleanup(options.cancelResult);
+      } else {
+        cleanup(mode === "prompt" ? null : false);
+      }
     };
 
     const onCopy = async () => {
@@ -21460,6 +21663,7 @@ function showPaiModal(options = {}) {
 
     modal.addEventListener("click", onBackdropClick);
     confirmBtn?.addEventListener("click", onConfirm);
+    secondaryBtn?.addEventListener("click", onSecondary);
     cancelBtn?.addEventListener("click", onCancel);
     closeBtn?.addEventListener("click", onCancel);
     copyBtn?.addEventListener("click", onCopy);
@@ -21547,6 +21751,271 @@ function updateActiveProjectUI() {
   }
 }
 
+function normalizeWorkspaceRelPath(relPath) {
+  return String(relPath || "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^(\.\/)+/, "")
+    .replace(/^\/+/, "");
+}
+
+function findMatchingWorkspaceFile(candidateRelPath) {
+  const target = normalizeWorkspaceRelPath(candidateRelPath).toLowerCase();
+  if (!target) return "";
+  for (const rel of activeProjectFiles) {
+    if (normalizeWorkspaceRelPath(rel).toLowerCase() === target) {
+      return rel;
+    }
+  }
+  return "";
+}
+
+function hasUnsavedProjectEditorChanges() {
+  return Boolean(
+    projectEditorState.filePath &&
+    (projectEditorState.isDirty || projectEditorState.isNewUnsaved)
+  );
+}
+
+function announceProjectEditorState(message, isError = false) {
+  const text = String(message || "").trim();
+  if (!text) return;
+  if (editorStatusLive) {
+    editorStatusLive.textContent = text;
+  }
+  if (text === lastAnnouncedEditorState && !isError) return;
+  lastAnnouncedEditorState = text;
+  if (typeof window !== "undefined" && window.HugurA11y) {
+    if (isError && typeof window.HugurA11y.announceAlert === "function") {
+      window.HugurA11y.announceAlert(text);
+    } else if (typeof window.HugurA11y.announceStatus === "function") {
+      window.HugurA11y.announceStatus(text);
+    }
+  }
+}
+
+function syncProjectEditorUI() {
+  const hasFile = Boolean(projectEditorState.filePath);
+  const showUnsaved = Boolean(hasFile && (projectEditorState.isDirty || projectEditorState.isNewUnsaved));
+  const matchesActiveProject = Boolean(
+    projectEditorState.projectPath &&
+    activeProjectPath &&
+    pathsMatch(projectEditorState.projectPath, activeProjectPath)
+  );
+
+  if (currentOpenFilename) {
+    currentOpenFilename.textContent = hasFile ? projectEditorState.filePath : "Select a file to view or edit";
+  }
+
+  if (editorDirtyBadge) {
+    editorDirtyBadge.classList.toggle("hidden", !showUnsaved);
+  }
+
+  if (editorLoadErrorBanner && editorLoadErrorText) {
+    if (projectEditorState.loadError) {
+      editorLoadErrorText.textContent = projectEditorState.loadError;
+      editorLoadErrorBanner.classList.remove("hidden");
+    } else {
+      editorLoadErrorText.textContent = "";
+      editorLoadErrorBanner.classList.add("hidden");
+    }
+  }
+
+  if (codeEditorTextarea) {
+    const shouldBeReadOnly = !hasFile || projectEditorState.isLoading || Boolean(projectEditorState.loadError);
+    if (shouldBeReadOnly) {
+      codeEditorTextarea.setAttribute("readonly", "true");
+    } else {
+      codeEditorTextarea.removeAttribute("readonly");
+    }
+  }
+
+  if (btnSaveFile) {
+    const canSave = Boolean(
+      hasFile &&
+      matchesActiveProject &&
+      !projectEditorState.isLoading &&
+      !projectEditorState.isSaving &&
+      !projectEditorState.loadError &&
+      (projectEditorState.isDirty || projectEditorState.isNewUnsaved)
+    );
+    btnSaveFile.disabled = !canSave;
+    btnSaveFile.setAttribute("aria-busy", projectEditorState.isSaving ? "true" : "false");
+  }
+
+  if (btnSaveFileLabel) {
+    btnSaveFileLabel.textContent = projectEditorState.isSaving ? "Saving..." : "Save Changes";
+  }
+
+  document.querySelectorAll(".file-item").forEach((el) => {
+    const isCurrent = Boolean(
+      hasFile &&
+      matchesActiveProject &&
+      ((el.dataset && el.dataset.relPath === projectEditorState.filePath) || el.title === projectEditorState.filePath)
+    );
+    el.classList.toggle("active", isCurrent);
+    el.classList.toggle("is-dirty", isCurrent && showUnsaved);
+    el.setAttribute("aria-current", isCurrent ? "true" : "false");
+    const existingDot = el.querySelector(".file-item-dirty-dot");
+    if (isCurrent && showUnsaved) {
+      if (!existingDot) {
+        const dot = document.createElement("span");
+        dot.className = "file-item-dirty-dot";
+        dot.setAttribute("aria-hidden", "true");
+        el.appendChild(dot);
+      }
+    } else if (existingDot) {
+      existingDot.remove();
+    }
+  });
+}
+
+function resetProjectEditorState() {
+  projectEditorLoadSeq += 1;
+  projectEditorState.projectPath = "";
+  projectEditorState.filePath = "";
+  projectEditorState.savedContent = "";
+  projectEditorState.isDirty = false;
+  projectEditorState.isNewUnsaved = false;
+  projectEditorState.isLoading = false;
+  projectEditorState.isSaving = false;
+  projectEditorState.loadError = "";
+  lastAnnouncedEditorState = "";
+
+  if (codeEditorTextarea) {
+    codeEditorTextarea.value = "";
+    codeEditorTextarea.placeholder = "File content will appear here when opened...";
+  }
+  syncProjectEditorUI();
+}
+
+async function saveCurrentProjectFile() {
+  if (projectEditorState.isSaving || projectEditorState.isLoading) {
+    return false;
+  }
+  const targetProjectPath = projectEditorState.projectPath;
+  const targetFilePath = projectEditorState.filePath;
+  if (!targetProjectPath || !targetFilePath || projectEditorState.loadError) {
+    return false;
+  }
+  if (!activeProjectPath || !pathsMatch(targetProjectPath, activeProjectPath)) {
+    const msg = "Save blocked: the open file does not belong to the active project workspace.";
+    showToast(msg, "error", "Workspace Mismatch");
+    announceProjectEditorState(msg, true);
+    return false;
+  }
+  if (!projectEditorState.isDirty && !projectEditorState.isNewUnsaved) {
+    return true;
+  }
+
+  const contentToSave = codeEditorTextarea ? codeEditorTextarea.value : "";
+  projectEditorState.isSaving = true;
+  syncProjectEditorUI();
+  announceProjectEditorState(`Saving ${targetFilePath}...`);
+
+  try {
+    const res = await fetch(`${API_BASE}/api/projects/file/save`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        path: targetProjectPath,
+        file: targetFilePath,
+        content: contentToSave,
+      }),
+    });
+    const data = await res.json();
+    const stillSameFile =
+      pathsMatch(projectEditorState.projectPath, targetProjectPath) &&
+      projectEditorState.filePath === targetFilePath;
+
+    if (res.ok && data && data.success === true) {
+      if (stillSameFile) {
+        projectEditorState.savedContent = contentToSave;
+        projectEditorState.isNewUnsaved = false;
+        projectEditorState.isDirty = Boolean(
+          codeEditorTextarea && codeEditorTextarea.value !== projectEditorState.savedContent
+        );
+      }
+      showToast(`Saved file "${targetFilePath}" successfully!`, "success", "File Saved");
+      announceProjectEditorState(`Saved ${targetFilePath}.`);
+      loadProjectFiles(targetProjectPath);
+      return true;
+    }
+
+    const errMsg = (data && data.error) || `Failed to save file (HTTP ${res.status})`;
+    showToast(errMsg, "error");
+    announceProjectEditorState(errMsg, true);
+    return false;
+  } catch (err) {
+    const errMsg = `Save error: ${err.message}`;
+    showToast(errMsg, "error");
+    announceProjectEditorState(errMsg, true);
+    return false;
+  } finally {
+    projectEditorState.isSaving = false;
+    syncProjectEditorUI();
+  }
+}
+
+async function confirmProjectEditorTransition(actionDescription) {
+  if (projectEditorState.isSaving) {
+    showToast("Please wait for the current file save to finish.", "warning");
+    return false;
+  }
+  if (!hasUnsavedProjectEditorChanges()) {
+    return true;
+  }
+  const projectLabel = activeProjectName || projectEditorState.projectPath || "this workspace";
+  const choice = await showPaiModal({
+    title: "Unsaved Changes",
+    badge: "Editor",
+    message: `${projectEditorState.filePath} has unsaved edits in ${projectLabel}. Save your changes before ${actionDescription}?`,
+    cancelText: "Cancel",
+    cancelResult: "cancel",
+    secondaryText: "Discard Changes",
+    secondaryDanger: true,
+    secondaryResult: "discard",
+    confirmText: "Save & Continue",
+    confirmResult: "save",
+  });
+  if (choice === "discard") {
+    return true;
+  }
+  if (choice === "save") {
+    return await saveCurrentProjectFile();
+  }
+  return false;
+}
+
+async function ensureActiveProjectFilesLoaded(folderPath) {
+  if (!folderPath) return;
+  if (pathsMatch(activeProjectFilesPath, folderPath) && activeProjectFiles.length > 0) {
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
+    const data = await res.json();
+    if (res.ok && data && data.success && Array.isArray(data.files) && pathsMatch(folderPath, activeProjectPath)) {
+      activeProjectFiles = data.files
+        .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
+        .filter(Boolean);
+      activeProjectFilesPath = folderPath;
+    }
+  } catch (_) {}
+}
+
+async function openDeliverableProjectFile(projPath, filePath) {
+  const targetProject = projPath || activeProjectPath;
+  switchTab("projects");
+  if (!filePath) return false;
+  if (targetProject && !pathsMatch(targetProject, activeProjectPath)) {
+    const activated = await activateProject(targetProject);
+    if (!activated) return false;
+    return await openProjectFile(targetProject, filePath, null, { skipUnsavedGuard: true });
+  }
+  return await openProjectFile(targetProject, filePath);
+}
+
 async function loadProjectFiles(folderPath) {
   if (!folderPath) return;
   fileTreeContainer.innerHTML = `<div class="file-tree-empty text-muted">Loading project files...</div>`;
@@ -21554,6 +22023,12 @@ async function loadProjectFiles(folderPath) {
     const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
     const data = await res.json();
     if (data.success) {
+      if (pathsMatch(folderPath, activeProjectPath)) {
+        activeProjectFiles = (data.files || [])
+          .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
+          .filter(Boolean);
+        activeProjectFilesPath = folderPath;
+      }
       renderFileTree(data.files, folderPath);
     } else {
       fileTreeContainer.innerHTML = `<div class="file-tree-empty error-text">${escapeHtml(data.error)}</div>`;
@@ -21576,18 +22051,30 @@ function renderFileTree(files, basePath) {
 
   fileTreeContainer.innerHTML = "";
   const fragment = document.createDocumentFragment();
+  const isDirtyOpen = typeof hasUnsavedProjectEditorChanges === "function" ? hasUnsavedProjectEditorChanges() : false;
+  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof currentOpenFile !== "undefined" ? currentOpenFile : "");
+  const openEditorProj = typeof projectEditorState !== "undefined" ? projectEditorState.projectPath : "";
 
   files.forEach((f) => {
     const relPath = typeof f === "string" ? f : (f.relative_path || f.name);
     const displayName = typeof f === "string" ? f : (f.relative_path || f.name);
-    const isCurrent = relPath === currentOpenFile;
+    const projectMatches =
+      !openEditorProj ||
+      (typeof pathsMatch === "function" ? pathsMatch(basePath, openEditorProj) : basePath === openEditorProj);
+    const isCurrent = Boolean(openEditorFile && projectMatches && relPath === openEditorFile);
     const item = document.createElement("button");
     item.type = "button";
-    item.className = `file-item ${isCurrent ? "active" : ""}`;
+    item.className = `file-item ${isCurrent ? "active" : ""}${isCurrent && isDirtyOpen ? " is-dirty" : ""}`;
     item.title = relPath;
     item.dataset.relPath = relPath;
     item.setAttribute("aria-current", isCurrent ? "true" : "false");
     item.innerHTML = `${SVG_ICONS.file} <span class="font-mono-target">${escapeHtml(displayName)}</span>`;
+    if (isCurrent && isDirtyOpen) {
+      const dot = document.createElement("span");
+      dot.className = "file-item-dirty-dot";
+      dot.setAttribute("aria-hidden", "true");
+      item.appendChild(dot);
+    }
     item.addEventListener("click", () => openProjectFile(basePath, relPath, item));
     fragment.appendChild(item);
   });
@@ -21595,43 +22082,141 @@ function renderFileTree(files, basePath) {
   fileTreeContainer.appendChild(fragment);
 }
 
-async function openProjectFile(basePath, filename, itemElem) {
-  if (!basePath || !filename) return;
+async function openProjectFile(basePath, filename, itemElem, options = {}) {
+  if (!basePath || !filename) return false;
   const relFile = typeof filename === "string" ? filename : (filename.relative_path || filename.name);
+  if (!relFile) return false;
 
-  let targetElem = itemElem || null;
-  document.querySelectorAll(".file-item").forEach(el => {
-    el.classList.remove("active");
-    el.setAttribute("aria-current", "false");
-    if (!targetElem && ((el.dataset && el.dataset.relPath === relFile) || el.title === relFile)) {
-      targetElem = el;
-    }
-  });
-  if (targetElem) {
-    targetElem.classList.add("active");
-    targetElem.setAttribute("aria-current", "true");
+  const editorState = typeof projectEditorState !== "undefined" ? projectEditorState : null;
+  const samePath = (a, b) => (typeof pathsMatch === "function" ? pathsMatch(a, b) : a === b);
+  const isSameOpenFile = Boolean(
+    editorState &&
+    samePath(basePath, editorState.projectPath) &&
+    relFile === editorState.filePath
+  );
+
+  if (isSameOpenFile && !editorState.loadError && !options.forceReload) {
+    return true;
   }
 
-  currentOpenFile = relFile;
-  currentOpenFilename.textContent = relFile;
-  codeEditorTextarea.value = "Loading file content...";
-  codeEditorTextarea.setAttribute("readonly", "true");
-  btnSaveFile.setAttribute("disabled", "true");
+  if (
+    !options.skipUnsavedGuard &&
+    (!isSameOpenFile || options.forceReload) &&
+    typeof confirmProjectEditorTransition === "function"
+  ) {
+    const canProceed = await confirmProjectEditorTransition(`opening ${relFile}`);
+    if (!canProceed) return false;
+  }
+
+  const loadSeq = typeof projectEditorLoadSeq === "number" ? ++projectEditorLoadSeq : 0;
+  if (editorState) {
+    editorState.projectPath = basePath;
+    editorState.filePath = relFile;
+    editorState.savedContent = "";
+    editorState.isDirty = false;
+    editorState.isNewUnsaved = false;
+    editorState.isLoading = true;
+    editorState.isSaving = false;
+    editorState.loadError = "";
+  } else if (typeof currentOpenFile !== "undefined") {
+    currentOpenFile = relFile;
+  }
+
+  if (codeEditorTextarea) {
+    codeEditorTextarea.value = "";
+    codeEditorTextarea.placeholder = "Loading file content...";
+  }
+  if (typeof syncProjectEditorUI === "function") {
+    syncProjectEditorUI();
+  } else {
+    let targetElem = itemElem || null;
+    document.querySelectorAll(".file-item").forEach((el) => {
+      el.classList.remove("active");
+      el.setAttribute("aria-current", "false");
+      if (!targetElem && ((el.dataset && el.dataset.relPath === relFile) || el.title === relFile)) {
+        targetElem = el;
+      }
+    });
+    if (targetElem) {
+      targetElem.classList.add("active");
+      targetElem.setAttribute("aria-current", "true");
+    }
+    if (currentOpenFilename) currentOpenFilename.textContent = relFile;
+    if (codeEditorTextarea) codeEditorTextarea.setAttribute("readonly", "true");
+    if (btnSaveFile) btnSaveFile.setAttribute("disabled", "true");
+  }
 
   try {
     const res = await fetch(`${API_BASE}/api/projects/file/content?path=${encodeURIComponent(basePath)}&file=${encodeURIComponent(relFile)}`);
     const data = await res.json();
-    if (data.success) {
-      codeEditorTextarea.value = data.content !== undefined ? data.content : "";
-      codeEditorTextarea.removeAttribute("readonly");
-      btnSaveFile.removeAttribute("disabled");
-    } else {
-      codeEditorTextarea.value = `// Notice: ${data.error || "Unable to display file content"}`;
-      showToast(data.error || "Could not open file", "warning", "File Notice");
+    if (typeof projectEditorLoadSeq === "number" && loadSeq !== projectEditorLoadSeq) return false;
+
+    if ((res.ok === undefined || res.ok) && data && data.success) {
+      const content = data.content !== undefined ? data.content : "";
+      if (editorState) {
+        editorState.savedContent = content;
+        editorState.isLoading = false;
+        editorState.isDirty = false;
+        editorState.isNewUnsaved = false;
+        editorState.loadError = "";
+      }
+      if (codeEditorTextarea) {
+        codeEditorTextarea.value = content;
+        codeEditorTextarea.placeholder = "File content will appear here when opened...";
+      }
+      if (typeof syncProjectEditorUI === "function") {
+        syncProjectEditorUI();
+      } else {
+        if (codeEditorTextarea) codeEditorTextarea.removeAttribute("readonly");
+      }
+      if (typeof announceProjectEditorState === "function") {
+        announceProjectEditorState(`Opened ${relFile}.`);
+      }
+      return true;
     }
+
+    const errMsg = (data && data.error) || `Unable to display file content (HTTP ${res.status})`;
+    if (editorState) {
+      editorState.isLoading = false;
+      editorState.savedContent = "";
+      editorState.isDirty = false;
+      editorState.isNewUnsaved = false;
+      editorState.loadError = errMsg;
+    }
+    if (codeEditorTextarea) {
+      codeEditorTextarea.value = "";
+      codeEditorTextarea.placeholder = "File could not be loaded.";
+    }
+    if (typeof syncProjectEditorUI === "function") {
+      syncProjectEditorUI();
+    }
+    showToast(errMsg, "warning", "File Notice");
+    if (typeof announceProjectEditorState === "function") {
+      announceProjectEditorState(`Failed to load ${relFile}: ${errMsg}`, true);
+    }
+    return false;
   } catch (err) {
-    codeEditorTextarea.value = `// Connection error: ${err.message}`;
+    if (typeof projectEditorLoadSeq === "number" && loadSeq !== projectEditorLoadSeq) return false;
+    const errMsg = `Connection error: ${err.message}`;
+    if (editorState) {
+      editorState.isLoading = false;
+      editorState.savedContent = "";
+      editorState.isDirty = false;
+      editorState.isNewUnsaved = false;
+      editorState.loadError = errMsg;
+    }
+    if (codeEditorTextarea) {
+      codeEditorTextarea.value = "";
+      codeEditorTextarea.placeholder = "File could not be loaded.";
+    }
+    if (typeof syncProjectEditorUI === "function") {
+      syncProjectEditorUI();
+    }
     showToast(`Failed to load file: ${err.message}`, "error");
+    if (typeof announceProjectEditorState === "function") {
+      announceProjectEditorState(`Failed to load ${relFile}: ${errMsg}`, true);
+    }
+    return false;
   }
 }
 
@@ -28799,8 +29384,8 @@ function renderInstalledModels(models) {
       </div>
       <div class="model-actions">
         ${!m.is_active ? (isLowHeadroom
-          ? `<button class="btn btn-secondary btn-sm btn-optimize-activate-model" data-name="${escapeHtml(m.name)}" title="Free idle RAM/VRAM via Memory Optimizer before activating this model">Optimize &amp; Activate</button>`
-          : `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>`) : ""}
+          ? `<button type="button" class="btn btn-secondary btn-sm btn-optimize-activate-model" data-name="${escapeHtml(m.name)}" title="Free idle RAM/VRAM via Memory Optimizer before activating this model">Optimize &amp; Activate</button>`
+          : `<button type="button" class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>`) : ""}
         ${(isGguf || String(m.name || "").toLowerCase().endsWith(".gguf") || String(m.path || "").toLowerCase().endsWith(".gguf"))
           ? `<button type="button" class="btn btn-secondary btn-sm btn-load-settings-model" data-name="${escapeHtml(m.name)}" title="Configure context length, GPU offload layers, KV cache, Idle TTL, and Auto-Evict">Load Settings</button>`
           : ""}
@@ -37452,8 +38037,7 @@ document.addEventListener("click", (e) => {
   if (teamFilePill) {
     const projectPath = teamFilePill.dataset.projectPath || "";
     const filePath = teamFilePill.dataset.filePath || "";
-    switchTab("projects");
-    openProjectFile(projectPath, filePath);
+    openDeliverableProjectFile(projectPath, filePath);
     return;
   }
 
@@ -37924,9 +38508,11 @@ function setupDesktopContextMenu() {
       (e.ctrlKey && ["u", "U", "s", "S", "p", "P"].includes(e.key))
     ) {
       // Allow Ctrl+S specifically inside code editor to save file
-      if ((e.key === "s" || e.key === "S") && currentTab === "projects" && !btnSaveFile?.disabled) {
+      if ((e.key === "s" || e.key === "S") && currentTab === "projects") {
         e.preventDefault();
-        btnSaveFile?.click();
+        if (!btnSaveFile?.disabled) {
+          saveCurrentProjectFile();
+        }
         return;
       }
       e.preventDefault();
@@ -43930,10 +44516,14 @@ async function openModelLoadSettingsDrawer(modelName) {
   _modelLoadDrawerState.lastTriggerEl = document.activeElement;
   _modelLoadDrawerState.modelName = String(modelName);
 
-  // Close VRAM inspector drawer if open to keep single right-hand drawer ergonomics
-  const vramDrawer = document.getElementById("vram-inspector-drawer");
-  if (vramDrawer && !vramDrawer.classList.contains("hidden")) {
-    vramDrawer.classList.add("hidden");
+  // Coordinate with other right-hand drawers so only one interactive drawer is open
+  if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("model-load-settings");
+  } else {
+    const vramDrawer = document.getElementById("vram-inspector-drawer");
+    if (vramDrawer && !vramDrawer.classList.contains("hidden")) {
+      vramDrawer.classList.add("hidden");
+    }
   }
 
   const nameEl = document.getElementById("load-settings-model-name");
@@ -43955,19 +44545,19 @@ async function openModelLoadSettingsDrawer(modelName) {
   if (closeBtn) closeBtn.focus();
 }
 
-function closeModelLoadSettingsDrawer() {
+function closeModelLoadSettingsDrawer(opts = {}) {
   const drawer = document.getElementById("model-load-settings-drawer");
   if (!drawer) return;
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
   if (
+    opts.restoreFocus !== false &&
     _modelLoadDrawerState.lastTriggerEl &&
     typeof _modelLoadDrawerState.lastTriggerEl.focus === "function"
   ) {
     _modelLoadDrawerState.lastTriggerEl.focus();
   }
 }
-
 // ======================================================================
 // INLINE MULTI-MODEL COMPARE (ConversationDAG Sibling Columns + Council Merge)
 // =============================================================================
@@ -44580,6 +45170,9 @@ async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsg
     custom_system_prompt: activeInfParams.custom_system_prompt,
     collection_ids: [...activeRagCollectionIds],
   };
+  if (typeof isTemporarySession === "function" && isTemporarySession(targetSessionId)) {
+    payload.ephemeral = true;
+  }
 
   try {
     const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
@@ -44816,6 +45409,9 @@ async function retryCompareColumn(cardEl, colIdx) {
     regenerate: Boolean(state.userTurnId),
     is_council_mode: false,
   };
+  if (typeof isTemporarySession === "function" && isTemporarySession(payload.session_id)) {
+    payload.ephemeral = true;
+  }
 
   try {
     const res = await fetch(`${API_BASE}/api/chat/submit`, {
@@ -44884,16 +45480,21 @@ async function mergeCompareWithCouncil(cardEl) {
   state.merging = true;
   _updateCompareCardFooterState(cardEl);
   try {
+    const mergeSessionId = state.sessionId || activeSessionId;
+    const mergeBody = {
+      session_id: mergeSessionId,
+      compare_group_id: state.compareGroupId || "",
+      user_turn_id: state.userTurnId || "",
+      prompt: state.prompt || "",
+      responses,
+    };
+    if (typeof isTemporarySession === "function" && isTemporarySession(mergeSessionId)) {
+      mergeBody.ephemeral = true;
+    }
     const res = await fetch(`${API_BASE}/api/chat/compare/merge`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        session_id: state.sessionId || activeSessionId,
-        compare_group_id: state.compareGroupId || "",
-        user_turn_id: state.userTurnId || "",
-        prompt: state.prompt || "",
-        responses,
-      }),
+      body: JSON.stringify(mergeBody),
     });
     const data = await res.json();
     if (!res.ok || !data.success || !data.council_result) {
