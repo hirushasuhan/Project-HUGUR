@@ -1510,7 +1510,11 @@ class WorkspaceGraphBridge:
                 )
                 self._file_resolved_edges[rel] = new_edges
 
-            if old_edges == new_edges and not is_deleted:
+            if (
+                old_edges == new_edges
+                and not is_deleted
+                and rel in self._file_edge_spans
+            ):
                 continue
 
             for ed in old_edges:
@@ -1580,7 +1584,11 @@ class WorkspaceGraphBridge:
                     prev_span = self._file_edge_spans.get(
                         self._ordered_files[earliest_idx - 1]
                     )
-                    cursor = prev_span[1] if prev_span is not None else 0
+                    if prev_span is None:
+                        earliest_idx = 0
+                        cursor = 0
+                    else:
+                        cursor = prev_span[1]
                 for idx in range(earliest_idx, len(self._ordered_files)):
                     f = self._ordered_files[idx]
                     elen = len(self._file_resolved_edges.get(f, ()))
@@ -2397,21 +2405,6 @@ class WorkspaceGraphBridge:
         if t is not None and t.is_alive():
             t.join(timeout=timeout)
 
-    def _save_graph_files(self, file_cache: Dict[str, Any]) -> None:
-        _atomic_write_json(self.cache_path, file_cache)
-        _atomic_write_json(
-            self.graph_path,
-            {
-                "version": 1,
-                "workspace": str(self.root),
-                "nodes": [
-                    {"id": nid, **nd, "community": self.communities.get(nid, 0)}
-                    for nid, nd in self.nodes.items()
-                ],
-                "links": self.edges,
-            },
-        )
-
     def _replay_delta_journal(self) -> bool:
         """Replays any uncompacted delta.jsonl entries on top of file_cache.json."""
         if not self.delta_path.is_file() or ingest._is_symlink_or_reparse(
@@ -2498,126 +2491,133 @@ class WorkspaceGraphBridge:
             self._last_topo_hash = ""
 
     def all_symbol_names(self) -> List[str]:
-        return [
-            str(nd.get("label") or "")
-            for nd in self.nodes.values()
-            if nd.get("kind") != "doc_section" and nd.get("label")
-        ]
+        with self._lock:
+            return [
+                str(nd.get("label") or "")
+                for nd in self.nodes.values()
+                if nd.get("kind") != "doc_section" and nd.get("label")
+            ]
 
     def god_nodes(self, limit: int = 8) -> List[Dict[str, Any]]:
-        ranked: List[Tuple[int, str, Dict[str, Any]]] = []
-        for nid, nd in self.nodes.items():
-            lbl = str(nd.get("label") or "")
-            if lbl.lower() in _BUILTIN_NOISE_LABELS or nd.get("kind") in (
-                "file",
-                "doc",
-            ):
-                continue
-            deg = len(self.adj_out.get(nid, ())) + len(self.adj_in.get(nid, ()))
-            if deg > 0:
-                ranked.append((deg, nid, nd))
-        ranked.sort(key=lambda x: (-x[0], x[1]))
-        return [
-            {
-                "id": nid,
-                "label": nd.get("label"),
-                "source_file": nd.get("source_file"),
-                "line": nd.get("line", 1),
-                "degree": deg,
-                "community": self.communities.get(nid, 0),
-            }
-            for deg, nid, nd in ranked[:limit]
-        ]
+        with self._lock:
+            ranked: List[Tuple[int, str, Dict[str, Any]]] = []
+            for nid, nd in self.nodes.items():
+                lbl = str(nd.get("label") or "")
+                if lbl.lower() in _BUILTIN_NOISE_LABELS or nd.get("kind") in (
+                    "file",
+                    "doc",
+                ):
+                    continue
+                deg = len(self.adj_out.get(nid, ())) + len(self.adj_in.get(nid, ()))
+                if deg > 0:
+                    ranked.append((deg, nid, nd))
+            ranked.sort(key=lambda x: (-x[0], x[1]))
+            return [
+                {
+                    "id": nid,
+                    "label": nd.get("label"),
+                    "source_file": nd.get("source_file"),
+                    "line": nd.get("line", 1),
+                    "degree": deg,
+                    "community": self.communities.get(nid, 0),
+                }
+                for deg, nid, nd in ranked[:limit]
+            ]
 
     def surprising_connections(self, limit: int = 8) -> List[Dict[str, Any]]:
-        bridges: List[Dict[str, Any]] = []
-        for ed in self.edges:
-            if ed["relation"] in ("defines", "contains_doc"):
-                continue
-            u, v = ed["source"], ed["target"]
-            cu = self.communities.get(u, -1)
-            cv = self.communities.get(v, -1)
-            if cu != cv and cu >= 0 and cv >= 0:
-                bridges.append(
-                    {
-                        "source": u,
-                        "target": v,
-                        "relation": ed["relation"],
-                        "source_community": cu,
-                        "target_community": cv,
-                        "confidence": ed.get("confidence", "EXTRACTED"),
-                    }
-                )
-        return bridges[:limit]
+        with self._lock:
+            bridges: List[Dict[str, Any]] = []
+            for ed in self.edges:
+                if ed["relation"] in ("defines", "contains_doc"):
+                    continue
+                u, v = ed["source"], ed["target"]
+                cu = self.communities.get(u, -1)
+                cv = self.communities.get(v, -1)
+                if cu != cv and cu >= 0 and cv >= 0:
+                    bridges.append(
+                        {
+                            "source": u,
+                            "target": v,
+                            "relation": ed["relation"],
+                            "source_community": cu,
+                            "target_community": cv,
+                            "confidence": ed.get("confidence", "EXTRACTED"),
+                        }
+                    )
+            return bridges[:limit]
 
     def find_import_cycles(self, limit: int = 6) -> List[List[str]]:
-        cycles: List[List[str]] = []
-        state: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
-        stack: List[str] = []
+        with self._lock:
+            cycles: List[List[str]] = []
+            state: Dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+            stack: List[str] = []
 
-        def _dfs(u: str) -> None:
-            if len(cycles) >= limit:
-                return
-            state[u] = 1
-            stack.append(u)
-            for v, rel in self.adj_out.get(u, ()):
-                if rel != "imports":
-                    continue
-                st = state.get(v, 0)
-                if st == 1:
-                    idx = stack.index(v)
-                    cycles.append(stack[idx:] + [v])
-                elif st == 0:
-                    _dfs(v)
-            stack.pop()
-            state[u] = 2
+            def _dfs(u: str) -> None:
+                if len(cycles) >= limit:
+                    return
+                state[u] = 1
+                stack.append(u)
+                for v, rel in self.adj_out.get(u, ()):
+                    if rel != "imports":
+                        continue
+                    st = state.get(v, 0)
+                    if st == 1:
+                        idx = stack.index(v)
+                        cycles.append(stack[idx:] + [v])
+                    elif st == 0:
+                        _dfs(v)
+                stack.pop()
+                state[u] = 2
 
-        for nid in sorted(self.nodes.keys()):
-            if state.get(nid, 0) == 0 and len(cycles) < limit:
-                _dfs(nid)
-        return cycles
+            for nid in sorted(self.nodes.keys()):
+                if state.get(nid, 0) == 0 and len(cycles) < limit:
+                    _dfs(nid)
+            return cycles
 
     def affected(self, changed_files: Sequence[str], hops: int = 2) -> AffectedReport:
         """Traces blast-radius impact across callers, importers, and test modules."""
-        norm_targets = {
-            str(f).replace("\\", "/").lstrip("./").lower() for f in changed_files if f
-        }
-        seeds: List[str] = []
-        for nid, nd in self.nodes.items():
-            sf = str(nd.get("source_file") or "").lower()
-            if sf in norm_targets or any(
-                sf.endswith("/" + t) or sf == t for t in norm_targets
-            ):
-                seeds.append(nid)
-
-        visited: Set[str] = set(seeds)
-        q: deque[Tuple[str, int]] = deque((s, 0) for s in seeds)
-        while q:
-            cur, dist = q.popleft()
-            if dist >= hops:
-                continue
-            for nxt, _rel in list(self.adj_in.get(cur) or ()) + list(
-                self.adj_out.get(cur) or ()
-            ):
-                if nxt not in visited:
-                    visited.add(nxt)
-                    q.append((nxt, dist + 1))
-
-        aff_files = sorted(
-            {
-                str(self.nodes[n].get("source_file") or "")
-                for n in visited
-                if n in self.nodes
+        with self._lock:
+            norm_targets = {
+                str(f).replace("\\", "/").lstrip("./").lower()
+                for f in changed_files
+                if f
             }
-        )
-        aff_tests = [f for f in aff_files if "test" in f.lower()]
-        return AffectedReport(
-            seeds=seeds,
-            affected_nodes=sorted(visited),
-            affected_files=aff_files,
-            affected_tests=aff_tests,
-            cycles_detected=self.find_import_cycles(limit=4),
-        )
+            seeds: List[str] = []
+            for nid, nd in self.nodes.items():
+                sf = str(nd.get("source_file") or "").lower()
+                if sf in norm_targets or any(
+                    sf.endswith("/" + t) or sf == t for t in norm_targets
+                ):
+                    seeds.append(nid)
+
+            visited: Set[str] = set(seeds)
+            q: deque[Tuple[str, int]] = deque((s, 0) for s in seeds)
+            while q:
+                cur, dist = q.popleft()
+                if dist >= hops:
+                    continue
+                for nxt, _rel in list(self.adj_in.get(cur) or ()) + list(
+                    self.adj_out.get(cur) or ()
+                ):
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        q.append((nxt, dist + 1))
+
+            aff_files = sorted(
+                {
+                    str(self.nodes[n].get("source_file") or "")
+                    for n in visited
+                    if n in self.nodes
+                }
+            )
+            aff_tests = [f for f in aff_files if "test" in f.lower()]
+            return AffectedReport(
+                seeds=seeds,
+                affected_nodes=sorted(visited),
+                affected_files=aff_files,
+                affected_tests=aff_tests,
+                cycles_detected=self.find_import_cycles(limit=4),
+            )
 
     def query_context(
         self,
@@ -2630,181 +2630,189 @@ class WorkspaceGraphBridge:
     ) -> GraphQueryPack:
         """Token-budgeted, seed-first + file-first subgraph retrieval with Reflect overlay."""
         t0 = time.perf_counter()
-        if not self.nodes:
-            return GraphQueryPack(text="", query_ms=0.0)
+        with self._lock:
+            if not self.nodes:
+                return GraphQueryPack(text="", query_ms=0.0)
 
-        terms = [
-            t.lower()
-            for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
-            if t.lower() not in _RELATIONAL_INTENT_VERBS
-        ]
-        scores: Dict[str, float] = {}
-        if seeds:
-            seed_ids = [s for s in seeds if s in self.nodes]
-        else:
-            if len(self._node_search_meta) != len(self.nodes):
-                self._rebuild_search_indexes()
-            term_counts = Counter(terms)
-            meta = self._node_search_meta
-            exact_idx = self._exact_label
-            lbl_bi = self._label_bigrams
-            lbl_tri = self._label_trigrams
-            path_bi = self._path_bigrams
-            path_tri = self._path_trigrams
+            terms = [
+                t.lower()
+                for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
+                if t.lower() not in _RELATIONAL_INTENT_VERBS
+            ]
+            scores: Dict[str, float] = {}
+            if seeds:
+                seed_ids = [s for s in seeds if s in self.nodes]
+            else:
+                if len(self._node_search_meta) != len(self.nodes):
+                    self._rebuild_search_indexes()
+                term_counts = Counter(terms)
+                meta = self._node_search_meta
+                exact_idx = self._exact_label
+                lbl_bi = self._label_bigrams
+                lbl_tri = self._label_trigrams
+                path_bi = self._path_bigrams
+                path_tri = self._path_trigrams
 
-            for term, cnt in term_counts.items():
-                tlen = len(term)
-                exact_hits = exact_idx.get(term)
-                if exact_hits:
-                    add_exact = 5.0 * cnt
-                    for nid in exact_hits:
-                        scores[nid] = scores.get(nid, 0.0) + add_exact
+                for term, cnt in term_counts.items():
+                    tlen = len(term)
+                    exact_hits = exact_idx.get(term)
+                    if exact_hits:
+                        add_exact = 5.0 * cnt
+                        for nid in exact_hits:
+                            scores[nid] = scores.get(nid, 0.0) + add_exact
 
-                lbl_cands = self._ngram_candidates(lbl_bi, lbl_tri, term)
-                if lbl_cands:
-                    add_lbl = 2.5 * cnt
-                    if tlen <= 3:
-                        if exact_hits:
-                            for nid in lbl_cands:
-                                if nid not in exact_hits:
+                    lbl_cands = self._ngram_candidates(lbl_bi, lbl_tri, term)
+                    if lbl_cands:
+                        add_lbl = 2.5 * cnt
+                        if tlen <= 3:
+                            if exact_hits:
+                                for nid in lbl_cands:
+                                    if nid not in exact_hits:
+                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
+                            else:
+                                for nid in lbl_cands:
                                     scores[nid] = scores.get(nid, 0.0) + add_lbl
                         else:
-                            for nid in lbl_cands:
-                                scores[nid] = scores.get(nid, 0.0) + add_lbl
-                    else:
-                        if exact_hits:
-                            for nid in lbl_cands:
-                                if nid not in exact_hits and term in meta[nid][0]:
-                                    scores[nid] = scores.get(nid, 0.0) + add_lbl
-                        else:
-                            for nid in lbl_cands:
-                                if term in meta[nid][0]:
-                                    scores[nid] = scores.get(nid, 0.0) + add_lbl
+                            if exact_hits:
+                                for nid in lbl_cands:
+                                    if nid not in exact_hits and term in meta[nid][0]:
+                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
+                            else:
+                                for nid in lbl_cands:
+                                    if term in meta[nid][0]:
+                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
 
-                path_cands = self._ngram_candidates(path_bi, path_tri, term)
-                if path_cands:
-                    add_path = 1.5 * cnt
-                    if tlen <= 3:
-                        for nid in path_cands:
-                            scores[nid] = scores.get(nid, 0.0) + add_path
-                    else:
-                        for nid in path_cands:
-                            if term in meta[nid][1]:
+                    path_cands = self._ngram_candidates(path_bi, path_tri, term)
+                    if path_cands:
+                        add_path = 1.5 * cnt
+                        if tlen <= 3:
+                            for nid in path_cands:
                                 scores[nid] = scores.get(nid, 0.0) + add_path
+                        else:
+                            for nid in path_cands:
+                                if term in meta[nid][1]:
+                                    scores[nid] = scores.get(nid, 0.0) + add_path
 
-            for nid in scores:
-                if meta[nid][2]:
-                    scores[nid] *= 0.8
+                for nid in scores:
+                    if meta[nid][2]:
+                        scores[nid] *= 0.8
 
-            top6 = heapq.nsmallest(6, scores.items(), key=lambda kv: (-kv[1], kv[0]))
-            seed_ids = [nid for nid, _ in top6]
+                top6 = heapq.nsmallest(
+                    6, scores.items(), key=lambda kv: (-kv[1], kv[0])
+                )
+                seed_ids = [nid for nid, _ in top6]
 
-        if not seed_ids:
-            return GraphQueryPack(
-                text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2)
+            if not seed_ids:
+                return GraphQueryPack(
+                    text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2)
+                )
+
+            visited: Dict[str, int] = {s: 0 for s in seed_ids}
+            frontier: deque[str] = deque(seed_ids)
+            while frontier:
+                cur = frontier.popleft() if mode == "bfs" else frontier.pop()
+                d = visited[cur]
+                if d >= depth:
+                    continue
+                for nxt, _rel in list(self.adj_out.get(cur) or ()) + list(
+                    self.adj_in.get(cur) or ()
+                ):
+                    if nxt not in visited:
+                        visited[nxt] = d + 1
+                        frontier.append(nxt)
+                    if len(visited) >= 80:
+                        break
+
+            overlay = self.reflector.build_node_overlay(
+                known_node_ids=set(visited.keys())
+            )
+            char_budget = max(450, int(token_budget) * 3)
+            ordered = sorted(
+                visited.keys(),
+                key=lambda n: (
+                    visited[n],
+                    -scores.get(n, 0.0),
+                    -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))),
+                    n,
+                ),
             )
 
-        visited: Dict[str, int] = {s: 0 for s in seed_ids}
-        frontier: deque[str] = deque(seed_ids)
-        while frontier:
-            cur = frontier.popleft() if mode == "bfs" else frontier.pop()
-            d = visited[cur]
-            if d >= depth:
-                continue
-            for nxt, _rel in list(self.adj_out.get(cur) or ()) + list(
-                self.adj_in.get(cur) or ()
-            ):
-                if nxt not in visited:
-                    visited[nxt] = d + 1
-                    frontier.append(nxt)
-                if len(visited) >= 80:
+            lines: List[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
+            used_chars = len(lines[0])
+            files_touched: Set[str] = set()
+            cluster_ids: Set[int] = set()
+            warnings: List[str] = []
+
+            for nid in ordered:
+                nd = self.nodes.get(nid)
+                if not nd:
+                    continue
+                sf = str(nd.get("source_file") or "")
+                if sf:
+                    files_touched.add(sf)
+                cid = self.communities.get(nid, 0)
+                cluster_ids.add(cid)
+                entry = f"- NODE `{nd.get('label')}` ({nd.get('kind')}, c={cid}) @ {sf}:{nd.get('line', 1)}"
+                out_rels = [
+                    f"->{self.nodes[v].get('label')}({r})"
+                    for v, r in self.adj_out.get(nid, ())[:3]
+                    if v in self.nodes
+                ]
+                if out_rels:
+                    entry += " | " + ", ".join(out_rels)
+                notes = overlay.get(nid)
+                if notes:
+                    entry += " | NOTES: " + " ; ".join(notes)
+                    warnings.extend(notes)
+
+                if used_chars + len(entry) + 1 > char_budget:
                     break
+                lines.append(entry)
+                used_chars += len(entry) + 1
 
-        overlay = self.reflector.build_node_overlay(known_node_ids=set(visited.keys()))
-        char_budget = max(450, int(token_budget) * 3)
-        ordered = sorted(
-            visited.keys(),
-            key=lambda n: (
-                visited[n],
-                -scores.get(n, 0.0),
-                -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))),
-                n,
-            ),
-        )
-
-        lines: List[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
-        used_chars = len(lines[0])
-        files_touched: Set[str] = set()
-        cluster_ids: Set[int] = set()
-        warnings: List[str] = []
-
-        for nid in ordered:
-            nd = self.nodes.get(nid)
-            if not nd:
-                continue
-            sf = str(nd.get("source_file") or "")
-            if sf:
-                files_touched.add(sf)
-            cid = self.communities.get(nid, 0)
-            cluster_ids.add(cid)
-            entry = f"- NODE `{nd.get('label')}` ({nd.get('kind')}, c={cid}) @ {sf}:{nd.get('line', 1)}"
-            out_rels = [
-                f"->{self.nodes[v].get('label')}({r})"
-                for v, r in self.adj_out.get(nid, ())[:3]
-                if v in self.nodes
-            ]
-            if out_rels:
-                entry += " | " + ", ".join(out_rels)
-            notes = overlay.get(nid)
-            if notes:
-                entry += " | NOTES: " + " ; ".join(notes)
-                warnings.extend(notes)
-
-            if used_chars + len(entry) + 1 > char_budget:
-                break
-            lines.append(entry)
-            used_chars += len(entry) + 1
-
-        return GraphQueryPack(
-            text="\n".join(lines),
-            seed_node_ids=seed_ids,
-            cluster_ids=sorted(cluster_ids),
-            files_touched=sorted(files_touched),
-            overlay_warnings=list(dict.fromkeys(warnings))[:6],
-            query_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-        )
+            return GraphQueryPack(
+                text="\n".join(lines),
+                seed_node_ids=seed_ids,
+                cluster_ids=sorted(cluster_ids),
+                files_touched=sorted(files_touched),
+                overlay_warnings=list(dict.fromkeys(warnings))[:6],
+                query_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            )
 
     def architecture_overview(self, token_budget: int = 1200) -> str:
         """Compact workspace map (god nodes + bridges + cycles) for PM/Architect sprint start."""
-        if not self.nodes:
-            return ""
-        gods = self.god_nodes(limit=6)
-        bridges = self.surprising_connections(limit=5)
-        cycles = self.find_import_cycles(limit=3)
-        parts = [
-            f"[GRAPHIFY ARCHITECTURE OVERVIEW: {len(self.nodes)} nodes, {len(self.edges)} edges, {len(set(self.communities.values()))} clusters]"
-        ]
-        if gods:
-            parts.append(
-                "God Nodes: "
-                + ", ".join(
-                    f"{g['label']} ({g['source_file']}:{g['line']}, deg={g['degree']})"
-                    for g in gods
+        with self._lock:
+            if not self.nodes:
+                return ""
+            gods = self.god_nodes(limit=6)
+            bridges = self.surprising_connections(limit=5)
+            cycles = self.find_import_cycles(limit=3)
+            parts = [
+                f"[GRAPHIFY ARCHITECTURE OVERVIEW: {len(self.nodes)} nodes, {len(self.edges)} edges, {len(set(self.communities.values()))} clusters]"
+            ]
+            if gods:
+                parts.append(
+                    "God Nodes: "
+                    + ", ".join(
+                        f"{g['label']} ({g['source_file']}:{g['line']}, deg={g['degree']})"
+                        for g in gods
+                    )
                 )
-            )
-        if bridges:
-            parts.append(
-                "Cross-Module Bridges: "
-                + "; ".join(
-                    f"{b['source']} -[{b['relation']}]-> {b['target']}" for b in bridges
+            if bridges:
+                parts.append(
+                    "Cross-Module Bridges: "
+                    + "; ".join(
+                        f"{b['source']} -[{b['relation']}]-> {b['target']}"
+                        for b in bridges
+                    )
                 )
-            )
-        if cycles:
-            parts.append(
-                "Import Cycles Warning: " + "; ".join(" -> ".join(c) for c in cycles)
-            )
-        out = "\n".join(parts)
-        return out[: token_budget * 3]
+            if cycles:
+                parts.append(
+                    "Import Cycles Warning: "
+                    + "; ".join(" -> ".join(c) for c in cycles)
+                )
+            out = "\n".join(parts)
+            return out[: token_budget * 3]
 
 
 class WorkspaceGraphWatcher:
@@ -2863,13 +2871,6 @@ class WorkspaceGraphWatcher:
                 rel = f"{rel_dir}/{name}" if rel_dir else name
                 stats_map[rel] = (st.st_mtime_ns, st.st_size)
         return stats_map
-
-    def _workspace_mtime_sig(self) -> Tuple[int, float]:
-        stats_map = self._scan_workspace_stats()
-        if not stats_map:
-            return (0, 0.0)
-        latest_ns = max(v[0] for v in stats_map.values())
-        return (len(stats_map), latest_ns / 1e9)
 
     def _poll_changed_paths(self) -> List[str]:
         cur_stats = self._scan_workspace_stats()

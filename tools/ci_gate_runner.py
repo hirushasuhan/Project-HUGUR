@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across four gate modes:
+structured pass (0) and fail (1) exit codes across five gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -15,22 +15,29 @@ structured pass (0) and fail (1) exit codes across four gate modes:
 - differential: Runs Rust-vs-Python differential suites under both
   `PAI_USE_RUST_CORE=0` and `PAI_USE_RUST_CORE=1` with minimum test floors
   (`>= 45`) and explicit skip allowlists.
+- browser-suite: Discovers all Playwright browser test modules under
+  `research/tests/` and `tests/`, sets `HUGUR_REQUIRE_BROWSER_TESTS=1`,
+  enforces zero skips, and enforces a minimum test floor (`>= 27`).
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import faulthandler
+import importlib.util
 import os
 import sys
 import unittest
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 TESTS_DIR = RESEARCH_DIR / "tests"
+ROOT_TESTS_DIR = REPO_ROOT / "tests"
 
 # Default minimum test floors per gate mode and platform.
 DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
@@ -45,6 +52,10 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
     "differential": {
         "win32": 45,
         "linux": 45,
+    },
+    "browser-suite": {
+        "win32": 27,
+        "linux": 27,
     },
 }
 
@@ -108,6 +119,7 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "sandbox-suite": 600,
     "full-suite": 1200,
     "differential": 600,
+    "browser-suite": 600,
 }
 
 DIFFERENTIAL_MODULES: tuple[str, ...] = (
@@ -193,10 +205,88 @@ def normalize_platform(platform_name: str | None = None) -> str:
 
 
 def ensure_research_paths() -> None:
-    """Ensures research/ and research/tests/ are on sys.path for consistent imports."""
-    for p in (str(TESTS_DIR), str(RESEARCH_DIR)):
+    """Ensures repo root, research/, and research/tests/ are on sys.path for consistent imports."""
+    for p in (str(REPO_ROOT), str(TESTS_DIR), str(RESEARCH_DIR)):
         if p not in sys.path:
             sys.path.insert(0, p)
+
+
+def is_playwright_test_file(path: Path) -> bool:
+    """Return True if a Python test file imports playwright or playwright_test_helper."""
+    try:
+        source = path.read_text(encoding="utf-8", errors="ignore")
+        tree = ast.parse(source, filename=str(path))
+    except (OSError, SyntaxError):
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.name
+                if (
+                    name == "playwright"
+                    or name.startswith("playwright.")
+                    or name
+                    in ("playwright_test_helper", "tools.playwright_test_helper")
+                ):
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if (
+                mod == "playwright"
+                or mod.startswith("playwright.")
+                or mod in ("playwright_test_helper", "tools.playwright_test_helper")
+            ):
+                return True
+            if mod == "tools" and any(
+                alias.name == "playwright_test_helper" for alias in node.names
+            ):
+                return True
+    return False
+
+
+def discover_browser_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all Playwright test modules under research/tests/ and tests/."""
+    discovered: list[Path] = []
+    search_dirs = (
+        repo_root / "research" / "tests",
+        repo_root / "tests",
+    )
+    for base_dir in search_dirs:
+        if not base_dir.is_dir():
+            continue
+        for candidate in sorted(base_dir.rglob("test_*.py")):
+            if "__pycache__" in candidate.parts:
+                continue
+            if is_playwright_test_file(candidate):
+                discovered.append(candidate)
+    return discovered
+
+
+def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> str:
+    """Compute a deterministic module name for a discovered browser test file."""
+    research_tests = repo_root / "research" / "tests"
+    try:
+        rel = test_file.relative_to(research_tests)
+        return ".".join(rel.with_suffix("").parts)
+    except ValueError:
+        pass
+    rel = test_file.relative_to(repo_root)
+    return ".".join(rel.with_suffix("").parts)
+
+
+def _load_browser_test_module(
+    test_file: Path, repo_root: Path = REPO_ROOT
+) -> ModuleType:
+    """Load a discovered browser test file by path to avoid research/tests vs tests/ shadowing."""
+    mod_name = _browser_test_module_name(test_file, repo_root=repo_root)
+    spec = importlib.util.spec_from_file_location(mod_name, test_file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not create module spec for {test_file}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def validate_test_result(
@@ -642,13 +732,109 @@ def run_differential(
                 setattr(bridge_mod, attr, val)
 
 
+def run_browser_suite(
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers and runs all Playwright browser test modules with zero skips and fail-closed enforcement."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["browser-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS["browser-suite"].get(plat, 27)
+    )
+    test_files = discover_browser_test_files(repo_root=repo_root)
+    if not test_files:
+        print(
+            "FATAL: browser-suite discovered 0 Playwright test modules under "
+            "research/tests/ and tests/",
+            file=sys.stderr,
+        )
+        return 1
+
+    ensure_research_paths()
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    orig_cwd = os.getcwd()
+    orig_require = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS")
+    try:
+        os.environ["HUGUR_REQUIRE_BROWSER_TESTS"] = "1"
+        os.chdir(str(repo_root))
+        print(f"=== DISCOVERED {len(test_files)} PLAYWRIGHT BROWSER TEST MODULE(S) ===")
+        for tf in test_files:
+            try:
+                rel_display = tf.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_display = str(tf)
+            print(f"  - {rel_display}")
+
+        loader = unittest.TestLoader()
+        suites: list[unittest.TestSuite] = []
+        for tf in test_files:
+            mod = _load_browser_test_module(tf, repo_root=repo_root)
+            suites.append(loader.loadTestsFromModule(mod))
+
+        all_suite = unittest.TestSuite(suites)
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(all_suite)
+    except Exception as exc:
+        print(
+            f"FATAL: Failed to discover or execute browser test suite: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+        if orig_require is not None:
+            os.environ["HUGUR_REQUIRE_BROWSER_TESTS"] = orig_require
+        else:
+            os.environ.pop("HUGUR_REQUIRE_BROWSER_TESTS", None)
+
+    gate_label = f"Browser test suite ({plat})"
+    passed, msg = validate_test_result(
+        result,
+        gate_label=gate_label,
+        min_tests=max(1, floor),
+        allow_any_skips=False,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Unified CI gate runner for Project HUGUR (sandbox-probe, sandbox-suite, full-suite, differential)."
+        description=(
+            "Unified CI gate runner for Project HUGUR "
+            "(sandbox-probe, sandbox-suite, full-suite, differential, browser-suite)."
+        )
     )
     parser.add_argument(
         "mode",
-        choices=("sandbox-probe", "sandbox-suite", "full-suite", "differential"),
+        choices=(
+            "sandbox-probe",
+            "sandbox-suite",
+            "full-suite",
+            "differential",
+            "browser-suite",
+        ),
         help="CI gate mode to execute.",
     )
     parser.add_argument(
@@ -681,7 +867,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
-            "defaults: sandbox-suite=600, full-suite=1200, differential=600)."
+            "defaults: sandbox-suite=600, full-suite=1200, differential=600, browser-suite=600)."
         ),
     )
     return parser
@@ -713,6 +899,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             platform_name=args.platform,
             min_tests=args.min_tests,
             extra_allowed_skips=args.allow_skip,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "browser-suite":
+        return run_browser_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
             verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )

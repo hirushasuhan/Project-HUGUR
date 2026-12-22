@@ -198,14 +198,11 @@ class TestDisclosureOverlayStaticContract(unittest.TestCase):
             self.assertEqual(el.get("tabindex"), "0")
             self.assertTrue(bool(el.get("aria-label") or el.get("aria-labelledby")))
 
-    def test_sd_mcp_table_headers_have_scope_col(self):
-        self.assertEqual(
-            len(self.inspector.sd_mcp_ths),
-            4,
-            "Expected 4 <th> elements inside .sd-mcp-table",
-        )
-        for th in self.inspector.sd_mcp_ths:
-            self.assertEqual(th.get("scope"), "col")
+    def test_sd_mcp_summary_list_has_accessible_role(self):
+        summary = self.inspector.by_id.get("sd-mcp-matrix-body")
+        self.assertIsNotNone(summary, "Missing #sd-mcp-matrix-body")
+        self.assertEqual(summary.get("role"), "list")
+        self.assertTrue(bool(summary.get("aria-label")))
 
     def test_toggle_buttons_have_initial_aria_pressed(self):
         log_filters = self.inspector.by_class.get("log-filter-btn", [])
@@ -589,7 +586,7 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
                 "() => window.DisclosureOverlayController.isOpen('engine-health-popover')"
             )
         )
-        self.page.click("#view-settings")
+        self.page.click("#main-content")
         self.assertFalse(
             self.page.evaluate(
                 "() => window.DisclosureOverlayController.isOpen('engine-health-popover')"
@@ -842,6 +839,201 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
             }"""
         )
         self.assertIn("approval", msg.lower())
+
+    def test_right_drawer_coordinator_mutual_exclusion_and_inert_negative_control(self):
+        # Verify RightDrawerCoordinator + DisclosureOverlayController mutual exclusion across
+        # all current right-side drawers without focus theft or inert/aria-hidden drift.
+        sequence = [
+            ("#btn-toggle-documents-drawer", "#documents-drawer", "collapsed"),
+            ("#btn-toggle-branches-drawer", "#branches-drawer", "collapsed"),
+            ("#btn-toggle-prompts-drawer", "#prompts-drawer", "collapsed"),
+            ("#security-drawer-toggle", "#security-verification-drawer", "collapsed"),
+            ("#btn-vram-inspector-toggle", "#vram-inspector-drawer", "hidden"),
+        ]
+        prev_panel = None
+        prev_cls = None
+        for trigger_sel, panel_sel, hidden_cls in sequence:
+            self.page.click(trigger_sel)
+            state = self.page.evaluate(
+                """([panelSel, hiddenCls, prevSel, prevCls]) => {
+                    const el = document.querySelector(panelSel);
+                    const prev = prevSel ? document.querySelector(prevSel) : null;
+                    return {
+                        open: Boolean(el && !el.classList.contains(hiddenCls)),
+                        inert: Boolean(el && (el.inert || el.hasAttribute('inert'))),
+                        ariaHidden: el ? el.getAttribute('aria-hidden') : null,
+                        prevClosed: prev ? prev.classList.contains(prevCls) : true,
+                        prevInert: prev ? Boolean(prev.inert || prev.hasAttribute('inert')) : true,
+                        prevAriaHidden: prev ? prev.getAttribute('aria-hidden') : 'true',
+                    };
+                }""",
+                [panel_sel, hidden_cls, prev_panel, prev_cls],
+            )
+            self.assertTrue(
+                state["open"], f"{panel_sel} failed to open via {trigger_sel}"
+            )
+            self.assertFalse(
+                state["inert"], f"{panel_sel} must not be inert while open"
+            )
+            self.assertEqual(state["ariaHidden"], "false")
+            self.assertTrue(
+                state["prevClosed"],
+                f"Opening {panel_sel} must collapse previous drawer {prev_panel}",
+            )
+            self.assertTrue(
+                state["prevInert"],
+                f"Collapsed previous drawer {prev_panel} must become inert",
+            )
+            self.assertEqual(state["prevAriaHidden"], "true")
+            prev_panel = panel_sel
+            prev_cls = hidden_cls
+
+        # Close final drawer via Escape and verify inert state restored
+        self.page.keyboard.press("Escape")
+        final_closed = self.page.evaluate(
+            """() => {
+                const el = document.getElementById('vram-inspector-drawer');
+                return Boolean(el && el.classList.contains('hidden') && el.inert && el.getAttribute('aria-hidden') === 'true');
+            }"""
+        )
+        self.assertTrue(
+            final_closed, "Escape must close #vram-inspector-drawer and restore inert"
+        )
+
+        # Browser negative control for inert state on #prompts-drawer and #documents-drawer:
+        # stripping `inert` from a collapsed aria-hidden="true" drawer must be caught by our audit.
+        for panel_id in ("documents-drawer", "prompts-drawer"):
+            violations = self.page.evaluate(
+                """(panelId) => {
+                    const el = document.getElementById(panelId);
+                    if (!el) return -1;
+                    el.inert = false;
+                    el.removeAttribute('inert');
+                    const focusables = el.querySelectorAll('button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])');
+                    let exposed = 0;
+                    for (const node of focusables) {
+                        if (!node.closest('[inert]')) exposed += 1;
+                    }
+                    // Restore inert immediately so subsequent tests stay clean
+                    el.inert = true;
+                    el.setAttribute('inert', '');
+                    return exposed;
+                }""",
+                panel_id,
+            )
+            self.assertGreater(
+                violations,
+                0,
+                f"Negative control failed: removing inert from collapsed #{panel_id} must expose focusable descendants",
+            )
+
+    def test_layered_popover_over_drawers_escape_dismissal_and_negative_control(self):
+        # Verify pressing Escape while a transient popover (#chat-options-popover) is open
+        # over #documents-drawer or #prompts-drawer closes ONLY the topmost popover first
+        # (keyboard dismissal negative control), leaving the underlying drawer open until a second Escape.
+        for trigger_sel, drawer_sel in (
+            ("#btn-toggle-documents-drawer", "#documents-drawer"),
+            ("#btn-toggle-prompts-drawer", "#prompts-drawer"),
+        ):
+            self.page.click(trigger_sel)
+            self.page.click("#btn-chat-options")
+            both_open = self.page.evaluate(
+                """(drawerSel) => {
+                    const d = document.querySelector(drawerSel);
+                    const p = document.getElementById('chat-options-popover');
+                    return {
+                        drawerOpen: Boolean(d && !d.classList.contains('collapsed')),
+                        popoverOpen: Boolean(p && !p.classList.contains('hidden')),
+                    };
+                }""",
+                drawer_sel,
+            )
+            self.assertTrue(both_open["drawerOpen"], f"{drawer_sel} should be open")
+            self.assertTrue(
+                both_open["popoverOpen"], "#chat-options-popover should be open"
+            )
+
+            # First Escape: MUST close only #chat-options-popover, NOT the underlying drawer
+            self.page.keyboard.press("Escape")
+            after_first_esc = self.page.evaluate(
+                """(drawerSel) => {
+                    const d = document.querySelector(drawerSel);
+                    const p = document.getElementById('chat-options-popover');
+                    return {
+                        drawerOpen: Boolean(d && !d.classList.contains('collapsed') && !d.inert),
+                        popoverClosed: Boolean(p && p.classList.contains('hidden') && p.inert),
+                        activeId: document.activeElement?.id || '',
+                    };
+                }""",
+                drawer_sel,
+            )
+            self.assertTrue(
+                after_first_esc["popoverClosed"],
+                f"First Escape must close #chat-options-popover over {drawer_sel}",
+            )
+            self.assertTrue(
+                after_first_esc["drawerOpen"],
+                f"Negative control: first Escape must NOT close underlying {drawer_sel}",
+            )
+            self.assertEqual(after_first_esc["activeId"], "btn-chat-options")
+
+            # Second Escape: closes the underlying drawer and restores focus to its trigger
+            self.page.keyboard.press("Escape")
+            after_second_esc = self.page.evaluate(
+                """(drawerSel) => {
+                    const d = document.querySelector(drawerSel);
+                    return {
+                        drawerClosed: Boolean(d && d.classList.contains('collapsed') && d.inert && d.getAttribute('aria-hidden') === 'true'),
+                        activeId: document.activeElement?.id || '',
+                    };
+                }""",
+                drawer_sel,
+            )
+            self.assertTrue(
+                after_second_esc["drawerClosed"],
+                f"Second Escape must close {drawer_sel} and restore inert",
+            )
+            self.assertEqual(after_second_esc["activeId"], trigger_sel.lstrip("#"))
+
+        # Also verify keyboard dismissal negative control when a modal is open over #prompts-drawer:
+        # Escape must yield to the modal and leave #prompts-drawer open.
+        self.page.click("#btn-toggle-prompts-drawer")
+        self.page.evaluate(
+            """() => {
+                const m = document.getElementById('shortcuts-help-modal');
+                if (m) {
+                    m.classList.remove('hidden');
+                    m.style.display = 'flex';
+                }
+            }"""
+        )
+        self.page.keyboard.press("Escape")
+        prompts_still_open = self.page.evaluate(
+            """() => {
+                const d = document.getElementById('prompts-drawer');
+                return Boolean(d && !d.classList.contains('collapsed') && !d.inert);
+            }"""
+        )
+        self.assertTrue(
+            prompts_still_open,
+            "Modal-aware Escape negative control: Escape with modal open must NOT close #prompts-drawer",
+        )
+        # Clean up modal if still open, then close #prompts-drawer with Escape
+        self.page.evaluate(
+            """() => {
+                const m = document.getElementById('shortcuts-help-modal');
+                if (m) {
+                    m.classList.add('hidden');
+                    m.style.display = 'none';
+                }
+            }"""
+        )
+        self.page.keyboard.press("Escape")
+        self.assertTrue(
+            self.page.evaluate(
+                "() => document.getElementById('prompts-drawer').classList.contains('collapsed')"
+            )
+        )
 
 
 if __name__ == "__main__":

@@ -316,6 +316,53 @@ class TestConversationDAGTreeOperations(unittest.TestCase):
             dag.branches[b_beta.topic_id].turn_ids, [b_u1.turn_id, b_a1.turn_id]
         )
 
+    def test_serialize_tree_response_omits_turns_by_default_and_exposes_metadata(
+        self,
+    ) -> None:
+        dag = conversation_dag.ConversationDAG(session_id="omit_turns_unit")
+        empty_snap = dag.serialize_tree_response()
+        self.assertNotIn("turns", empty_snap)
+        self.assertEqual(empty_snap["turn_count"], 0)
+        self.assertIs(empty_snap["has_turns"], False)
+        self.assertEqual(empty_snap["active_path"], [])
+
+        b1 = dag.spawn_branch("Branch One")
+        u1 = dag.append_turn(b1.topic_id, "user", "First prompt")
+        a1 = dag.append_turn(b1.topic_id, "assistant", "First reply")
+        b2 = dag.spawn_branch("Branch Two")
+        u2 = dag.append_turn(b2.topic_id, "user", "Second prompt")
+        a2 = dag.append_turn(b2.topic_id, "assistant", "Second reply")
+
+        default_snap = dag.serialize_tree_response()
+        self.assertNotIn("turns", default_snap)
+        self.assertEqual(default_snap["turn_count"], 4)
+        self.assertIs(default_snap["has_turns"], True)
+        self.assertEqual(
+            [n["turn_id"] for n in default_snap["active_path"]],
+            [u2.turn_id, a2.turn_id],
+        )
+
+        # Active branch empty while dormant branches still hold persisted turns
+        b_empty = dag.spawn_branch("Empty Active Branch")
+        dag.switch_active_branch(b_empty.topic_id)
+        dormant_snap = dag.serialize_tree_response()
+        self.assertNotIn("turns", dormant_snap)
+        self.assertEqual(dormant_snap["active_path"], [])
+        self.assertEqual(dormant_snap["turn_count"], 4)
+        self.assertIs(dormant_snap["has_turns"], True)
+
+        # Explicit opt-in returns the complete turns map alongside metadata
+        full_snap = dag.serialize_tree_response(include_turns=True)
+        self.assertIn("turns", full_snap)
+        self.assertEqual(full_snap["turn_count"], 4)
+        self.assertIs(full_snap["has_turns"], True)
+        self.assertEqual(
+            set(full_snap["turns"].keys()),
+            {u1.turn_id, a1.turn_id, u2.turn_id, a2.turn_id},
+        )
+        self.assertEqual(full_snap["turns"][u1.turn_id]["content"], "First prompt")
+        self.assertEqual(full_snap["turns"][a2.turn_id]["content"], "Second reply")
+
 
 class TestSessionDAGHttpEndpoints(unittest.TestCase):
     """Integration & negative-control tests for authenticated /api/sessions/<id>/* routes."""
@@ -546,6 +593,95 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         self.assertEqual(
             reloaded.branches[b2.topic_id].active_leaf_turn_id, b2_a1.turn_id
         )
+
+    def test_dag_routes_omit_turns_by_default_and_honor_include_turns_query(
+        self,
+    ) -> None:
+        sid = "omit_turns_http_sess"
+        meta1 = bridge_server._chat_job_manager.save_turn_to_session_disk(
+            sid,
+            {"role": "user", "text": "HTTP turn 1 prompt"},
+            {"role": "assistant", "text": "HTTP turn 1 reply"},
+        )
+        self.assertNotIn("turns", meta1)
+        meta2 = bridge_server._chat_job_manager.save_turn_to_session_disk(
+            sid,
+            {"role": "user", "text": "HTTP turn 2 prompt"},
+            {"role": "assistant", "text": "HTTP turn 2 reply"},
+            topic_id=meta1["topic_id"],
+        )
+        self.assertNotIn("turns", meta2)
+
+        # 1. Default GET /dag omits turns and exposes turn_count + has_turns
+        status, default_dag = self._request("GET", f"/api/sessions/{sid}/dag")
+        self.assertEqual(status, 200)
+        self.assertTrue(default_dag["success"])
+        self.assertNotIn("turns", default_dag)
+        self.assertEqual(default_dag["turn_count"], 4)
+        self.assertIs(default_dag["has_turns"], True)
+
+        # 2. Opt-in ?include_turns=1 / true / YES (case-insensitive) includes full turns map
+        for truthy_val in ("1", "true", "YES", "True"):
+            status_opt, opt_dag = self._request(
+                "GET", f"/api/sessions/{sid}/dag?include_turns={truthy_val}"
+            )
+            self.assertEqual(status_opt, 200)
+            self.assertIn("turns", opt_dag)
+            self.assertEqual(opt_dag["turn_count"], 4)
+            self.assertIs(opt_dag["has_turns"], True)
+            self.assertEqual(len(opt_dag["turns"]), 4)
+            self.assertIn(meta1["user_turn_id"], opt_dag["turns"])
+            self.assertIn(meta2["assistant_turn_id"], opt_dag["turns"])
+
+        # 3. Negative controls: falsy or arbitrary values fail closed and omit turns
+        for falsy_val in ("0", "false", "no", "invalid", ""):
+            status_neg, neg_dag = self._request(
+                "GET", f"/api/sessions/{sid}/dag?include_turns={falsy_val}"
+            )
+            self.assertEqual(status_neg, 200)
+            self.assertNotIn("turns", neg_dag)
+            self.assertEqual(neg_dag["turn_count"], 4)
+            self.assertIs(neg_dag["has_turns"], True)
+
+        # 4. Mutating routes (fork, switch, patch, delete) all omit turns by default
+        status_fork, forked = self._request(
+            "POST",
+            f"/api/sessions/{sid}/branches/fork",
+            body={"turn_id": meta1["assistant_turn_id"], "label": "Forked Branch"},
+        )
+        self.assertEqual(status_fork, 200)
+        self.assertNotIn("turns", forked)
+        self.assertEqual(forked["turn_count"], 4)
+        self.assertIs(forked["has_turns"], True)
+
+        status_sw, switched = self._request(
+            "POST",
+            f"/api/sessions/{sid}/branches/switch",
+            body={"topic_id": meta1["topic_id"]},
+        )
+        self.assertEqual(status_sw, 200)
+        self.assertNotIn("turns", switched)
+        self.assertEqual(switched["turn_count"], 4)
+        self.assertIs(switched["has_turns"], True)
+
+        status_patch, patched = self._request(
+            "PATCH",
+            f"/api/sessions/{sid}/turns/{meta2['assistant_turn_id']}",
+            body={"content": "HTTP turn 2 reply edited"},
+        )
+        self.assertEqual(status_patch, 200)
+        self.assertNotIn("turns", patched)
+        self.assertEqual(patched["turn_count"], 4)
+        self.assertIs(patched["has_turns"], True)
+
+        status_del, deleted = self._request(
+            "DELETE",
+            f"/api/sessions/{sid}/turns/{meta2['assistant_turn_id']}",
+        )
+        self.assertEqual(status_del, 200)
+        self.assertNotIn("turns", deleted)
+        self.assertEqual(deleted["turn_count"], 3)
+        self.assertIs(deleted["has_turns"], True)
 
 
 class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):

@@ -314,7 +314,82 @@
     };
   }
 
+  function createRovingTablistController(options) {
+    const {
+      tablist,
+      tabSelector = '[role="tab"]',
+      onSelectTab = null,
+    } = options || {};
+
+    if (!tablist) return null;
+
+    function getTabs() {
+      return Array.from(tablist.querySelectorAll(tabSelector)).filter(
+        (el) => !el.disabled && !el.classList.contains("hidden")
+      );
+    }
+
+    function sync(preferredTab = null) {
+      const tabs = getTabs();
+      if (tabs.length === 0) return null;
+
+      let activeTab =
+        preferredTab && tabs.includes(preferredTab)
+          ? preferredTab
+          : tabs.find((t) => t.getAttribute("aria-selected") === "true") ||
+            tabs[0];
+
+      tabs.forEach((tab) => {
+        tab.setAttribute("tabindex", tab === activeTab ? "0" : "-1");
+      });
+      return activeTab;
+    }
+
+    function handleKeydown(e) {
+      if (tablist.getAttribute("role") !== "tablist") return;
+      const tabs = getTabs();
+      if (tabs.length === 0) return;
+
+      const currentIndex = tabs.indexOf(document.activeElement);
+      if (currentIndex === -1) return;
+
+      let nextIndex = null;
+      if (e.key === "ArrowRight") {
+        nextIndex = (currentIndex + 1) % tabs.length;
+      } else if (e.key === "ArrowLeft") {
+        nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+      } else if (e.key === "Home") {
+        nextIndex = 0;
+      } else if (e.key === "End") {
+        nextIndex = tabs.length - 1;
+      }
+
+      if (nextIndex === null) return;
+      e.preventDefault();
+
+      const nextTab = tabs[nextIndex];
+      sync(nextTab);
+      if (typeof nextTab.focus === "function") {
+        nextTab.focus();
+      }
+      if (nextIndex !== currentIndex && typeof onSelectTab === "function") {
+        onSelectTab(nextTab, nextIndex);
+      }
+    }
+
+    tablist.addEventListener("keydown", handleKeydown);
+    sync();
+
+    return {
+      sync,
+      destroy: function () {
+        tablist.removeEventListener("keydown", handleKeydown);
+      },
+    };
+  }
+
   global.HugurKeyboardMenu = {
     createCompositeMenuController,
+    createRovingTablistController,
   };
 })(window);

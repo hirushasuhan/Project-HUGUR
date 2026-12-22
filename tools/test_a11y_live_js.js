@@ -384,14 +384,24 @@ const TEST_CASES = {
     const politeEl = env.document.getElementById(env.a11y.POLITE_ID);
     const assertiveEl = env.document.getElementById(env.a11y.ASSERTIVE_ID);
 
+    assert.equal(env.a11y.INERT_EXEMPT_ATTR, "data-a11y-inert-exempt");
     assert.ok(politeEl, "Polite region should be eagerly mounted on load");
     assert.ok(assertiveEl, "Assertive region should be eagerly mounted on load");
     assert.equal(politeEl.getAttribute("role"), "status");
     assert.equal(politeEl.getAttribute("aria-live"), "polite");
     assert.equal(politeEl.getAttribute("aria-atomic"), "true");
+    assert.equal(politeEl.getAttribute(env.a11y.INERT_EXEMPT_ATTR), "true");
     assert.equal(assertiveEl.getAttribute("role"), "alert");
     assert.equal(assertiveEl.getAttribute("aria-live"), "assertive");
     assert.equal(assertiveEl.getAttribute("aria-atomic"), "true");
+    assert.equal(assertiveEl.getAttribute(env.a11y.INERT_EXEMPT_ATTR), "true");
+
+    // ensureRegions() must restore the inert-exemption attribute if stripped externally
+    politeEl.removeAttribute(env.a11y.INERT_EXEMPT_ATTR);
+    assertiveEl.removeAttribute(env.a11y.INERT_EXEMPT_ATTR);
+    assert.equal(env.a11y.ensureRegions(), true);
+    assert.equal(politeEl.getAttribute(env.a11y.INERT_EXEMPT_ATTR), "true");
+    assert.equal(assertiveEl.getAttribute(env.a11y.INERT_EXEMPT_ATTR), "true");
 
     assert.equal(env.document.activeElement, env.focusedInput);
     env.a11y.announceStatus("Model ready");
