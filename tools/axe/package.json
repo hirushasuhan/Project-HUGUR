@@ -1,0 +1,9 @@
+{
+  "name": "hugur-ui-axe",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Locked axe-core toolchain for HUGUR Studio WCAG 2.2 accessibility verification.",
+  "devDependencies": {
+    "axe-core": "4.14.1"
+  }
+}

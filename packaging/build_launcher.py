@@ -44,11 +44,11 @@ def find_cargo_toolchain() -> tuple[str, str]:
     return cargo_path, rustc_path
 
 
-def get_toolchain_info(compiler: str | None = None) -> dict[str, str]:
+def get_toolchain_info() -> dict[str, str]:
     """
     Discovers Rust toolchain executable and single-line versions for build provenance logs.
     """
-    cargo_exec = shutil.which(compiler) if compiler else shutil.which("cargo")
+    cargo_exec = shutil.which("cargo")
     rustc_exec = shutil.which("rustc")
 
     comp_ver = "unknown"
@@ -133,9 +133,6 @@ def detect_rustc_host_triple(rustc_exec: str) -> str | None:
 
 def build_launcher(
     out_path: Path,
-    source_path: Path | None = None,
-    compiler: str | None = None,
-    icon_path: Path | None = None,
     trust_json_path: Path | None = None,
     target_dir: Path | None = None,
 ) -> Path:
@@ -146,19 +143,10 @@ def build_launcher(
       and the resulting `pai-launcher.exe` requires no external VC++ runtime DLLs.
     - `trust_json_path` is a compile-time-only override (`PAI_EMBED_TRUST_JSON`) for test harnesses.
     """
-    _ = source_path  # Kept for API backwards compatibility
-    _ = icon_path  # Embedded automatically via core/build.rs on Windows
-
     if not CORE_MANIFEST.is_file():
         raise LauncherBuildError(f"Core Cargo.toml not found at {CORE_MANIFEST}")
 
     cargo_exec, rustc_exec = find_cargo_toolchain()
-    if compiler and compiler not in ("cargo", "rustc"):
-        logger.debug(
-            "Ignoring legacy C compiler flag '%s'; using Cargo (%s)",
-            compiler,
-            cargo_exec,
-        )
 
     target = Path(out_path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -250,12 +238,6 @@ def main() -> None:
         help="Target output executable path (e.g. dist/bin/pai.exe)",
     )
     parser.add_argument(
-        "--compiler",
-        "-c",
-        default=None,
-        help="Optional compiler hint (legacy compatibility; uses Cargo)",
-    )
-    parser.add_argument(
         "--trust-json",
         default=None,
         help="Optional compile-time trust.json path override (test harnesses only)",
@@ -266,7 +248,6 @@ def main() -> None:
     out_p = Path(args.out)
     built = build_launcher(
         out_p,
-        compiler=args.compiler,
         trust_json_path=Path(args.trust_json) if args.trust_json else None,
     )
     print(f"Launcher built: {built} ({built.stat().st_size} bytes)")

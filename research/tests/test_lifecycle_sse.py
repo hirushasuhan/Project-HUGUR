@@ -801,6 +801,40 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
         finally:
             bridge_server._reset_ollama_probe_cache()
 
+    def test_sse_refresh_does_not_expire_live_ollama_between_ticks(self) -> None:
+        """A live cache must stay usable until the next SSE health refresh."""
+        bridge_server._reset_ollama_probe_cache()
+        try:
+            with bridge_server._OLLAMA_PROBE_CACHE_LOCK:
+                bridge_server._OLLAMA_PROBE_CACHE_VALUE = True
+                bridge_server._OLLAMA_PROBE_CACHE_TS = (
+                    time.monotonic() - bridge_server._SSE_PERIODIC_REFRESH_SEC - 0.1
+                )
+            with mock.patch.object(
+                bridge_server, "_schedule_ollama_probe_refresh", return_value=True
+            ) as schedule:
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+            self.assertTrue(online, "SSE must not report a live Ollama daemon offline")
+            self.assertEqual(state, "stale")
+            schedule.assert_called_once()
+
+            # Negative control: the former 20 s cadence exceeds the 15 s
+            # stale ceiling and produces the observed false Degraded state.
+            with bridge_server._OLLAMA_PROBE_CACHE_LOCK:
+                bridge_server._OLLAMA_PROBE_CACHE_TS = time.monotonic() - 20.1
+            with mock.patch.object(
+                bridge_server, "_schedule_ollama_probe_refresh", return_value=True
+            ):
+                online, state = bridge_server._get_ollama_health_state(
+                    allow_blocking=False
+                )
+            self.assertFalse(online)
+            self.assertEqual(state, "expired")
+        finally:
+            bridge_server._reset_ollama_probe_cache()
+
 
 class TestFrontendChatJobLifecycleJS(unittest.TestCase):
     """Behavior tests for applyChatJobLifecycleEvent in desktop/ui/app.js via Node.js."""

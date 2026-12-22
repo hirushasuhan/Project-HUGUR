@@ -61,7 +61,33 @@ ALLOWED_USER_CONFIG_KEYS = {
     "enabled_providers",
     "ollama_start_consent",
     "hw_resource_profile",
+    "model_load_configs",
+    "default_idle_ttl_minutes",
+    "default_auto_evict",
 }
+
+ALLOWED_HW_RESOURCE_PROFILES = (
+    "auto_balanced",
+    "max_context",
+    "max_speed",
+    "qlora_training_guard",
+)
+
+ALLOWED_KV_CACHE_TYPES = ("f16", "q8_0", "q4_0")
+
+ALLOWED_MODEL_LOAD_CONFIG_KEYS = {
+    "ctx_size",
+    "n_gpu_layers",
+    "kv_cache_k",
+    "kv_cache_v",
+    "flash_attention",
+    "offload_kv_cache_to_gpu",
+    "idle_ttl_minutes",
+    "auto_evict",
+}
+
+MAX_IDLE_TTL_MINUTES = 10080  # 7 days
+DEFAULT_IDLE_TTL_SECONDS = 300.0
 
 FORBIDDEN_SECRET_SUBSTRINGS = [
     "key",
@@ -101,10 +127,11 @@ def validate_user_config(data: Dict[str, Any]) -> Tuple[bool, str]:
     def scan_for_secrets(obj: Any, prefix: str = "") -> Optional[str]:
         if isinstance(obj, dict):
             for k, v in obj.items():
-                k_lower = str(k).lower()
-                for forbidden in FORBIDDEN_SECRET_SUBSTRINGS:
-                    if forbidden in k_lower:
-                        return f"Forbidden secret key '{prefix}{k}' detected in config (T22)"
+                if prefix != "model_load_configs.":
+                    k_lower = str(k).lower()
+                    for forbidden in FORBIDDEN_SECRET_SUBSTRINGS:
+                        if forbidden in k_lower:
+                            return f"Forbidden secret key '{prefix}{k}' detected in config (T22)"
                 sub = scan_for_secrets(v, prefix=f"{prefix}{k}.")
                 if sub:
                     return sub
@@ -191,18 +218,174 @@ def validate_user_config(data: Dict[str, Any]) -> Tuple[bool, str]:
     # Validate hw_resource_profile (Plan 03)
     if "hw_resource_profile" in data:
         prof = data["hw_resource_profile"]
-        if prof not in (
-            "auto_balanced",
-            "max_context",
-            "max_speed",
-            "qlora_training_guard",
-        ):
+        if prof not in ALLOWED_HW_RESOURCE_PROFILES:
             return (
                 False,
                 f"'hw_resource_profile' must be a valid profile (got {prof!r})",
             )
 
+    # Validate default_idle_ttl_minutes
+    if "default_idle_ttl_minutes" in data:
+        ttl = data["default_idle_ttl_minutes"]
+        if (
+            isinstance(ttl, bool)
+            or not isinstance(ttl, int)
+            or ttl < 0
+            or ttl > MAX_IDLE_TTL_MINUTES
+        ):
+            return (
+                False,
+                f"'default_idle_ttl_minutes' must be an integer between 0 and {MAX_IDLE_TTL_MINUTES}",
+            )
+
+    # Validate default_auto_evict
+    if "default_auto_evict" in data:
+        if not isinstance(data["default_auto_evict"], bool):
+            return False, "'default_auto_evict' must be a boolean"
+
+    # Validate model_load_configs
+    if "model_load_configs" in data:
+        mlc = data["model_load_configs"]
+        if not isinstance(mlc, dict):
+            return False, "'model_load_configs' must be a dictionary"
+        for m_name, m_cfg in mlc.items():
+            if not isinstance(m_name, str) or not m_name.strip() or len(m_name) > 200:
+                return False, "Invalid model name key in 'model_load_configs'"
+            if not isinstance(m_cfg, dict):
+                return (
+                    False,
+                    f"'model_load_configs[{m_name!r}]' must be a JSON object",
+                )
+            ok_entry, err_entry = validate_model_load_config_entry(m_cfg)
+            if not ok_entry:
+                return False, f"model_load_configs[{m_name!r}]: {err_entry}"
+
     return True, "Valid"
+
+
+def validate_model_load_config_entry(entry: Dict[str, Any]) -> Tuple[bool, str]:
+    """Validates a single per-model load configuration dictionary (T26/T109)."""
+    if not isinstance(entry, dict):
+        return False, "Model load config must be a JSON object"
+    unknown = set(entry.keys()) - ALLOWED_MODEL_LOAD_CONFIG_KEYS
+    if unknown:
+        return (
+            False,
+            f"Unknown model load config keys rejected (T26): {sorted(list(unknown))}",
+        )
+    if "ctx_size" in entry and entry["ctx_size"] is not None:
+        v = entry["ctx_size"]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 512 or v > 2097152:
+            return False, "'ctx_size' must be an integer between 512 and 2097152"
+    if "n_gpu_layers" in entry and entry["n_gpu_layers"] is not None:
+        v = entry["n_gpu_layers"]
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 999:
+            return False, "'n_gpu_layers' must be an integer between 0 and 999"
+    for kv_field in ("kv_cache_k", "kv_cache_v"):
+        if kv_field in entry and entry[kv_field] is not None:
+            v = entry[kv_field]
+            if (
+                not isinstance(v, str)
+                or v.strip().lower() not in ALLOWED_KV_CACHE_TYPES
+            ):
+                return (
+                    False,
+                    f"'{kv_field}' must be one of {ALLOWED_KV_CACHE_TYPES} (got {v!r})",
+                )
+    for bool_field in ("flash_attention", "offload_kv_cache_to_gpu", "auto_evict"):
+        if bool_field in entry and entry[bool_field] is not None:
+            if not isinstance(entry[bool_field], bool):
+                return False, f"'{bool_field}' must be a boolean"
+    if "idle_ttl_minutes" in entry and entry["idle_ttl_minutes"] is not None:
+        v = entry["idle_ttl_minutes"]
+        if (
+            isinstance(v, bool)
+            or not isinstance(v, int)
+            or v < 0
+            or v > MAX_IDLE_TTL_MINUTES
+        ):
+            return (
+                False,
+                f"'idle_ttl_minutes' must be an integer between 0 and {MAX_IDLE_TTL_MINUTES}",
+            )
+    return True, "Valid"
+
+
+def get_saved_hw_resource_profile(config_path: Optional[str] = None) -> str:
+    """Returns the persisted hw_resource_profile or 'auto_balanced'."""
+    try:
+        cfg = load_user_config(config_path)
+        prof = str(cfg.get("hw_resource_profile") or "auto_balanced").strip().lower()
+        return prof if prof in ALLOWED_HW_RESOURCE_PROFILES else "auto_balanced"
+    except Exception:
+        return "auto_balanced"
+
+
+def get_model_load_config(
+    model_name: str, config_path: Optional[str] = None
+) -> Dict[str, Any]:
+    """Returns a copy of the saved per-model load override dict, or {} if unset."""
+    clean = str(model_name or "").strip()
+    if not clean:
+        return {}
+    try:
+        cfg = load_user_config(config_path)
+        mlc = cfg.get("model_load_configs")
+        if not isinstance(mlc, dict):
+            return {}
+        if clean in mlc and isinstance(mlc[clean], dict):
+            return dict(mlc[clean])
+        clean_low = clean.lower()
+        stem_low = clean_low[:-5] if clean_low.endswith(".gguf") else clean_low
+        for k, v in mlc.items():
+            if not isinstance(v, dict):
+                continue
+            k_low = str(k).strip().lower()
+            k_stem = k_low[:-5] if k_low.endswith(".gguf") else k_low
+            if k_low == clean_low or k_stem == stem_low:
+                return dict(v)
+    except Exception:
+        return {}
+    return {}
+
+
+def get_effective_idle_ttl_seconds(
+    model_name: Optional[str] = None, config_path: Optional[str] = None
+) -> float:
+    """Returns effective idle TTL in seconds (0.0 means Never; defaults to 300.0s when unset)."""
+    try:
+        cfg = load_user_config(config_path)
+    except Exception:
+        return DEFAULT_IDLE_TTL_SECONDS
+    if model_name:
+        m_cfg = get_model_load_config(model_name, config_path=config_path)
+        if "idle_ttl_minutes" in m_cfg and m_cfg["idle_ttl_minutes"] is not None:
+            mins = int(m_cfg["idle_ttl_minutes"])
+            return 0.0 if mins <= 0 else float(mins) * 60.0
+    if (
+        "default_idle_ttl_minutes" in cfg
+        and cfg["default_idle_ttl_minutes"] is not None
+    ):
+        mins = int(cfg["default_idle_ttl_minutes"])
+        return 0.0 if mins <= 0 else float(mins) * 60.0
+    return DEFAULT_IDLE_TTL_SECONDS
+
+
+def get_effective_auto_evict(
+    model_name: Optional[str] = None, config_path: Optional[str] = None
+) -> bool:
+    """Returns effective auto_evict policy (defaults to True when unset)."""
+    try:
+        cfg = load_user_config(config_path)
+    except Exception:
+        return True
+    if model_name:
+        m_cfg = get_model_load_config(model_name, config_path=config_path)
+        if "auto_evict" in m_cfg and m_cfg["auto_evict"] is not None:
+            return bool(m_cfg["auto_evict"])
+    if "default_auto_evict" in cfg and cfg["default_auto_evict"] is not None:
+        return bool(cfg["default_auto_evict"])
+    return True
 
 
 def load_user_config(config_path: Optional[str] = None) -> Dict[str, Any]:

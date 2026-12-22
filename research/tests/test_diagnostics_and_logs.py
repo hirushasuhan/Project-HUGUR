@@ -11,10 +11,14 @@ Verifies:
 
 from __future__ import annotations
 
+import io
 import json
+import os
+import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -105,6 +109,60 @@ class TestBridgeLogStoreAndRotation(unittest.TestCase):
         self.assertEqual(len(logs), 2000)
         seqs = [entry["seq"] for entry in logs]
         self.assertEqual(seqs, sorted(seqs))
+
+    def test_ingest_redacts_secrets_from_disk_stderr_and_memory_with_0600_mode(self):
+        # Construct inert canary secret dynamically so tools/check_secrets.py stays clean at rest.
+        canary_secret = "".join(["sk-", "proj-", "CanaryOracle9876543210"])
+        match_prefix = canary_secret[:18]
+        captured_stderr = io.StringIO()
+
+        with patch.object(sys, "stderr", captured_stderr):
+            append_log(
+                f"[Cloud] Provider request failed for key {canary_secret}",
+                level="ERROR",
+                source=f"cloud-{canary_secret}",
+            )
+
+        # Memory ring buffer must not store the unredacted secret
+        logs, _ = _BRIDGE_LOG_STORE.query(limit=50)
+        self.assertTrue(len(logs) >= 1)
+        for entry in logs:
+            self.assertNotIn(canary_secret, entry["message"])
+            self.assertNotIn(match_prefix, entry["message"])
+            self.assertNotIn(canary_secret, entry["source"])
+            self.assertNotIn(match_prefix, entry["source"])
+
+        # stderr must not receive the unredacted secret
+        stderr_text = captured_stderr.getvalue()
+        self.assertNotIn(canary_secret, stderr_text)
+        self.assertNotIn(match_prefix, stderr_text)
+
+        # bridge.log on disk must not contain the unredacted secret
+        self.assertTrue(self._test_log_path.is_file())
+        disk_text = self._test_log_path.read_text(encoding="utf-8")
+        self.assertNotIn(canary_secret, disk_text)
+        self.assertNotIn(match_prefix, disk_text)
+        self.assertIn("[REDACTED_API_KEY]", disk_text)
+
+        # On POSIX, bridge.log must be 0o600, parent log dir 0o700, and rotated backups 0o600
+        if os.name != "nt":
+            self.assertEqual(
+                stat.S_IMODE(self._test_log_path.stat().st_mode) & 0o077, 0
+            )
+            self.assertEqual(
+                stat.S_IMODE(self._test_log_path.parent.stat().st_mode) & 0o077, 0
+            )
+            # Trigger rollover and verify active log + backup both keep 0o600 permissions
+            handler = _BRIDGE_LOG_STORE._file_handler
+            self.assertIsNotNone(handler)
+            handler.doRollover()
+            append_log("[Cloud] Post-rollover entry", level="INFO", source="cloud-ai")
+            backup_path = Path(f"{self._test_log_path}.1")
+            self.assertTrue(backup_path.is_file())
+            self.assertEqual(stat.S_IMODE(backup_path.stat().st_mode) & 0o077, 0)
+            self.assertEqual(
+                stat.S_IMODE(self._test_log_path.stat().st_mode) & 0o077, 0
+            )
 
 
 class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
@@ -247,6 +305,190 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         self.assertNotIn("TestBob", serialized)
         self.assertIn("[REDACTED_TOKEN]", serialized)
         self.assertIn("[REDACTED_SECRET]", serialized)
+
+    def test_diagnostics_export_redacts_unprefixed_runtime_and_provider_secrets(self):
+        # Construct inert unprefixed secrets dynamically so check_secrets.py stays clean.
+        env_secret = "".join(["hugur_inert_", "env_secret_", "9876543210"])
+        provider_secret = "".join(["hugur_inert_", "provider_key_", "1122334455"])
+        short_env_val = "abcde"  # < 6 chars must not corrupt normal log text
+
+        append_log(
+            f"[Bridge] diag-export-proof-entry-{env_secret} and provider={provider_secret} keep={short_env_val}",
+            level="INFO",
+        )
+
+        with (
+            patch.dict(
+                os.environ,
+                {"MISTRAL_API_KEY": env_secret, "GROQ_API_KEY": short_env_val},
+                clear=False,
+            ),
+            patch.object(
+                bridge_server, "CLOUD_PROVIDERS", {"mistral": {}, "custom": {}}
+            ),
+            patch.object(
+                bridge_server,
+                "get_provider_keys",
+                side_effect=lambda pid: [provider_secret] if pid == "custom" else [],
+            ),
+        ):
+            status, exported = self._get_json("/api/diagnostics/export")
+
+        self.assertEqual(status, 200)
+        serialized = json.dumps(exported)
+        self.assertIn("diag-export-proof-entry-", serialized)
+        self.assertIn(f"keep={short_env_val}", serialized)
+        self.assertNotIn(env_secret, serialized)
+        self.assertNotIn(provider_secret, serialized)
+        self.assertIn("[REDACTED_TOKEN]", serialized)
+
+    def test_diagnostics_redaction_strips_prompt_keys_and_scrubs_extra_secrets(self):
+        unprefixed_secret = "".join(["hugur_inert_", "extra_secret_", "5566778899"])
+        raw_obj = {
+            "prompt": "private top-level prompt",
+            "prompts": ["private prompt 1", "private prompt 2"],
+            "system_prompt": "hidden system instructions",
+            "user_prompt": "hidden user message",
+            "nested": {
+                "Prompt": "mixed-case prompt",
+                "SYSTEM_PROMPT": "upper-case system prompt",
+                "USER_PROMPT": "upper-case user prompt",
+                "safe_note": f"marker-{unprefixed_secret}-end",
+                f"key-{unprefixed_secret}": "value",
+            },
+        }
+        redacted = _redact_diagnostics_obj(raw_obj, extra_secrets=[unprefixed_secret])
+        self.assertNotIn("prompt", redacted)
+        self.assertNotIn("prompts", redacted)
+        self.assertNotIn("system_prompt", redacted)
+        self.assertNotIn("user_prompt", redacted)
+        self.assertNotIn("Prompt", redacted["nested"])
+        self.assertNotIn("SYSTEM_PROMPT", redacted["nested"])
+        self.assertNotIn("USER_PROMPT", redacted["nested"])
+        self.assertEqual(redacted["nested"]["safe_note"], "marker-[REDACTED_TOKEN]-end")
+        self.assertIn("key-[REDACTED_TOKEN]", redacted["nested"])
+        serialized = json.dumps(redacted)
+        self.assertNotIn(unprefixed_secret, serialized)
+        self.assertNotIn("private top-level prompt", serialized)
+        self.assertNotIn("hidden system instructions", serialized)
+        self.assertNotIn("hidden user message", serialized)
+
+        # Also verify GET /api/diagnostics/export strips prompt keys if present in doctor payload
+        fake_doctor = {
+            "ok": True,
+            "prompt": "leaked doctor prompt",
+            "prompts": ["leaked doctor prompts"],
+            "system_prompt": "leaked system prompt",
+            "user_prompt": "leaked user prompt",
+        }
+        with patch.object(
+            PAIBridgeHandler, "_collect_doctor_payload", return_value=fake_doctor
+        ):
+            status, exported = self._get_json("/api/diagnostics/export")
+        self.assertEqual(status, 200)
+        self.assertTrue(exported["doctor"].get("ok"))
+        for key in ("prompt", "prompts", "system_prompt", "user_prompt"):
+            self.assertNotIn(key, exported["doctor"])
+
+    def _read_sse_tail(self, query_string: str, timeout_s: float = 0.6):
+        """Read initial SSE tail events from /api/logs/stream within a short window."""
+        events = []
+        req = urllib.request.Request(
+            f"{self.base_url}/api/logs/stream?{query_string}",
+            headers={
+                "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                "Accept": "text/event-stream",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+            sock = resp.fp.raw._sock
+            sock.settimeout(timeout_s)
+            try:
+                while True:
+                    raw_line = resp.readline()
+                    if not raw_line:
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if line.startswith("data:"):
+                        events.append(json.loads(line[5:].strip()))
+            except TimeoutError:
+                pass
+        return events
+
+    def test_logs_query_and_stream_filter_after_redaction_no_secret_oracle(self):
+        # Construct inert canary secret dynamically so tools/check_secrets.py stays clean at rest.
+        canary_secret = "".join(["sk-", "proj-", "CanaryOracle9876543210"])
+        match_prefix = canary_secret[:18]
+        non_secret_tag = f"oracle-control-{time.time_ns()}"
+
+        append_log(
+            f"[Cloud] Provider request failed for key {canary_secret} {non_secret_tag}",
+            level="ERROR",
+            source="cloud-ai",
+        )
+
+        # Positive control: non-secret tag is returned (redacted) on /api/logs and /api/logs/stream
+        _, control_data = self._get_json(
+            f"/api/logs?q={urllib.parse.quote(non_secret_tag)}"
+        )
+        self.assertEqual(len(control_data["logs"]), 1)
+        self.assertNotIn(canary_secret, control_data["logs"][0]["message"])
+        self.assertNotIn(match_prefix, control_data["logs"][0]["message"])
+
+        control_sse = self._read_sse_tail(
+            f"q={urllib.parse.quote(non_secret_tag)}&tail=20"
+        )
+        self.assertEqual(len(control_sse), 1)
+        self.assertNotIn(canary_secret, control_sse[0]["message"])
+
+        # Negative control: querying by secret prefix must return 0 matches on both routes
+        _, probe_data = self._get_json(
+            f"/api/logs?q={urllib.parse.quote(match_prefix)}"
+        )
+        self.assertEqual(len(probe_data["logs"]), 0)
+
+        probe_sse = self._read_sse_tail(f"q={urllib.parse.quote(match_prefix)}&tail=20")
+        self.assertEqual(len(probe_sse), 0)
+
+        # Late-added runtime secret negative control: simulate an early-startup entry
+        # recorded before a custom secret was registered in _collect_known_runtime_secrets.
+        late_secret = "".join(["custom-", "runtime-", "LateSecret9876543210"])
+        late_prefix = late_secret[:18]
+        with _BRIDGE_LOG_STORE._lock:
+            _BRIDGE_LOG_STORE._next_id += 1
+            seq = _BRIDGE_LOG_STORE._next_id
+            _BRIDGE_LOG_STORE._entries.append(
+                {
+                    "id": seq,
+                    "seq": seq,
+                    "ts": "00:00:00.000",
+                    "time": "00:00:00.000",
+                    "ts_iso": "2026-12-21T00:00:00.000",
+                    "epoch": 0.0,
+                    "level": "ERROR",
+                    "source": f"src-{late_secret}",
+                    "message": f"early startup failure {late_secret}",
+                }
+            )
+
+        with patch.object(
+            bridge_server,
+            "_collect_known_runtime_secrets",
+            return_value=[late_secret],
+        ):
+            _, late_q = self._get_json(f"/api/logs?q={urllib.parse.quote(late_prefix)}")
+            self.assertEqual(len(late_q["logs"]), 0)
+
+            _, late_src = self._get_json(
+                f"/api/logs?source={urllib.parse.quote(late_prefix)}"
+            )
+            self.assertEqual(len(late_src["logs"]), 0)
+
+            late_sse = self._read_sse_tail(
+                f"q={urllib.parse.quote(late_prefix)}&tail=20"
+            )
+            self.assertEqual(len(late_sse), 0)
 
 
 if __name__ == "__main__":

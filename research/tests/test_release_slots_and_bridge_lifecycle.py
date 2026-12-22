@@ -353,6 +353,95 @@ class TestVersionedReleaseSlots(unittest.TestCase):
             state_dev = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(state_dev["highest_seen"], "1.5.1")
 
+    def test_active_slot_pending_update_unlinks_manifest_and_skips_reverification(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            slot = pai_dir / "releases" / "1.5.4"
+            (slot / "ui").mkdir(parents=True)
+            original_html = "<html>v1.5.4-active</html>"
+            (slot / "ui" / "index.html").write_text(original_html, encoding="utf-8")
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.4", "previous": "1.5.3"}),
+                encoding="utf-8",
+            )
+            (pai_dir / "state.json").write_text(
+                json.dumps({"highest_seen": "1.5.4"}),
+                encoding="utf-8",
+            )
+
+            z = Path(td) / "v1.5.4.zip"
+            sha = _make_release_zip(
+                z,
+                {
+                    "ui/index.html": "<html>v1.5.4-overwritten</html>",
+                    "bridge_server.py": 'PAI_CURRENT_VERSION = "1.5.4"\n',
+                },
+            )
+            pending_file = pai_dir / "pending_update.json"
+            pending_payload = json.dumps(
+                {
+                    "target_version": "1.5.4",
+                    "staged_path": str(z),
+                    "expected_sha256": sha,
+                }
+            )
+            pending_file.write_text(pending_payload, encoding="utf-8")
+
+            env = {
+                "HUGUR_INSTALL_DIR": str(pai_dir),
+                "PAI_ALLOW_UNSIGNED_DEV_UPDATE": "1",
+                "PAI_ENV": "test",
+            }
+            with (
+                patch.dict(os.environ, env),
+                patch.object(
+                    apu, "_verify_archive_digest", wraps=apu._verify_archive_digest
+                ) as mock_verify,
+            ):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                self.assertFalse(apu.check_and_apply_pending())
+                self.assertEqual(mock_verify.call_count, 1)
+                self.assertFalse(pending_file.exists())
+
+                # Second call must return False immediately without re-running verification
+                self.assertFalse(apu.check_and_apply_pending())
+                self.assertEqual(mock_verify.call_count, 1)
+
+            # Active slot files, current.json, and state.json remain unmodified
+            self.assertEqual(
+                (slot / "ui" / "index.html").read_text(encoding="utf-8"),
+                original_html,
+            )
+            cur = json.loads(
+                (pai_dir / "releases" / "current.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(cur, {"version": "1.5.4", "previous": "1.5.3"})
+            state = json.loads((pai_dir / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state, {"highest_seen": "1.5.4"})
+
+            # Negative control: OSError while unlinking pending_update.json does not raise
+            pending_file.write_text(pending_payload, encoding="utf-8")
+            orig_unlink = Path.unlink
+
+            def _failing_unlink(path_obj: Path, *args, **kwargs):
+                if path_obj == pending_file:
+                    raise OSError("locked manifest")
+                return orig_unlink(path_obj, *args, **kwargs)
+
+            with (
+                patch.dict(os.environ, env),
+                patch.object(Path, "unlink", _failing_unlink),
+            ):
+                os.environ.pop("PAI_REQUIRE_SIGNED_UPDATE", None)
+                self.assertFalse(apu.check_and_apply_pending())
+
+            self.assertEqual(
+                (slot / "ui" / "index.html").read_text(encoding="utf-8"),
+                original_html,
+            )
+
 
 class TestLauncherAndBridgeReleaseResolution(unittest.TestCase):
     """Verify desktop_launcher.py and bridge_server.py resolve from releases/current.json with flat fallback."""
