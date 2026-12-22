@@ -37882,9 +37882,8 @@ function setupDesktopContextMenu() {
       return;
     }
 
-    // Keyboard Shortcuts Help: Ctrl + / or ? outside inputs
-    if ((modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) ||
-        (!modKey && !e.altKey && e.key === "?" && !isEditableTarget)) {
+    // Keyboard Shortcuts Help: Ctrl + / or Cmd + /
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) {
       e.preventDefault();
       toggleShortcutsHelpModal();
       return;
