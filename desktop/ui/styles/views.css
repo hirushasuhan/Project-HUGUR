@@ -437,7 +437,7 @@
   .chat-history-item:hover .chat-history-row-buttons,
   .chat-history-item:focus-within .chat-history-row-buttons,
   .chat-history-item.menu-open .chat-history-row-buttons {
-    max-width: 120px;
+    max-width: 136px;
     opacity: 1;
     pointer-events: auto;
   }

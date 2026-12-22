@@ -6302,6 +6302,26 @@ RightDrawerCoordinator.register("prompts", {
   close: (opts = {}) => setPromptsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false }),
 });
 
+RightDrawerCoordinator.register("folder-settings", {
+  isOpen: () => {
+    const el = document.getElementById("folder-settings-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof closeFolderSettingsDrawer === "function") {
+      closeFolderSettingsDrawer({ restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("model-load-settings", {
+  isOpen: () => {
+    const el = document.getElementById("model-load-settings-drawer");
+    return Boolean(el && !el.classList.contains("hidden"));
+  },
+  close: (opts = {}) => closeModelLoadSettingsDrawer({ restoreFocus: opts.restoreFocus !== false }),
+});
+
 RightDrawerCoordinator.register("preset-editor", {
   isOpen: () => {
     const el = document.getElementById("preset-editor-drawer");
@@ -8670,7 +8690,6 @@ const chatHistoryStore = (() => {
 
     searchBackfillPromise = runPromise;
     return runPromise;
-
   }
 
   async function importSessions(sessionsToImport) {
@@ -8732,6 +8751,7 @@ const chatHistoryStore = (() => {
     pendingFlushPromise = importOp.catch(() => {});
     return importOp;
   }
+
   async function loadAllFolders() {
     const db = await openDb();
     if (!db || !db.objectStoreNames.contains(CHAT_STORE_FOLDERS)) {
@@ -11268,6 +11288,7 @@ async function reconcileBackendChatJobs() {
 
     for (const job of jobsOldestFirst) {
       if (!job || !job.task_id || !job.session_id) continue;
+      if (job.ephemeral) continue;
       const taskId = job.task_id;
       const existingJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
       if (job.compare_group_id || (existingJob && existingJob.isCompareChild)) continue;
@@ -13602,21 +13623,29 @@ function syncFolderSettingsFormFromParams(params) {
   if (ctxEl) ctxEl.value = p.num_ctx !== null ? String(p.num_ctx) : "";
 }
 
+let folderSettingsReturnFolderId = null;
+
 function openFolderSettingsDrawer(folderId) {
   const folder = getFolderById(folderId);
   const drawer = document.getElementById("folder-settings-drawer");
   if (!folder || !drawer) return;
 
-  // Close competing right-side drawers cleanly
+  // Close competing right-side drawers cleanly via the shared coordinator
+  if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("folder-settings");
+  }
   const paramsDrawer = document.getElementById("chat-params-inspector");
   if (paramsDrawer && !paramsDrawer.classList.contains("collapsed")) {
-    paramsDrawer.classList.add("collapsed");
-    paramsDrawer.setAttribute("aria-hidden", "true");
+    if (typeof setParamsInspectorOpen === "function") {
+      setParamsInspectorOpen(false);
+    } else {
+      paramsDrawer.classList.add("collapsed");
+      paramsDrawer.setAttribute("aria-hidden", "true");
+    }
   }
-  if (typeof toggleBranchesDrawer === "function") toggleBranchesDrawer(false);
-  if (typeof toggleDocumentsDrawer === "function") toggleDocumentsDrawer(false);
 
   activeFolderSettingsId = folder.id;
+  folderSettingsReturnFolderId = folder.id;
   const titleEl = document.getElementById("folder-settings-title");
   const nameEl = document.getElementById("folder-settings-name");
   if (titleEl) titleEl.textContent = `Folder Settings: ${folder.name}`;
@@ -13641,15 +13670,34 @@ function openFolderSettingsDrawer(folderId) {
   nameEl?.focus();
 }
 
-function closeFolderSettingsDrawer() {
+function closeFolderSettingsDrawer(options = {}) {
   const drawer = document.getElementById("folder-settings-drawer");
+  const returnFolderId = activeFolderSettingsId || folderSettingsReturnFolderId;
   activeFolderSettingsId = null;
+  folderSettingsReturnFolderId = null;
   if (drawer) {
     drawer.classList.add("collapsed");
     drawer.setAttribute("aria-hidden", "true");
     drawer.setAttribute("inert", "");
   }
   renderChatHistorySidebar();
+  if (options.restoreFocus !== false && typeof document !== "undefined") {
+    let target = null;
+    if (returnFolderId && chatHistoryList) {
+      const safeSelectorId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(returnFolderId)
+        : String(returnFolderId).replace(/"/g, '\\"');
+      target =
+        chatHistoryList.querySelector(`.chat-folder-row[data-folder-id="${safeSelectorId}"] .btn-folder-settings`) ||
+        chatHistoryList.querySelector(`.chat-folder-row[data-folder-id="${safeSelectorId}"] .chat-folder-select-btn`);
+    }
+    if (!target) {
+      target = document.getElementById("btn-new-folder") || document.getElementById("btn-new-chat");
+    }
+    if (target && typeof target.focus === "function") {
+      try { target.focus(); } catch (_) {}
+    }
+  }
 }
 
 async function saveFolderSettingsFromDrawer() {
@@ -14221,37 +14269,53 @@ function createChatFolderNodeElement(folder, depth, ctx) {
     input.maxLength = 80;
 
     let finished = false;
-    const commit = () => {
+    const restoreFolderFocus = () => {
+      if (!chatHistoryList) return;
+      const safeSelectorId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(folder.id)
+        : String(folder.id).replace(/"/g, '\\"');
+      const target =
+        chatHistoryList.querySelector(`.chat-folder-row[data-folder-id="${safeSelectorId}"] .chat-folder-select-btn`) ||
+        document.getElementById("btn-new-folder");
+      if (target && typeof target.focus === "function") {
+        try { target.focus(); } catch (_) {}
+      }
+    };
+    const commit = (restoreFocus = false) => {
       if (finished) return;
       finished = true;
       const next = input.value.trim();
       const prev = folder.name || "New Folder";
       editingFolderId = null;
       if (next && next !== prev) {
-        renameChatFolder(folder.id, next);
+        Promise.resolve(renameChatFolder(folder.id, next)).finally(() => {
+          if (restoreFocus) restoreFolderFocus();
+        });
       } else {
         renderChatHistorySidebar();
+        if (restoreFocus) restoreFolderFocus();
       }
     };
-    const cancel = () => {
+    const cancel = (restoreFocus = false) => {
       if (finished) return;
       finished = true;
       editingFolderId = null;
       renderChatHistorySidebar();
+      if (restoreFocus) restoreFolderFocus();
     };
     input.addEventListener("click", (e) => e.stopPropagation());
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
-        commit();
+        commit(true);
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        cancel();
+        cancel(true);
       }
     });
-    input.addEventListener("blur", () => commit());
+    input.addEventListener("blur", () => commit(false));
     row.appendChild(input);
     node.appendChild(row);
     return node;
@@ -14393,7 +14457,6 @@ function renderChatHistorySidebar(options = {}) {
   const isSearching = query.length > 0;
   const queryLower = query.toLowerCase();
   const trimmedQuery = query;
-
   const backfillState =
     typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
       ? chatHistoryStore.getSearchBackfillState()
@@ -29321,8 +29384,8 @@ function renderInstalledModels(models) {
       </div>
       <div class="model-actions">
         ${!m.is_active ? (isLowHeadroom
-          ? `<button class="btn btn-secondary btn-sm btn-optimize-activate-model" data-name="${escapeHtml(m.name)}" title="Free idle RAM/VRAM via Memory Optimizer before activating this model">Optimize &amp; Activate</button>`
-          : `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>`) : ""}
+          ? `<button type="button" class="btn btn-secondary btn-sm btn-optimize-activate-model" data-name="${escapeHtml(m.name)}" title="Free idle RAM/VRAM via Memory Optimizer before activating this model">Optimize &amp; Activate</button>`
+          : `<button type="button" class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>`) : ""}
         ${(isGguf || String(m.name || "").toLowerCase().endsWith(".gguf") || String(m.path || "").toLowerCase().endsWith(".gguf"))
           ? `<button type="button" class="btn btn-secondary btn-sm btn-load-settings-model" data-name="${escapeHtml(m.name)}" title="Configure context length, GPU offload layers, KV cache, Idle TTL, and Auto-Evict">Load Settings</button>`
           : ""}
@@ -44453,10 +44516,14 @@ async function openModelLoadSettingsDrawer(modelName) {
   _modelLoadDrawerState.lastTriggerEl = document.activeElement;
   _modelLoadDrawerState.modelName = String(modelName);
 
-  // Close VRAM inspector drawer if open to keep single right-hand drawer ergonomics
-  const vramDrawer = document.getElementById("vram-inspector-drawer");
-  if (vramDrawer && !vramDrawer.classList.contains("hidden")) {
-    vramDrawer.classList.add("hidden");
+  // Coordinate with other right-hand drawers so only one interactive drawer is open
+  if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("model-load-settings");
+  } else {
+    const vramDrawer = document.getElementById("vram-inspector-drawer");
+    if (vramDrawer && !vramDrawer.classList.contains("hidden")) {
+      vramDrawer.classList.add("hidden");
+    }
   }
 
   const nameEl = document.getElementById("load-settings-model-name");
@@ -44478,19 +44545,19 @@ async function openModelLoadSettingsDrawer(modelName) {
   if (closeBtn) closeBtn.focus();
 }
 
-function closeModelLoadSettingsDrawer() {
+function closeModelLoadSettingsDrawer(opts = {}) {
   const drawer = document.getElementById("model-load-settings-drawer");
   if (!drawer) return;
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
   if (
+    opts.restoreFocus !== false &&
     _modelLoadDrawerState.lastTriggerEl &&
     typeof _modelLoadDrawerState.lastTriggerEl.focus === "function"
   ) {
     _modelLoadDrawerState.lastTriggerEl.focus();
   }
 }
-
 // ======================================================================
 // INLINE MULTI-MODEL COMPARE (ConversationDAG Sibling Columns + Council Merge)
 // =============================================================================
@@ -45103,6 +45170,9 @@ async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsg
     custom_system_prompt: activeInfParams.custom_system_prompt,
     collection_ids: [...activeRagCollectionIds],
   };
+  if (typeof isTemporarySession === "function" && isTemporarySession(targetSessionId)) {
+    payload.ephemeral = true;
+  }
 
   try {
     const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
@@ -45339,6 +45409,9 @@ async function retryCompareColumn(cardEl, colIdx) {
     regenerate: Boolean(state.userTurnId),
     is_council_mode: false,
   };
+  if (typeof isTemporarySession === "function" && isTemporarySession(payload.session_id)) {
+    payload.ephemeral = true;
+  }
 
   try {
     const res = await fetch(`${API_BASE}/api/chat/submit`, {
@@ -45407,16 +45480,21 @@ async function mergeCompareWithCouncil(cardEl) {
   state.merging = true;
   _updateCompareCardFooterState(cardEl);
   try {
+    const mergeSessionId = state.sessionId || activeSessionId;
+    const mergeBody = {
+      session_id: mergeSessionId,
+      compare_group_id: state.compareGroupId || "",
+      user_turn_id: state.userTurnId || "",
+      prompt: state.prompt || "",
+      responses,
+    };
+    if (typeof isTemporarySession === "function" && isTemporarySession(mergeSessionId)) {
+      mergeBody.ephemeral = true;
+    }
     const res = await fetch(`${API_BASE}/api/chat/compare/merge`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        session_id: state.sessionId || activeSessionId,
-        compare_group_id: state.compareGroupId || "",
-        user_turn_id: state.userTurnId || "",
-        prompt: state.prompt || "",
-        responses,
-      }),
+      body: JSON.stringify(mergeBody),
     });
     const data = await res.json();
     if (!res.ok || !data.success || !data.council_result) {

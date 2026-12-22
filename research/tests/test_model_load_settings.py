@@ -1,4 +1,4 @@
-"""Unit, integration, and security negative-control tests for per-model GGUF load settings (T109)."""
+"""Unit, integration, and security negative-control tests for per-model GGUF load settings (T140)."""
 
 from __future__ import annotations
 
@@ -292,6 +292,47 @@ class TestResourceManagerOverrides(unittest.TestCase):
                 "qwen2.5-7b.gguf", 4.5, hw_snapshot=hw, overrides={"kv_cache_k": "q2_k"}
             )
 
+    def test_insufficient_vram_negative_control_flags_spillover_and_low_headroom(self):
+        # 2 GB VRAM GPU (1.5 GB free) and 2 GB free RAM cannot fit a 4.5 GB 7B model on GPU
+        tight_hw = _make_sample_hw(
+            vram_free_mb=1536, vram_total_mb=2048, ram_free_mb=2048
+        )
+        arch = _make_sample_arch(num_layers=32, native_ctx=32768)
+        with patch.object(
+            model_resource_manager, "resolve_model_arch", return_value=arch
+        ):
+            forced_gpu = model_resource_manager.solve_optimal_runtime_profile(
+                "qwen2.5-7b.gguf",
+                4.5,
+                hw_snapshot=tight_hw,
+                profile="auto_balanced",
+                overrides={
+                    "ctx_size": 16384,
+                    "n_gpu_layers": 32,
+                    "kv_cache_k": "f16",
+                    "kv_cache_v": "f16",
+                    "offload_kv_cache_to_gpu": True,
+                },
+            )
+            self.assertEqual(forced_gpu["fit_mode"], "LOW_HEADROOM_WARN")
+            self.assertTrue(forced_gpu["vram_spillover_risk"])
+            self.assertGreater(forced_gpu["vram_used_est_gb"], 1.5)
+            self.assertNotEqual(forced_gpu["fit_mode"], "GPU_FULL")
+
+            # Also verify zero-VRAM host with insufficient RAM cannot report GPU_FULL
+            no_vram_hw = _make_sample_hw(
+                vram_free_mb=0, vram_total_mb=0, ram_free_mb=1024
+            )
+            no_vram_res = model_resource_manager.solve_optimal_runtime_profile(
+                "qwen2.5-7b.gguf",
+                4.5,
+                hw_snapshot=no_vram_hw,
+                profile="auto_balanced",
+                overrides={"ctx_size": 8192, "n_gpu_layers": 32},
+            )
+            self.assertEqual(no_vram_res["fit_mode"], "LOW_HEADROOM_WARN")
+            self.assertNotEqual(no_vram_res["fit_mode"], "GPU_FULL")
+
 
 class TestSidecarRuntimeLoadSettings(unittest.TestCase):
     def setUp(self):
@@ -456,6 +497,49 @@ class TestSidecarRuntimeLoadSettings(unittest.TestCase):
         reaped2 = mgr._reap_idle_llama_once()
         self.assertTrue(reaped2)
         self.assertIsNone(mgr._llama_proc)
+
+    def test_runtime_admission_insufficient_vram_negative_control(self):
+        gguf_path = Path(self._tmp.name) / "oversized-7b.gguf"
+        gguf_path.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0))
+        config.save_user_config(
+            {
+                "hw_resource_profile": "max_speed",
+                "model_load_configs": {
+                    "oversized-7b.gguf": {
+                        "ctx_size": 16384,
+                        "n_gpu_layers": 32,
+                        "kv_cache_k": "f16",
+                        "kv_cache_v": "f16",
+                        "offload_kv_cache_to_gpu": True,
+                    }
+                },
+            }
+        )
+        tight_hw = _make_sample_hw(
+            vram_free_mb=1024, vram_total_mb=2048, ram_free_mb=1536
+        )
+        with (
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "get_deep_hardware_snapshot",
+                return_value=tight_hw,
+            ),
+            patch.object(
+                model_resource_manager,
+                "resolve_model_arch",
+                return_value=_make_sample_arch(num_layers=32, native_ctx=32768),
+            ),
+        ):
+            adm = local_sidecars.check_runtime_admission(
+                "oversized-7b.gguf",
+                size_gb=4.5,
+                gguf_path=gguf_path,
+            )
+            self.assertFalse(adm["allowed"])
+            self.assertEqual(adm["fit_mode"], "LOW_HEADROOM_WARN")
+            self.assertTrue(adm["vram_spillover_risk"])
+            self.assertTrue(adm["has_custom_override"])
+            self.assertTrue(adm.get("reason"))
 
 
 class TestMemoryOptimizerAutoEvict(unittest.TestCase):
@@ -668,6 +752,111 @@ class TestBridgeModelLoadConfigEndpoints(unittest.TestCase):
             self.assertEqual(st_reset, 200, reset_data)
             self.assertFalse(reset_data["has_custom_override"])
             self.assertEqual(reset_data["saved_override"], {})
+
+    def test_bridge_invalid_settings_negative_controls(self):
+        fake_arch = _make_sample_arch(num_layers=32, native_ctx=32768)
+        fake_hw = _make_sample_hw(vram_free_mb=8192, vram_total_mb=8192)
+        with (
+            patch.object(
+                bridge_server,
+                "_resolve_gguf_model_metadata",
+                return_value=(None, 4.5),
+            ),
+            patch.object(
+                model_resource_manager, "resolve_model_arch", return_value=fake_arch
+            ),
+            patch.object(
+                bridge_server.hardware_deep_probe,
+                "get_deep_hardware_snapshot",
+                return_value=fake_hw,
+            ),
+            patch.object(
+                bridge_server, "_start_async_model_preload", return_value=True
+            ) as mock_preload,
+        ):
+            # GET negative controls: invalid query params & model traversal
+            bad_get_queries = [
+                {"model": "../escape.gguf"},
+                {"model": "qwen2.5-7b.gguf", "ctx_size": "not-an-int"},
+                {"model": "qwen2.5-7b.gguf", "n_gpu_layers": "3.5"},
+                {"model": "qwen2.5-7b.gguf", "kv_cache_k": "f16 --host 0.0.0.0"},
+                {"model": "qwen2.5-7b.gguf", "kv_cache_v": "q2_k"},
+                {"model": "qwen2.5-7b.gguf", "flash_attention": "maybe"},
+            ]
+            for qp in bad_get_queries:
+                qs = urllib.parse.urlencode(qp)
+                st, payload = self._request("GET", f"/api/models/load_config?{qs}")
+                self.assertEqual(st, 400, (qp, payload))
+                self.assertFalse(payload.get("success", True))
+
+            # POST negative controls: unknown keys, bool-as-int, bad TTL, bad bools, bad defaults
+            bad_post_bodies = [
+                {"model": "../escape.gguf", "config": {"ctx_size": 4096}},
+                {"model": "qwen2.5-7b.gguf", "config": {"shell_cmd": "whoami"}},
+                {"model": "qwen2.5-7b.gguf", "config": {"ctx_size": True}},
+                {"model": "qwen2.5-7b.gguf", "config": {"n_gpu_layers": False}},
+                {"model": "qwen2.5-7b.gguf", "config": {"idle_ttl_minutes": -1}},
+                {
+                    "model": "qwen2.5-7b.gguf",
+                    "config": {"idle_ttl_minutes": config.MAX_IDLE_TTL_MINUTES + 1},
+                },
+                {"model": "qwen2.5-7b.gguf", "config": {"idle_ttl_minutes": True}},
+                {"model": "qwen2.5-7b.gguf", "config": {"flash_attention": "yes"}},
+                {"model": "qwen2.5-7b.gguf", "config": {"auto_evict": "no"}},
+                {"defaults": {"idle_ttl_minutes": -5}},
+                {"defaults": {"auto_evict": "true"}},
+            ]
+            for body in bad_post_bodies:
+                st, payload = self._request(
+                    "POST", "/api/models/load_config", body=body
+                )
+                self.assertEqual(st, 400, (body, payload))
+                self.assertFalse(payload.get("success", True))
+
+            # None of the invalid requests should persist overrides or trigger a reload
+            self.assertEqual(config.get_model_load_config("qwen2.5-7b.gguf"), {})
+            mock_preload.assert_not_called()
+
+    def test_bridge_insufficient_vram_preview_negative_control(self):
+        fake_arch = _make_sample_arch(num_layers=32, native_ctx=32768)
+        tight_hw = _make_sample_hw(
+            vram_free_mb=1536, vram_total_mb=2048, ram_free_mb=2048
+        )
+        with (
+            patch.object(
+                bridge_server,
+                "_resolve_gguf_model_metadata",
+                return_value=(None, 4.5),
+            ),
+            patch.object(
+                model_resource_manager, "resolve_model_arch", return_value=fake_arch
+            ),
+            patch.object(
+                bridge_server.hardware_deep_probe,
+                "get_deep_hardware_snapshot",
+                return_value=tight_hw,
+            ),
+            patch.object(
+                bridge_server, "_start_async_model_preload", return_value=True
+            ) as mock_preload,
+        ):
+            qs = urllib.parse.urlencode(
+                {
+                    "model": "qwen2.5-7b.gguf",
+                    "ctx_size": 16384,
+                    "n_gpu_layers": 32,
+                    "kv_cache_k": "f16",
+                    "kv_cache_v": "f16",
+                    "offload_kv_cache_to_gpu": "true",
+                }
+            )
+            st, data = self._request("GET", f"/api/models/load_config?{qs}")
+            self.assertEqual(st, 200, data)
+            self.assertTrue(data["success"])
+            self.assertEqual(data["fit"]["fit_mode"], "LOW_HEADROOM_WARN")
+            self.assertTrue(data["fit"]["vram_spillover_risk"])
+            self.assertGreater(data["fit"]["vram_used_est_gb"], 1.5)
+            mock_preload.assert_not_called()
 
 
 if __name__ == "__main__":
