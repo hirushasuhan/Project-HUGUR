@@ -680,7 +680,10 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
         except Exception:
             if require_browser:
                 raise
-            self.skipTest("Playwright is not installed")
+            self.skipTest(
+                "Playwright browser tests run in Desktop CI "
+                "(set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)"
+            )
 
         from http.server import SimpleHTTPRequestHandler
 
