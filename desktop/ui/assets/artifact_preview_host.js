@@ -791,6 +791,13 @@ html, body {
           )
         );
         if (hasOpenModal) return;
+        if (
+          global.DisclosureOverlayController &&
+          typeof global.DisclosureOverlayController.hasOpenOverlay === "function" &&
+          global.DisclosureOverlayController.hasOpenOverlay()
+        ) {
+          return;
+        }
         e.preventDefault();
         if (this._isFullscreen) {
           this.setFullscreen(false);

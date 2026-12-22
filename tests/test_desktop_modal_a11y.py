@@ -155,7 +155,7 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
         self.assertIn("btn-toggle-key-visibility", self.all_id_set)
         self.assertIn("btn-toggle-modal-key-visibility", self.all_id_set)
 
-    def test_all_15_modals_have_required_dialog_aria_attributes(self):
+    def test_all_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
             15,
