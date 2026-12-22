@@ -226,6 +226,80 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
         self.assertEqual(len(mmprojs), 1)
         self.assertEqual(mmprojs[0]["filename"], "mmproj-Qwen2.5-VL-72B-f16.gguf")
 
+    def test_quantization_parsing_unified_and_no_duplicate_regex(self) -> None:
+        self.assertFalse(hasattr(model_hub, "QUANT_RE"))
+        cases = {
+            "model-Q4_K_M.gguf": "Q4_K_M",
+            "model-IQ4_XS.gguf": "IQ4_XS",
+            "model-FP16.gguf": "FP16",
+            "model-Q2_0.gguf": "Q2_0",
+            "model-TQ1_0.gguf": "TQ1_0",
+            "model-TQ2_0.gguf": "TQ2_0",
+            "model-MXFP4.gguf": "MXFP4",
+            "model-PTQ1_0.gguf": "PTQ1_0",
+            "model-bf16.gguf": "BF16",
+            "plain-model.gguf": "GGUF",
+        }
+        for fname, expected in cases.items():
+            self.assertEqual(local_sidecars.parse_gguf_quantization(fname), expected)
+            self.assertEqual(model_hub._extract_quant_from_filename(fname), expected)
+
+    def test_infer_param_label_checks_tags_and_default(self) -> None:
+        self.assertEqual(model_hub._infer_param_label("org/Qwen-7B-GGUF"), "7B")
+        self.assertEqual(
+            model_hub._infer_param_label(
+                "org/custom-gguf", tags=["gguf", "14b"], default=""
+            ),
+            "14B",
+        )
+        self.assertEqual(
+            model_hub._infer_param_label("org/custom-gguf", tags=["gguf"], default=""),
+            "",
+        )
+        self.assertEqual(model_hub._infer_param_label("org/custom-gguf"), "—")
+
+    def test_shared_gguf_walker_enforces_depth_caps_and_symlink_tracking(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "root"
+            (root / "sub1" / "sub2").mkdir(parents=True)
+            f0 = root / "a-Q4_K_M.gguf"
+            f1 = root / "sub1" / "b-Q4_K_M.gguf"
+            f2 = root / "sub1" / "sub2" / "c-Q4_K_M.gguf"
+            for f in (f0, f1, f2):
+                f.write_bytes(_make_minimal_gguf_bytes())
+
+            outside = Path(td) / "outside.gguf"
+            outside.write_bytes(_make_minimal_gguf_bytes())
+            sym = root / "sym.gguf"
+            sym_created = False
+            try:
+                os.symlink(outside, sym)
+                sym_created = True
+            except OSError:
+                pass
+
+            rejected_syms: list[Path] = []
+            found, skipped, capped = local_sidecars._walk_safe_gguf_files(
+                root,
+                max_depth=1,
+                max_files=1,
+                rejected_symlinks=rejected_syms,
+            )
+            self.assertEqual(len(found), 1)
+            self.assertTrue(capped)
+            if sym_created:
+                found_all, skipped_all, capped_all = (
+                    local_sidecars._walk_safe_gguf_files(
+                        root,
+                        max_depth=1,
+                        rejected_symlinks=rejected_syms,
+                    )
+                )
+                self.assertEqual(len(found_all), 2)
+                self.assertFalse(capped_all)
+                self.assertGreaterEqual(skipped_all, 1)
+                self.assertIn(sym, rejected_syms)
+
 
 class TestLocalGGUFIndexer(unittest.TestCase):
     def test_nested_indexing_incremental_skip_shards_mmproj_and_non_destructive_unlink(
@@ -394,6 +468,71 @@ class TestLocalGGUFIndexer(unittest.TestCase):
                 names = [m["name"] for m in indexer.list_indexed_models()]
                 self.assertEqual(names, ["valid-model-Q4_K_M"])
 
+    def test_list_indexed_models_include_fit_false_and_state_cache(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            wf = Path(td) / "watch_models"
+            wf.mkdir()
+            (wf / "zeta-model-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="ZetaModel")
+            )
+            (wf / "alpha-model-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="AlphaModel")
+            )
+
+            indexer = model_hub.LocalGGUFIndexer()
+            add_res = indexer.add_watch_folder(str(wf), scan_now=True)
+            self.assertTrue(add_res["success"])
+            indexer.set_model_runtime("alpha-model-Q4_K_M", "ollama")
+
+            # 1. include_fit=False must not invoke build_model_fit_matrix and must return sorted models
+            with patch.object(
+                model_hub.model_resource_manager,
+                "build_model_fit_matrix",
+                side_effect=AssertionError("Must not call build_model_fit_matrix"),
+            ):
+                fast_models = indexer.list_indexed_models(include_fit=False)
+
+            self.assertEqual(
+                [m["name"] for m in fast_models],
+                ["alpha-model-Q4_K_M", "zeta-model-Q4_K_M"],
+            )
+            self.assertEqual(fast_models[0]["runtime"], "ollama")
+            self.assertEqual(fast_models[1]["runtime"], "llama.cpp")
+            for m in fast_models:
+                self.assertTrue(m["external"])
+                self.assertNotIn("fit", m)
+
+            # 2. Warm _load_state() calls must hit stat-keyed cache without re-reading JSON from disk
+            index_path = indexer._get_index_path()
+            orig_read_text = Path.read_text
+            read_calls = 0
+
+            def _counting_read_text(self_path, *args, **kwargs):
+                nonlocal read_calls
+                if self_path.resolve() == index_path.resolve():
+                    read_calls += 1
+                return orig_read_text(self_path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", _counting_read_text):
+                self.assertEqual(
+                    indexer.get_model_runtime("alpha-model-Q4_K_M"), "ollama"
+                )
+                self.assertEqual(len(indexer.list_indexed_models(include_fit=False)), 2)
+            self.assertEqual(read_calls, 0)
+
+            # 3. External edit to gguf_index.json with bumped mtime_ns invalidates state cache
+            raw = json.loads(index_path.read_text(encoding="utf-8"))
+            raw.setdefault("runtime_prefs", {})["zeta-model-q4_k_m"] = "ollama"
+            old_stat = index_path.stat()
+            index_path.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+            bumped_ns = old_stat.st_mtime_ns + 1_000_000_000
+            os.utime(index_path, ns=(bumped_ns, bumped_ns))
+
+            self.assertEqual(indexer.get_model_runtime("zeta-model-Q4_K_M"), "ollama")
+
 
 class TestResumableDownloadManager(unittest.TestCase):
     def test_http_range_resume_multi_file_and_sha256_verification(self) -> None:
@@ -421,6 +560,7 @@ class TestResumableDownloadManager(unittest.TestCase):
 
                 indexer = model_hub.LocalGGUFIndexer()
                 mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: dl_dir,
                     internet_enabled_fn=lambda: True,
                     indexer=indexer,
                     allow_private_for_tests=True,
@@ -480,14 +620,17 @@ class TestResumableDownloadManager(unittest.TestCase):
                 tempfile.TemporaryDirectory() as td,
                 patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
             ):
+                dl_dir = Path(td) / "downloads"
+                dl_dir.mkdir()
                 # Air-gap negative control
                 offline_mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: dl_dir,
                     internet_enabled_fn=lambda: False,
                     allow_private_for_tests=True,
                 )
                 off_res = offline_mgr.enqueue(
                     model_id="org/bad",
-                    target_dir=td,
+                    target_dir=str(dl_dir),
                     files=[
                         {
                             "filename": "bad.gguf",
@@ -500,12 +643,13 @@ class TestResumableDownloadManager(unittest.TestCase):
 
                 # SHA-256 mismatch negative control
                 online_mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: dl_dir,
                     internet_enabled_fn=lambda: True,
                     allow_private_for_tests=True,
                 )
                 res = online_mgr.enqueue(
                     model_id="org/bad",
-                    target_dir=td,
+                    target_dir=str(dl_dir),
                     files=[
                         {
                             "filename": "bad.gguf",
@@ -520,7 +664,7 @@ class TestResumableDownloadManager(unittest.TestCase):
                 self.assertEqual(job["status"], "error")
                 self.assertIn("SHA-256", job["error"])
                 self.assertFalse(
-                    (Path(td) / "bad.gguf").exists(),
+                    (dl_dir / "bad.gguf").exists(),
                     "Corrupted file must never be promoted to final .gguf",
                 )
         finally:
@@ -549,6 +693,7 @@ class TestResumableDownloadManager(unittest.TestCase):
                 external_user_file.write_bytes(_make_minimal_gguf_bytes(name="UserOwn"))
 
                 mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: dl_dir,
                     internet_enabled_fn=lambda: True,
                     allow_private_for_tests=True,
                 )
@@ -595,6 +740,265 @@ class TestResumableDownloadManager(unittest.TestCase):
                 )
         finally:
             srv.close()
+
+    def test_download_confines_target_dir_rejects_symlinks_dotfiles_and_bad_magic(
+        self,
+    ) -> None:
+        valid_gguf = _make_minimal_gguf_bytes(name="ValidModel") + (b"G" * 256)
+        fake_gguf = b"NOT_GGUF_PAYLOAD" + (b"X" * 256)
+        inert_txt = b"inert canary payload content!"
+        srv = _RangeHTTPServer(
+            {
+                "valid-model.gguf": valid_gguf,
+                "fake-magic.gguf": fake_gguf,
+                "inert.txt": inert_txt,
+            }
+        )
+        try:
+            with (
+                tempfile.TemporaryDirectory() as td,
+                patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            ):
+                root = Path(td)
+                storage_root = root / "models_storage"
+                storage_root.mkdir()
+                watch_root = root / "registered_watch"
+                watch_root.mkdir()
+                outside_dir = root / "outside_write_target"
+                outside_target = root / "outside_target"
+                outside_target.mkdir()
+
+                indexer = model_hub.LocalGGUFIndexer()
+                wf_res = indexer.add_watch_folder(
+                    str(watch_root), label="Watch", scan_now=False
+                )
+                self.assertTrue(wf_res["success"])
+
+                mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: storage_root,
+                    internet_enabled_fn=lambda: True,
+                    indexer=indexer,
+                    allow_private_for_tests=True,
+                )
+
+                # 1. Out-of-root target_dir must fail closed without creating the directory
+                out_res = mgr.enqueue(
+                    model_id="test/inert-write",
+                    target_dir=str(outside_dir),
+                    files=[
+                        {
+                            "url": srv.url("inert.txt"),
+                            "filename": ".inert_dotfile.txt",
+                            "size_bytes": len(inert_txt),
+                        }
+                    ],
+                )
+                self.assertFalse(out_res["success"])
+                self.assertFalse(
+                    outside_dir.exists(),
+                    "Out-of-root target_dir must not be created on rejection",
+                )
+
+                # 2. Out-of-root target_dir even with valid .gguf filename must fail closed
+                out_gguf_res = mgr.enqueue(
+                    model_id="test/outside-gguf",
+                    target_dir=str(outside_dir / "nested"),
+                    files=[
+                        {
+                            "url": srv.url("valid-model.gguf"),
+                            "filename": "valid-model.gguf",
+                            "size_bytes": len(valid_gguf),
+                        }
+                    ],
+                )
+                self.assertFalse(out_gguf_res["success"])
+                self.assertFalse(outside_dir.exists())
+
+                # 3. Symlinked parent (outside -> outside, outside -> inside, inside -> outside)
+                symlink_outside = root / "symlink_parent"
+                symlink_to_storage = root / "symlink_to_storage"
+                symlink_inside = storage_root / "sym_subdir"
+                symlinks_ok = False
+                try:
+                    os.symlink(
+                        outside_target, symlink_outside, target_is_directory=True
+                    )
+                    os.symlink(
+                        storage_root, symlink_to_storage, target_is_directory=True
+                    )
+                    os.symlink(outside_target, symlink_inside, target_is_directory=True)
+                    symlinks_ok = True
+                except OSError:
+                    symlinks_ok = False
+
+                if symlinks_ok:
+                    for bad_target in (
+                        symlink_outside / "created_through_symlink",
+                        symlink_to_storage / "created_through_symlink",
+                        symlink_inside / "created_through_symlink",
+                    ):
+                        sym_res = mgr.enqueue(
+                            model_id="test/sym",
+                            target_dir=str(bad_target),
+                            files=[
+                                {
+                                    "url": srv.url("valid-model.gguf"),
+                                    "filename": "valid-model.gguf",
+                                    "size_bytes": len(valid_gguf),
+                                }
+                            ],
+                        )
+                        self.assertFalse(
+                            sym_res["success"],
+                            f"Symlinked ancestor {bad_target} must be rejected",
+                        )
+                    self.assertFalse(
+                        (outside_target / "created_through_symlink").exists()
+                    )
+                    self.assertFalse(
+                        (storage_root / "created_through_symlink").exists()
+                    )
+
+                # 4. Dotfile and non-GGUF extensions inside allowed root must be rejected before mkdir
+                uncreated_sub = storage_root / "never_created_sub"
+                for bad_name in (
+                    ".inert_dotfile.txt",
+                    ".hidden.gguf",
+                    "script.sh",
+                    "payload.txt",
+                    ".gguf",
+                    "../escape.gguf",
+                ):
+                    bad_fn_res = mgr.enqueue(
+                        model_id="test/bad-name",
+                        target_dir=str(uncreated_sub),
+                        files=[
+                            {
+                                "url": srv.url("inert.txt"),
+                                "filename": bad_name,
+                                "size_bytes": len(inert_txt),
+                            }
+                        ],
+                    )
+                    self.assertFalse(
+                        bad_fn_res["success"],
+                        f"Disallowed filename {bad_name!r} must be rejected",
+                    )
+                self.assertFalse(
+                    uncreated_sub.exists(),
+                    "Subdirectory must not be created when filename validation fails",
+                )
+
+                # 5. Non-GGUF magic header must be rejected before os.replace and .part deleted
+                bad_magic_res = mgr.enqueue(
+                    model_id="test/bad-magic",
+                    target_dir=str(storage_root),
+                    files=[
+                        {
+                            "url": srv.url("fake-magic.gguf"),
+                            "filename": "fake-magic.gguf",
+                            "size_bytes": len(fake_gguf),
+                        }
+                    ],
+                )
+                self.assertTrue(bad_magic_res["success"])
+                bad_magic_job = mgr.wait_for_job(
+                    bad_magic_res["job"]["job_id"], timeout=10.0
+                )
+                self.assertEqual(bad_magic_job["status"], "error")
+                self.assertIn("GGUF magic", bad_magic_job["error"])
+                self.assertFalse((storage_root / "fake-magic.gguf").exists())
+                self.assertFalse((storage_root / "fake-magic.gguf.part").exists())
+
+                # 6. Valid GGUF without expected SHA-256 succeeds into registered watch folder
+                #    and keeps sha256_verified == False
+                no_sha_res = mgr.enqueue(
+                    model_id="test/no-sha",
+                    target_dir=str(watch_root),
+                    files=[
+                        {
+                            "url": srv.url("valid-model.gguf"),
+                            "filename": "valid-model.gguf",
+                            "size_bytes": len(valid_gguf),
+                        }
+                    ],
+                )
+                self.assertTrue(no_sha_res["success"])
+                no_sha_job = mgr.wait_for_job(no_sha_res["job"]["job_id"], timeout=10.0)
+                self.assertEqual(no_sha_job["status"], "completed")
+                self.assertTrue((watch_root / "valid-model.gguf").is_file())
+                self.assertFalse(
+                    no_sha_job["files"][0]["sha256_verified"],
+                    "sha256_verified must remain False when no expected digest is supplied",
+                )
+        finally:
+            srv.close()
+
+    def test_validate_target_dir_allows_short_path_alias_and_blocks_symlink_parent(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            root = Path(td)
+            long_home = root / "runneradmin"
+            long_home.mkdir()
+            storage_root = long_home / "models_storage"
+            storage_root.mkdir()
+            watch_long = long_home / "registered_watch"
+            watch_long.mkdir()
+
+            indexer = model_hub.LocalGGUFIndexer()
+            wf_res = indexer.add_watch_folder(
+                str(watch_long), label="Watch", scan_now=False
+            )
+            self.assertTrue(wf_res["success"])
+
+            mgr = model_hub.HubDownloadManager(
+                storage_root_fn=lambda: storage_root,
+                internet_enabled_fn=lambda: True,
+                indexer=indexer,
+                allow_private_for_tests=True,
+            )
+
+            # Simulate a non-symlink OS path alias (e.g. Windows 8.3 short name RUNNER~1 -> runneradmin)
+            short_watch = root / "RUNNER~1" / "registered_watch"
+            orig_resolve = Path.resolve
+
+            def _fake_short_resolve(path_obj: Path, strict: bool = False) -> Path:
+                s = str(path_obj)
+                if "RUNNER~1" in s:
+                    return orig_resolve(
+                        Path(s.replace("RUNNER~1", "runneradmin")), strict=strict
+                    )
+                return orig_resolve(path_obj, strict=strict)
+
+            with patch.object(Path, "resolve", _fake_short_resolve):
+                ok_alias, err_alias, res_alias = mgr.validate_target_dir(
+                    str(short_watch)
+                )
+            self.assertTrue(
+                ok_alias,
+                f"Non-symlink OS path alias (e.g. Windows 8.3 short path) should be accepted, got: {err_alias}",
+            )
+            self.assertEqual(res_alias, watch_long.resolve())
+
+            # Negative control: symlinked parent pointing to long_home MUST still be rejected
+            sym_parent = root / "sym_home"
+            try:
+                os.symlink(long_home, sym_parent, target_is_directory=True)
+                sym_ok = True
+            except OSError:
+                sym_ok = False
+            if sym_ok:
+                ok_sym, _err_sym, _res_sym = mgr.validate_target_dir(
+                    str(sym_parent / "registered_watch" / "sub")
+                )
+                self.assertFalse(
+                    ok_sym,
+                    "Symlinked ancestor above approved root must be rejected",
+                )
 
 
 class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
@@ -658,6 +1062,7 @@ class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
                     local_sidecars.subprocess, "Popen", side_effect=_fake_popen
                 ),
                 patch.object(sc, "is_llama_server_running", side_effect=_fake_health),
+                patch.object(sc, "_start_idle_reaper", return_value=None),
             ):
                 ok1, _msg1 = sc.ensure_llama_server(
                     model_path=m1, mmproj_path=mm, timeout=5.0
@@ -809,6 +1214,62 @@ class TestBridgeHubEndpoints(unittest.TestCase):
                 st, qlist = _req("GET", "/api/hub/queue")
                 self.assertEqual(st, 200)
                 self.assertTrue(qlist["success"])
+
+                # Negative control: POST /api/hub/queue rejects out-of-root target_dir
+                # and symlinked parent with HTTP 403 without creating directories
+                outside_target = Path(td) / "outside_target"
+                outside_target.mkdir()
+                outside_new = outside_target / "created_out_of_root"
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    _req(
+                        "POST",
+                        "/api/hub/queue",
+                        {
+                            "action": "enqueue",
+                            "model_id": "test/inert",
+                            "target_dir": str(outside_new),
+                            "files": [
+                                {
+                                    "url": "http://127.0.0.1:1/inert_canary.txt",
+                                    "filename": ".inert_dotfile.txt",
+                                    "size_bytes": 32,
+                                }
+                            ],
+                        },
+                    )
+                self.assertEqual(ctx.exception.code, 403)
+                self.assertFalse(outside_new.exists())
+
+                symlink_parent = Path(td) / "symlink_parent"
+                try:
+                    os.symlink(outside_target, symlink_parent, target_is_directory=True)
+                    sym_created = True
+                except OSError:
+                    sym_created = False
+                if sym_created:
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_sym:
+                        _req(
+                            "POST",
+                            "/api/hub/queue",
+                            {
+                                "action": "enqueue",
+                                "model_id": "test/inert",
+                                "target_dir": str(
+                                    symlink_parent / "created_through_symlink"
+                                ),
+                                "files": [
+                                    {
+                                        "url": "http://127.0.0.1:1/inert_canary.txt",
+                                        "filename": ".inert_dotfile.txt",
+                                        "size_bytes": 32,
+                                    }
+                                ],
+                            },
+                        )
+                    self.assertEqual(ctx_sym.exception.code, 403)
+                    self.assertFalse(
+                        (outside_target / "created_through_symlink").exists()
+                    )
 
                 # Unlink watch folder must preserve disk file
                 st, wf_rm = _req(

@@ -7,6 +7,12 @@
  */
 "use strict";
 
+try {
+  importScripts("assets/vendor/hljs.min.js");
+} catch (_) {}
+try {
+  importScripts("assets/vendor/katex.min.js");
+} catch (_) {}
 importScripts("markdown_core.js");
 
 self.onmessage = function (ev) {

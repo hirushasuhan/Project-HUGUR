@@ -33,14 +33,22 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__:
-    from . import ingest, internet_service, model_resource_manager, net_guard
+    from . import (
+        ingest,
+        internet_service,
+        local_sidecars,
+        model_resource_manager,
+        net_guard,
+    )
 else:
     import ingest  # type: ignore[no-redef]
     import internet_service  # type: ignore[no-redef]
+    import local_sidecars  # type: ignore[no-redef]
     import model_resource_manager  # type: ignore[no-redef]
     import net_guard  # type: ignore[no-redef]
 
@@ -66,15 +74,6 @@ ALLOWED_HUB_HOST_SUFFIXES = (
 
 SHARD_RE = re.compile(
     r"^(?P<base>.+?)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$",
-    re.IGNORECASE,
-)
-
-QUANT_RE = re.compile(
-    r"(?<![A-Za-z0-9])("
-    r"IQ[1-4]_(?:XXS|XS|S|M|NL)|"
-    r"Q[2-8]_(?:K_(?:XL|L|M|S|XS)|[01]|K)|"
-    r"FP16|F16|BF16|F32|PTQ1_0|Q2_0"
-    r")(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -599,6 +598,8 @@ def validate_hub_url(
 ) -> Tuple[urllib.parse.SplitResult, List[str]]:
     """Enforces net_guard URL validation + HTTPS + hub host allowlist."""
     parts, ips = net_guard.validate_url(url, allow_private=allow_private)
+    if parts is None:
+        parts = urllib.parse.urlsplit(url)
     if not allow_private:
         if parts.scheme.lower() != "https":
             raise net_guard.UrlRejected("Model Hub requires HTTPS for remote endpoints")
@@ -650,23 +651,33 @@ def _fetch_hub_json(
     timeout: float = 8.0,
     internet_enabled_fn: Optional[Callable[[], bool]] = None,
     allow_private: bool = False,
+    headers: Optional[Dict[str, str]] = None,
+    open_fn: Optional[Callable[..., Any]] = None,
+    max_bytes: int = MAX_REMOTE_JSON_BYTES,
 ) -> Any:
     check_net = internet_enabled_fn or internet_service.is_internet_enabled
     if not check_net():
         raise PermissionError("Internet access is disabled (Air-Gap Mode).")
     validate_hub_url(url, allow_private=allow_private)
-    opener = _build_hub_opener(allow_private=allow_private)
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "HUGUR-ModelHub/1.5",
-            "Accept": "application/json",
-        },
-        method="GET",
-    )
-    with opener.open(req, timeout=timeout) as resp:
-        raw = resp.read(MAX_REMOTE_JSON_BYTES + 1)
-        if len(raw) > MAX_REMOTE_JSON_BYTES:
+    req_headers: Dict[str, str] = {
+        "User-Agent": "HUGUR-ModelHub/1.5",
+        "Accept": "application/json",
+    }
+    if headers:
+        req_headers.update(headers)
+    if open_fn is not None:
+        resp_cm = open_fn(url, headers=req_headers, timeout=timeout)
+    else:
+        opener = _build_hub_opener(allow_private=allow_private)
+        req = urllib.request.Request(
+            url,
+            headers=req_headers,
+            method="GET",
+        )
+        resp_cm = opener.open(req, timeout=timeout)
+    with resp_cm as resp:
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
             raise ValueError("Remote catalog response exceeded size cap")
         return json.loads(raw.decode("utf-8", errors="replace"))
 
@@ -719,21 +730,28 @@ def _infer_capabilities(name: str, tags: Sequence[str] = ()) -> List[str]:
     return caps
 
 
-def _infer_param_label(name: str, size_gb: float = 0.0) -> str:
+def _infer_param_label(
+    name: str,
+    size_gb: float = 0.0,
+    *,
+    tags: Sequence[str] = (),
+    default: str = "—",
+) -> str:
     m = PARAM_SIZE_RE.search(name or "")
     if m:
         return f"{m.group(1)}B"
+    for tag in tags or ():
+        m2 = PARAM_SIZE_RE.search(str(tag))
+        if m2:
+            return f"{m2.group(1)}B"
     if size_gb > 0:
         est = round(size_gb * 1.65, 1)
         return f"{est}B"
-    return "—"
+    return default
 
 
 def _extract_quant_from_filename(filename: str) -> str:
-    m = QUANT_RE.search(filename or "")
-    if m:
-        return m.group(1).upper()
-    return "GGUF"
+    return local_sidecars.parse_gguf_quantization(filename)
 
 
 def _fit_badge_from_mode(fit_mode: str) -> Dict[str, str]:
@@ -829,8 +847,12 @@ def _search_huggingface_remote(
     query: str,
     *,
     limit: int = 16,
+    timeout: float = 8.0,
     internet_enabled_fn: Optional[Callable[[], bool]] = None,
     allow_private: bool = False,
+    headers: Optional[Dict[str, str]] = None,
+    open_fn: Optional[Callable[..., Any]] = None,
+    max_bytes: int = MAX_REMOTE_JSON_BYTES,
 ) -> List[Dict[str, Any]]:
     params = {
         "filter": "gguf",
@@ -841,12 +863,18 @@ def _search_huggingface_remote(
     if query.strip():
         params["search"] = query.strip()
     url = "https://huggingface.co/api/models?" + urllib.parse.urlencode(params)
-    raw = _fetch_hub_json(
-        url,
-        timeout=8.0,
-        internet_enabled_fn=internet_enabled_fn,
-        allow_private=allow_private,
-    )
+    fetch_kwargs: Dict[str, Any] = {
+        "timeout": timeout,
+        "internet_enabled_fn": internet_enabled_fn,
+        "allow_private": allow_private,
+    }
+    if headers is not None:
+        fetch_kwargs["headers"] = headers
+    if open_fn is not None:
+        fetch_kwargs["open_fn"] = open_fn
+    if max_bytes != MAX_REMOTE_JSON_BYTES:
+        fetch_kwargs["max_bytes"] = max_bytes
+    raw = _fetch_hub_json(url, **fetch_kwargs)
     if not isinstance(raw, list):
         return []
 
@@ -857,9 +885,12 @@ def _search_huggingface_remote(
         repo_id = str(item.get("id") or item.get("modelId") or "").strip()
         if not repo_id:
             continue
-        tags = item.get("tags") or []
+        author = str(
+            item.get("author") or (repo_id.split("/", 1)[0] if "/" in repo_id else "")
+        )
+        tags = [str(t) for t in (item.get("tags") or []) if isinstance(t, str)]
         caps = _infer_capabilities(repo_id, tags)
-        params_lbl = _infer_param_label(repo_id)
+        params_lbl = _infer_param_label(repo_id, tags=tags)
         # Estimate Q4_K_M size from param count when file list isn't in search payload
         est_size_gb = 4.7
         m_p = PARAM_SIZE_RE.search(repo_id)
@@ -872,6 +903,8 @@ def _search_huggingface_remote(
             {
                 "id": repo_id,
                 "name": repo_id,
+                "author": author,
+                "tags": tags[:12],
                 "registry": "huggingface",
                 "params": params_lbl,
                 "size_gb": est_size_gb,
@@ -896,6 +929,8 @@ def _group_hf_gguf_files(
 
     for entry in tree_entries:
         if not isinstance(entry, dict):
+            continue
+        if entry.get("type") and entry.get("type") != "file":
             continue
         fpath = str(entry.get("path") or entry.get("rfilename") or "").strip()
         if not fpath or not fpath.lower().endswith(".gguf"):
@@ -1341,6 +1376,34 @@ def _validate_watch_folder_path(folder_path: str) -> Tuple[bool, str, Optional[P
     return True, "", resolved
 
 
+_INDEX_STATE_CACHE_MAX = 32
+_INDEX_STATE_CACHE_LOCK = threading.Lock()
+_INDEX_STATE_CACHE: OrderedDict[Tuple[str, int, int], Dict[str, Any]] = OrderedDict()
+
+
+def _clone_index_state(state: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(state)
+    wfs = state.get("watch_folders")
+    if isinstance(wfs, list):
+        out["watch_folders"] = [dict(w) if isinstance(w, dict) else w for w in wfs]
+    models = state.get("models")
+    if isinstance(models, dict):
+        cloned_models: Dict[str, Any] = {}
+        for k, m in models.items():
+            if isinstance(m, dict):
+                mc = dict(m)
+                if isinstance(mc.get("shard_paths"), list):
+                    mc["shard_paths"] = list(mc["shard_paths"])
+                cloned_models[k] = mc
+            else:
+                cloned_models[k] = m
+        out["models"] = cloned_models
+    prefs = state.get("runtime_prefs")
+    if isinstance(prefs, dict):
+        out["runtime_prefs"] = dict(prefs)
+    return out
+
+
 class LocalGGUFIndexer:
     """Incremental, symlink-safe persistent GGUF indexer stored at ~/.pai/gguf_index.json."""
 
@@ -1360,28 +1423,77 @@ class LocalGGUFIndexer:
         return self.index_path if self.index_path is not None else get_gguf_index_path()
 
     def _load_state(self) -> Dict[str, Any]:
-        p = self._get_index_path()
-        if p.is_file():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    data.setdefault("version", 1)
-                    data.setdefault("watch_folders", [])
-                    data.setdefault("models", {})
-                    data.setdefault("runtime_prefs", {})
-                    return data
-            except Exception:
-                pass
-        return {
-            "version": 1,
-            "watch_folders": [],
-            "models": {},
-            "runtime_prefs": {},
-            "last_scan_ts": 0.0,
-        }
+        with self._lock:
+            p = self._get_index_path()
+            if p.is_file():
+                try:
+                    st = p.stat()
+                    try:
+                        resolved_key = str(p.resolve())
+                    except OSError:
+                        resolved_key = str(p)
+                    mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                    cache_key = (resolved_key, mtime_ns, st.st_size)
+                    with _INDEX_STATE_CACHE_LOCK:
+                        cached = _INDEX_STATE_CACHE.get(cache_key)
+                        if cached is not None:
+                            _INDEX_STATE_CACHE.move_to_end(cache_key)
+                            return _clone_index_state(cached)
+
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        data.setdefault("version", 1)
+                        data.setdefault("watch_folders", [])
+                        data.setdefault("models", {})
+                        data.setdefault("runtime_prefs", {})
+                        with _INDEX_STATE_CACHE_LOCK:
+                            for old_key in [
+                                k for k in _INDEX_STATE_CACHE if k[0] == resolved_key
+                            ]:
+                                _INDEX_STATE_CACHE.pop(old_key, None)
+                            _INDEX_STATE_CACHE[cache_key] = _clone_index_state(data)
+                            _INDEX_STATE_CACHE.move_to_end(cache_key)
+                            while len(_INDEX_STATE_CACHE) > _INDEX_STATE_CACHE_MAX:
+                                _INDEX_STATE_CACHE.popitem(last=False)
+                        return data
+                except Exception:
+                    pass
+            return {
+                "version": 1,
+                "watch_folders": [],
+                "models": {},
+                "runtime_prefs": {},
+                "last_scan_ts": 0.0,
+            }
 
     def _save_state(self, state: Dict[str, Any]) -> None:
-        _atomic_write_json(self._get_index_path(), state)
+        with self._lock:
+            p = self._get_index_path()
+            _atomic_write_json(p, state)
+            try:
+                st = p.stat()
+                try:
+                    resolved_key = str(p.resolve())
+                except OSError:
+                    resolved_key = str(p)
+                mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                cache_key = (resolved_key, mtime_ns, st.st_size)
+                cached_copy = _clone_index_state(state)
+                cached_copy.setdefault("version", 1)
+                cached_copy.setdefault("watch_folders", [])
+                cached_copy.setdefault("models", {})
+                cached_copy.setdefault("runtime_prefs", {})
+                with _INDEX_STATE_CACHE_LOCK:
+                    for old_key in [
+                        k for k in _INDEX_STATE_CACHE if k[0] == resolved_key
+                    ]:
+                        _INDEX_STATE_CACHE.pop(old_key, None)
+                    _INDEX_STATE_CACHE[cache_key] = cached_copy
+                    _INDEX_STATE_CACHE.move_to_end(cache_key)
+                    while len(_INDEX_STATE_CACHE) > _INDEX_STATE_CACHE_MAX:
+                        _INDEX_STATE_CACHE.popitem(last=False)
+            except OSError:
+                pass
 
     def list_watch_folders(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -1517,52 +1629,12 @@ class LocalGGUFIndexer:
 
     def _safe_walk_gguf(self, root: Path) -> Tuple[List[Path], int, bool]:
         """Bounded, symlink-safe recursive directory traversal returning (.gguf paths, skipped_symlinks, capped)."""
-        found: List[Path] = []
-        skipped_symlinks = 0
-        capped = False
-        root_res = root.resolve()
-
-        def _walk(cur: Path, depth: int) -> None:
-            nonlocal skipped_symlinks, capped
-            if depth > self.max_depth or len(found) >= self.max_files:
-                if len(found) >= self.max_files:
-                    capped = True
-                return
-            try:
-                with os.scandir(cur) as it:
-                    entries = sorted(it, key=lambda e: e.name.lower())
-            except OSError:
-                return
-
-            for entry in entries:
-                if len(found) >= self.max_files:
-                    capped = True
-                    return
-                epath = Path(entry.path)
-                if ingest._is_symlink_or_reparse(str(epath)):
-                    skipped_symlinks += 1
-                    continue
-                if ingest.has_ads_colon(str(epath)) or ingest.is_reserved_device_name(
-                    entry.name
-                ):
-                    continue
-                try:
-                    resolved = epath.resolve()
-                    if not resolved.is_relative_to(root_res):
-                        skipped_symlinks += 1
-                        continue
-                except OSError:
-                    continue
-
-                if entry.is_dir(follow_symlinks=False):
-                    _walk(epath, depth + 1)
-                elif entry.is_file(
-                    follow_symlinks=False
-                ) and entry.name.lower().endswith(".gguf"):
-                    found.append(epath)
-
-        _walk(root, 0)
-        return found, skipped_symlinks, capped
+        return local_sidecars._walk_safe_gguf_files(
+            root,
+            max_depth=self.max_depth,
+            max_files=self.max_files,
+            is_symlink_fn=ingest._is_symlink_or_reparse,
+        )
 
     def reindex(
         self,
@@ -1754,9 +1826,12 @@ class LocalGGUFIndexer:
         }
 
     def list_indexed_models(
-        self, *, hw_snapshot: Optional[Dict[str, Any]] = None
+        self,
+        *,
+        hw_snapshot: Optional[Dict[str, Any]] = None,
+        include_fit: bool = True,
     ) -> List[Dict[str, Any]]:
-        """Returns all indexed GGUF models enriched with live hardware fit matrix via build_model_fit_matrix."""
+        """Returns all indexed GGUF models, optionally enriched with live hardware fit matrix."""
         with self._lock:
             state = self._load_state()
             raw_models = [
@@ -1765,6 +1840,15 @@ class LocalGGUFIndexer:
 
         if not raw_models:
             return []
+
+        if not include_fit:
+            out: List[Dict[str, Any]] = []
+            for m in raw_models:
+                m["runtime"] = m.get("preferred_runtime") or "llama.cpp"
+                m["external"] = True
+                out.append(m)
+            out.sort(key=lambda x: str(x.get("name", "")).lower())
+            return out
 
         fit_rows = model_resource_manager.build_model_fit_matrix(
             raw_models, hw_snapshot=hw_snapshot
@@ -1822,14 +1906,55 @@ class LocalGGUFIndexer:
 # ---------------------------------------------------------------------------
 
 
+ALLOWED_DOWNLOAD_EXTENSIONS: Tuple[str, ...] = (".gguf",)
+
+
+def _validate_download_path_syntax(path_str: str) -> Optional[str]:
+    """Validate download destination path syntax; return an error string or None."""
+    if not path_str or not path_str.strip():
+        return "Download target directory cannot be empty."
+    if any(ord(c) < 32 for c in path_str):
+        return "Control characters rejected in download target directory."
+    if ingest.has_ads_colon(path_str):
+        return "Alternate data stream path rejected in download target directory."
+    norm_parts = [
+        pt for pt in path_str.replace("\\", "/").split("/") if pt not in ("", ".")
+    ]
+    for pt in norm_parts:
+        if len(pt) == 2 and pt[1] == ":" and pt[0].isalpha():
+            continue
+        if pt == "..":
+            return "Path traversal component rejected in download target directory."
+        if ingest.is_reserved_device_name(pt):
+            return "Reserved device name rejected in download target directory."
+    return None
+
+
 def _sanitize_download_filename(filename: str) -> str:
-    base = Path(filename or "").name.strip()
-    if not base or base in (".", "..") or "/" in base or "\\" in base or ":" in base:
+    raw = str(filename or "").strip()
+    if (
+        not raw
+        or any(ord(c) < 32 for c in raw)
+        or "/" in raw
+        or "\\" in raw
+        or ":" in raw
+    ):
         raise ValueError(f"Invalid download filename: {filename!r}")
+    base = Path(raw).name.strip()
+    if not base or base in (".", "..") or base.startswith("."):
+        raise ValueError(f"Invalid or hidden download filename rejected: {filename!r}")
     if ingest.is_reserved_device_name(base) or ingest.has_ads_colon(base):
         raise ValueError(f"Reserved filename rejected: {filename!r}")
     if not re.fullmatch(r"[A-Za-z0-9._-]+", base):
         base = re.sub(r"[^A-Za-z0-9._-]+", "_", base)
+    if not base or base.startswith("."):
+        raise ValueError(f"Invalid or hidden download filename rejected: {filename!r}")
+    ext = Path(base).suffix.lower()
+    if ext not in ALLOWED_DOWNLOAD_EXTENSIONS or base.lower() == ext:
+        raise ValueError(
+            f"Unsupported download file extension for {filename!r}; "
+            f"allowed: {', '.join(ALLOWED_DOWNLOAD_EXTENSIONS)}"
+        )
     return base
 
 
@@ -1866,14 +1991,218 @@ class HubDownloadManager:
             else get_download_queue_path()
         )
 
-    def _get_default_target_dir(self) -> Path:
+    def _get_storage_root(self) -> Path:
         if callable(self._storage_root_fn):
-            base = Path(self._storage_root_fn())
-        else:
-            base = _get_pai_home() / "models"
-        target = base / "gguf"
+            return Path(self._storage_root_fn())
+        return _get_pai_home() / "models"
+
+    def _get_default_target_dir_path(self) -> Path:
+        return self._get_storage_root() / "gguf"
+
+    def _get_default_target_dir(self) -> Path:
+        target = self._get_default_target_dir_path()
         target.mkdir(parents=True, exist_ok=True)
         return target
+
+    def _get_allowed_target_roots(self) -> List[Tuple[Path, Path]]:
+        """Return deduplicated (raw_root, resolved_root) pairs for approved model roots."""
+        candidates: List[Path] = [self._get_storage_root()]
+        if self._indexer is not None:
+            try:
+                for wf in self._indexer.list_watch_folders() or []:
+                    wf_str = str(wf.get("path") or "").strip()
+                    if not wf_str:
+                        continue
+                    ok, _err, wf_res = _validate_watch_folder_path(wf_str)
+                    if ok and wf_res is not None:
+                        candidates.append(Path(wf_str))
+            except Exception:
+                pass
+
+        roots: List[Tuple[Path, Path]] = []
+        seen: set[str] = set()
+        for cand in candidates:
+            try:
+                raw_expanded = Path(os.path.expanduser(str(cand)))
+                if os.path.lexists(str(raw_expanded)) and ingest._is_symlink_or_reparse(
+                    str(raw_expanded)
+                ):
+                    continue
+                resolved = raw_expanded.resolve()
+                if os.path.lexists(str(resolved)) and ingest._is_symlink_or_reparse(
+                    str(resolved)
+                ):
+                    continue
+                key = os.path.normcase(os.path.normpath(str(resolved)))
+                if key not in seen:
+                    seen.add(key)
+                    roots.append((raw_expanded, resolved))
+            except OSError:
+                continue
+        return roots
+
+    @staticmethod
+    def _has_symlink_ancestor_between(
+        root_raw: Path,
+        root_res: Path,
+        raw_target: Path,
+        resolved_target: Path,
+    ) -> bool:
+        """Return True if raw_target or any component from matched root down to target is a symlink/reparse."""
+        try:
+            if os.path.lexists(str(raw_target)) and ingest._is_symlink_or_reparse(
+                str(raw_target)
+            ):
+                return True
+        except OSError:
+            return True
+
+        raw_norm = Path(os.path.abspath(str(raw_target)))
+        root_raw_norm = Path(os.path.abspath(str(root_raw)))
+        root_res_norm = Path(os.path.abspath(str(root_res)))
+
+        matched_base: Optional[Path] = None
+        rel_parts: Tuple[str, ...] = ()
+        for base_cand in (root_res_norm, root_raw_norm):
+            try:
+                rel_parts = raw_norm.relative_to(base_cand).parts
+                matched_base = base_cand
+                break
+            except ValueError:
+                continue
+
+        if matched_base is not None:
+            cur = matched_base
+            for part in rel_parts:
+                cur = cur / part
+                try:
+                    if os.path.lexists(str(cur)) and ingest._is_symlink_or_reparse(
+                        str(cur)
+                    ):
+                        return True
+                except OSError:
+                    return True
+        else:
+            # raw_norm may differ lexically from root_res_norm/root_raw_norm either
+            # because it traverses an external symlink/reparse point (must reject)
+            # or because of a non-symlink OS path alias such as a Windows 8.3 short
+            # name (e.g. RUNNER~1 vs runneradmin). Walk every existing ancestor of
+            # raw_norm outside the approved root's own ancestor chain and reject if
+            # any component is a symlink or reparse point.
+            root_ancestors = {
+                os.path.normcase(str(anc))
+                for base in (root_raw_norm, root_res_norm)
+                for anc in (base, *base.parents)
+            }
+            for anc in (raw_norm, *raw_norm.parents):
+                if os.path.normcase(str(anc)) in root_ancestors:
+                    break
+                try:
+                    if os.path.lexists(str(anc)) and ingest._is_symlink_or_reparse(
+                        str(anc)
+                    ):
+                        return True
+                except OSError:
+                    return True
+
+        try:
+            res_parts = resolved_target.relative_to(root_res).parts
+        except ValueError:
+            return True
+        cur_res = root_res
+        for part in res_parts:
+            cur_res = cur_res / part
+            try:
+                if os.path.lexists(str(cur_res)) and ingest._is_symlink_or_reparse(
+                    str(cur_res)
+                ):
+                    return True
+            except OSError:
+                return True
+
+        return False
+
+    def validate_target_dir(
+        self, target_dir: Optional[str]
+    ) -> Tuple[bool, str, Optional[Path]]:
+        """Validate target_dir against approved model storage roots and watch folders without creating directories."""
+        if target_dir is None:
+            raw_storage = self._get_storage_root()
+            raw_default = self._get_default_target_dir_path()
+            try:
+                storage_res = raw_storage.resolve()
+                default_res = raw_default.resolve()
+            except OSError as exc:
+                return False, f"Invalid default download directory: {exc}", None
+            if os.path.lexists(str(raw_storage)) and ingest._is_symlink_or_reparse(
+                str(raw_storage)
+            ):
+                return (
+                    False,
+                    "Symlink or reparse point model storage root rejected.",
+                    None,
+                )
+            if self._has_symlink_ancestor_between(
+                raw_storage, storage_res, raw_default, default_res
+            ):
+                return (
+                    False,
+                    "Symlink or reparse point rejected in default download directory.",
+                    None,
+                )
+            return True, "", default_res
+
+        if not isinstance(target_dir, str):
+            return False, "Download target directory must be a string.", None
+
+        raw = target_dir.strip()
+        if not raw:
+            return self.validate_target_dir(None)
+
+        syntax_err = _validate_download_path_syntax(raw)
+        if syntax_err is not None:
+            return False, syntax_err, None
+
+        raw_path = Path(os.path.expanduser(raw))
+        if not raw_path.is_absolute():
+            return False, "Download target directory must be an absolute path.", None
+
+        if os.path.lexists(str(raw_path)) and ingest._is_symlink_or_reparse(
+            str(raw_path)
+        ):
+            return False, "Symlinked target download directory rejected.", None
+
+        try:
+            resolved = raw_path.resolve()
+        except OSError as exc:
+            return False, f"Invalid download target directory: {exc}", None
+
+        allowed_roots = self._get_allowed_target_roots()
+        matched_pair: Optional[Tuple[Path, Path]] = None
+        for root_raw, root_res in allowed_roots:
+            try:
+                if resolved.is_relative_to(root_res):
+                    matched_pair = (root_raw, root_res)
+                    break
+            except (ValueError, OSError):
+                continue
+
+        if matched_pair is None:
+            return (
+                False,
+                "Access denied: target_dir is outside approved model storage roots and watch folders.",
+                None,
+            )
+
+        root_raw, root_res = matched_pair
+        if self._has_symlink_ancestor_between(root_raw, root_res, raw_path, resolved):
+            return (
+                False,
+                "Symlink or reparse point ancestor rejected in target download directory.",
+                None,
+            )
+
+        return True, "", resolved
 
     def _load_queue(self) -> None:
         p = self._get_queue_path()
@@ -1972,14 +2301,12 @@ class HubDownloadManager:
                 "error": "model_id and at least one file are required.",
             }
 
-        dest_dir = Path(target_dir) if target_dir else self._get_default_target_dir()
-        if ingest._is_symlink_or_reparse(str(dest_dir)):
+        ok_dir, dir_err, dest_res = self.validate_target_dir(target_dir)
+        if not ok_dir or dest_res is None:
             return {
                 "success": False,
-                "error": "Symlinked target download directory rejected.",
+                "error": dir_err or "Invalid target download directory.",
             }
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_res = dest_dir.resolve()
 
         prepared_files: List[Dict[str, Any]] = []
         total_bytes = 0
@@ -1998,13 +2325,28 @@ class HubDownloadManager:
                 )
             except ValueError as exc:
                 return {"success": False, "error": str(exc)}
-            final_path = (dest_res / safe_name).resolve()
+            raw_final = dest_res / safe_name
+            if os.path.lexists(str(raw_final)) and ingest._is_symlink_or_reparse(
+                str(raw_final)
+            ):
+                return {
+                    "success": False,
+                    "error": "Symlink or reparse point rejected at download destination.",
+                }
+            final_path = raw_final.resolve()
             if not final_path.is_relative_to(dest_res):
                 return {
                     "success": False,
                     "error": "Path traversal rejected in download destination.",
                 }
             part_path = final_path.with_name(final_path.name + ".part")
+            if os.path.lexists(str(part_path)) and ingest._is_symlink_or_reparse(
+                str(part_path)
+            ):
+                return {
+                    "success": False,
+                    "error": "Symlink or reparse point rejected at partial download path.",
+                }
             sz = max(0, int(f.get("size_bytes") or 0))
             total_bytes += sz
             prepared_files.append(
@@ -2031,6 +2373,8 @@ class HubDownloadManager:
                     "error": "",
                 }
             )
+
+        dest_res.mkdir(parents=True, exist_ok=True)
 
         job_id = f"dl-{uuid.uuid4().hex[:10]}"
         now = time.time()
@@ -2294,11 +2638,14 @@ class HubDownloadManager:
                 self._emit_event("verifying", job, {"filename": f["filename"]})
 
                 hasher = hashlib.sha256()
+                magic_prefix = b""
                 with part_path.open("rb") as verify_fp:
                     while True:
                         buf = verify_fp.read(1024 * 1024)
                         if not buf:
                             break
+                        if len(magic_prefix) < 4:
+                            magic_prefix += buf[: 4 - len(magic_prefix)]
                         hasher.update(buf)
                 actual_sha = hasher.hexdigest().lower()
                 f["sha256_actual"] = actual_sha
@@ -2314,7 +2661,28 @@ class HubDownloadManager:
                         f"(expected {expected_sha[:12]}..., got {actual_sha[:12]}...)."
                     )
 
-                f["sha256_verified"] = True
+                if final_path.suffix.lower() == ".gguf" and magic_prefix != b"GGUF":
+                    try:
+                        part_path.unlink()
+                    except OSError:
+                        pass
+                    raise ValueError(
+                        f"Invalid GGUF magic header for {f['filename']} "
+                        "(expected b'GGUF')."
+                    )
+
+                if (
+                    os.path.lexists(str(part_path))
+                    and ingest._is_symlink_or_reparse(str(part_path))
+                ) or (
+                    os.path.lexists(str(final_path))
+                    and ingest._is_symlink_or_reparse(str(final_path))
+                ):
+                    raise ValueError(
+                        f"Symlink or reparse point rejected at download destination for {f['filename']}."
+                    )
+
+                f["sha256_verified"] = bool(expected_sha)
                 os.replace(part_path, final_path)
                 f["status"] = "completed"
                 f["size_bytes"] = final_path.stat().st_size
