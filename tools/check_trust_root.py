@@ -62,6 +62,7 @@ except ImportError:
             norm = norm[2:]
         return norm.lstrip("/")
 
+
 DEFAULT_TRUST_JSON = REPO_ROOT / "research" / "trust.json"
 DEFAULT_CONSTITUTION = REPO_ROOT / "docs" / "CONSTITUTION.md"
 
