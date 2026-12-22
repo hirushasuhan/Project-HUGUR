@@ -1774,6 +1774,9 @@ PAI_BRIDGE_TOKEN: str = (
 )
 HUGUR_BRIDGE_TOKEN: str = PAI_BRIDGE_TOKEN
 _MAX_REQUEST_BODY = 16 * 1024 * 1024  # 16 MiB (FINDING-12)
+_MAX_SESSION_IMPORT_BODY = (
+    32 * 1024 * 1024
+)  # 32 MiB JSON body for /api/sessions/import (chat backup / archive import)
 _MAX_PARSE_FILE_BODY = (
     72 * 1024 * 1024
 )  # 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded)
@@ -3213,17 +3216,27 @@ class ChatJobManager:
 
         data["messages"] = merged_messages
         if isinstance(meta_overrides, dict):
-            if meta_overrides.get("title") and data.get("title") in (
-                None,
-                "",
-                "Conversation",
-                "New Conversation",
+            if meta_overrides.get("title") and (
+                meta_overrides.get("force_title")
+                or data.get("title")
+                in (
+                    None,
+                    "",
+                    "Conversation",
+                    "New Conversation",
+                )
             ):
                 data["title"] = str(meta_overrides["title"])
+            if meta_overrides.get("createdAt"):
+                data["createdAt"] = str(meta_overrides["createdAt"])
             if meta_overrides.get("updatedAt"):
                 data["updatedAt"] = str(meta_overrides["updatedAt"])
             else:
                 data["updatedAt"] = ts_iso
+            if "pinned" in meta_overrides:
+                data["pinned"] = bool(meta_overrides["pinned"])
+            if "titleEdited" in meta_overrides:
+                data["titleEdited"] = bool(meta_overrides["titleEdited"])
         else:
             data["updatedAt"] = ts_iso
 
@@ -3247,6 +3260,8 @@ class ChatJobManager:
         dag: ConversationDAG,
         turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
         *,
+        meta_overrides: Optional[Dict[str, Any]] = None,
+        replace_existing_flat: bool = False,
         raise_on_error: bool = False,
     ) -> None:
         """Mirrors the DAG's active path to `{session_id}.json` while preserving rich message metadata."""
@@ -3259,7 +3274,7 @@ class ChatJobManager:
                 if not sess_file.is_relative_to(base):
                     return
                 existing_data: Optional[Dict[str, Any]] = None
-                if sess_file.is_file():
+                if not replace_existing_flat and sess_file.is_file():
                     try:
                         parsed = json.loads(sess_file.read_text(encoding="utf-8"))
                         if isinstance(parsed, dict):
@@ -3275,6 +3290,7 @@ class ChatJobManager:
                     dag,
                     existing_data=existing_data,
                     turn_records=turn_records,
+                    meta_overrides=meta_overrides,
                 )
                 self._atomic_write_json(sess_file, data)
         except Exception as e:
@@ -3288,6 +3304,8 @@ class ChatJobManager:
         dag: Optional[ConversationDAG] = None,
         *,
         turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        meta_overrides: Optional[Dict[str, Any]] = None,
+        replace_existing_flat: bool = False,
     ) -> bool:
         """Atomically compacts `{sid}_dag.json` and `{sid}.json`, removing WAL only after both succeed."""
         clean_sid = self._validate_session_id(session_id)
@@ -3307,7 +3325,9 @@ class ChatJobManager:
                     cached = self._get_cached_entry_locked(clean_sid)
 
             merged_records: Dict[str, Dict[str, Any]] = (
-                dict(cached.flat_records) if cached is not None else {}
+                {}
+                if replace_existing_flat
+                else (dict(cached.flat_records) if cached is not None else {})
             )
             if turn_records:
                 for tid, rec in turn_records.items():
@@ -3321,6 +3341,8 @@ class ChatJobManager:
                 session_id,
                 dag,
                 turn_records=merged_records if merged_records else None,
+                meta_overrides=meta_overrides,
+                replace_existing_flat=replace_existing_flat,
                 raise_on_error=True,
             )
             # 3. Remove WAL only after both atomic snapshot replacements succeeded
@@ -3334,12 +3356,17 @@ class ChatJobManager:
                             raise
                         time.sleep(0.02 * (attempt + 1))
 
+            flat_meta = (
+                dict(meta_overrides)
+                if replace_existing_flat and isinstance(meta_overrides, dict)
+                else (dict(cached.flat_meta) if cached is not None else {})
+            )
             entry = _CachedSessionEntry(
                 dag,
                 dag_stat=self._stat_sig(dag_path),
                 wal_stat=self._stat_sig(wal_path),
                 flat_stat=self._stat_sig(flat_path),
-                flat_meta=dict(cached.flat_meta) if cached is not None else {},
+                flat_meta=flat_meta,
                 flat_records=merged_records,
                 wal_entry_count=0,
                 wal_byte_size=0,
@@ -3354,6 +3381,8 @@ class ChatJobManager:
         *,
         turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
         force_compact: bool = False,
+        meta_overrides: Optional[Dict[str, Any]] = None,
+        replace_existing_flat: bool = False,
     ) -> bool:
         """Persists a DAG mutation via O(1) WAL append, compacting when thresholds are reached.
 
@@ -3370,7 +3399,11 @@ class ChatJobManager:
             is_initial = (not dag_path.is_file()) and (not wal_path.is_file())
             if force_compact or is_initial:
                 return self.compact_session(
-                    session_id, dag=dag, turn_records=turn_records
+                    session_id,
+                    dag=dag,
+                    turn_records=turn_records,
+                    meta_overrides=meta_overrides,
+                    replace_existing_flat=replace_existing_flat,
                 )
 
             cached = self._get_cached_entry_locked(clean_sid)
@@ -3434,6 +3467,523 @@ class ChatJobManager:
             ) or cached.wal_byte_size >= max(1, int(self._wal_max_bytes)):
                 return self.compact_session(session_id, dag=dag)
             return False
+
+    def _session_exists_on_disk(self, clean_sid: str) -> bool:
+        base = self.sessions_dir.resolve()
+        dag_path = (base / f"{clean_sid}_dag.json").resolve()
+        flat_path = (base / f"{clean_sid}.json").resolve()
+        wal_path = ConversationDAG.wal_path(base, clean_sid)
+        return (
+            (dag_path.is_relative_to(base) and dag_path.is_file())
+            or (flat_path.is_relative_to(base) and flat_path.is_file())
+            or (wal_path.is_relative_to(base) and wal_path.is_file())
+        )
+
+    def _allocate_unique_session_id(self, base_sid: str) -> str:
+        clean_base = self._validate_session_id(base_sid)
+        for idx in range(1, 1000):
+            candidate = f"{clean_base}_copy_{idx}"
+            if not self._session_exists_on_disk(candidate):
+                return candidate
+        return f"{clean_base}_{uuid.uuid4().hex[:8]}"
+
+    @staticmethod
+    def _normalize_import_iso_ts(raw_val: Any, fallback_iso: str) -> str:
+        if isinstance(raw_val, str) and raw_val.strip():
+            return raw_val.strip()
+        if isinstance(raw_val, (int, float)) and raw_val > 0:
+            ts = float(raw_val)
+            if ts > 1e12:
+                ts = ts / 1000.0
+            try:
+                return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+            except (OverflowError, OSError, ValueError):
+                return fallback_iso
+        return fallback_iso
+
+    @staticmethod
+    def _extract_chatgpt_node_message(
+        node_obj: Any,
+    ) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+        """Extracts (role, text, extra_record) from a ChatGPT mapping node, or None if skipped."""
+        if not isinstance(node_obj, dict):
+            return None
+        msg = node_obj.get("message")
+        if not isinstance(msg, dict):
+            return None
+        metadata = msg.get("metadata")
+        if isinstance(metadata, dict) and metadata.get(
+            "is_visually_hidden_from_conversation"
+        ):
+            return None
+        author = msg.get("author")
+        raw_role = (
+            str(author.get("role") or "").strip().lower()
+            if isinstance(author, dict)
+            else str(msg.get("role") or "").strip().lower()
+        )
+        content = msg.get("content")
+        text = ""
+        if isinstance(content, dict):
+            parts = content.get("parts")
+            if isinstance(parts, list):
+                collected: List[str] = []
+                for part in parts:
+                    if isinstance(part, str) and part.strip():
+                        collected.append(part)
+                    elif isinstance(part, dict):
+                        p_text = part.get("text")
+                        if isinstance(p_text, str) and p_text.strip():
+                            collected.append(p_text)
+                text = "\n".join(collected).strip()
+            elif isinstance(content.get("text"), str):
+                text = content["text"].strip()
+            elif isinstance(content.get("result"), str):
+                text = content["result"].strip()
+        elif isinstance(content, str):
+            text = content.strip()
+        if not text:
+            return None
+        if raw_role in ("system", "tool") and not text:
+            return None
+        if raw_role == "system":
+            # Skip ChatGPT system placeholder nodes from conversation turns
+            return None
+        role_norm = "user" if raw_role == "user" else "assistant"
+        extra: Dict[str, Any] = {}
+        if msg.get("create_time") is not None:
+            extra["timestamp"] = ChatJobManager._normalize_import_iso_ts(
+                msg.get("create_time"), time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            )
+        return role_norm, text, extra
+
+    @staticmethod
+    def _build_dag_from_tree_map(
+        session_id: str,
+        title: str,
+        raw_nodes: Dict[str, Dict[str, Any]],
+        current_node_id: Optional[str],
+        *,
+        mode: str,
+    ) -> Tuple[ConversationDAG, Dict[str, Dict[str, Any]]]:
+        """Builds a ConversationDAG preserving parent-child branches from ChatGPT or Open WebUI trees."""
+        valid_msgs: Dict[str, Tuple[str, str, Dict[str, Any]]] = {}
+        raw_parent: Dict[str, Optional[str]] = {}
+        raw_children: Dict[str, List[str]] = {}
+
+        for nid, node in raw_nodes.items():
+            if not isinstance(node, dict):
+                continue
+            sid_key = str(nid)
+            if mode == "chatgpt":
+                parent_id = node.get("parent")
+                ch = node.get("children")
+                extracted = ChatJobManager._extract_chatgpt_node_message(node)
+            else:
+                parent_id = node.get("parentId")
+                ch = node.get("childrenIds")
+                raw_role = str(node.get("role") or "").strip().lower()
+                raw_content = node.get("content")
+                text = (
+                    raw_content.strip()
+                    if isinstance(raw_content, str)
+                    else str(raw_content or "").strip()
+                )
+                if not text or raw_role == "system":
+                    extracted = None
+                else:
+                    role_norm = "user" if raw_role == "user" else "assistant"
+                    extra: Dict[str, Any] = {}
+                    if node.get("timestamp") is not None:
+                        extra["timestamp"] = ChatJobManager._normalize_import_iso_ts(
+                            node.get("timestamp"), time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        )
+                    extracted = (role_norm, text, extra)
+            raw_parent[sid_key] = str(parent_id) if parent_id is not None else None
+            raw_children[sid_key] = (
+                [str(c) for c in ch if c is not None] if isinstance(ch, list) else []
+            )
+            if extracted is not None:
+                valid_msgs[sid_key] = extracted
+
+        # Re-stitch valid nodes by skipping null/system placeholder ancestors
+        def nearest_valid_ancestor(nid: str) -> Optional[str]:
+            seen_anc: Set[str] = {nid}
+            cur = raw_parent.get(nid)
+            while cur and cur not in seen_anc:
+                seen_anc.add(cur)
+                if cur in valid_msgs:
+                    return cur
+                cur = raw_parent.get(cur)
+            return None
+
+        valid_parent: Dict[str, Optional[str]] = {}
+        valid_children: Dict[str, List[str]] = {nid: [] for nid in valid_msgs}
+        roots: List[str] = []
+
+        # Preserve order from raw_children traversal starting at raw roots
+        ordered_raw: List[str] = []
+        raw_roots = [
+            nid
+            for nid in raw_parent
+            if not raw_parent.get(nid) or raw_parent.get(nid) not in raw_parent
+        ]
+        seen_order: Set[str] = set()
+        queue: deque = deque(raw_roots)
+        while queue:
+            cur = queue.popleft()
+            if cur in seen_order:
+                continue
+            seen_order.add(cur)
+            ordered_raw.append(cur)
+            for child in raw_children.get(cur, ()):
+                if child not in seen_order and child in raw_parent:
+                    queue.append(child)
+        for nid in raw_parent:
+            if nid not in seen_order:
+                ordered_raw.append(nid)
+
+        for nid in ordered_raw:
+            if nid not in valid_msgs:
+                continue
+            anc = nearest_valid_ancestor(nid)
+            valid_parent[nid] = anc
+            if anc is None:
+                roots.append(nid)
+            else:
+                valid_children.setdefault(anc, []).append(nid)
+
+        dag = ConversationDAG(session_id)
+        turn_records: Dict[str, Dict[str, Any]] = {}
+        if not valid_msgs:
+            return dag, turn_records
+
+        # Determine active leaf node
+        active_leaf: Optional[str] = None
+        if current_node_id and str(current_node_id) in raw_parent:
+            cur = str(current_node_id)
+            seen_leaf: Set[str] = set()
+            while cur and cur not in seen_leaf:
+                seen_leaf.add(cur)
+                if cur in valid_msgs:
+                    active_leaf = cur
+                    break
+                cur = raw_parent.get(cur)
+        if active_leaf is None:
+            # Pick deepest leaf from first root
+            best_depth = -1
+            stack: List[Tuple[str, int]] = [(r, 0) for r in roots]
+            visited_depth: Set[str] = set()
+            while stack:
+                nid, depth = stack.pop()
+                if nid in visited_depth:
+                    continue
+                visited_depth.add(nid)
+                ch_list = valid_children.get(nid, [])
+                if not ch_list and depth >= best_depth:
+                    best_depth = depth
+                    active_leaf = nid
+                for child in ch_list:
+                    stack.append((child, depth + 1))
+            if active_leaf is None:
+                active_leaf = next(iter(valid_msgs.keys()))
+
+        # Build active path [root, ..., active_leaf]
+        active_path: List[str] = []
+        seen_ap: Set[str] = set()
+        cur_ap: Optional[str] = active_leaf
+        while cur_ap and cur_ap not in seen_ap and cur_ap in valid_msgs:
+            seen_ap.add(cur_ap)
+            active_path.append(cur_ap)
+            cur_ap = valid_parent.get(cur_ap)
+        active_path.reverse()
+        active_path_set = set(active_path)
+
+        main_label = (title or "Imported Chat").strip()[:120] or "Imported Chat"
+        main_branch = dag.spawn_branch(label=main_label, activate=True)
+        node_to_turn_id: Dict[str, str] = {}
+
+        prev_turn_id: Optional[str] = None
+        for nid in active_path:
+            role, text, extra = valid_msgs[nid]
+            turn = dag.append_turn(
+                main_branch.topic_id,
+                role,
+                text,
+                parent_turn_id=prev_turn_id,
+            )
+            node_to_turn_id[nid] = turn.turn_id
+            if extra:
+                turn_records[turn.turn_id] = dict(extra)
+            prev_turn_id = turn.turn_id
+
+        # Recursively add alternate branches as forked TopicBranches
+        branch_counter = 1
+
+        def populate_alt_subtree(
+            start_nid: str,
+            parent_dag_turn_id: Optional[str],
+            visited_nodes: Set[str],
+        ) -> None:
+            nonlocal branch_counter
+            if start_nid in visited_nodes or start_nid not in valid_msgs:
+                return
+            branch_counter += 1
+            first_role, first_text, _ = valid_msgs[start_nid]
+            snippet = re.sub(r"\s+", " ", first_text).strip()[:36]
+            alt_label = (
+                f"Branch {branch_counter}: {snippet}"
+                if snippet
+                else f"Branch {branch_counter}"
+            )
+            if parent_dag_turn_id and parent_dag_turn_id in dag.turns:
+                alt_branch = dag.fork_from_turn(
+                    parent_dag_turn_id, label=alt_label, activate=False
+                )
+            else:
+                alt_branch = dag.spawn_branch(label=alt_label, activate=False)
+
+            cur_id: Optional[str] = start_nid
+            cur_parent_turn = parent_dag_turn_id
+            while cur_id and cur_id not in visited_nodes and cur_id in valid_msgs:
+                visited_nodes.add(cur_id)
+                role, text, extra = valid_msgs[cur_id]
+                t_node = dag.append_turn(
+                    alt_branch.topic_id,
+                    role,
+                    text,
+                    parent_turn_id=cur_parent_turn,
+                )
+                node_to_turn_id[cur_id] = t_node.turn_id
+                if extra:
+                    turn_records[t_node.turn_id] = dict(extra)
+                cur_parent_turn = t_node.turn_id
+
+                next_children = [
+                    c for c in valid_children.get(cur_id, []) if c not in visited_nodes
+                ]
+                if not next_children:
+                    break
+                primary_next = next_children[0]
+                for sibling_next in next_children[1:]:
+                    populate_alt_subtree(sibling_next, cur_parent_turn, visited_nodes)
+                cur_id = primary_next
+
+        visited_all: Set[str] = set(active_path_set)
+        for nid in active_path:
+            p_turn_id = node_to_turn_id.get(nid)
+            for child_nid in valid_children.get(nid, []):
+                if child_nid not in visited_all:
+                    populate_alt_subtree(child_nid, p_turn_id, visited_all)
+
+        for alt_root in roots:
+            if alt_root not in visited_all:
+                populate_alt_subtree(alt_root, None, visited_all)
+
+        dag.switch_active_branch(main_branch.topic_id)
+        return dag, turn_records
+
+    def build_dag_from_import_item(
+        self, session_id: str, item: Dict[str, Any]
+    ) -> Tuple[ConversationDAG, Dict[str, Dict[str, Any]], Dict[str, Any]]:
+        """Converts an imported HUGUR, Open WebUI, or ChatGPT session payload into a ConversationDAG."""
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        nested_chat = item.get("chat") if isinstance(item.get("chat"), dict) else {}
+        raw_title = (
+            item.get("title") or nested_chat.get("title") or "Imported Conversation"
+        )
+        title = str(raw_title).strip() or "Imported Conversation"
+        created_at = self._normalize_import_iso_ts(
+            item.get("createdAt")
+            or item.get("created_at")
+            or item.get("create_time")
+            or nested_chat.get("timestamp"),
+            now_iso,
+        )
+        updated_at = self._normalize_import_iso_ts(
+            item.get("updatedAt")
+            or item.get("updated_at")
+            or item.get("update_time")
+            or created_at,
+            created_at,
+        )
+        meta_overrides: Dict[str, Any] = {
+            "title": title,
+            "force_title": True,
+            "createdAt": created_at,
+            "updatedAt": updated_at,
+            "pinned": bool(item.get("pinned", False)),
+            "titleEdited": bool(item.get("titleEdited", True)),
+        }
+
+        # 1. ChatGPT mapping tree
+        mapping = item.get("mapping")
+        if isinstance(mapping, dict) and mapping:
+            dag, turn_records = self._build_dag_from_tree_map(
+                session_id,
+                title,
+                mapping,
+                item.get("current_node"),
+                mode="chatgpt",
+            )
+            return dag, turn_records, meta_overrides
+
+        # 2. Open WebUI history.messages tree
+        history_obj = (
+            nested_chat.get("history")
+            if isinstance(nested_chat.get("history"), dict)
+            else (
+                item.get("history") if isinstance(item.get("history"), dict) else None
+            )
+        )
+        if (
+            isinstance(history_obj, dict)
+            and isinstance(history_obj.get("messages"), dict)
+            and history_obj["messages"]
+        ):
+            dag, turn_records = self._build_dag_from_tree_map(
+                session_id,
+                title,
+                history_obj["messages"],
+                history_obj.get("currentId"),
+                mode="open_webui",
+            )
+            return dag, turn_records, meta_overrides
+
+        # 3. Flat messages list (HUGUR native single/backup or Open WebUI flat messages)
+        raw_messages = item.get("messages")
+        if not isinstance(raw_messages, list) and isinstance(
+            nested_chat.get("messages"), list
+        ):
+            raw_messages = nested_chat.get("messages")
+        if not isinstance(raw_messages, list):
+            raw_messages = []
+
+        dag = ConversationDAG(session_id)
+        turn_records: Dict[str, Dict[str, Any]] = {}
+        main_branch = dag.spawn_branch(
+            label=title[:120] or "Imported Chat", activate=True
+        )
+        prev_tid: Optional[str] = None
+        for msg in raw_messages:
+            if not isinstance(msg, dict):
+                continue
+            raw_role = (
+                str(msg.get("role") or ("user" if msg.get("is_user") else "assistant"))
+                .strip()
+                .lower()
+            )
+            if raw_role == "system":
+                continue
+            role_norm = "user" if raw_role == "user" else "assistant"
+            raw_text = (
+                msg.get("text")
+                if msg.get("text") is not None
+                else (msg.get("content") or "")
+            )
+            text = str(raw_text).strip()
+            if not text:
+                continue
+            turn = dag.append_turn(
+                main_branch.topic_id,
+                role_norm,
+                text,
+                parent_turn_id=prev_tid,
+            )
+            extra_rec: Dict[str, Any] = {}
+            for keep_key in ("timestamp", "thinking", "model", "sources"):
+                if msg.get(keep_key) is not None:
+                    extra_rec[keep_key] = msg[keep_key]
+            if extra_rec:
+                turn_records[turn.turn_id] = extra_rec
+            prev_tid = turn.turn_id
+
+        return dag, turn_records, meta_overrides
+
+    def import_sessions_batch(
+        self,
+        sessions: List[Dict[str, Any]],
+        *,
+        conflict_mode: str = "skip",
+    ) -> Dict[str, Any]:
+        """Validates, converts, and persists imported sessions under `self.sessions_dir`."""
+        mode = str(conflict_mode or "skip").strip().lower()
+        if mode not in ("skip", "keep_both", "overwrite"):
+            raise ValueError(
+                "Invalid conflict_mode. Expected 'skip', 'keep_both', or 'overwrite'."
+            )
+        if not isinstance(sessions, list) or len(sessions) == 0:
+            raise ValueError("At least one session is required for import.")
+        if len(sessions) > 500:
+            raise ValueError(
+                "Import batch exceeds maximum of 500 sessions per request."
+            )
+
+        # Pre-validate all session IDs fail-closed before writing anything to disk
+        validated_items: List[Tuple[str, Dict[str, Any]]] = []
+        for idx, item in enumerate(sessions):
+            if not isinstance(item, dict):
+                raise ValueError(f"Session entry at index {idx} must be an object.")
+            if str(item.get("type") or "").strip().lower() == "folder":
+                continue
+            raw_id = item.get("id") or item.get("conversation_id")
+            if raw_id is None or not str(raw_id).strip():
+                raw_id = f"import_{uuid.uuid4().hex[:10]}"
+            clean_sid = self._validate_session_id(str(raw_id))
+            validated_items.append((clean_sid, item))
+
+        imported_results: List[Dict[str, Any]] = []
+        skipped_results: List[Dict[str, Any]] = []
+        errors: List[Dict[str, Any]] = []
+
+        for clean_sid, item in validated_items:
+            exists = self._session_exists_on_disk(clean_sid)
+            target_sid = clean_sid
+            if exists:
+                if mode == "skip":
+                    skipped_results.append(
+                        {"id": clean_sid, "reason": "duplicate_skipped"}
+                    )
+                    continue
+                if mode == "keep_both":
+                    target_sid = self._allocate_unique_session_id(clean_sid)
+                elif mode == "overwrite":
+                    self.invalidate_session_cache(clean_sid)
+
+            try:
+                dag, turn_records, meta_overrides = self.build_dag_from_import_item(
+                    target_sid, item
+                )
+                self.persist_session_mutation(
+                    target_sid,
+                    dag,
+                    turn_records=turn_records if turn_records else None,
+                    force_compact=True,
+                    meta_overrides=meta_overrides,
+                    replace_existing_flat=True,
+                )
+                imported_results.append(
+                    {
+                        "original_id": clean_sid,
+                        "id": target_sid,
+                        "title": meta_overrides.get("title") or "Imported Conversation",
+                        "message_count": len(dag.get_active_path()),
+                        "branch_count": max(1, len(dag.branches)),
+                    }
+                )
+            except ValueError as exc:
+                errors.append({"id": clean_sid, "error": str(exc)})
+
+        return {
+            "success": len(errors) == 0 or len(imported_results) > 0,
+            "conflict_mode": mode,
+            "imported": imported_results,
+            "skipped": skipped_results,
+            "errors": errors,
+            "imported_count": len(imported_results),
+            "skipped_count": len(skipped_results),
+            "error_count": len(errors),
+        }
 
     def compact_all_sessions(self) -> int:
         """Compacts all sessions with uncompacted WAL entries in `self.sessions_dir`."""
@@ -5050,6 +5600,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/prompts/import"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("project_path",)
     ),
+    ("POST", "/api/sessions/import"): _WORKSPACE_FREE_POLICY,
 }
 
 BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
@@ -17163,6 +17714,44 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return session_id, "turns", turn_id
         return None, None, None
 
+    def _handle_session_import(self, body: Dict[str, Any]) -> None:
+        if not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Import payload must be a JSON object."},
+                status=400,
+            )
+            return
+        sessions = body.get("sessions")
+        if not isinstance(sessions, list) or len(sessions) == 0:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Field 'sessions' must be a non-empty array.",
+                },
+                status=400,
+            )
+            return
+        conflict_mode = str(body.get("conflict_mode") or "skip").strip().lower()
+        try:
+            result = _chat_job_manager.import_sessions_batch(
+                sessions, conflict_mode=conflict_mode
+            )
+            status_code = (
+                400
+                if result.get("error_count", 0) > 0
+                and result.get("imported_count", 0) == 0
+                else 200
+            )
+            self._send_json(result, status=status_code)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            _log.exception("Failed to import chat sessions")
+            self._send_json(
+                {"success": False, "error": f"Failed to import sessions: {exc}"},
+                status=500,
+            )
+
     def _handle_session_dag_get(
         self, path: str, query_params: Optional[Dict[str, List[str]]] = None
     ) -> None:
@@ -17363,12 +17952,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not self._validate_api_token():
                 return
         # Allow up to 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded),
+        # up to 32 MiB JSON body for /api/sessions/import (chat backups / ChatGPT archives),
         # while keeping _MAX_REQUEST_BODY (16 MiB) for all other endpoints (FINDING-12).
-        body_limit = (
-            _MAX_PARSE_FILE_BODY
-            if path == "/api/chat/parse_file"
-            else _MAX_REQUEST_BODY
-        )
+        if path == "/api/chat/parse_file":
+            body_limit = _MAX_PARSE_FILE_BODY
+        elif path == "/api/sessions/import":
+            body_limit = _MAX_SESSION_IMPORT_BODY
+        else:
+            body_limit = _MAX_REQUEST_BODY
         body = self._read_json_body(max_bytes=body_limit)
         if body is None:
             return
@@ -21049,6 +21640,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_tools_plagiarism(body)
         elif path == "/api/tools/extract_file":
             self._handle_tools_extract_file(body)
+        elif path == "/api/sessions/import":
+            self._handle_session_import(body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/switch"):
             self._handle_session_branch_switch(path, body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/fork"):

@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T136`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T137`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -701,6 +701,17 @@ Residual: saved prompt templates are stored in plaintext JSON under the local OS
 - **Elevation of privilege:** Ephemeral mode and promotion do not grant any new workspace, filesystem, or network capability; `POST /api/chat/sessions/promote` writes only within `sessions_dir` under `_WORKSPACE_FREE_POLICY`, and existing B1 authentication and offline air-gap controls remain authoritative.
 
 Residual: Temporary chat mode focuses on write-free history and auto-memory isolation (matching Open WebUI); read-only context from existing saved memory or attached workspace RAG remains unchanged unless detached, and temporary prompts remain in process/WebView RAM until discarded or reloaded.
+
+### T137 — Guided chat import modal & `POST /api/sessions/import` (B1 / B3 / B7)
+
+- **Spoofing:** `POST /api/sessions/import` requires the loopback `X-HUGUR-Token` / `X-PAI-Token` and `Host`/`Origin` validation on `PAIBridgeHandler`; unauthenticated local requests are rejected with HTTP 401/403.
+- **Tampering:** Imported session IDs containing path-traversal characters (`..`, `/`, `\`, `\x00`) are rejected fail-closed in both the UI parser and `_validate_session_id` (HTTP 400) before any disk writes. Duplicate IDs never silently overwrite existing conversations: users must explicitly choose `skip`, `keep_both`, or `overwrite`. Imported titles, filenames, and preview labels render exclusively via `textContent` (no `innerHTML` sinks). All imported DAG turns pass through `ConversationDAG` (`T48` `defang_envelope_markers` and `scan_secret_content`).
+- **Repudiation:** Import commits return per-session imported, skipped, and error counts and persist atomically under `~/.pai/sessions` via `persist_session_mutation(..., force_compact=True)` alongside single-transaction `IndexedDB` writes (`chatHistoryStore.importSessions`).
+- **Information disclosure:** Parsing and persistence run strictly locally (browser + loopback bridge) with zero outbound network or telemetry calls; `ConversationDAG` rejects secret-bearing imported turns fail-closed (`T48`).
+- **Denial of service:** The UI validates archive size before parsing and warns above 25 MB; `POST /api/sessions/import` enforces `_MAX_SESSION_IMPORT_BODY` (32 MiB, HTTP 413) and caps batches at 500 sessions; tree traversal uses visited-set cycle protection.
+- **Elevation of privilege:** Registered under `_WORKSPACE_FREE_POLICY` with writes strictly confined to `sessions_dir` (`Path.resolve().is_relative_to()`), preventing arbitrary filesystem writes outside `~/.pai/sessions`.
+
+Verified by `research/tests/test_chat_import.py` (including path-traversal, malformed JSON, oversized body, auth denial, duplicate conflict modes, and `T48` secret-rejection negative controls). Residual: imported chat transcripts are stored in plaintext within the local user's WebView `IndexedDB` and `~/.pai/sessions` directory.
 
 ## 4. Feature-Change Sync Protocol
 

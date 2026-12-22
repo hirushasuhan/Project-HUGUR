@@ -401,6 +401,9 @@
               <div class="chat-history-title-row">
                 <span class="chat-history-heading">Saved Chats</span>
                 <div class="chat-history-title-actions">
+                  <button type="button" class="btn-import-history-compact" id="btn-import-chat-history" title="Import chats from HUGUR, ChatGPT, or Open WebUI JSON" aria-label="Import saved chats from JSON">
+                    <span>Import</span>
+                  </button>
                   <button type="button" class="btn-export-history-compact" id="btn-export-all-history" title="Export all saved chats as JSON" aria-label="Export all saved chats as JSON">
                     <span>Export</span>
                   </button>
@@ -409,6 +412,10 @@
                     <span>Clear</span>
                   </button>
                 </div>
+                <input type="file" id="chat-import-file-input" accept=".json,application/json" aria-label="Import chat history JSON file" hidden />
+              </div>
+              <div class="chat-history-drop-banner hidden" id="chat-history-drop-banner" aria-hidden="true">
+                Drop .json chat export to import
               </div>
               <div class="chat-history-list" id="chat-history-list">
                 <!-- Dynamically populated chat sessions -->
@@ -4548,6 +4555,69 @@
           <button type="submit" class="btn btn-primary btn-sm" id="btn-insert-prompt-vars">Insert into Chat</button>
         </div>
       </form>
+
+    </div>
+  </div>
+
+  <!-- Guided Import Chats Modal (HUGUR, ChatGPT, Open WebUI) -->
+  <div id="chat-import-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chat-import-modal-title">
+    <div class="modal-card chat-import-modal-card">
+      <div class="modal-header flex-between chat-import-modal-header">
+        <h3 class="modal-title" id="chat-import-modal-title" style="margin: 0;">Import Chats</h3>
+        <button type="button" class="btn-close-modal" id="btn-close-chat-import-modal" title="Close" aria-label="Close Import Chats modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body chat-import-modal-body">
+        <!-- Loaded File Bar -->
+        <div class="chat-import-file-bar" id="chat-import-file-bar">
+          <div class="chat-import-file-meta">
+            <svg class="chat-import-file-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+            </svg>
+            <span class="chat-import-filename" id="chat-import-filename">No file selected</span>
+            <span class="chat-import-summary-pill hidden" id="chat-import-summary-pill"></span>
+          </div>
+          <button type="button" class="btn-chat-import-change-file" id="btn-chat-import-change-file">Change File</button>
+        </div>
+
+        <!-- Large File (>25 MB) Warning Banner -->
+        <div class="chat-import-warning-banner hidden" id="chat-import-size-warning" role="alert">
+          <div class="chat-import-banner-text" id="chat-import-size-warning-text"></div>
+          <div class="chat-import-banner-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-chat-import-parse-large">Parse Anyway</button>
+          </div>
+        </div>
+
+        <!-- Actionable Inline Error Banner -->
+        <div class="chat-import-error-banner hidden" id="chat-import-error-banner" role="alert"></div>
+
+        <!-- Skipped Invalid Entries Notice -->
+        <div class="chat-import-info-banner hidden" id="chat-import-skipped-notice"></div>
+
+        <!-- Duplicate Handling Segmented Control -->
+        <div class="chat-import-section" id="chat-import-conflict-section">
+          <div class="chat-import-section-label">Duplicate Handling</div>
+          <div class="chat-import-segmented" id="chat-import-conflict-group" role="radiogroup" aria-label="Duplicate Handling">
+            <button type="button" class="chat-import-seg-btn is-active" role="radio" aria-checked="true" data-conflict-mode="skip">Skip duplicates</button>
+            <button type="button" class="chat-import-seg-btn" role="radio" aria-checked="false" data-conflict-mode="keep_both">Keep both</button>
+            <button type="button" class="chat-import-seg-btn" role="radio" aria-checked="false" data-conflict-mode="overwrite">Overwrite existing</button>
+          </div>
+        </div>
+
+        <!-- Scrollable Conversation Preview List -->
+        <div class="chat-import-list-wrap" id="chat-import-list-wrap">
+          <div class="chat-import-list" id="chat-import-list" role="group" aria-label="Conversations to import"></div>
+        </div>
+      </div>
+      <div class="modal-footer flex-between chat-import-modal-footer">
+        <span class="chat-import-footer-status" id="chat-import-footer-status">Select a JSON export to preview conversations</span>
+        <div class="chat-import-footer-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-chat-import-modal">Cancel</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-confirm-chat-import" disabled>Import Chats</button>
+        </div>
+      </div>
     </div>
   </div>
 
