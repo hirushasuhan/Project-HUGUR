@@ -6220,9 +6220,13 @@ function initChatHistory() {
     });
     window.addEventListener("beforeunload", (event) => {
       chatHistoryStore.flushDirty();
-      if (projectEditorState.isDirty) {
-        event.preventDefault();
-        event.returnValue = "";
+      if (typeof projectEditorState !== "undefined" && projectEditorState && projectEditorState.isDirty) {
+        if (event && typeof event.preventDefault === "function") {
+          event.preventDefault();
+        }
+        if (event) {
+          event.returnValue = "";
+        }
       }
     });
   }
