@@ -23278,37 +23278,88 @@ function setupModels() {
     });
   }
 
-  // Two-tab segmented control inside Install Any Custom Model card
-  const tabCustomPull = document.getElementById("tab-custom-pull");
-  const tabCustomGguf = document.getElementById("tab-custom-gguf");
-  const panelCustomPull = document.getElementById("panel-custom-pull");
-  const panelCustomGguf = document.getElementById("panel-custom-gguf");
-
-  function switchCustomModelTab(tabName) {
-    const isGguf = tabName === "gguf";
-    if (tabCustomPull) {
-      tabCustomPull.classList.toggle("active", !isGguf);
-      tabCustomPull.setAttribute("aria-selected", !isGguf ? "true" : "false");
-    }
-    if (tabCustomGguf) {
-      tabCustomGguf.classList.toggle("active", isGguf);
-      tabCustomGguf.setAttribute("aria-selected", isGguf ? "true" : "false");
-    }
-    if (panelCustomPull) panelCustomPull.classList.toggle("hidden", isGguf);
-    if (panelCustomGguf) panelCustomGguf.classList.toggle("hidden", !isGguf);
-  }
-
-  if (tabCustomPull) tabCustomPull.addEventListener("click", () => switchCustomModelTab("pull"));
-  if (tabCustomGguf) tabCustomGguf.addEventListener("click", () => switchCustomModelTab("gguf"));
-
-  // Local GGUF Import panel wiring
+  // Unified Import Local Model Slide-Over Drawer (Single GGUF File | Watch Folder)
+  const hubImportDrawer = document.getElementById("hub-import-drawer");
+  const hubImportDrawerBackdrop = document.getElementById("hub-import-drawer-backdrop");
+  const btnCloseHubImportDrawer = document.getElementById("btn-close-hub-import-drawer");
+  const tabImportSingleGguf = document.getElementById("tab-import-single-gguf");
+  const tabImportWatchFolder = document.getElementById("tab-import-watch-folder");
+  const panelImportSingleGguf = document.getElementById("panel-import-single-gguf");
+  const panelImportWatchFolder = document.getElementById("panel-import-watch-folder");
   const ggufPathInput = document.getElementById("gguf-import-path");
   const btnBrowseGguf = document.getElementById("btn-browse-gguf");
-  const btnBrowseGgufFolder = document.getElementById("btn-browse-gguf-folder");
   const ggufPreviewBox = document.getElementById("gguf-inspect-preview");
   const ggufErrorBox = document.getElementById("gguf-import-error");
   const btnRegisterGguf = document.getElementById("btn-register-gguf");
+  const watchFolderPathInput = document.getElementById("hub-watch-folder-path");
+  const btnBrowseWatchFolder = document.getElementById("btn-browse-watch-folder");
+  const watchFolderErrorBox = document.getElementById("hub-watch-folder-error");
+  const btnSubmitWatchFolder = document.getElementById("btn-submit-watch-folder");
   let ggufInspectTimer = null;
+  let hubImportDrawerTriggerEl = null;
+
+  function switchHubImportMode(mode) {
+    const isFolder = mode === "folder";
+    if (tabImportSingleGguf) {
+      tabImportSingleGguf.classList.toggle("active", !isFolder);
+      tabImportSingleGguf.setAttribute("aria-selected", !isFolder ? "true" : "false");
+    }
+    if (tabImportWatchFolder) {
+      tabImportWatchFolder.classList.toggle("active", isFolder);
+      tabImportWatchFolder.setAttribute("aria-selected", isFolder ? "true" : "false");
+    }
+    if (panelImportSingleGguf) panelImportSingleGguf.classList.toggle("hidden", isFolder);
+    if (panelImportWatchFolder) panelImportWatchFolder.classList.toggle("hidden", !isFolder);
+    if (btnRegisterGguf) btnRegisterGguf.classList.toggle("hidden", isFolder);
+    if (btnSubmitWatchFolder) btnSubmitWatchFolder.classList.toggle("hidden", !isFolder);
+  }
+
+  function openHubImportDrawer(mode = "single", triggerEl = null) {
+    hubImportDrawerTriggerEl = triggerEl || document.activeElement;
+    switchHubImportMode(mode);
+    if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.remove("hidden");
+    if (hubImportDrawer) {
+      hubImportDrawer.classList.remove("hidden");
+      const firstFocus = mode === "folder" ? watchFolderPathInput : ggufPathInput;
+      if (firstFocus) {
+        firstFocus.focus();
+      } else if (btnCloseHubImportDrawer) {
+        btnCloseHubImportDrawer.focus();
+      }
+    }
+  }
+
+  function closeHubImportDrawer() {
+    if (hubImportDrawer) hubImportDrawer.classList.add("hidden");
+    if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.add("hidden");
+    if (hubImportDrawerTriggerEl && typeof hubImportDrawerTriggerEl.focus === "function" && document.contains(hubImportDrawerTriggerEl)) {
+      hubImportDrawerTriggerEl.focus();
+    }
+    hubImportDrawerTriggerEl = null;
+  }
+
+  window.openHubImportDrawer = openHubImportDrawer;
+  window.closeHubImportDrawer = closeHubImportDrawer;
+
+  if (tabImportSingleGguf) tabImportSingleGguf.addEventListener("click", () => switchHubImportMode("single"));
+  if (tabImportWatchFolder) tabImportWatchFolder.addEventListener("click", () => switchHubImportMode("folder"));
+  if (btnCloseHubImportDrawer) btnCloseHubImportDrawer.addEventListener("click", () => closeHubImportDrawer());
+  if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.addEventListener("click", () => closeHubImportDrawer());
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && hubImportDrawer && !hubImportDrawer.classList.contains("hidden")) {
+      e.preventDefault();
+      closeHubImportDrawer();
+    }
+  });
+
+  document.querySelectorAll('input[name="gguf-runtime"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      document.querySelectorAll(".hub-import-runtime-card").forEach((card) => {
+        const inp = card.querySelector('input[name="gguf-runtime"]');
+        card.classList.toggle("selected", Boolean(inp && inp.checked));
+      });
+    });
+  });
 
   function showGgufError(msg) {
     if (ggufPreviewBox) {
@@ -23325,6 +23376,20 @@ function setupModels() {
     if (ggufErrorBox) {
       ggufErrorBox.textContent = "";
       ggufErrorBox.classList.add("hidden");
+    }
+  }
+
+  function showWatchFolderError(msg) {
+    if (watchFolderErrorBox) {
+      watchFolderErrorBox.textContent = msg || "Invalid watch folder path.";
+      watchFolderErrorBox.classList.remove("hidden");
+    }
+  }
+
+  function clearWatchFolderError() {
+    if (watchFolderErrorBox) {
+      watchFolderErrorBox.textContent = "";
+      watchFolderErrorBox.classList.add("hidden");
     }
   }
 
@@ -23345,16 +23410,18 @@ function setupModels() {
       return;
     }
     clearGgufError();
-    const lines = models.slice(0, 5).map((m) => {
-      const fitMode = (m.vram_fit && m.vram_fit.fit_mode) || m.fit_mode || "";
-      const fitHtml = fitMode
-        ? `<span class="gguf-preview-sep">&middot;</span><span class="rec-fit-badge ${formatFitBadgeClass(fitMode)}">${escapeHtml(fitMode)}</span>`
-        : "";
+    const first = models[0];
+    const firstFit = (first.vram_fit && first.vram_fit.fit_mode) || first.fit_badge || first.fit_mode || "";
+    const headerFitHtml = firstFit
+      ? `<span class="rec-fit-badge ${formatFitBadgeClass(firstFit)}">${escapeHtml(firstFit)}</span>`
+      : "";
+    const lines = [
+      `<div class="gguf-preview-header"><span class="hub-import-label">Metadata Inspection</span>${headerFitHtml}</div>`,
+    ];
+    models.slice(0, 5).forEach((m) => {
       const sizeStr = typeof m.file_size_gb === "number" ? `${m.file_size_gb.toFixed(2)} GB` : "-- GB";
-      return `
+      lines.push(`
         <div class="gguf-preview-line">
-          <span class="gguf-preview-filename">${escapeHtml(m.filename || m.name)}</span>
-          <span class="gguf-preview-sep">&middot;</span>
           <span>Arch: ${escapeHtml(m.arch || "unknown")}</span>
           <span class="gguf-preview-sep">&middot;</span>
           <span>${escapeHtml(String(m.num_layers || 0))} layers</span>
@@ -23362,9 +23429,8 @@ function setupModels() {
           <span>Context: ${escapeHtml(String(m.native_ctx || 0))}</span>
           <span class="gguf-preview-sep">&middot;</span>
           <span>${escapeHtml(sizeStr)}</span>
-          ${fitHtml}
         </div>
-      `;
+      `);
     });
     if (models.length > 5) {
       lines.push(`<div class="text-muted text-xs">+ ${models.length - 5} more valid GGUF file(s) in folder</div>`);
@@ -23427,23 +23493,23 @@ function setupModels() {
     });
   }
 
-  if (btnBrowseGgufFolder) {
-    btnBrowseGgufFolder.addEventListener("click", async () => {
-      const origText = btnBrowseGgufFolder.textContent;
-      btnBrowseGgufFolder.disabled = true;
-      btnBrowseGgufFolder.textContent = "Browsing...";
+  if (btnBrowseWatchFolder) {
+    btnBrowseWatchFolder.addEventListener("click", async () => {
+      const origText = btnBrowseWatchFolder.textContent;
+      btnBrowseWatchFolder.disabled = true;
+      btnBrowseWatchFolder.textContent = "Browsing...";
       try {
-        const initPath = ggufPathInput ? ggufPathInput.value.trim() : "";
+        const initPath = watchFolderPathInput ? watchFolderPathInput.value.trim() : "";
         const picked = await openNativeFolderDialog("Select Folder Containing Local GGUF Models", initPath);
-        if (picked && picked.path && ggufPathInput) {
-          ggufPathInput.value = picked.path;
-          await inspectGgufPath(picked.path);
+        if (picked && picked.path && watchFolderPathInput) {
+          watchFolderPathInput.value = picked.path;
+          clearWatchFolderError();
         }
       } catch (err) {
-        console.error("GGUF folder browse error:", err);
+        console.error("Watch folder browse error:", err);
       } finally {
-        btnBrowseGgufFolder.disabled = false;
-        btnBrowseGgufFolder.textContent = origText;
+        btnBrowseWatchFolder.disabled = false;
+        btnBrowseWatchFolder.textContent = origText;
       }
     });
   }
@@ -23468,7 +23534,7 @@ function setupModels() {
     btnRegisterGguf.addEventListener("click", async () => {
       const targetPath = ggufPathInput ? ggufPathInput.value.trim() : "";
       if (!targetPath) {
-        showGgufError("Please select or enter a path to a .gguf file or folder.");
+        showGgufError("Please select or enter a path to a .gguf file.");
         return;
       }
       const selectedRuntime = document.querySelector('input[name="gguf-runtime"]:checked')?.value || "ollama";
@@ -23489,9 +23555,9 @@ function setupModels() {
         const data = await res.json();
         if (data.success) {
           showToast(data.message || "Local GGUF model registered successfully.", "success", "Model Registered");
-          await loadExternalGgufRoots();
+          await loadHubWatchFolders();
           await loadInstalledModels();
-          await loadRecommendedModels();
+          closeHubImportDrawer();
         } else {
           showGgufError(data.error || "Failed to register local GGUF model.");
           showToast(data.error || "Failed to register local GGUF model.", "error", "Import Failed");
@@ -23506,71 +23572,31 @@ function setupModels() {
     });
   }
 
-  // Hugging Face GGUF Search & Discover
-  const hfSearchInput = document.getElementById("hf-search-input");
-  const btnHfSearch = document.getElementById("btn-hf-search");
-  const btnDiscoverRefresh = document.getElementById("btn-discover-refresh");
-  if (btnHfSearch) {
-    btnHfSearch.addEventListener("click", () => {
-      runHuggingFaceModelSearch(hfSearchInput ? hfSearchInput.value.trim() : "");
-    });
-  }
-  if (hfSearchInput) {
-    hfSearchInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        runHuggingFaceModelSearch(hfSearchInput.value.trim());
+  if (btnSubmitWatchFolder) {
+    btnSubmitWatchFolder.addEventListener("click", async () => {
+      const folderPath = watchFolderPathInput ? watchFolderPathInput.value.trim() : "";
+      if (!folderPath) {
+        showWatchFolderError("Please select or enter a local watch folder path.");
+        return;
       }
-    });
-  }
-  if (btnDiscoverRefresh) {
-    btnDiscoverRefresh.addEventListener("click", async () => {
-      btnDiscoverRefresh.disabled = true;
+      const origText = btnSubmitWatchFolder.textContent;
+      btnSubmitWatchFolder.disabled = true;
+      btnSubmitWatchFolder.textContent = "Indexing...";
+      clearWatchFolderError();
       try {
-        const res = await fetch(`${API_BASE}/api/models/recommended/refresh`, { method: "POST" });
-        const data = await res.json();
-        if (data.recommended) {
-          renderRecommendedModels(data.recommended);
-        }
-        if (data.sync && typeof updateRecommendedSyncStatus === "function") {
-          updateRecommendedSyncStatus(data.sync);
-        }
-        const q = hfSearchInput ? hfSearchInput.value.trim() : "";
-        if (q) {
-          await runHuggingFaceModelSearch(q);
+        const res = await addHubWatchFolder(folderPath, "");
+        if (res && res.success) {
+          if (watchFolderPathInput) watchFolderPathInput.value = "";
+          closeHubImportDrawer();
         } else {
-          showToast("Catalog refreshed.", "success", "Catalog Synced");
+          showWatchFolderError((res && res.error) || "Could not add watch folder.");
         }
-      } catch (err) {
-        showToast(`Refresh failed: ${err.message}`, "error");
       } finally {
-        btnDiscoverRefresh.disabled = false;
+        btnSubmitWatchFolder.disabled = false;
+        btnSubmitWatchFolder.textContent = origText;
       }
     });
   }
-
-  // Import Local GGUF Folder / File (zero-copy)
-  const btnImportLocalGguf = document.getElementById("btn-import-local-gguf");
-  if (btnImportLocalGguf) {
-    btnImportLocalGguf.addEventListener("click", async () => {
-      const origHtml = btnImportLocalGguf.innerHTML;
-      btnImportLocalGguf.disabled = true;
-      btnImportLocalGguf.textContent = "Selecting...";
-      try {
-        const picked = await openNativeFolderDialog("Select Local GGUF Folder", "");
-        if (picked && picked.path) {
-          await importExternalGgufFolder(picked.path);
-        }
-      } catch (err) {
-        showToast(`Import error: ${err.message}`, "error");
-      } finally {
-        btnImportLocalGguf.disabled = false;
-        btnImportLocalGguf.innerHTML = origHtml;
-      }
-    });
-  }
-
-  loadExternalGgufRoots();
   const btnChangePath = document.getElementById("btn-change-model-path");
   if (btnChangePath) {
     btnChangePath.addEventListener("click", async () => {
@@ -36042,13 +36068,35 @@ function initModelHub() {
     });
   }
 
-  const btnImport = document.getElementById("btn-hub-import-folder");
-  const btnAddWatch = document.getElementById("btn-hub-add-watch-folder");
-  [btnImport, btnAddWatch].forEach((btn) => {
-    if (btn) {
-      btn.addEventListener("click", () => promptAndAddWatchFolder());
-    }
-  });
+  const btnCheckUpdates = document.getElementById("btn-hub-check-updates");
+  if (btnCheckUpdates) {
+    btnCheckUpdates.addEventListener("click", async () => {
+      btnCheckUpdates.disabled = true;
+      try {
+        const data = await loadHubSearch({ forceRefresh: true });
+        if (data && data.success) {
+          showToast(
+            data.offline
+              ? "Offline mode active — showing cached & built-in catalog."
+              : "Model catalog refreshed.",
+            data.offline ? "info" : "success",
+            "Catalog Synced"
+          );
+        }
+      } finally {
+        btnCheckUpdates.disabled = false;
+      }
+    });
+  }
+
+  const btnImportLocalModel = document.getElementById("btn-hub-import-local-model");
+  if (btnImportLocalModel) {
+    btnImportLocalModel.addEventListener("click", () => {
+      if (typeof window.openHubImportDrawer === "function") {
+        window.openHubImportDrawer("single", btnImportLocalModel);
+      }
+    });
+  }
 
   const btnReindex = document.getElementById("btn-hub-reindex");
   if (btnReindex) {
@@ -36128,18 +36176,21 @@ async function addHubWatchFolder(folderPath, label = "") {
       switchHubTab("local");
       await loadHubWatchFolders();
       await loadInstalledModels();
+      return data;
     } else {
       showToast(data.error || "Could not add watch folder.", "error");
+      return data;
     }
   } catch (err) {
     showToast(`Failed to add watch folder: ${err.message}`, "error");
+    return { success: false, error: err.message };
   }
 }
 
-async function loadHubSearch() {
+async function loadHubSearch({ forceRefresh = false } = {}) {
   const listEl = document.getElementById("hub-model-list");
   const offlineBanner = document.getElementById("hub-offline-banner");
-  if (!listEl) return;
+  if (!listEl) return null;
 
   const qs = new URLSearchParams({
     q: _hubState.query,
@@ -36148,13 +36199,16 @@ async function loadHubSearch() {
     fits_hardware: _hubState.fitsHardware ? "1" : "0",
     limit: "30",
   });
+  if (forceRefresh) {
+    qs.set("refresh", "1");
+  }
 
   try {
     const res = await fetch(`${API_BASE}/api/hub/search?${qs.toString()}`);
     const data = await res.json();
     if (!data.success) {
       listEl.innerHTML = `<div class="hub-empty-state">${escapeHtml(data.error || "Search failed.")}</div>`;
-      return;
+      return data;
     }
     if (offlineBanner) {
       offlineBanner.classList.toggle("hidden", !data.offline);
@@ -36171,8 +36225,10 @@ async function loadHubSearch() {
         insp.innerHTML = `<div class="hub-inspector-empty">No models matched your current search &amp; hardware filters.</div>`;
       }
     }
+    return data;
   } catch (err) {
     listEl.innerHTML = `<div class="hub-empty-state">Error loading Model Hub: ${escapeHtml(err.message)}</div>`;
+    return null;
   }
 }
 
@@ -36473,15 +36529,19 @@ function renderHubWatchFolders() {
   if (chipsEl) {
     chipsEl.innerHTML = "";
     if (_hubState.watchFolders.length === 0) {
-      chipsEl.innerHTML = `<span class="text-xs text-muted">No watch folders connected yet. Click "+ Add Watch Folder" or import LM Studio models.</span>`;
+      chipsEl.innerHTML = `<span class="text-xs text-muted">No watch folders connected yet. Click "Import Local Model" to link a folder or register a single GGUF file.</span>`;
     } else {
       _hubState.watchFolders.forEach((wf) => {
         const chip = document.createElement("div");
         chip.className = "hub-watch-chip";
+        const count = Number(wf.model_count) || 0;
+        const modelWord = count === 1 ? "model" : "models";
+        const displayPath = wf.path || wf.label || "";
         chip.innerHTML = `
-          <span class="font-mono">${escapeHtml(wf.label || wf.path)}</span>
-          <span class="hub-pill mono">${wf.model_count || 0}</span>
-          <button type="button" class="btn btn-secondary btn-xs btn-unlink-wf" title="Unlink folder from index (never deletes disk files)">Unlink</button>
+          <span class="font-mono">${escapeHtml(displayPath)} &middot; ${count} ${modelWord}</span>
+          <button type="button" class="hub-watch-chip-unlink btn-unlink-wf" title="Unlink folder from index (never deletes disk files)" aria-label="Unlink ${escapeHtml(displayPath)}">
+            <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
         `;
         chip.querySelector(".btn-unlink-wf").addEventListener("click", async () => {
           const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
