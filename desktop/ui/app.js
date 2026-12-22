@@ -27473,8 +27473,15 @@ function setupHardwareReadinessControls() {
   const btnSettingsOpenModels = document.getElementById("btn-settings-open-models");
   if (btnSettingsOpenModels && !btnSettingsOpenModels._boundOpenModels) {
     btnSettingsOpenModels._boundOpenModels = true;
-    btnSettingsOpenModels.addEventListener("click", () => {
+    btnSettingsOpenModels.addEventListener("click", async () => {
       switchTab("models");
+      if (typeof switchHubTab === "function") {
+        switchHubTab("local");
+      }
+      const activeLocalGguf = _findActiveLocalGgufModel();
+      if (activeLocalGguf && typeof openModelLoadSettingsDrawer === "function") {
+        await openModelLoadSettingsDrawer(activeLocalGguf);
+      }
     });
   }
 
@@ -27934,6 +27941,9 @@ function renderInstalledModels(models) {
         ${!m.is_active ? (isLowHeadroom
           ? `<button class="btn btn-secondary btn-sm btn-optimize-activate-model" data-name="${escapeHtml(m.name)}" title="Free idle RAM/VRAM via Memory Optimizer before activating this model">Optimize &amp; Activate</button>`
           : `<button class="btn btn-primary btn-sm btn-activate-model" data-name="${escapeHtml(m.name)}">Activate</button>`) : ""}
+        ${(isGguf || String(m.name || "").toLowerCase().endsWith(".gguf") || String(m.path || "").toLowerCase().endsWith(".gguf"))
+          ? `<button type="button" class="btn btn-secondary btn-sm btn-load-settings-model" data-name="${escapeHtml(m.name)}" title="Configure context length, GPU offload layers, KV cache, Idle TTL, and Auto-Evict">Load Settings</button>`
+          : ""}
         ${isResident ? `<button type="button" class="btn btn-secondary btn-sm btn-unload-model" data-name="${escapeHtml(m.name)}" aria-label="Unload ${escapeHtml(m.name)} from memory" title="Unload this model from VRAM without uninstalling from disk">
           <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 5 5 14 19 14 12 5"></polygon><line x1="5" x2="19" y1="19" y2="19"></line></svg>
           <span>Unload</span>
@@ -27941,6 +27951,15 @@ function renderInstalledModels(models) {
         ${removeBtnHtml}
       </div>
     `;
+
+    const loadSettingsBtn = card.querySelector(".btn-load-settings-model");
+    if (loadSettingsBtn) {
+      loadSettingsBtn.addEventListener("click", async () => {
+        if (typeof openModelLoadSettingsDrawer === "function") {
+          await openModelLoadSettingsDrawer(m.name);
+        }
+      });
+    }
 
     const actBtn = card.querySelector(".btn-activate-model");
     if (actBtn) {
@@ -40145,9 +40164,16 @@ function renderHubIndexedModels() {
           <option value="llama.cpp" ${(m.preferred_runtime || "llama.cpp") === "llama.cpp" ? "selected" : ""}>llama.cpp</option>
           <option value="ollama" ${m.preferred_runtime === "ollama" ? "selected" : ""}>Ollama</option>
         </select>
+        <button type="button" class="btn btn-secondary btn-xs btn-load-settings-model" data-name="${escapeHtml(m.name)}">Load Settings</button>
         <button type="button" class="btn btn-primary btn-xs btn-use-indexed-model">Use in Chat</button>
       </div>
     `;
+
+    card.querySelector(".btn-load-settings-model")?.addEventListener("click", async () => {
+      if (typeof openModelLoadSettingsDrawer === "function") {
+        await openModelLoadSettingsDrawer(m.name);
+      }
+    });
 
     card.querySelector(".hub-local-runtime-sel").addEventListener("change", async (e) => {
       const rt = e.target.value;
@@ -42567,6 +42593,449 @@ function setupDeveloperLocalServer() {
   }
 
   _devRenderQuickConnectSnippet();
+}
+
+// ============================================================================
+// Per-Model Load Settings Slide-Over Drawer (Live VRAM Fit & Runtime Wiring)
+// ============================================================================
+const _modelLoadDrawerState = {
+  initialized: false,
+  modelName: "",
+  nativeCtx: 32768,
+  totalLayers: 32,
+  hasCustomOverride: false,
+  previewTimer: null,
+  previewSeq: 0,
+  lastTriggerEl: null,
+};
+
+function _isLocalGgufModelEntry(m) {
+  if (!m || typeof m !== "object") return false;
+  const rt = String(m.runtime || m.preferred_runtime || "").toLowerCase();
+  const name = String(m.name || "").toLowerCase();
+  const pathStr = String(m.path || "").toLowerCase();
+  return rt.includes("llama.cpp") || name.endsWith(".gguf") || pathStr.endsWith(".gguf");
+}
+
+function _findActiveLocalGgufModel() {
+  const models = Array.isArray(availableModels) ? availableModels : [];
+  const activeInstalled = models.find((m) => m && m.is_active && _isLocalGgufModelEntry(m));
+  if (activeInstalled) return activeInstalled.name;
+  const indexed = (typeof _hubState !== "undefined" && Array.isArray(_hubState.indexedModels))
+    ? _hubState.indexedModels
+    : [];
+  const curName = (typeof currentModel === "string" && currentModel) ? currentModel.toLowerCase() : "";
+  if (curName) {
+    const matchInst = models.find((m) => _isLocalGgufModelEntry(m) && String(m.name || "").toLowerCase() === curName);
+    if (matchInst) return matchInst.name;
+    const matchIdx = indexed.find((m) => String(m.name || "").toLowerCase() === curName);
+    if (matchIdx) return matchIdx.name;
+  }
+  const firstInstGguf = models.find((m) => _isLocalGgufModelEntry(m));
+  if (firstInstGguf) return firstInstGguf.name;
+  if (indexed.length > 0 && indexed[0] && indexed[0].name) return indexed[0].name;
+  return "";
+}
+
+function _getLoadSettingsSwitchState(id) {
+  const el = document.getElementById(id);
+  return el ? el.getAttribute("aria-checked") === "true" : true;
+}
+
+function _setLoadSettingsSwitchState(id, checked) {
+  const el = document.getElementById(id);
+  if (el) el.setAttribute("aria-checked", checked ? "true" : "false");
+}
+
+function _readLoadSettingsIdleTtlMinutes() {
+  const sel = document.getElementById("load-settings-idle-ttl");
+  const customInput = document.getElementById("load-settings-idle-ttl-custom");
+  if (!sel) return 5;
+  if (sel.value === "custom") {
+    const parsed = parseInt((customInput && customInput.value) || "45", 10);
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.min(10080, parsed) : 45;
+  }
+  const parsed = parseInt(sel.value, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 5;
+}
+
+function _applyLoadSettingsIdleTtlMinutes(mins) {
+  const sel = document.getElementById("load-settings-idle-ttl");
+  const customInput = document.getElementById("load-settings-idle-ttl-custom");
+  if (!sel) return;
+  const presets = ["5", "15", "30", "60", "0"];
+  const strVal = String(Math.max(0, parseInt(mins, 10) || 0));
+  if (presets.includes(strVal)) {
+    sel.value = strVal;
+    if (customInput) customInput.classList.add("hidden");
+  } else {
+    sel.value = "custom";
+    if (customInput) {
+      customInput.value = strVal;
+      customInput.classList.remove("hidden");
+    }
+  }
+}
+
+function _collectLoadSettingsPayload() {
+  const ctxInput = document.getElementById("load-settings-ctx-input");
+  const nglSlider = document.getElementById("load-settings-ngl-slider");
+  const kvK = document.getElementById("load-settings-kv-k");
+  const kvV = document.getElementById("load-settings-kv-v");
+  const rawCtx = parseInt((ctxInput && ctxInput.value) || "8192", 10);
+  const ctxSize = Math.max(512, Math.min(_modelLoadDrawerState.nativeCtx || 131072, Number.isFinite(rawCtx) ? rawCtx : 8192));
+  const rawNgl = parseInt((nglSlider && nglSlider.value) || "0", 10);
+  const nGpuLayers = Math.max(0, Math.min(_modelLoadDrawerState.totalLayers || 32, Number.isFinite(rawNgl) ? rawNgl : 0));
+  return {
+    ctx_size: ctxSize,
+    n_gpu_layers: nGpuLayers,
+    kv_cache_k: (kvK && kvK.value) || "q8_0",
+    kv_cache_v: (kvV && kvV.value) || "q8_0",
+    flash_attention: _getLoadSettingsSwitchState("load-settings-flash-attn"),
+    offload_kv_cache_to_gpu: _getLoadSettingsSwitchState("load-settings-kv-offload"),
+    idle_ttl_minutes: _readLoadSettingsIdleTtlMinutes(),
+    auto_evict: _getLoadSettingsSwitchState("load-settings-auto-evict"),
+  };
+}
+
+function _renderLoadSettingsFitBar(fit) {
+  const vramTextEl = document.getElementById("load-settings-fit-vram-text");
+  const modeTextEl = document.getElementById("load-settings-fit-mode-text");
+  const fillEl = document.getElementById("load-settings-fit-fill");
+  const progressEl = document.getElementById("load-settings-fit-progress");
+  const subtextEl = document.getElementById("load-settings-fit-subtext");
+  if (!fit || typeof fit !== "object") return;
+
+  const fitMode = String(fit.fit_mode || "CPU_RAM_ONLY").toUpperCase();
+  const vramTotalMb = Number(fit.vram_total_mb || fit.vram_free_mb || 0);
+  const vramTotalGb = vramTotalMb > 0 ? vramTotalMb / 1024 : 0;
+  const vramUsedGb = Number(
+    fit.vram_used_est_gb != null
+      ? fit.vram_used_est_gb
+      : (Number(fit.gpu_weights_gb || 0) + (fit.kv_on_gpu ? Number(fit.kv_cache_gb || 0) : 0))
+  );
+  const ramUsedGb = Number(fit.ram_weights_gb || 0);
+  const effRamGb = Number(fit.effective_ram_mb || 0) / 1024;
+  const kvGb = Number(fit.kv_cache_gb || 0);
+  const spillRisk = Boolean(fit.vram_spillover_risk || fit.wddm_spillover_risk);
+
+  let pct = 0;
+  if (vramTotalGb > 0) {
+    pct = Math.max(0, Math.min(100, Math.round((vramUsedGb / vramTotalGb) * 100)));
+  } else if (effRamGb > 0) {
+    pct = Math.max(0, Math.min(100, Math.round((ramUsedGb / effRamGb) * 100)));
+  }
+
+  let statusClass = "fit-ok";
+  let statusLabel = fitMode;
+  if (fitMode === "LOW_HEADROOM_WARN" || fitMode === "INVALID_GGUF") {
+    statusClass = "fit-danger";
+    statusLabel = `${fitMode} (Spillover / Low Headroom)`;
+  } else if (spillRisk) {
+    statusClass = "fit-warn";
+    statusLabel = `${fitMode} (Spillover Risk)`;
+  } else if (fitMode === "GPU_FULL") {
+    statusClass = "fit-ok";
+    statusLabel = "GPU_FULL (Safe Headroom)";
+  } else {
+    statusClass = "fit-warn";
+    statusLabel = fitMode;
+  }
+
+  if (vramTextEl) {
+    vramTextEl.textContent = vramTotalGb > 0
+      ? `${vramUsedGb.toFixed(1)} / ${vramTotalGb.toFixed(1)} GB VRAM`
+      : `${ramUsedGb.toFixed(1)} / ${effRamGb.toFixed(1)} GB RAM`;
+  }
+  if (modeTextEl) {
+    modeTextEl.textContent = statusLabel;
+    modeTextEl.className = `model-load-fit-status ${statusClass}`;
+  }
+  if (fillEl) {
+    fillEl.style.width = `${pct}%`;
+    fillEl.className = `model-load-fit-fill ${statusClass}`;
+  }
+  if (progressEl) {
+    progressEl.setAttribute("aria-valuenow", String(pct));
+  }
+  if (subtextEl) {
+    const kvLoc = fit.kv_on_gpu ? "GPU" : "RAM";
+    subtextEl.textContent = `KV Cache: ${kvGb.toFixed(2)} GB (${fit.kv_dtype || "q8_0"}, ${kvLoc}) · Host RAM: ${ramUsedGb.toFixed(1)} / ${effRamGb.toFixed(1)} GB Free`;
+  }
+}
+
+function _applyLoadConfigResponseToDrawer(data) {
+  if (!data || !data.effective) return;
+  const eff = data.effective;
+  _modelLoadDrawerState.nativeCtx = Math.max(512, Number(eff.native_ctx || 32768));
+  _modelLoadDrawerState.totalLayers = Math.max(1, Number(eff.total_layers || 32));
+  _modelLoadDrawerState.hasCustomOverride = Boolean(data.has_custom_override);
+
+  const badgeEl = document.getElementById("load-settings-mode-badge");
+  if (badgeEl) {
+    badgeEl.textContent = data.has_custom_override ? "Custom Override" : "Auto Profile";
+    badgeEl.classList.toggle("is-custom", Boolean(data.has_custom_override));
+  }
+
+  const nativeCtxEl = document.getElementById("load-settings-native-ctx");
+  if (nativeCtxEl) nativeCtxEl.textContent = `Native max: ${_modelLoadDrawerState.nativeCtx}`;
+
+  const ctxSlider = document.getElementById("load-settings-ctx-slider");
+  const ctxInput = document.getElementById("load-settings-ctx-input");
+  if (ctxSlider) {
+    ctxSlider.max = String(_modelLoadDrawerState.nativeCtx);
+    ctxSlider.value = String(eff.ctx_size);
+  }
+  if (ctxInput) {
+    ctxInput.max = String(_modelLoadDrawerState.nativeCtx);
+    ctxInput.value = String(eff.ctx_size);
+  }
+
+  const nglSlider = document.getElementById("load-settings-ngl-slider");
+  const nglReadout = document.getElementById("load-settings-ngl-readout");
+  if (nglSlider) {
+    nglSlider.max = String(_modelLoadDrawerState.totalLayers);
+    nglSlider.value = String(eff.n_gpu_layers);
+  }
+  if (nglReadout) {
+    nglReadout.textContent = `${eff.n_gpu_layers} / ${_modelLoadDrawerState.totalLayers} layers`;
+  }
+
+  const kvK = document.getElementById("load-settings-kv-k");
+  const kvV = document.getElementById("load-settings-kv-v");
+  if (kvK) kvK.value = eff.kv_cache_k || "q8_0";
+  if (kvV) kvV.value = eff.kv_cache_v || "q8_0";
+
+  _setLoadSettingsSwitchState("load-settings-flash-attn", eff.flash_attention !== false);
+  _setLoadSettingsSwitchState("load-settings-kv-offload", eff.offload_kv_cache_to_gpu !== false);
+  _setLoadSettingsSwitchState("load-settings-auto-evict", eff.auto_evict !== false);
+  _applyLoadSettingsIdleTtlMinutes(eff.idle_ttl_minutes);
+
+  if (data.fit) _renderLoadSettingsFitBar(data.fit);
+}
+
+function _scheduleLoadSettingsFitPreview() {
+  if (!_modelLoadDrawerState.modelName) return;
+  if (_modelLoadDrawerState.previewTimer) {
+    clearTimeout(_modelLoadDrawerState.previewTimer);
+  }
+  _modelLoadDrawerState.previewTimer = setTimeout(async () => {
+    const seq = ++_modelLoadDrawerState.previewSeq;
+    const payload = _collectLoadSettingsPayload();
+    const qs = new URLSearchParams({
+      model: _modelLoadDrawerState.modelName,
+      ctx_size: String(payload.ctx_size),
+      n_gpu_layers: String(payload.n_gpu_layers),
+      kv_cache_k: payload.kv_cache_k,
+      kv_cache_v: payload.kv_cache_v,
+      flash_attention: payload.flash_attention ? "1" : "0",
+      offload_kv_cache_to_gpu: payload.offload_kv_cache_to_gpu ? "1" : "0",
+    });
+    const res = await fetchBridgeJson(`/api/models/load_config?${qs.toString()}`);
+    if (seq !== _modelLoadDrawerState.previewSeq) return;
+    if (res.ok && res.data && res.data.fit) {
+      _renderLoadSettingsFitBar(res.data.fit);
+    }
+  }, 120);
+}
+
+function _initModelLoadSettingsDrawer() {
+  if (_modelLoadDrawerState.initialized) return;
+  _modelLoadDrawerState.initialized = true;
+
+  const closeBtn = document.getElementById("btn-close-load-settings-drawer");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => closeModelLoadSettingsDrawer());
+  }
+
+  const ctxSlider = document.getElementById("load-settings-ctx-slider");
+  const ctxInput = document.getElementById("load-settings-ctx-input");
+  if (ctxSlider && ctxInput) {
+    ctxSlider.addEventListener("input", () => {
+      ctxInput.value = ctxSlider.value;
+      _scheduleLoadSettingsFitPreview();
+    });
+    ctxInput.addEventListener("input", () => {
+      const v = parseInt(ctxInput.value, 10);
+      if (Number.isFinite(v)) {
+        ctxSlider.value = String(Math.max(512, Math.min(_modelLoadDrawerState.nativeCtx, v)));
+        _scheduleLoadSettingsFitPreview();
+      }
+    });
+  }
+
+  const nglSlider = document.getElementById("load-settings-ngl-slider");
+  const nglReadout = document.getElementById("load-settings-ngl-readout");
+  if (nglSlider) {
+    nglSlider.addEventListener("input", () => {
+      if (nglReadout) {
+        nglReadout.textContent = `${nglSlider.value} / ${_modelLoadDrawerState.totalLayers} layers`;
+      }
+      _scheduleLoadSettingsFitPreview();
+    });
+  }
+
+  ["load-settings-kv-k", "load-settings-kv-v"].forEach((id) => {
+    const sel = document.getElementById(id);
+    if (sel) sel.addEventListener("change", () => _scheduleLoadSettingsFitPreview());
+  });
+
+  ["load-settings-flash-attn", "load-settings-kv-offload", "load-settings-auto-evict"].forEach((id) => {
+    const sw = document.getElementById(id);
+    if (!sw) return;
+    sw.addEventListener("click", () => {
+      const next = sw.getAttribute("aria-checked") !== "true";
+      sw.setAttribute("aria-checked", next ? "true" : "false");
+      if (id !== "load-settings-auto-evict") {
+        _scheduleLoadSettingsFitPreview();
+      }
+    });
+  });
+
+  const ttlSel = document.getElementById("load-settings-idle-ttl");
+  const ttlCustom = document.getElementById("load-settings-idle-ttl-custom");
+  if (ttlSel && ttlCustom) {
+    ttlSel.addEventListener("change", () => {
+      if (ttlSel.value === "custom") {
+        ttlCustom.classList.remove("hidden");
+        ttlCustom.focus();
+      } else {
+        ttlCustom.classList.add("hidden");
+      }
+    });
+  }
+
+  const resetBtn = document.getElementById("btn-load-settings-reset");
+  if (resetBtn) {
+    resetBtn.addEventListener("click", async () => {
+      if (!_modelLoadDrawerState.modelName) return;
+      resetBtn.disabled = true;
+      try {
+        const res = await fetchBridgeJson("/api/models/load_config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: _modelLoadDrawerState.modelName, reset: true }),
+        });
+        if (res.ok && res.data && res.data.success) {
+          _applyLoadConfigResponseToDrawer(res.data);
+          if (typeof refreshHardwareFitCache === "function") {
+            await refreshHardwareFitCache({ force: true });
+          }
+          showToast(`Reset load settings for ${_modelLoadDrawerState.modelName} to Auto profile.`, "success");
+        } else {
+          showToast((res.data && res.data.error) || "Failed to reset load settings.", "error");
+        }
+      } finally {
+        resetBtn.disabled = false;
+      }
+    });
+  }
+
+  const saveHandler = async (loadNow) => {
+    if (!_modelLoadDrawerState.modelName) return;
+    const btn = document.getElementById(loadNow ? "btn-load-settings-save-load" : "btn-load-settings-save");
+    const origText = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = loadNow ? "Loading..." : "Saving...";
+    }
+    try {
+      const cfg = _collectLoadSettingsPayload();
+      const res = await fetchBridgeJson("/api/models/load_config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: _modelLoadDrawerState.modelName,
+          config: cfg,
+          load_now: Boolean(loadNow),
+        }),
+      });
+      if (res.ok && res.data && res.data.success) {
+        _applyLoadConfigResponseToDrawer(res.data);
+        if (typeof refreshHardwareFitCache === "function") {
+          await refreshHardwareFitCache({ force: true });
+        }
+        if (loadNow && typeof loadInstalledModels === "function") {
+          await loadInstalledModels();
+        }
+        showToast(
+          loadNow
+            ? `Saved settings & reloading ${_modelLoadDrawerState.modelName}...`
+            : `Saved load settings for ${_modelLoadDrawerState.modelName}.`,
+          "success"
+        );
+      } else {
+        showToast((res.data && res.data.error) || "Failed to save load settings.", "error");
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  };
+
+  const saveBtn = document.getElementById("btn-load-settings-save");
+  if (saveBtn) saveBtn.addEventListener("click", () => saveHandler(false));
+
+  const saveLoadBtn = document.getElementById("btn-load-settings-save-load");
+  if (saveLoadBtn) saveLoadBtn.addEventListener("click", () => saveHandler(true));
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const drawer = document.getElementById("model-load-settings-drawer");
+      if (drawer && !drawer.classList.contains("hidden")) {
+        closeModelLoadSettingsDrawer();
+      }
+    }
+  });
+}
+
+async function openModelLoadSettingsDrawer(modelName) {
+  if (!modelName) return;
+  _initModelLoadSettingsDrawer();
+  const drawer = document.getElementById("model-load-settings-drawer");
+  if (!drawer) return;
+
+  _modelLoadDrawerState.lastTriggerEl = document.activeElement;
+  _modelLoadDrawerState.modelName = String(modelName);
+
+  // Close VRAM inspector drawer if open to keep single right-hand drawer ergonomics
+  const vramDrawer = document.getElementById("vram-inspector-drawer");
+  if (vramDrawer && !vramDrawer.classList.contains("hidden")) {
+    vramDrawer.classList.add("hidden");
+  }
+
+  const nameEl = document.getElementById("load-settings-model-name");
+  if (nameEl) nameEl.textContent = String(modelName);
+
+  drawer.classList.remove("hidden");
+  drawer.setAttribute("aria-hidden", "false");
+
+  const res = await fetchBridgeJson(
+    `/api/models/load_config?model=${encodeURIComponent(String(modelName))}`
+  );
+  if (res.ok && res.data && res.data.success) {
+    _applyLoadConfigResponseToDrawer(res.data);
+  } else {
+    showToast((res.data && res.data.error) || "Unable to load model settings.", "error");
+  }
+
+  const closeBtn = document.getElementById("btn-close-load-settings-drawer");
+  if (closeBtn) closeBtn.focus();
+}
+
+function closeModelLoadSettingsDrawer() {
+  const drawer = document.getElementById("model-load-settings-drawer");
+  if (!drawer) return;
+  drawer.classList.add("hidden");
+  drawer.setAttribute("aria-hidden", "true");
+  if (
+    _modelLoadDrawerState.lastTriggerEl &&
+    typeof _modelLoadDrawerState.lastTriggerEl.focus === "function"
+  ) {
+    _modelLoadDrawerState.lastTriggerEl.focus();
+  }
 }
 
 // ======================================================================

@@ -3792,6 +3792,140 @@
           <button type="button" id="btn-vram-evict-all" class="vram-evict-all-btn">Evict All Local Engines</button>
         </div>
       </aside>
+
+      <!-- Per-Model Load Settings Slide-Over Drawer -->
+      <aside id="model-load-settings-drawer" class="model-load-drawer hidden" aria-label="Model Load Settings" aria-hidden="true">
+        <div class="model-load-drawer-header">
+          <div class="model-load-drawer-title-wrap">
+            <div class="model-load-drawer-title-row">
+              <h2 class="model-load-drawer-title">Load Settings</h2>
+              <span id="load-settings-mode-badge" class="model-load-mode-badge font-mono-target">Auto Profile</span>
+            </div>
+            <p id="load-settings-model-name" class="model-load-model-name font-mono-target">No model selected</p>
+          </div>
+          <button type="button" id="btn-close-load-settings-drawer" class="model-load-close-btn" title="Close Load Settings" aria-label="Close Load Settings">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <div class="model-load-drawer-body">
+          <!-- Live VRAM & RAM Fit Bar -->
+          <div class="model-load-fit-card" id="load-settings-vram-fit-bar" role="status" aria-live="polite">
+            <div class="model-load-fit-header font-mono-target">
+              <span id="load-settings-fit-vram-text">Calculating VRAM fit...</span>
+              <span id="load-settings-fit-mode-text" class="model-load-fit-status fit-ok">GPU_FULL</span>
+            </div>
+            <div class="model-load-fit-track" role="progressbar" id="load-settings-fit-progress" aria-label="Estimated VRAM utilization" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="load-settings-fit-fill" class="model-load-fit-fill fit-ok" style="width: 0%;"></div>
+            </div>
+            <div id="load-settings-fit-subtext" class="model-load-fit-subtext font-mono-target">KV Cache: -- · RAM: --</div>
+          </div>
+
+          <!-- Context Length -->
+          <div class="model-load-field">
+            <div class="model-load-field-row">
+              <label for="load-settings-ctx-input" class="model-load-label">Context Length</label>
+              <span id="load-settings-native-ctx" class="model-load-meta font-mono-target">Native max: 32768</span>
+            </div>
+            <div class="model-load-slider-row">
+              <input type="range" id="load-settings-ctx-slider" class="model-load-slider" min="512" max="131072" step="512" value="8192" aria-label="Context Length Slider" />
+              <input type="number" id="load-settings-ctx-input" class="model-load-number font-mono-target" min="512" max="131072" step="512" value="8192" />
+            </div>
+          </div>
+
+          <!-- GPU Offload Layers -->
+          <div class="model-load-field">
+            <div class="model-load-field-row">
+              <label for="load-settings-ngl-slider" class="model-load-label">GPU Offload Layers</label>
+              <span id="load-settings-ngl-readout" class="model-load-value font-mono-target">0 / 32 layers</span>
+            </div>
+            <input type="range" id="load-settings-ngl-slider" class="model-load-slider" min="0" max="32" step="1" value="0" />
+          </div>
+
+          <!-- KV Cache Quantization -->
+          <div class="model-load-field">
+            <div class="model-load-label">KV Cache Quantization</div>
+            <div class="model-load-kv-grid">
+              <div class="model-load-sub-field">
+                <label for="load-settings-kv-k" class="model-load-sub-label">K Cache</label>
+                <select id="load-settings-kv-k" class="model-load-select font-mono-target">
+                  <option value="q4_0">q4_0</option>
+                  <option value="q8_0" selected>q8_0</option>
+                  <option value="f16">f16</option>
+                </select>
+              </div>
+              <div class="model-load-sub-field">
+                <label for="load-settings-kv-v" class="model-load-sub-label">V Cache</label>
+                <select id="load-settings-kv-v" class="model-load-select font-mono-target">
+                  <option value="q4_0">q4_0</option>
+                  <option value="q8_0" selected>q8_0</option>
+                  <option value="f16">f16</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Toggle Switches: Flash Attention & Offload KV Cache -->
+          <div class="model-load-toggles">
+            <div class="model-load-toggle-row">
+              <div class="model-load-toggle-copy">
+                <span class="model-load-label" id="label-load-settings-flash-attn">Flash Attention</span>
+                <span class="model-load-hint">Reduces VRAM usage at high context</span>
+              </div>
+              <button type="button" role="switch" aria-checked="true" aria-label="Flash Attention" aria-labelledby="label-load-settings-flash-attn" id="load-settings-flash-attn" class="model-load-switch">
+                <span class="model-load-switch-knob"></span>
+              </button>
+            </div>
+            <div class="model-load-toggle-row">
+              <div class="model-load-toggle-copy">
+                <span class="model-load-label" id="label-load-settings-kv-offload">Offload KV Cache to GPU</span>
+                <span class="model-load-hint">Keep attention state in VRAM</span>
+              </div>
+              <button type="button" role="switch" aria-checked="true" aria-label="Offload KV Cache to GPU" aria-labelledby="label-load-settings-kv-offload" id="load-settings-kv-offload" class="model-load-switch">
+                <span class="model-load-switch-knob"></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Idle TTL & Auto-Evict -->
+          <div class="model-load-section-divider">
+            <div class="model-load-ttl-row">
+              <label for="load-settings-idle-ttl" class="model-load-label">Idle TTL</label>
+              <div class="model-load-ttl-controls">
+                <select id="load-settings-idle-ttl" class="model-load-select model-load-ttl-select font-mono-target">
+                  <option value="5">5 min</option>
+                  <option value="15">15 min</option>
+                  <option value="30">30 min</option>
+                  <option value="60">60 min</option>
+                  <option value="0">Never</option>
+                  <option value="custom">Custom...</option>
+                </select>
+                <input type="number" id="load-settings-idle-ttl-custom" class="model-load-number model-load-ttl-custom font-mono-target hidden" min="1" max="10080" step="1" value="45" aria-label="Custom Idle TTL in minutes" placeholder="min" />
+              </div>
+            </div>
+            <div class="model-load-toggle-row">
+              <div class="model-load-toggle-copy">
+                <span class="model-load-label" id="label-load-settings-auto-evict">Auto-Evict Competing Engines</span>
+                <span class="model-load-hint">Unload other resident models on load</span>
+              </div>
+              <button type="button" role="switch" aria-checked="true" aria-label="Auto-Evict Competing Engines" aria-labelledby="label-load-settings-auto-evict" id="load-settings-auto-evict" class="model-load-switch">
+                <span class="model-load-switch-knob"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <footer class="model-load-drawer-footer">
+          <button type="button" id="btn-load-settings-reset" class="btn btn-secondary btn-sm">Reset to Auto</button>
+          <div class="model-load-footer-actions">
+            <button type="button" id="btn-load-settings-save" class="btn btn-secondary btn-sm">Save</button>
+            <button type="button" id="btn-load-settings-save-load" class="btn btn-primary btn-sm">Save &amp; Load</button>
+          </div>
+        </footer>
+      </aside>
       </div>
 
       <!-- Global Collapsible Bottom Developer Log Drawer -->

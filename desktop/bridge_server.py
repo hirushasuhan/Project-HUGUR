@@ -5192,6 +5192,483 @@ def _resolve_hw_resource_profile(
     return _get_saved_hw_resource_profile() if fallback_to_saved else "auto_balanced"
 
 
+_ALLOWED_LOAD_CONFIG_KV_DTYPES = ("f16", "q8_0", "q4_0")
+_MAX_LOAD_CONFIG_IDLE_TTL_MINUTES = 10080
+
+
+def _resolve_gguf_model_metadata(model_name: str) -> Tuple[Optional[Path], float]:
+    """Resolves a local GGUF model name to (gguf_path, size_gb) across installed and indexed libraries."""
+    clean = str(model_name or "").strip()
+    if not clean:
+        return None, 4.0
+    try:
+        mgr = _get_active_sidecar_manager()
+        for entry in mgr.list_installed_gguf_models():
+            if _model_names_match(str(entry.get("name") or ""), clean):
+                p = Path(str(entry.get("path") or ""))
+                sz = float(entry.get("size_gb") or entry.get("file_size_gb") or 0.0)
+                if sz <= 0.0 and p.is_file():
+                    sz = max(0.1, round(p.stat().st_size / (1024**3), 2))
+                return (p if p.is_file() else None), (sz if sz > 0.0 else 4.0)
+    except Exception:
+        _log.debug(
+            "_resolve_gguf_model_metadata installed lookup suppressed", exc_info=True
+        )
+    try:
+        for entry in _gguf_indexer.list_indexed_models():
+            if _model_names_match(str(entry.get("name") or ""), clean):
+                p = Path(str(entry.get("path") or ""))
+                sz = float(entry.get("size_gb") or 0.0)
+                if sz <= 0.0 and p.is_file():
+                    sz = max(0.1, round(p.stat().st_size / (1024**3), 2))
+                return (p if p.is_file() else None), (sz if sz > 0.0 else 4.0)
+    except Exception:
+        _log.debug(
+            "_resolve_gguf_model_metadata indexed lookup suppressed", exc_info=True
+        )
+    try:
+        local_models, _ = get_all_installed_local_models()
+        for entry in local_models:
+            if _model_names_match(str(entry.get("name") or ""), clean):
+                p_raw = entry.get("path")
+                p = Path(str(p_raw)) if p_raw else None
+                sz = float(entry.get("size_gb") or entry.get("file_size_gb") or 0.0)
+                if sz <= 0.0 and p is not None and p.is_file():
+                    sz = max(0.1, round(p.stat().st_size / (1024**3), 2))
+                return (p if (p is not None and p.is_file()) else None), (
+                    sz if sz > 0.0 else 4.0
+                )
+    except Exception:
+        _log.debug(
+            "_resolve_gguf_model_metadata local lookup suppressed", exc_info=True
+        )
+    return None, 4.0
+
+
+def _lookup_saved_model_load_override(
+    cfg_d: Dict[str, Any], model_name: str
+) -> Tuple[str, Dict[str, Any]]:
+    """Returns (matched_key, override_dict) for model_name in cfg_d['model_load_configs']."""
+    mlc = cfg_d.get("model_load_configs")
+    if not isinstance(mlc, dict):
+        return model_name, {}
+    if model_name in mlc and isinstance(mlc[model_name], dict):
+        return model_name, dict(mlc[model_name])
+    clean_low = model_name.strip().lower()
+    stem_low = clean_low[:-5] if clean_low.endswith(".gguf") else clean_low
+    for k, v in mlc.items():
+        if not isinstance(v, dict):
+            continue
+        k_low = str(k).strip().lower()
+        k_stem = k_low[:-5] if k_low.endswith(".gguf") else k_low
+        if k_low == clean_low or k_stem == stem_low:
+            return str(k), dict(v)
+    return model_name, {}
+
+
+def _build_effective_load_config_response(
+    model_name: str,
+    cfg_d: Dict[str, Any],
+    saved_override: Dict[str, Any],
+    solved: Dict[str, Any],
+    prof: str,
+    *,
+    preview_overrides: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    defaults_ttl = cfg_d.get("default_idle_ttl_minutes")
+    default_ttl_min = (
+        int(defaults_ttl)
+        if isinstance(defaults_ttl, int) and not isinstance(defaults_ttl, bool)
+        else 5
+    )
+    defaults_evict = cfg_d.get("default_auto_evict")
+    default_auto_evict = (
+        bool(defaults_evict) if isinstance(defaults_evict, bool) else True
+    )
+    active_ovr = preview_overrides if preview_overrides is not None else saved_override
+    eff_ttl = (
+        int(active_ovr["idle_ttl_minutes"])
+        if "idle_ttl_minutes" in active_ovr
+        and active_ovr["idle_ttl_minutes"] is not None
+        else default_ttl_min
+    )
+    eff_auto_evict = (
+        bool(active_ovr["auto_evict"])
+        if "auto_evict" in active_ovr and active_ovr["auto_evict"] is not None
+        else default_auto_evict
+    )
+    arch_d = solved.get("arch") if isinstance(solved.get("arch"), dict) else {}
+    total_layers = int(arch_d.get("num_layers") or 32)
+    native_ctx = int(arch_d.get("native_ctx") or 32768)
+    eff_ngl = int(
+        solved.get("offload_layers_actual")
+        if solved.get("offload_layers_actual") is not None
+        else min(total_layers, int(solved.get("n_gpu_layers") or 0))
+    )
+    eff_kv_k = str(solved.get("kv_cache_k") or solved.get("kv_dtype") or "q8_0")
+    eff_kv_v = str(solved.get("kv_cache_v") or solved.get("kv_dtype") or "q8_0")
+    return {
+        "success": True,
+        "model": model_name,
+        "hw_resource_profile": prof,
+        "has_custom_override": bool(saved_override),
+        "saved_override": dict(saved_override),
+        "defaults": {
+            "idle_ttl_minutes": default_ttl_min,
+            "auto_evict": default_auto_evict,
+        },
+        "effective": {
+            "ctx_size": int(solved.get("recommended_ctx_size") or 4096),
+            "native_ctx": native_ctx,
+            "n_gpu_layers": eff_ngl,
+            "total_layers": total_layers,
+            "kv_cache_k": eff_kv_k,
+            "kv_cache_v": eff_kv_v,
+            "flash_attention": bool(solved.get("flash_attention", True)),
+            "offload_kv_cache_to_gpu": bool(solved.get("kv_on_gpu", True)),
+            "idle_ttl_minutes": eff_ttl,
+            "auto_evict": eff_auto_evict,
+        },
+        "fit": solved,
+    }
+
+
+def _handle_get_model_load_config(
+    query_params: Dict[str, List[str]],
+) -> Tuple[int, Dict[str, Any]]:
+    """Handles GET /api/models/load_config with optional live VRAM fit preview params."""
+    try:
+        cfg_d = load_user_config(get_user_config_path())
+    except Exception:
+        _log.debug(
+            "_handle_get_model_load_config load_user_config suppressed", exc_info=True
+        )
+        cfg_d = {}
+
+    prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
+    model_name = str((query_params.get("model") or [""])[0] or "").strip()
+    if not model_name:
+        defaults_ttl = cfg_d.get("default_idle_ttl_minutes")
+        default_ttl_min = (
+            int(defaults_ttl)
+            if isinstance(defaults_ttl, int) and not isinstance(defaults_ttl, bool)
+            else 5
+        )
+        defaults_evict = cfg_d.get("default_auto_evict")
+        default_auto_evict = (
+            bool(defaults_evict) if isinstance(defaults_evict, bool) else True
+        )
+        return 200, {
+            "success": True,
+            "hw_resource_profile": prof,
+            "defaults": {
+                "idle_ttl_minutes": default_ttl_min,
+                "auto_evict": default_auto_evict,
+            },
+            "model_load_configs": dict(cfg_d.get("model_load_configs") or {}),
+        }
+
+    ok_m, err_m = _validate_model_name_param(model_name)
+    if not ok_m:
+        return 400, {"success": False, "error": err_m}
+
+    _, saved_override = _lookup_saved_model_load_override(cfg_d, model_name)
+    preview_ovr: Dict[str, Any] = dict(saved_override)
+
+    def _qp(key: str) -> Optional[str]:
+        vals = query_params.get(key)
+        if not vals:
+            return None
+        raw = str(vals[0] or "").strip()
+        return raw if raw != "" else None
+
+    raw_ctx = _qp("ctx_size")
+    if raw_ctx is not None:
+        try:
+            preview_ovr["ctx_size"] = int(raw_ctx)
+        except ValueError:
+            return 400, {"success": False, "error": "'ctx_size' must be an integer"}
+    raw_ngl = _qp("n_gpu_layers")
+    if raw_ngl is not None:
+        try:
+            preview_ovr["n_gpu_layers"] = int(raw_ngl)
+        except ValueError:
+            return 400, {"success": False, "error": "'n_gpu_layers' must be an integer"}
+    for kv_key in ("kv_cache_k", "kv_cache_v"):
+        raw_kv = _qp(kv_key)
+        if raw_kv is not None:
+            kv_low = raw_kv.lower()
+            if kv_low not in _ALLOWED_LOAD_CONFIG_KV_DTYPES:
+                return 400, {
+                    "success": False,
+                    "error": f"Unsupported {kv_key} '{kv_low}'; must be one of {_ALLOWED_LOAD_CONFIG_KV_DTYPES}",
+                }
+            preview_ovr[kv_key] = kv_low
+    for bool_key in ("flash_attention", "offload_kv_cache_to_gpu"):
+        raw_b = _qp(bool_key)
+        if raw_b is not None:
+            low_b = raw_b.lower()
+            if low_b in ("1", "true", "yes", "on"):
+                preview_ovr[bool_key] = True
+            elif low_b in ("0", "false", "no", "off"):
+                preview_ovr[bool_key] = False
+            else:
+                return 400, {
+                    "success": False,
+                    "error": f"'{bool_key}' must be a boolean",
+                }
+
+    gguf_path, size_gb = _resolve_gguf_model_metadata(model_name)
+    snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
+    try:
+        solved = model_resource_manager.solve_optimal_runtime_profile(
+            model_name=model_name,
+            weight_gb=size_gb,
+            hw_snapshot=snap,
+            gguf_path=gguf_path,
+            profile=prof,
+            overrides=preview_ovr or None,
+        )
+    except ValueError as exc:
+        return 400, {"success": False, "error": str(exc)}
+
+    return 200, _build_effective_load_config_response(
+        model_name,
+        cfg_d,
+        saved_override,
+        solved,
+        prof,
+        preview_overrides=preview_ovr,
+    )
+
+
+def _handle_post_model_load_config(
+    body: Dict[str, Any],
+) -> Tuple[int, Dict[str, Any]]:
+    """Handles POST /api/models/load_config to validate, clamp, persist, and optionally reload."""
+    if not isinstance(body, dict):
+        return 400, {"success": False, "error": "Request body must be a JSON object"}
+
+    cfg_p = get_user_config_path()
+    try:
+        cfg_d = load_user_config(cfg_p)
+    except Exception:
+        _log.debug(
+            "_handle_post_model_load_config load_user_config suppressed", exc_info=True
+        )
+        cfg_d = {
+            "schema_version": 1,
+            "allowed_models": [],
+            "preferred_models": {},
+            "privacy_mode": "local-only",
+        }
+
+    # Optional global defaults update
+    defaults_in = body.get("defaults")
+    if isinstance(defaults_in, dict):
+        if (
+            "idle_ttl_minutes" in defaults_in
+            and defaults_in["idle_ttl_minutes"] is not None
+        ):
+            v = defaults_in["idle_ttl_minutes"]
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, int)
+                or v < 0
+                or v > _MAX_LOAD_CONFIG_IDLE_TTL_MINUTES
+            ):
+                return 400, {
+                    "success": False,
+                    "error": f"defaults.idle_ttl_minutes must be an integer between 0 and {_MAX_LOAD_CONFIG_IDLE_TTL_MINUTES}",
+                }
+            cfg_d["default_idle_ttl_minutes"] = v
+        if "auto_evict" in defaults_in and defaults_in["auto_evict"] is not None:
+            if not isinstance(defaults_in["auto_evict"], bool):
+                return 400, {
+                    "success": False,
+                    "error": "defaults.auto_evict must be a boolean",
+                }
+            cfg_d["default_auto_evict"] = defaults_in["auto_evict"]
+
+    model_name = str(body.get("model") or "").strip()
+    reset_flag = bool(body.get("reset", False))
+    load_now = bool(body.get("load_now", False) or body.get("reload", False))
+    prof = _get_saved_hw_resource_profile()
+
+    if not model_name:
+        try:
+            save_user_config(cfg_d, cfg_p)
+        except Exception as exc:
+            _log.warning("Failed to save global load config defaults: %s", exc)
+            return 500, {"success": False, "error": f"Failed to persist config: {exc}"}
+        return 200, {
+            "success": True,
+            "hw_resource_profile": prof,
+            "defaults": {
+                "idle_ttl_minutes": int(cfg_d.get("default_idle_ttl_minutes", 5)),
+                "auto_evict": bool(cfg_d.get("default_auto_evict", True)),
+            },
+        }
+
+    ok_m, err_m = _validate_model_name_param(model_name)
+    if not ok_m:
+        return 400, {"success": False, "error": err_m}
+
+    gguf_path, size_gb = _resolve_gguf_model_metadata(model_name)
+    try:
+        arch = model_resource_manager.resolve_model_arch(
+            model_name, gguf_path=gguf_path, weight_gb=size_gb, strict_gguf=False
+        )
+    except Exception:
+        _log.debug(
+            "_handle_post_model_load_config resolve_model_arch fallback", exc_info=True
+        )
+        arch = None
+    native_ctx = int(arch.native_ctx) if arch is not None else 32768
+    total_layers = int(arch.num_layers) if arch is not None else 32
+
+    mlc = dict(cfg_d.get("model_load_configs") or {})
+    matched_key, _ = _lookup_saved_model_load_override(cfg_d, model_name)
+
+    if reset_flag:
+        mlc.pop(matched_key, None)
+        mlc.pop(model_name, None)
+        saved_override: Dict[str, Any] = {}
+    else:
+        raw_cfg = body.get("config")
+        if raw_cfg is None:
+            raw_cfg = body.get("overrides")
+        if raw_cfg is None:
+            raw_cfg = {
+                k: body[k]
+                for k in (
+                    "ctx_size",
+                    "n_gpu_layers",
+                    "kv_cache_k",
+                    "kv_cache_v",
+                    "flash_attention",
+                    "offload_kv_cache_to_gpu",
+                    "idle_ttl_minutes",
+                    "auto_evict",
+                )
+                if k in body
+            }
+        if not isinstance(raw_cfg, dict):
+            return 400, {"success": False, "error": "'config' must be a JSON object"}
+
+        cleaned: Dict[str, Any] = {}
+        allowed_keys = {
+            "ctx_size",
+            "n_gpu_layers",
+            "kv_cache_k",
+            "kv_cache_v",
+            "flash_attention",
+            "offload_kv_cache_to_gpu",
+            "idle_ttl_minutes",
+            "auto_evict",
+        }
+        unknown_keys = set(raw_cfg.keys()) - allowed_keys
+        if unknown_keys:
+            return 400, {
+                "success": False,
+                "error": f"Unknown load config keys rejected: {sorted(list(unknown_keys))}",
+            }
+
+        if "ctx_size" in raw_cfg and raw_cfg["ctx_size"] is not None:
+            v = raw_cfg["ctx_size"]
+            if isinstance(v, bool) or not isinstance(v, int):
+                return 400, {"success": False, "error": "'ctx_size' must be an integer"}
+            cleaned["ctx_size"] = max(512, min(native_ctx, int(v)))
+
+        if "n_gpu_layers" in raw_cfg and raw_cfg["n_gpu_layers"] is not None:
+            v = raw_cfg["n_gpu_layers"]
+            if isinstance(v, bool) or not isinstance(v, int):
+                return 400, {
+                    "success": False,
+                    "error": "'n_gpu_layers' must be an integer",
+                }
+            cleaned["n_gpu_layers"] = max(0, min(total_layers, int(v)))
+
+        for kv_field in ("kv_cache_k", "kv_cache_v"):
+            if kv_field in raw_cfg and raw_cfg[kv_field] is not None:
+                v = raw_cfg[kv_field]
+                if (
+                    not isinstance(v, str)
+                    or v.strip().lower() not in _ALLOWED_LOAD_CONFIG_KV_DTYPES
+                ):
+                    return 400, {
+                        "success": False,
+                        "error": f"Unsupported {kv_field} '{v}'; must be one of {_ALLOWED_LOAD_CONFIG_KV_DTYPES}",
+                    }
+                cleaned[kv_field] = v.strip().lower()
+
+        for bool_field in ("flash_attention", "offload_kv_cache_to_gpu", "auto_evict"):
+            if bool_field in raw_cfg and raw_cfg[bool_field] is not None:
+                if not isinstance(raw_cfg[bool_field], bool):
+                    return 400, {
+                        "success": False,
+                        "error": f"'{bool_field}' must be a boolean",
+                    }
+                cleaned[bool_field] = raw_cfg[bool_field]
+
+        if "idle_ttl_minutes" in raw_cfg and raw_cfg["idle_ttl_minutes"] is not None:
+            v = raw_cfg["idle_ttl_minutes"]
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, int)
+                or v < 0
+                or v > _MAX_LOAD_CONFIG_IDLE_TTL_MINUTES
+            ):
+                return 400, {
+                    "success": False,
+                    "error": f"'idle_ttl_minutes' must be an integer between 0 and {_MAX_LOAD_CONFIG_IDLE_TTL_MINUTES}",
+                }
+            cleaned["idle_ttl_minutes"] = int(v)
+
+        if matched_key != model_name:
+            mlc.pop(matched_key, None)
+        if cleaned:
+            mlc[model_name] = cleaned
+        else:
+            mlc.pop(model_name, None)
+        saved_override = dict(cleaned)
+
+    cfg_d["model_load_configs"] = mlc
+    try:
+        save_user_config(cfg_d, cfg_p)
+    except Exception as exc:
+        _log.warning(
+            "Failed to save per-model load config for '%s': %s", model_name, exc
+        )
+        return 500, {"success": False, "error": f"Failed to persist config: {exc}"}
+
+    snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
+    solved = model_resource_manager.solve_optimal_runtime_profile(
+        model_name=model_name,
+        weight_gb=size_gb,
+        hw_snapshot=snap,
+        gguf_path=gguf_path,
+        profile=prof,
+        overrides=saved_override or None,
+    )
+    resp = _build_effective_load_config_response(
+        model_name, cfg_d, saved_override, solved, prof
+    )
+    reloading = False
+    if load_now:
+        set_current_model(model_name)
+        reloading = _start_async_model_preload(model_name, force_restart=True)
+        if reloading:
+            _runtime_lifecycle_mgr.begin_load(
+                model_name,
+                engine="llama.cpp",
+                progress_pct=15,
+                message=f"Loading {model_name} with updated settings...",
+            )
+    resp["reloading"] = reloading
+    return 200, resp
+
+
 def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
     fresh = bool((_args or {}).get("fresh"))
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
@@ -5375,6 +5852,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/system/runtime_stream"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/preflight_fit"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/load_config"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/system/preflight"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/utils/select_folder"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/cowork/tasks"): _WORKSPACE_FREE_POLICY,
@@ -5505,6 +5983,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/models/import_gguf"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/eject"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/load_config"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/delete_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
@@ -6401,13 +6880,26 @@ def _resolve_local_model_runtime(
 
 
 def _preload_local_model_worker(
-    model_name: str, runtime: str, gguf_path: Optional[Path]
+    model_name: str,
+    runtime: str,
+    gguf_path: Optional[Path],
+    force_restart: bool = False,
 ) -> None:
     """Background worker that warms local model weights into VRAM/RAM."""
     try:
         if runtime == "llama.cpp":
             mgr = _get_active_sidecar_manager()
-            mgr.ensure_llama_server(model_path=gguf_path, timeout=90.0)
+            if force_restart:
+                mgr.ensure_llama_server(
+                    model_path=gguf_path,
+                    timeout=90.0,
+                    force_restart=True,
+                )
+            else:
+                mgr.ensure_llama_server(
+                    model_path=gguf_path,
+                    timeout=90.0,
+                )
         elif runtime == "ollama":
             payload = json.dumps(
                 {"model": model_name, "prompt": "", "stream": False}
@@ -6440,13 +6932,18 @@ def _preload_coordinator_loop() -> None:
                     _PRELOAD_WORKER_ACTIVE = False
                     _PRELOAD_WORKER_THREAD = None
                     return
-                gen, model_name, runtime, gguf_path = req
+                gen, model_name, runtime, gguf_path, force_restart = req
             _publish_memory_status_event()
             _wake_runtime_lifecycle_waiters()
             preload_failed = False
             preload_err = ""
             try:
-                _preload_local_model_worker(model_name, runtime, gguf_path)
+                if force_restart:
+                    _preload_local_model_worker(
+                        model_name, runtime, gguf_path, force_restart=True
+                    )
+                else:
+                    _preload_local_model_worker(model_name, runtime, gguf_path)
             except Exception as exc:
                 preload_failed = True
                 preload_err = _sanitize_preload_error_message(exc, runtime=runtime)
@@ -6470,7 +6967,7 @@ def _preload_coordinator_loop() -> None:
             _PRELOAD_WORKER_THREAD = None
 
 
-def _start_async_model_preload(model_name: str) -> bool:
+def _start_async_model_preload(model_name: str, force_restart: bool = False) -> bool:
     """Starts bounded single-flight async weight warming for a local Ollama or llama.cpp model."""
     global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
     global _LOADING_MODEL_GENERATION, _PRELOAD_ERROR_STATE
@@ -6482,7 +6979,8 @@ def _start_async_model_preload(model_name: str) -> bool:
     with _MODEL_PRELOAD_LOCK:
         _PRELOAD_ERROR_STATE = None
         if (
-            _PRELOAD_WORKER_ACTIVE
+            not force_restart
+            and _PRELOAD_WORKER_ACTIVE
             and _LOADING_MODEL_NAME
             and _model_names_match(_LOADING_MODEL_NAME, model_name)
             and _PENDING_PRELOAD_REQUEST is None
@@ -6494,7 +6992,13 @@ def _start_async_model_preload(model_name: str) -> bool:
         _LOADING_MODEL_NAME = model_name
         _LOADING_MODEL_RUNTIME = runtime
         _LOADING_MODEL_STARTED_AT = time.time()
-        _PENDING_PRELOAD_REQUEST = (gen, model_name, runtime, gguf_path)
+        _PENDING_PRELOAD_REQUEST = (
+            gen,
+            model_name,
+            runtime,
+            gguf_path,
+            bool(force_restart),
+        )
         if not _PRELOAD_WORKER_ACTIVE:
             _PRELOAD_WORKER_ACTIVE = True
             spawn_thread = threading.Thread(
@@ -17143,11 +17647,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(payload)
         elif path == "/api/hardware/model_fit_matrix":
             fresh = _is_truthy_query_flag(query_params, "fresh")
-            prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=False)
+            prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
             snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
             local_models, _ = get_all_installed_local_models()
+            saved_mlc: Dict[str, Dict[str, Any]] = {}
+            try:
+                raw_mlc = load_user_config(get_user_config_path()).get(
+                    "model_load_configs"
+                )
+                if isinstance(raw_mlc, dict):
+                    saved_mlc = raw_mlc
+            except Exception:
+                _log.debug(
+                    "/api/hardware/model_fit_matrix load_user_config suppressed",
+                    exc_info=True,
+                )
             matrix = model_resource_manager.build_model_fit_matrix(
-                local_models, hw_snapshot=snap, profile=prof
+                local_models,
+                hw_snapshot=snap,
+                profile=prof,
+                per_model_overrides=saved_mlc,
             )
             self._send_json({"success": True, "profile": prof, "matrix": matrix})
         elif path == "/api/traces/recent":
@@ -17248,6 +17767,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             readiness = assess_install_and_run_readiness(m_tag, target_path=target_p)
             self._send_json({"success": True, **readiness})
+        elif path == "/api/models/load_config":
+            status_code, payload = _handle_get_model_load_config(query_params)
+            self._send_json(payload, status=status_code)
         elif path == "/api/models/search":
             q = (query_params.get("q", [""])[0] or "").strip()
             try:
@@ -18432,6 +18954,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "created": False,
                     }
                 )
+        # 3c. Per-Model Load Settings Config (Save / Reset / Live Fit / Reload)
+        elif path == "/api/models/load_config":
+            status_code, payload = _handle_post_model_load_config(body)
+            self._send_json(payload, status=status_code)
         # 3. Model Switch (with optional async local preload)
         elif path == "/api/models/switch":
             m = str(body.get("model") or "").strip()

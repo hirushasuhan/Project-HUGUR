@@ -427,12 +427,37 @@ def check_runtime_admission(
     size_gb: float = 0.0,
     streaming_image: bool = False,
     gguf_path: Optional[Path] = None,
-    profile: str = "auto_balanced",
+    profile: Optional[str] = None,
+    load_overrides: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Gate 3: Live pre-load RAM/VRAM admission check using Overmind KV-cache & Commit physics."""
     est_gb = _estimate_model_size_gb(
         model_name, size_gb, streaming_image=streaming_image
     )
+
+    resolved_profile = profile
+    resolved_overrides = load_overrides
+    try:
+        try:
+            from research import config as _cfg_mod
+        except ModuleNotFoundError:
+            import config as _cfg_mod
+        if not resolved_profile:
+            resolved_profile = _cfg_mod.get_saved_hw_resource_profile()
+        if resolved_overrides is None:
+            resolved_overrides = _cfg_mod.get_model_load_config(model_name)
+            if not resolved_overrides and gguf_path is not None:
+                resolved_overrides = _cfg_mod.get_model_load_config(
+                    Path(gguf_path).name
+                )
+    except Exception:
+        if not resolved_profile:
+            resolved_profile = "auto_balanced"
+        if resolved_overrides is None:
+            resolved_overrides = {}
+    resolved_profile = str(resolved_profile or "auto_balanced")
+    if not isinstance(resolved_overrides, dict):
+        resolved_overrides = {}
 
     if gguf_path is not None:
         meta = model_resource_manager.inspect_gguf_metadata(gguf_path)
@@ -475,7 +500,8 @@ def check_runtime_admission(
                 weight_gb=est_gb,
                 hw_snapshot=deep_snap,
                 gguf_path=gguf_path,
-                profile=profile,
+                profile=resolved_profile,
+                overrides=resolved_overrides or None,
             )
             vram_free_mb = solved.get("vram_free_mb")
             vram_mb = (
@@ -484,10 +510,15 @@ def check_runtime_admission(
             return {
                 "allowed": bool(solved["allowed"]),
                 "tier": tier,
+                "profile": solved.get("profile", resolved_profile),
+                "has_custom_override": bool(solved.get("has_custom_override", False)),
                 "fit_mode": solved["fit_mode"],
                 "recommended_gpu_layers": int(solved["n_gpu_layers"]),
                 "recommended_ctx_size": int(solved["recommended_ctx_size"]),
                 "kv_dtype": solved["kv_dtype"],
+                "kv_cache_k": solved.get("kv_cache_k", solved["kv_dtype"]),
+                "kv_cache_v": solved.get("kv_cache_v", solved["kv_dtype"]),
+                "flash_attention": bool(solved.get("flash_attention", True)),
                 "kv_cache_gb": solved["kv_cache_gb"],
                 "kv_on_gpu": bool(solved["kv_on_gpu"]),
                 "cache_ram_mb": solved["cache_ram_mb"],
@@ -1263,6 +1294,7 @@ class SidecarRuntimeManager:
         self._starting_count: int = 0
         self._last_llama_used_ts: float = 0.0
         self._idle_reaper_started: bool = False
+        self._loaded_model_name: Optional[str] = None
 
     @staticmethod
     def _canonical_model_path(path: Path | str) -> Path:
@@ -1284,8 +1316,28 @@ class SidecarRuntimeManager:
                 self._active_requests = max(0, self._active_requests - 1)
                 self._last_llama_used_ts = time.time()
 
-    def _reap_idle_llama_once(self, idle_timeout_sec: float = 300.0) -> bool:
+    def _resolve_idle_timeout_sec(
+        self, idle_timeout_sec: Optional[float] = None
+    ) -> float:
+        if idle_timeout_sec is not None:
+            return float(idle_timeout_sec)
+        model_name = self._loaded_model_name
+        if not model_name and self._loaded_model_path is not None:
+            model_name = self._loaded_model_path.name
+        try:
+            try:
+                from research import config as _cfg_mod
+            except ModuleNotFoundError:
+                import config as _cfg_mod
+            return float(_cfg_mod.get_effective_idle_ttl_seconds(model_name))
+        except Exception:
+            return 300.0
+
+    def _reap_idle_llama_once(self, idle_timeout_sec: Optional[float] = None) -> bool:
         with self._llama_lock:
+            effective_timeout = self._resolve_idle_timeout_sec(idle_timeout_sec)
+            if effective_timeout <= 0.0:
+                return False
             proc = self._llama_proc
             if (
                 proc is not None
@@ -1293,13 +1345,13 @@ class SidecarRuntimeManager:
                 and self._active_requests == 0
                 and self._starting_count == 0
                 and self._last_llama_used_ts > 0.0
-                and (time.time() - self._last_llama_used_ts) > idle_timeout_sec
+                and (time.time() - self._last_llama_used_ts) > effective_timeout
             ):
                 self.stop_llama_server()
                 return True
             return False
 
-    def _start_idle_reaper(self, idle_timeout_sec: float = 300.0) -> None:
+    def _start_idle_reaper(self, idle_timeout_sec: Optional[float] = None) -> None:
         with self._llama_lock:
             if self._idle_reaper_started:
                 return
@@ -1713,6 +1765,7 @@ class SidecarRuntimeManager:
         model_path: Optional[Path] = None,
         timeout: float = 45.0,
         mmproj_path: Optional[Path] = None,
+        force_restart: bool = False,
     ) -> Tuple[bool, str]:
         """Ensures local llama-server is running on loopback after Gate 3 admission check."""
         parsed = urllib.parse.urlsplit(self.llama_endpoint)
@@ -1726,9 +1779,11 @@ class SidecarRuntimeManager:
 
         with self._llama_lock:
             self._starting_count += 1
+            if force_restart and self._llama_proc is not None:
+                self.stop_llama_server()
         try:
             # 1. Check if server is already running & healthy
-            if self.is_llama_server_running(timeout=0.8):
+            if not force_restart and self.is_llama_server_running(timeout=0.8):
                 with self._llama_lock:
                     if (
                         self._llama_proc is not None
@@ -1873,7 +1928,9 @@ class SidecarRuntimeManager:
                         except ModuleNotFoundError:
                             import memory_optimizer
                         memory_optimizer.prepare_memory_for_engine(
-                            "llama.cpp", sidecar_mgr=self
+                            "llama.cpp",
+                            sidecar_mgr=self,
+                            target_model=target_gguf.name,
                         )
                     except Exception:
                         pass
@@ -1885,6 +1942,11 @@ class SidecarRuntimeManager:
                         return False, adm["reason"]
 
                     kv_dtype = str(adm.get("kv_dtype") or "q8_0")
+                    kv_cache_k = str(adm.get("kv_cache_k") or kv_dtype)
+                    kv_cache_v = str(adm.get("kv_cache_v") or kv_dtype)
+                    flash_attn_flag = (
+                        "on" if adm.get("flash_attention", True) else "off"
+                    )
                     phys_threads = int(
                         adm.get("n_threads")
                         or max(2, min(8, (os.cpu_count() or 4) // 2))
@@ -1904,11 +1966,11 @@ class SidecarRuntimeManager:
                         "-ngl",
                         str(adm["recommended_gpu_layers"]),
                         "--flash-attn",
-                        "on",
+                        flash_attn_flag,
                         "--cache-type-k",
-                        kv_dtype,
+                        kv_cache_k,
                         "--cache-type-v",
-                        kv_dtype,
+                        kv_cache_v,
                         "--threads",
                         str(phys_threads),
                         "--reasoning-budget",
@@ -1935,12 +1997,14 @@ class SidecarRuntimeManager:
                         )
                         self._llama_proc = proc
                         self._loaded_model_path = canonical_target
+                        self._loaded_model_name = target_gguf.name
                         self._loaded_mmproj_path = canonical_mmproj
                         self._last_llama_used_ts = time.time()
                         self._start_idle_reaper()
                     except Exception as exc:
                         self._llama_proc = None
                         self._loaded_model_path = None
+                        self._loaded_model_name = None
                         self._loaded_mmproj_path = None
                         return False, f"Failed to launch llama-server: {exc}"
                     ready_msg = (
