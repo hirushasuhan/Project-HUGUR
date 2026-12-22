@@ -518,19 +518,17 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             raise
 
 
-class PinnedHTTPHandler(urllib.request.HTTPHandler):
-    """HTTPHandler that connects directly to validated IPs without re-resolving DNS."""
+class _PinnedHandlerMixin:
+    """Shared policy initialization and pinned-IP resolution for HTTP/HTTPS handlers."""
 
-    def __init__(
+    def _init_pinned_policy(
         self,
-        debuglevel: int = 0,
         *,
         allow_private: bool = False,
         allow_loopback: bool = False,
         allowed_loopback_ports: Optional[Iterable[int]] = None,
         validator: Optional[Callable[..., Any]] = None,
     ) -> None:
-        super().__init__(debuglevel=debuglevel)
         self.allow_private = bool(allow_private)
         self.allow_loopback = bool(allow_loopback)
         self.allowed_loopback_ports = _normalize_loopback_ports(allowed_loopback_ports)
@@ -559,6 +557,27 @@ class PinnedHTTPHandler(urllib.request.HTTPHandler):
         _attach_pinned_ips(req, validated_ips)
         return validated_ips
 
+
+class PinnedHTTPHandler(_PinnedHandlerMixin, urllib.request.HTTPHandler):
+    """HTTPHandler that connects directly to validated IPs without re-resolving DNS."""
+
+    def __init__(
+        self,
+        debuglevel: int = 0,
+        *,
+        allow_private: bool = False,
+        allow_loopback: bool = False,
+        allowed_loopback_ports: Optional[Iterable[int]] = None,
+        validator: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        super().__init__(debuglevel=debuglevel)
+        self._init_pinned_policy(
+            allow_private=allow_private,
+            allow_loopback=allow_loopback,
+            allowed_loopback_ports=allowed_loopback_ports,
+            validator=validator,
+        )
+
     def http_open(self, req: urllib.request.Request) -> Any:
         pinned_ips = self._resolve_pinned_ips(req)
 
@@ -568,7 +587,7 @@ class PinnedHTTPHandler(urllib.request.HTTPHandler):
         return self.do_open(_conn_factory, req)
 
 
-class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+class PinnedHTTPSHandler(_PinnedHandlerMixin, urllib.request.HTTPSHandler):
     """HTTPSHandler that connects directly to validated IPs while preserving TLS SNI and hostname checks."""
 
     def __init__(
@@ -588,33 +607,12 @@ class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
             super().__init__(
                 debuglevel=debuglevel, context=context, check_hostname=check_hostname
             )
-        self.allow_private = bool(allow_private)
-        self.allow_loopback = bool(allow_loopback)
-        self.allowed_loopback_ports = _normalize_loopback_ports(allowed_loopback_ports)
-        self._validator = validator
-
-    def _resolve_pinned_ips(self, req: urllib.request.Request) -> List[str]:
-        pinned = _get_pinned_ips(req)
-        if pinned:
-            return pinned
-        if not is_internet_enabled() and not (
-            self.allow_loopback and is_loopback_url(req.full_url)
-        ):
-            raise OfflineModeRejected(
-                "Internet access is disabled (offline mode): outbound network request blocked"
-            )
-        validation_result = _call_validator(
-            self._validator or validate_url,
-            req.full_url,
-            allow_private=self.allow_private,
-            allow_loopback=self.allow_loopback,
-            allowed_loopback_ports=self.allowed_loopback_ports,
+        self._init_pinned_policy(
+            allow_private=allow_private,
+            allow_loopback=allow_loopback,
+            allowed_loopback_ports=allowed_loopback_ports,
+            validator=validator,
         )
-        validated_ips = _extract_validated_ips(validation_result)
-        if not validated_ips:
-            raise UrlRejected("no validated IP addresses returned by URL validator")
-        _attach_pinned_ips(req, validated_ips)
-        return validated_ips
 
     def https_open(self, req: urllib.request.Request) -> Any:
         pinned_ips = self._resolve_pinned_ips(req)

@@ -16,6 +16,12 @@ tokio = { version = "1", features = ["full"] }
 tauri-plugin-single-instance = "2"
 getrandom = "0.4"
 
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2.0"
+
 [profile.release]
 panic = "abort"
 codegen-units = 1

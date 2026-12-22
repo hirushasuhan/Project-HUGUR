@@ -1150,10 +1150,10 @@ class TestBridgeWorkspaceBoundaryEnforcement(unittest.TestCase):
         )
 
         # Verify every policy entry uses a valid mode
-        valid_modes = {"workspace", "registration", "workspace_free"}
+        valid_modes = {"workspace", "registration", "model_root", "workspace_free"}
         for key, policy in bridge_server.BRIDGE_API_WORKSPACE_POLICIES.items():
             self.assertIn(policy.mode, valid_modes, f"Invalid mode for {key}")
-            if policy.mode in ("workspace", "registration"):
+            if policy.mode in ("workspace", "registration", "model_root"):
                 self.assertTrue(
                     bool(policy.param_names or policy.nested_param_paths),
                     f"Route {key} with mode={policy.mode} must declare parameter names",

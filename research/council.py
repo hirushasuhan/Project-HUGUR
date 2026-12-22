@@ -237,6 +237,60 @@ class ModelCouncilRunner:
             contested_claims=contested_claims,
         )
 
+    def synthesize_existing(
+        self,
+        prompt: str,
+        responses: Dict[str, str],
+        judge_fn: Optional[Callable[[str, str], str]] = None,
+    ) -> CouncilResult:
+        """Synthesizes already-generated model responses without re-running base models."""
+        cleaned: Dict[str, str] = {}
+        for m_name, text in (responses or {}).items():
+            key = str(m_name or "").strip()
+            val = str(text or "").strip()
+            if key and val:
+                cleaned[key] = val
+        if len(cleaned) < 2:
+            raise ValueError(
+                "At least 2 non-empty model responses are required for Council synthesis."
+            )
+        target_models = list(cleaned.keys())
+        judge_scores: Dict[str, float] = {}
+        judge_used = False
+        if judge_fn is not None:
+            judge_scores, judge_used = self._run_pairwise_judge(
+                prompt, cleaned, judge_fn
+            )
+        agreements, disagreements, uniques = self._analyze_responses(
+            prompt, cleaned, judge_scores=judge_scores
+        )
+        synthesis = self._build_synthesis(
+            prompt, cleaned, agreements, disagreements, judge_scores=judge_scores
+        )
+        formatted_md = self.format_markdown(
+            prompt, target_models, agreements, disagreements, uniques, synthesis
+        )
+        avg_conf = (
+            round(sum(judge_scores.values()) / len(judge_scores), 3)
+            if judge_scores
+            else round(0.68 + 0.06 * min(len(agreements), 3), 3)
+        )
+        return CouncilResult(
+            prompt=prompt,
+            models=target_models,
+            individual_responses=cleaned,
+            agreements=agreements,
+            disagreements=disagreements,
+            unique_discoveries=uniques,
+            synthesis=synthesis,
+            formatted_markdown=formatted_md,
+            confidence=min(0.98, avg_conf),
+            judge_used=judge_used,
+            judge_scores=judge_scores,
+            rebuttals={},
+            contested_claims=[],
+        )
+
     def _run_anonymous_rebuttal(
         self,
         prompt: str,

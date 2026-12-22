@@ -180,6 +180,22 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
                     with lock:
                         reqs.clear()
                     mgr = _FakeSidecarMgr(running=False)
+                    real_sleep = time.sleep
+                    preexisting_tids = {
+                        t.ident
+                        for t in threading.enumerate()
+                        if t.ident is not None and t.ident != threading.get_ident()
+                    }
+                    sleep_calls: list[float] = []
+                    sleep_lock = threading.Lock()
+
+                    def _isolated_sleep(seconds: float) -> None:
+                        if threading.get_ident() in preexisting_tids:
+                            real_sleep(seconds)
+                            return
+                        with sleep_lock:
+                            sleep_calls.append(seconds)
+
                     with (
                         patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}),
                         patch.object(
@@ -221,7 +237,7 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
                             "ensure_ollama_server",
                             wraps=bridge_server.ensure_ollama_server,
                         ) as mock_ensure,
-                        patch.object(time, "sleep") as mock_sleep,
+                        patch.object(time, "sleep", side_effect=_isolated_sleep),
                         patch.object(gc, "collect") as mock_gc,
                         patch.object(
                             local_sidecars, "_detect_nvidia_vram_mb", return_value=None
@@ -250,7 +266,12 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
                             self.assertTrue(ok)
                             self.assertEqual(res["embeddings"], [[0.1, 0.2]])
 
-                        mock_sleep.assert_not_called()
+                        with sleep_lock:
+                            self.assertEqual(
+                                sleep_calls,
+                                [],
+                                f"Expected zero time.sleep calls, got: {sleep_calls!r}",
+                            )
                         mock_gc.assert_not_called()
                         mock_vram.assert_not_called()
                         mock_ensure.assert_not_called()
@@ -607,6 +628,236 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
             adm_none = local_sidecars.check_runtime_admission("qwen3:8b", size_gb=4.7)
             self.assertEqual(adm_none["vram_mb"], 4096)
             mock_vram_none.assert_called_once()
+
+    def test_rag_chat_embedding_coresidency_zero_evictions_and_zero_sleep(self) -> None:
+        """3 consecutive RAG chat turns with qwen3:8b + nomic-embed-text trigger 0 evictions and 0 sleeps."""
+        srv, reqs, lock = _start_mock_ollama_server(["qwen3:8b", "nomic-embed-text"])
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        mgr = _FakeSidecarMgr(running=False)
+        try:
+            with (
+                patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}),
+                patch.object(service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                patch.object(memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=mgr
+                ),
+                patch.object(
+                    bridge_server,
+                    "detect_local_embedding_model",
+                    return_value="nomic-embed-text",
+                ),
+                patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                patch.object(
+                    hardware_deep_probe,
+                    "get_deep_hardware_snapshot",
+                    return_value=_make_plenty_deep_snap(0.0),
+                ),
+                patch.object(
+                    memory_optimizer,
+                    "evict_ollama_model",
+                    wraps=memory_optimizer.evict_ollama_model,
+                ) as mock_evict,
+                patch.object(time, "sleep") as mock_sleep,
+            ):
+                for turn in range(3):
+                    vecs, emb_model = bridge_server._compute_local_rag_embeddings(
+                        [f"follow-up query {turn}"]
+                    )
+                    self.assertEqual(emb_model, "nomic-embed-text")
+                    self.assertEqual(vecs, [[0.1, 0.2]])
+
+                    if turn == 2:
+                        ok_q, res_q = bridge_server._execute_local_ollama_query(
+                            "qwen3:8b", f"prompt {turn}", timeout=5.0
+                        )
+                        self.assertTrue(ok_q)
+                        self.assertEqual(res_q, "ok")
+                    else:
+                        msgs = [{"role": "user", "content": f"question {turn}"}]
+                        ok_c, res_c = bridge_server._execute_local_ollama_chat(
+                            "qwen3:8b", msgs, msgs, timeout=5.0
+                        )
+                        self.assertTrue(ok_c)
+                        self.assertEqual(res_c["content"], "ok")
+
+                mock_evict.assert_not_called()
+                mock_sleep.assert_not_called()
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                    chat_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/chat"
+                    ]
+                    gen_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/generate"
+                    ]
+                self.assertEqual(len(embed_posts), 3)
+                self.assertEqual(len(chat_posts), 2)
+                self.assertEqual(len(gen_posts), 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_coresidency_falls_back_to_eviction_under_low_ram(self) -> None:
+        """Under low host RAM (< 1500 MB), co-residency is disabled and eviction + sleep still run."""
+        mgr = _FakeSidecarMgr(running=False)
+        low_ram = {
+            "total_ram_mb": 16384.0,
+            "avail_ram_mb": 1200.0,
+            "memory_load_pct": 92.7,
+            "page_avail_mb": 1024.0,
+        }
+        with (
+            patch.object(
+                memory_optimizer,
+                "fetch_ollama_ps",
+                return_value={
+                    "models": [{"name": "qwen3:8b"}, {"name": "nomic-embed-text"}]
+                },
+            ),
+            patch.object(memory_optimizer, "get_host_ram_stats", return_value=low_ram),
+            patch.object(
+                memory_optimizer, "evict_ollama_model", return_value=True
+            ) as mock_evict,
+            patch.object(time, "sleep") as mock_sleep,
+            patch.object(gc, "collect") as mock_gc,
+        ):
+            # 1. Embedding call under low RAM evicts qwen3:8b
+            res_emb = memory_optimizer.prepare_memory_for_engine(
+                "ollama",
+                sidecar_mgr=mgr,
+                target_model="nomic-embed-text",
+                include_post_telemetry=False,
+                allow_embedding_coresidency=True,
+            )
+            self.assertIn("qwen3:8b", " ".join(res_emb["actions"]))
+            mock_evict.assert_called_once()
+            self.assertEqual(mock_evict.call_args.args[0], "qwen3:8b")
+            mock_sleep.assert_called_once_with(0.35)
+            mock_gc.assert_called_once()
+
+            mock_evict.reset_mock()
+            mock_sleep.reset_mock()
+            mock_gc.reset_mock()
+
+            # 2. Chat call under low RAM evicts nomic-embed-text
+            res_chat = memory_optimizer.prepare_memory_for_engine(
+                "ollama",
+                sidecar_mgr=mgr,
+                target_model="qwen3:8b",
+                include_post_telemetry=False,
+                preserve_embedding_models=True,
+            )
+            self.assertIn("nomic-embed-text", " ".join(res_chat["actions"]))
+            mock_evict.assert_called_once()
+            self.assertEqual(mock_evict.call_args.args[0], "nomic-embed-text")
+            mock_sleep.assert_called_once_with(0.35)
+            mock_gc.assert_called_once()
+
+    def test_cross_engine_and_competing_model_eviction_preserved(self) -> None:
+        """Competing non-embedding models and cross-engine / stop_all_sidecars calls still evict strictly."""
+        plenty_ram = {
+            "total_ram_mb": 32768.0,
+            "avail_ram_mb": 16384.0,
+            "memory_load_pct": 50.0,
+            "page_avail_mb": 8192.0,
+        }
+        # 1. Chat model switch preserves resident embedding model but evicts competing chat model & stops llama.cpp
+        mgr_running = _FakeSidecarMgr(running=True)
+        evicted_names: list[str] = []
+
+        def _rec_evict(model_name: str, **_kwargs) -> bool:
+            evicted_names.append(model_name)
+            return True
+
+        with (
+            patch.object(
+                memory_optimizer,
+                "fetch_ollama_ps",
+                return_value={
+                    "models": [
+                        {"name": "llama3:8b"},
+                        {"name": "nomic-embed-text"},
+                        {"name": "qwen3:8b"},
+                    ]
+                },
+            ),
+            patch.object(
+                memory_optimizer, "get_host_ram_stats", return_value=plenty_ram
+            ),
+            patch.object(
+                memory_optimizer, "evict_ollama_model", side_effect=_rec_evict
+            ),
+            patch.object(time, "sleep"),
+            patch.object(gc, "collect"),
+        ):
+            memory_optimizer.prepare_memory_for_engine(
+                "ollama",
+                sidecar_mgr=mgr_running,
+                target_model="qwen3:8b",
+                include_post_telemetry=False,
+                preserve_embedding_models=True,
+            )
+            self.assertEqual(evicted_names, ["llama3:8b"])
+            self.assertFalse(mgr_running._running)
+
+            # 2. Cross-engine switches & stop_all_sidecars=True strictly evict all Ollama models incl. embeddings
+            for engine_name, stop_all in (
+                ("sd.cpp", False),
+                ("llama.cpp", False),
+                ("manual", False),
+                ("ollama", True),
+            ):
+                with self.subTest(engine=engine_name, stop_all=stop_all):
+                    evicted_names.clear()
+                    mgr_x = _FakeSidecarMgr(running=False)
+                    memory_optimizer.prepare_memory_for_engine(
+                        engine_name,
+                        sidecar_mgr=mgr_x,
+                        target_model="qwen3:8b" if engine_name == "ollama" else "",
+                        stop_all_sidecars=stop_all,
+                        include_post_telemetry=False,
+                        preserve_embedding_models=True,
+                        allow_embedding_coresidency=True,
+                    )
+                    if engine_name == "ollama":
+                        self.assertEqual(
+                            set(evicted_names), {"llama3:8b", "nomic-embed-text"}
+                        )
+                    else:
+                        self.assertEqual(
+                            set(evicted_names),
+                            {"llama3:8b", "nomic-embed-text", "qwen3:8b"},
+                        )
 
 
 if __name__ == "__main__":
