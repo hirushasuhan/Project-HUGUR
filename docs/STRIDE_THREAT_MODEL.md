@@ -722,7 +722,7 @@ Residual: Temporary chat mode focuses on write-free history and auto-memory isol
 - **Denial of service:** The UI validates archive size before parsing and warns above 25 MB; `POST /api/sessions/import` enforces `_MAX_SESSION_IMPORT_BODY` (32 MiB, HTTP 413) and caps batches at 500 sessions; tree traversal uses visited-set cycle protection.
 - **Elevation of privilege:** Registered under `_WORKSPACE_FREE_POLICY` with writes strictly confined to `sessions_dir` (`Path.resolve().is_relative_to()`), preventing arbitrary filesystem writes outside `~/.pai/sessions`.
 
-Verified by `research/tests/test_chat_import.py` (including path-traversal, malformed JSON, oversized body, auth denial, duplicate conflict modes, and `T48` secret-rejection negative controls). Residual: imported chat transcripts are stored in plaintext within the local user's WebView `IndexedDB` and `~/.pai/sessions` directory.
+Verified by `research/tests/test_chat_import.py` (including path-traversal, malformed JSON, oversized body, auth denial, duplicate conflict modes, same-batch duplicate IDs, cyclic mapping trees, envelope-marker defanging, prototype-pollution-like keys, and `T48` secret-rejection negative controls). Residual: imported chat transcripts are stored in plaintext within the local user's WebView `IndexedDB` and `~/.pai/sessions` directory.
 
 ### T139 — Shared `DisclosureOverlayController`, `RightDrawerCoordinator` Integration, Non-Modal `inert` & Modal-Aware Escape Focus Boundaries (B1)
 
