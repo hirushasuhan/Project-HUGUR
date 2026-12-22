@@ -641,6 +641,254 @@ class TestModelRouter(unittest.TestCase):
         self.assertIsNotNone(router.live_machine_id)
         self.assertIsNotNone(router.live_os)
 
+    def test_multi_signal_pressure_parity_across_branches(self):
+        """
+        Verifies exact reason_codes ordering, rejected_models labels, and explanations
+        when COMPRESSED, low-battery, and cpu-saturated fire simultaneously across
+        code, chat, and unmeasured branches.
+        """
+        ref_router = ModelRouter(reference_profile_mode=True)
+        budget = HardwareBudget(
+            compute_tier="COMPRESSED",
+            max_context_bytes=2 * 1024 * 1024,
+            allow_speculation=False,
+            thread_pool_limit=1,
+            throttle_warning="Compressed + low battery + CPU saturated",
+            reasons=["low-battery", "cpu-saturated"],
+            avail_ram_mb=2000.0,
+        )
+
+        # Code branch
+        dec_code = ref_router.route(command="code", budget=budget)
+        self.assertEqual(dec_code.selected_model, "qwen2.5-coder:1.5b")
+        self.assertEqual(
+            dec_code.reason_codes,
+            [
+                "COMPRESSED_FALLBACK",
+                "POWER_CONSERVATION",
+                "CPU_THROTTLE_FALLBACK",
+                "RAM_FIT_FALLBACK",
+                "LIGHTWEIGHT_CODE_CANDIDATE",
+            ],
+        )
+        self.assertEqual(
+            dec_code.rejected_models,
+            [
+                {
+                    "qwen2.5-coder:7b": (
+                        "tier is COMPRESSED (fallback to 1.5B); "
+                        "battery level critical / low-battery (power conservation); "
+                        "cpu load saturated / throttled"
+                    )
+                }
+            ],
+        )
+        self.assertEqual(
+            dec_code.explanation,
+            "Graceful degradation to 'qwen2.5-coder:1.5b' due to hardware/power/thermal constraints.",
+        )
+
+        # Chat branch
+        dec_chat = ref_router.route(command="chat", budget=budget)
+        self.assertEqual(dec_chat.selected_model, "qwen2.5-coder:1.5b")
+        self.assertEqual(
+            dec_chat.reason_codes,
+            [
+                "COMPRESSED_FALLBACK",
+                "POWER_CONSERVATION",
+                "CPU_THROTTLE_FALLBACK",
+                "LIGHTWEIGHT_FALLBACK",
+            ],
+        )
+        c4b_rejections = [
+            r["qwen3.5:4b"] for r in dec_chat.rejected_models if "qwen3.5:4b" in r
+        ]
+        self.assertEqual(
+            c4b_rejections,
+            [
+                "tier is COMPRESSED; battery level critical / low-battery; cpu load saturated"
+            ],
+        )
+        c3b_rejections = [
+            r["llama3.2:3b"] for r in dec_chat.rejected_models if "llama3.2:3b" in r
+        ]
+        self.assertEqual(
+            c3b_rejections,
+            ["tier is COMPRESSED; cpu load saturated"],
+        )
+        self.assertEqual(
+            dec_chat.explanation,
+            "Lightweight fallback to 'qwen2.5-coder:1.5b' under heavy memory/power pressure.",
+        )
+
+        # Unmeasured branch (docs)
+        dec_docs = ref_router.route(command="docs", budget=budget)
+        self.assertEqual(dec_docs.selected_model, "qwen2.5-coder:1.5b")
+        self.assertEqual(
+            dec_docs.reason_codes,
+            [
+                "UNMEASURED_CLASS",
+                "COMPRESSED_FALLBACK",
+                "POWER_CONSERVATION",
+                "CPU_THROTTLE_FALLBACK",
+                "LIGHTWEIGHT_FALLBACK",
+            ],
+        )
+        self.assertEqual(
+            dec_docs.rejected_models,
+            [
+                {
+                    "qwen2.5-coder:7b": (
+                        "tier is COMPRESSED; "
+                        "battery level critical / low-battery; "
+                        "cpu load saturated / throttled"
+                    )
+                }
+            ],
+        )
+        self.assertEqual(
+            dec_docs.explanation,
+            "Selected lightweight 'qwen2.5-coder:1.5b' for unmeasured class 'docs'.",
+        )
+
+    def test_calibration_implausible_propagates_on_fit_with_pressure_fallback(self):
+        """
+        Verifies CALIBRATION_IMPLAUSIBLE is recorded in rejected_models and propagated
+        into decision.reason_codes even when check_candidate_fit succeeds on the primary
+        candidate while a pressure signal forces fallback to 1.5B.
+        """
+        import tempfile
+
+        from config import save_machine_profile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prof_path = os.path.join(tmpdir, "machine_profile.json")
+            save_machine_profile(
+                {
+                    "schema_version": 1,
+                    "machine_id": "implausible_box",
+                    "calibrated_on": _recent_calibrated_on(1),
+                    "os": "test-os",
+                    "total_ram_gb": 16.0,
+                    "cpu_cores": 8,
+                    "calibrated_profiles": {
+                        "qwen2.5-coder:7b": {"host_delta_mb": 1.0, "runs": 5},
+                        "qwen3.5:4b": {"host_delta_mb": 1.0, "runs": 5},
+                        "qwen2.5-coder:1.5b": {"host_delta_mb": 600.0, "runs": 5},
+                    },
+                },
+                prof_path,
+            )
+            router = ModelRouter(
+                machine_profile_path=prof_path,
+                live_total_ram_gb=16.0,
+                live_machine_id="implausible_box",
+                live_os="test-os",
+            )
+            # 3500 MB RAM lets the heavy candidate pass check_candidate_fit under 1.5x fallback,
+            # while COMPRESSED tier blocks it and forces fallback to 1.5B.
+            budget = HardwareBudget(
+                compute_tier="COMPRESSED",
+                max_context_bytes=2 * 1024 * 1024,
+                allow_speculation=False,
+                thread_pool_limit=1,
+                throttle_warning="Compressed",
+                avail_ram_mb=3500.0,
+            )
+
+            for cmd, heavy_name in (
+                ("code", "qwen2.5-coder:7b"),
+                ("chat", "qwen3.5:4b"),
+                ("docs", "qwen2.5-coder:7b"),
+            ):
+                dec = router.route(command=cmd, budget=budget)
+                self.assertEqual(dec.selected_model, "qwen2.5-coder:1.5b")
+                self.assertIn("CALIBRATION_IMPLAUSIBLE", dec.reason_codes)
+                heavy_rejs = [
+                    r[heavy_name] for r in dec.rejected_models if heavy_name in r
+                ]
+                self.assertEqual(len(heavy_rejs), 1)
+                self.assertIn("CALIBRATION_IMPLAUSIBLE", heavy_rejs[0])
+
+    def test_chat_primary_preserves_unverified_licence_code(self):
+        """Verifies UNVERIFIED_LICENCE is appended when qwen3.5:4b is selected in chat."""
+        ref_router = ModelRouter(reference_profile_mode=True)
+        ref_router.candidates["qwen3.5:4b"].license_id = "unverified"
+        budget = HardwareBudget(
+            compute_tier="HIGH",
+            max_context_bytes=16 * 1024 * 1024,
+            allow_speculation=True,
+            thread_pool_limit=4,
+            throttle_warning="",
+            avail_ram_mb=4000.0,
+        )
+        dec = ref_router.route(command="chat", budget=budget)
+        self.assertEqual(dec.selected_model, "qwen3.5:4b")
+        self.assertEqual(
+            dec.reason_codes,
+            ["RAM_FIT", "PRIMARY_CHAT_CANDIDATE", "UNVERIFIED_LICENCE"],
+        )
+        self.assertEqual(
+            dec.explanation,
+            "Selected primary chat model 'qwen3.5:4b' with thinking mode disabled.",
+        )
+
+    def test_refusal_and_disallowed_fallback_parity_across_branches(self):
+        """
+        Verifies INSUFFICIENT_HEADROOM refusal explanations and rejected_models across
+        code, chat, and unmeasured branches when 1.5B is disallowed by user config.
+        """
+        import tempfile
+
+        from config import save_user_config
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = os.path.join(tmpdir, "config.json")
+            save_user_config(
+                {
+                    "schema_version": 1,
+                    "allowed_models": ["nonexistent:0b"],
+                    "preferred_models": {},
+                },
+                cfg_path,
+            )
+            router = ModelRouter(user_config_path=cfg_path, reference_profile_mode=True)
+            budget = HardwareBudget(
+                compute_tier="HIGH",
+                max_context_bytes=16 * 1024 * 1024,
+                allow_speculation=True,
+                thread_pool_limit=4,
+                throttle_warning="",
+                avail_ram_mb=4000.0,
+            )
+
+            expected = {
+                "code": (
+                    ["INSUFFICIENT_HEADROOM"],
+                    "Refused: Available RAM is insufficient for all local coding models.",
+                ),
+                "chat": (
+                    ["INSUFFICIENT_HEADROOM"],
+                    "Refused: Available RAM is insufficient for all chat candidates.",
+                ),
+                "docs": (
+                    ["UNMEASURED_CLASS", "INSUFFICIENT_HEADROOM"],
+                    "Refused: Available RAM is insufficient for 'docs'.",
+                ),
+            }
+            for cmd, (exp_codes, exp_expl) in expected.items():
+                dec = router.route(command=cmd, budget=budget)
+                self.assertIsNone(dec.selected_model)
+                self.assertEqual(dec.kind, "none")
+                self.assertFalse(dec.data_leaves_machine)
+                self.assertEqual(dec.switches_count, 0)
+                self.assertEqual(dec.reason_codes, exp_codes)
+                self.assertEqual(dec.explanation, exp_expl)
+                self.assertIn(
+                    {"qwen2.5-coder:1.5b": "NOT_IN_USER_ALLOWED_MODELS"},
+                    dec.rejected_models,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
