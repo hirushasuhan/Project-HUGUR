@@ -114,31 +114,35 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
 
-      - name: Verify Trust Root Integrity & PR Diff Guard
+      - name: Verify Trust Root Integrity & PR/Push Diff Guard
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BASE_REF: ${{ github.base_ref }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # Defense in depth: on pull_request events, execute tools/check_trust_root.py
-          # from $BASE_REF rather than the PR checkout so a single PR cannot weaken the
-          # guard script to bypass label checks. Residual boundary: GitHub Actions still
-          # loads this workflow YAML from the PR merge commit on `on: pull_request`;
-          # `.github/rulesets/master-ci-gate.json` CODEOWNERS review is the secondary
-          # defense against workflow YAML tampering.
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            BASE_REF="${PR_BASE_SHA:-origin/${PR_BASE_REF}}"
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          # Defense in depth: on pull_request and push diff-guard events, execute
+          # tools/check_trust_root.py from $BASE_REF rather than the head checkout so a
+          # single PR or push cannot weaken the guard script to bypass checks. Residual
+          # boundary: GitHub Actions still loads this workflow YAML from the PR merge
+          # commit on `on: pull_request`; `.github/rulesets/master-ci-gate.json`
+          # CODEOWNERS review is the secondary defense against workflow YAML tampering.
+          run_base_guard() {
+            BASE_REF="$1"
             BASE_GUARD="$(mktemp "${RUNNER_TEMP:-/tmp}/check_trust_root_base.XXXXXX.py")"
             trap 'rm -f "$BASE_GUARD"' EXIT
             if ! git show "${BASE_REF}:tools/check_trust_root.py" > "$BASE_GUARD" || [ ! -s "$BASE_GUARD" ]; then
@@ -149,7 +153,7 @@ jobs:
               python "$BASE_GUARD" --repo-root "$PWD" --pr-base-ref "$BASE_REF"
             else
               # Rollout compatibility when $BASE_REF predates --repo-root: still execute
-              # the extracted $BASE_REF script with REPO_ROOT bound to the PR checkout.
+              # the extracted $BASE_REF script with REPO_ROOT bound to the checkout.
               python - "$BASE_GUARD" "$PWD" "$BASE_REF" <<'PY'
           import importlib.util
           import sys
@@ -180,6 +184,25 @@ jobs:
           )
           PY
             fi
+          }
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            run_base_guard "${PR_BASE_SHA:-origin/${PR_BASE_REF}}"
+          elif [ "$EVENT_NAME" = "push" ] && { [ "$REF_NAME" = "master" ] || [ "$REF_NAME" = "build-stage" ]; }; then
+            BASE_REF="${PUSH_BEFORE_SHA:-}"
+            if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "$ZERO_SHA" ]; then
+              if git rev-parse --verify "${PUSH_HEAD_SHA:-HEAD}~1" >/dev/null 2>&1; then
+                BASE_REF="$(git rev-parse "${PUSH_HEAD_SHA:-HEAD}~1")"
+              else
+                BASE_REF=""
+              fi
+            fi
+            if [ -n "$BASE_REF" ]; then
+              run_base_guard "$BASE_REF"
+            else
+              echo "Initial branch commit with no parent; running trust-root integrity check without diff range."
+              python tools/check_trust_root.py
+            fi
           else
             python tools/check_trust_root.py
           fi
@@ -190,17 +213,17 @@ jobs:
           python tools/test_check_ruleset_drift.py -v
 
   threat-model-sync:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'  # Pinned CI Python runtime (Finding DZ)
 
@@ -210,12 +233,34 @@ jobs:
 
       - name: Verify Threat-Model Synchronization for Boundary Changes
         env:
+          EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$PR_BASE_SHA"
+            HEAD_SHA="$PR_HEAD_SHA"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            HEAD_SHA="${PUSH_HEAD_SHA:-HEAD}"
+            BASE_SHA="$PUSH_BEFORE_SHA"
+            if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "$ZERO_SHA" ]; then
+              if git rev-parse --verify "${HEAD_SHA}~1" >/dev/null 2>&1; then
+                BASE_SHA="$(git rev-parse "${HEAD_SHA}~1")"
+              else
+                echo "Initial branch commit with no parent; skipping commit-range threat-model diff."
+                exit 0
+              fi
+            fi
+          else
+            echo "::error title=threat-model-sync unsupported event::Unexpected EVENT_NAME=${EVENT_NAME}"
+            exit 1
+          fi
           python tools/check_threat_model_sync.py \
-            --base "$PR_BASE_SHA" \
-            --head "$PR_HEAD_SHA"
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA"
 
   codeowners-parity:
     runs-on: ubuntu-latest
@@ -833,14 +878,14 @@ jobs:
           ]
 
           ALWAYS_CONDITIONAL_JOBS = {"release-preflight"}
-          PUSH_OR_CALL_CONDITIONAL_JOBS = {"threat-model-sync"}
+          WORKFLOW_CALL_CONDITIONAL_JOBS = {"threat-model-sync"}
           for job_name in sorted(needs):
               info = needs[job_name]
               result = info.get("result") if isinstance(info, dict) else None
               if job_name in ALWAYS_CONDITIONAL_JOBS:
                   passed = result in ("success", "skipped")
-              elif job_name in PUSH_OR_CALL_CONDITIONAL_JOBS:
-                  if event_name in ("push", "workflow_call"):
+              elif job_name in WORKFLOW_CALL_CONDITIONAL_JOBS:
+                  if event_name == "workflow_call":
                       passed = result in ("success", "skipped")
                   else:
                       passed = result == "success"

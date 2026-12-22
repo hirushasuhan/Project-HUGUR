@@ -136,6 +136,74 @@ def fetch_live_rulesets(
     return full_rulesets
 
 
+def fetch_legacy_branch_protection(
+    repo: str,
+    token: str,
+    branch: str = "master",
+    api_base: str = DEFAULT_API_BASE,
+    timeout: int = 20,
+) -> dict[str, Any] | None:
+    """Check whether legacy branch protection exists on `branch` (strictly read-only).
+
+    Returns ``None`` when GitHub responds HTTP 404 (no legacy protection active),
+    returns the parsed JSON dict when legacy protection is active (HTTP 200),
+    and raises ``RuntimeError`` on any other HTTP, network, or JSON error.
+    """
+    parts = [p for p in repo.strip().split("/") if p]
+    if len(parts) != 2:
+        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
+    owner, name = parts
+    base = _validate_api_base(api_base)
+    url = (
+        f"{base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}"
+        f"/branches/{urllib.parse.quote(branch)}/protection"
+    )
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_API_HOSTS:
+        raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
+
+    req = urllib.request.Request(
+        url,
+        method="GET",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "Project-HUGUR-Ruleset-Drift-Audit",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            raw = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            detail = ""
+        raise RuntimeError(
+            f"GitHub API GET {parsed.path} failed with HTTP {exc.code}: {detail}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"GitHub API GET {parsed.path} network error: {exc.reason}"
+        ) from exc
+
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"GitHub API GET {parsed.path} returned malformed JSON: {exc}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            f"Expected object from {parsed.path}, got {type(data).__name__}"
+        )
+    return data
+
+
 def _extract_rules_by_type(ruleset: dict[str, Any]) -> dict[str, dict[str, Any]]:
     rules = ruleset.get("rules")
     if not isinstance(rules, list):
@@ -228,6 +296,8 @@ def compare_ruleset_against_spec(
             for bool_field in (
                 "require_code_owner_review",
                 "dismiss_stale_reviews_on_push",
+                "require_last_push_approval",
+                "required_review_thread_resolution",
             ):
                 if (
                     bool_field in spec_pr
@@ -300,9 +370,20 @@ def compare_ruleset_against_spec(
 
 
 def audit_rulesets(
-    live_rulesets: Sequence[dict[str, Any]], spec: dict[str, Any]
+    live_rulesets: Sequence[dict[str, Any]],
+    spec: dict[str, Any],
+    *,
+    legacy_branch_protection: dict[str, Any] | None = None,
+    legacy_branch_name: str = "master",
 ) -> DriftAuditResult:
     """Audit a collection of live rulesets against the committed specification."""
+    extra_drifts: list[str] = []
+    if legacy_branch_protection is not None:
+        extra_drifts.append(
+            f"Legacy branch protection is still active on branches/{legacy_branch_name}/protection "
+            f"(remove it so only the repository ruleset governs {legacy_branch_name})."
+        )
+
     branch_rulesets = [
         r for r in live_rulesets if isinstance(r, dict) and r.get("target") == "branch"
     ]
@@ -314,6 +395,7 @@ def audit_rulesets(
             drifts=(
                 "No branch rulesets found in live GitHub repository settings "
                 f"(expected active ruleset matching {spec.get('name')!r}).",
+                *extra_drifts,
             ),
         )
 
@@ -323,6 +405,13 @@ def audit_rulesets(
     for candidate in branch_rulesets:
         drifts = compare_ruleset_against_spec(candidate, spec)
         if not drifts:
+            if extra_drifts:
+                return DriftAuditResult(
+                    passed=False,
+                    matched_ruleset_name=str(candidate.get("name", "")),
+                    matched_ruleset_id=candidate.get("id"),
+                    drifts=tuple(extra_drifts),
+                )
             return DriftAuditResult(
                 passed=True,
                 matched_ruleset_name=str(candidate.get("name", "")),
@@ -338,7 +427,7 @@ def audit_rulesets(
         passed=False,
         matched_ruleset_name=str(best_candidate.get("name", "")),
         matched_ruleset_id=best_candidate.get("id"),
-        drifts=tuple(best_drifts),
+        drifts=tuple(best_drifts + extra_drifts),
     )
 
 
@@ -402,6 +491,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="Optional local JSON file of live rulesets (list or single object) for offline simulation/testing.",
     )
+    parser.add_argument(
+        "--legacy-protection-file",
+        type=Path,
+        default=None,
+        help="Optional local JSON file simulating branches/<legacy-branch>/protection (object or null) for offline testing.",
+    )
+    parser.add_argument(
+        "--legacy-branch",
+        default="master",
+        help="Branch checked for absence of legacy branch protection (default: master).",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -417,6 +517,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
 
+    legacy_protection: dict[str, Any] | None = None
     if args.live_rulesets_file is not None:
         try:
             raw_live = json.loads(args.live_rulesets_file.read_text(encoding="utf-8"))
@@ -436,6 +537,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
+        if args.legacy_protection_file is not None:
+            try:
+                raw_legacy = json.loads(
+                    args.legacy_protection_file.read_text(encoding="utf-8")
+                )
+            except (OSError, json.JSONDecodeError) as exc:
+                print(
+                    f"::error title=ruleset-drift-audit legacy file error::{exc}",
+                    file=sys.stderr,
+                )
+                return 1
+            if raw_legacy is None:
+                legacy_protection = None
+            elif isinstance(raw_legacy, dict):
+                legacy_protection = raw_legacy
+            else:
+                print(
+                    "::error title=ruleset-drift-audit legacy file error::Legacy protection JSON must be an object or null.",
+                    file=sys.stderr,
+                )
+                return 1
         source_label = f"file:{args.live_rulesets_file.as_posix()}"
     else:
         token = os.environ.get(args.token_env, "").strip()
@@ -457,6 +579,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             live_rulesets = fetch_live_rulesets(
                 repo=args.repo, token=token, api_base=args.api_base
             )
+            legacy_protection = fetch_legacy_branch_protection(
+                repo=args.repo,
+                token=token,
+                branch=args.legacy_branch,
+                api_base=args.api_base,
+            )
         except (ValueError, RuntimeError) as exc:
             print(
                 f"::error title=ruleset-drift-audit API error::{exc}", file=sys.stderr
@@ -464,7 +592,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         source_label = f"github:{args.repo}"
 
-    result = audit_rulesets(live_rulesets, spec)
+    result = audit_rulesets(
+        live_rulesets,
+        spec,
+        legacy_branch_protection=legacy_protection,
+        legacy_branch_name=args.legacy_branch,
+    )
     _write_summary(result, args.spec, source_label)
     if not result.passed:
         print(

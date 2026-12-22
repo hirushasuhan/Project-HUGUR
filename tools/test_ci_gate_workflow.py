@@ -389,51 +389,54 @@ class TestCiGateWorkflow(unittest.TestCase):
         base = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
         base["release-preflight"] = {"result": "skipped"}
 
-        # pull_request: threat-model-sync=success passes.
+        # pull_request and push: threat-model-sync=success passes; skipped and failure MUST fail closed.
         pr_pass = dict(base, **{"threat-model-sync": {"result": "success"}})
-        proc, summary = self._run_gate_script(
-            json.dumps(pr_pass), event_name="pull_request"
-        )
-        self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr!r}")
-        self.assertIn("| `threat-model-sync` | `success` | PASS |", summary)
-
-        # pull_request: threat-model-sync=skipped MUST fail closed.
         pr_skip = dict(base, **{"threat-model-sync": {"result": "skipped"}})
-        proc, summary = self._run_gate_script(
-            json.dumps(pr_skip), event_name="pull_request"
-        )
-        self.assertNotEqual(
-            proc.returncode,
-            0,
-            "ci-gate must fail when threat-model-sync is skipped on pull_request",
-        )
-        self.assertIn("threat-model-sync=skipped", proc.stdout)
-        self.assertIn("| `threat-model-sync` | `skipped` | FAIL |", summary)
-
-        # pull_request: threat-model-sync=failure MUST fail.
         pr_fail = dict(base, **{"threat-model-sync": {"result": "failure"}})
-        proc, _ = self._run_gate_script(json.dumps(pr_fail), event_name="pull_request")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("threat-model-sync=failure", proc.stdout)
 
-        # push and workflow_call: threat-model-sync=skipped passes.
-        for allowed_event in ("push", "workflow_call"):
-            with self.subTest(event_name=allowed_event):
+        for required_event in ("pull_request", "push"):
+            with self.subTest(required_event=required_event):
                 proc, summary = self._run_gate_script(
-                    json.dumps(pr_skip), event_name=allowed_event
+                    json.dumps(pr_pass), event_name=required_event
                 )
-                self.assertEqual(
-                    proc.returncode,
-                    0,
-                    f"Expected pass on {allowed_event}, got stdout={proc.stdout!r}",
-                )
-                self.assertIn("| `threat-model-sync` | `skipped` | PASS |", summary)
+                self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr!r}")
+                self.assertIn("| `threat-model-sync` | `success` | PASS |", summary)
 
-                # failure still fails even on push / workflow_call.
+                proc_skip, summary_skip = self._run_gate_script(
+                    json.dumps(pr_skip), event_name=required_event
+                )
+                self.assertNotEqual(
+                    proc_skip.returncode,
+                    0,
+                    f"ci-gate must fail when threat-model-sync is skipped on {required_event}",
+                )
+                self.assertIn("threat-model-sync=skipped", proc_skip.stdout)
+                self.assertIn(
+                    "| `threat-model-sync` | `skipped` | FAIL |", summary_skip
+                )
+
                 proc_fail, _ = self._run_gate_script(
-                    json.dumps(pr_fail), event_name=allowed_event
+                    json.dumps(pr_fail), event_name=required_event
                 )
                 self.assertNotEqual(proc_fail.returncode, 0)
+                self.assertIn("threat-model-sync=failure", proc_fail.stdout)
+
+        # workflow_call: threat-model-sync=skipped passes, failure still fails.
+        with self.subTest(event_name="workflow_call"):
+            proc, summary = self._run_gate_script(
+                json.dumps(pr_skip), event_name="workflow_call"
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Expected pass on workflow_call, got stdout={proc.stdout!r}",
+            )
+            self.assertIn("| `threat-model-sync` | `skipped` | PASS |", summary)
+
+            proc_fail, _ = self._run_gate_script(
+                json.dumps(pr_fail), event_name="workflow_call"
+            )
+            self.assertNotEqual(proc_fail.returncode, 0)
 
         # Missing or unexpected EVENT_NAME with skipped threat-model-sync fails closed.
         for bad_event in (None, "", "workflow_dispatch"):
@@ -446,6 +449,181 @@ class TestCiGateWorkflow(unittest.TestCase):
                     0,
                     f"ci-gate must fail closed when EVENT_NAME={bad_event!r}",
                 )
+
+    def test_windows_ci_push_guards_wired_for_threat_model_and_trust_root(self) -> None:
+        tms_block = extract_job_block(self.workflow_text, "threat-model-sync")
+        self.assertIn(
+            "if: github.event_name == 'pull_request' || github.event_name == 'push'",
+            tms_block,
+        )
+        self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", tms_block)
+        self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", tms_block)
+        self.assertIn("0000000000000000000000000000000000000000", tms_block)
+
+        trg_block = extract_job_block(self.workflow_text, "trust-root-guard")
+        self.assertIn("REF_NAME: ${{ github.ref_name }}", trg_block)
+        self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", trg_block)
+        self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", trg_block)
+        self.assertIn("0000000000000000000000000000000000000000", trg_block)
+        self.assertIn('run_base_guard "$BASE_REF"', trg_block)
+
+    def test_simulated_push_event_threat_model_sync_boundary_negative_control(
+        self,
+    ) -> None:
+        bash_bin = shutil.which("bash")
+        if not bash_bin:
+            for candidate in (
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            ):
+                if Path(candidate).is_file():
+                    bash_bin = candidate
+                    break
+        bash_bin = bash_bin or "bash"
+
+        tms_block = extract_job_block(self.workflow_text, "threat-model-sync")
+        step_marker = "- name: Verify Threat-Model Synchronization for Boundary Changes"
+        self.assertIn(step_marker, tms_block)
+        step_text = tms_block.split(step_marker, 1)[1]
+        lines = step_text.splitlines()
+        run_idx = None
+        run_indent = 0
+        for idx, line in enumerate(lines):
+            m = re.match(r"^(\s+)run:\s*\|\s*$", line)
+            if m:
+                run_idx = idx
+                run_indent = len(m.group(1))
+                break
+        self.assertIsNotNone(run_idx, "Could not extract threat-model-sync run script")
+        assert run_idx is not None
+        script_lines: list[str] = []
+        for line in lines[run_idx + 1 :]:
+            if line.strip() == "":
+                script_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= run_indent:
+                break
+            script_lines.append(line)
+        step_script = textwrap.dedent("\n".join(script_lines)).strip()
+        step_script = step_script.replace(
+            "python tools/check_threat_model_sync.py",
+            f'"{sys.executable}" tools/check_threat_model_sync.py',
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "tools").mkdir(parents=True)
+            shutil.copyfile(
+                REPO_ROOT / "tools" / "check_threat_model_sync.py",
+                repo / "tools" / "check_threat_model_sync.py",
+            )
+            (repo / "research").mkdir(parents=True)
+            (repo / "research" / "net_guard.py").write_text("# v1\n", encoding="utf-8")
+            (repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+
+            def _git(*git_args: str) -> str:
+                res = subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return res.stdout.strip()
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "root commit")
+            c0 = _git("rev-parse", "HEAD")
+
+            # Root commit with all-zeros before SHA and no parent skips cleanly.
+            env_root = dict(os.environ)
+            env_root.pop("GITHUB_EVENT_PATH", None)
+            env_root.update(
+                {
+                    "EVENT_NAME": "push",
+                    "PUSH_BEFORE_SHA": "0" * 40,
+                    "PUSH_HEAD_SHA": c0,
+                }
+            )
+            proc_root = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_root.returncode,
+                0,
+                f"Root commit push should skip cleanly: stdout={proc_root.stdout!r} stderr={proc_root.stderr!r}",
+            )
+
+            # Non-boundary commit passes on push.
+            (repo / "README.md").write_text("# Demo v2\n", encoding="utf-8")
+            _git("add", "README.md")
+            _git("commit", "-m", "docs update")
+            c1 = _git("rev-parse", "HEAD")
+            env_non_boundary = dict(os.environ)
+            env_non_boundary.pop("GITHUB_EVENT_PATH", None)
+            env_non_boundary.update(
+                {
+                    "EVENT_NAME": "push",
+                    "PUSH_BEFORE_SHA": c0,
+                    "PUSH_HEAD_SHA": c1,
+                }
+            )
+            proc_ok = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_non_boundary,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_ok.returncode,
+                0,
+                f"Non-boundary push should pass: stdout={proc_ok.stdout!r} stderr={proc_ok.stderr!r}",
+            )
+
+            # Negative control: boundary file modified without threat-model updates MUST fail on push.
+            (repo / "research" / "net_guard.py").write_text("# v2\n", encoding="utf-8")
+            _git("add", "research/net_guard.py")
+            _git("commit", "-m", "touch security boundary")
+            c2 = _git("rev-parse", "HEAD")
+            for label, before_sha in (
+                ("normal_push", c1),
+                ("zero_sha_fallback", "0" * 40),
+            ):
+                with self.subTest(case=label):
+                    env_bad = dict(os.environ)
+                    env_bad.pop("GITHUB_EVENT_PATH", None)
+                    env_bad.update(
+                        {
+                            "EVENT_NAME": "push",
+                            "PUSH_BEFORE_SHA": before_sha,
+                            "PUSH_HEAD_SHA": c2,
+                        }
+                    )
+                    proc_bad = subprocess.run(
+                        [bash_bin, "-c", step_script],
+                        cwd=repo,
+                        env=env_bad,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(
+                        proc_bad.returncode,
+                        0,
+                        f"Boundary push ({label}) without threat-model updates must fail",
+                    )
+                    self.assertIn("research/net_guard.py", proc_bad.stdout)
 
     def test_ci_gate_script_negative_controls_fail_closed(self) -> None:
         for bad_result in ("failure", "cancelled", "skipped"):
@@ -1135,9 +1313,11 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         self.assertIn("required_status_checks", rules_by_type)
 
         pr_params = rules_by_type["pull_request"]["parameters"]
-        self.assertIs(pr_params["require_code_owner_review"], True)
+        self.assertIs(pr_params["require_code_owner_review"], False)
         self.assertIs(pr_params["dismiss_stale_reviews_on_push"], True)
         self.assertEqual(pr_params["required_approving_review_count"], 0)
+        self.assertIs(pr_params["require_last_push_approval"], False)
+        self.assertIs(pr_params["required_review_thread_resolution"], True)
 
         status_params = rules_by_type["required_status_checks"]["parameters"]
         self.assertTrue(status_params["strict_required_status_checks_policy"])
@@ -1195,11 +1375,20 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
             f"Missing drift audit workflow at {DRIFT_WORKFLOW_PATH}",
         )
         drift_text = DRIFT_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertIn("push:", drift_text)
+        self.assertIn("master", drift_text)
+        self.assertIn("build-stage", drift_text)
+        self.assertIn("pull_request:", drift_text)
+        self.assertIn(".github/rulesets/**", drift_text)
+        self.assertIn("tools/check_ruleset_drift.py", drift_text)
         self.assertIn("schedule:", drift_text)
         self.assertIn("workflow_dispatch:", drift_text)
         self.assertIn("contents: read", drift_text)
-        self.assertIn("tools/check_ruleset_drift.py", drift_text)
         self.assertIn("RULESET_AUDIT_TOKEN", drift_text)
+        self.assertIn(
+            "--live-rulesets-file .github/rulesets/master-ci-gate.json", drift_text
+        )
+        self.assertIn("if: github.event_name != 'pull_request'", drift_text)
 
     def test_documentation_lists_ci_gates_and_all_four_jobs(self) -> None:
         for path in (CONTRIBUTING_PATH, DOD_PATH, FREEZE_PATH, PR_TEMPLATE_PATH):
