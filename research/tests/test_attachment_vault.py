@@ -47,9 +47,13 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import (  # noqa: E402
+    MAX_PDF_TOTAL_DECOMP_BYTES,
+    SAFE_THUMBNAIL_MIME_TYPES,
     AttachmentVault,
     VaultSecurityError,
+    _parse_pdf_structured,
     parse_document_full,
+    verify_mime_and_magic,
 )
 from desktop.bridge_server import (  # noqa: E402
     PAI_BRIDGE_TOKEN,
@@ -465,6 +469,90 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         )
         self.assertTrue(any("APPENDIX_B_RTO_42_MINUTES" in c["text"] for c in chunks))
 
+    def test_negative_control_pdf_cumulative_decompression_budget_and_cleanup(self):
+        """Multi-stream PDF bomb exceeding cumulative decompression budget raises VaultSecurityError and leaves no partial vault files."""
+        chunk = zlib.compress(b"(" + b"A" * (1024 * 1024) + b") Tj", level=9)
+        bomb_pdf = b"%PDF-1.4\n" + (b"stream\n" + chunk + b"\nendstream\n") * 20
+
+        with self.assertRaises(VaultSecurityError):
+            _parse_pdf_structured(bomb_pdf)
+
+        with self.assertRaises(VaultSecurityError):
+            parse_document_full("bomb.pdf", bomb_pdf)
+
+        with self.assertRaises(VaultSecurityError):
+            self.vault.save_attachment("s_pdf_bomb", "bomb.pdf", bomb_pdf)
+
+        # Verify save_attachment cleaned up the temporary attachment directory on failure
+        sess_dir = Path(self.tmp.name) / "s_pdf_bomb"
+        if sess_dir.exists():
+            self.assertEqual(list(sess_dir.iterdir()), [])
+
+        # parse_uploaded_file_content must also reject the bomb instead of silently returning > budget
+        res = bridge_server.parse_uploaded_file_content(
+            "bomb.pdf", bomb_pdf, max_chars=None
+        )
+        self.assertFalse(res["success"])
+        self.assertIn("cap", res["error"].lower())
+
+    def test_negative_control_pdf_exact_budget_unconsumed_tail_and_stream_count_cap(
+        self,
+    ):
+        """Single oversized stream (unconsumed_tail) and excessive stream count must raise VaultSecurityError while exact-budget streams succeed."""
+        payload = b"(" + b"B" * 100 + b") Tj"
+        compressed = zlib.compress(payload, level=9)
+        pdf_bytes = b"%PDF-1.4\nstream\n" + compressed + b"\nendstream\n%%EOF"
+
+        # Exact budget succeeds
+        text, sections, _pages = _parse_pdf_structured(
+            pdf_bytes, max_decomp_bytes=len(payload)
+        )
+        self.assertIn("B" * 100, text)
+        self.assertEqual(len(sections), 1)
+
+        # 1 byte smaller budget triggers unconsumed_tail / over-budget rejection
+        with self.assertRaises(VaultSecurityError):
+            _parse_pdf_structured(pdf_bytes, max_decomp_bytes=len(payload) - 1)
+
+        # Stream count cap enforced
+        tiny_stream = zlib.compress(b"(ok) Tj", level=9)
+        many_streams_pdf = (
+            b"%PDF-1.4\n" + (b"stream\n" + tiny_stream + b"\nendstream\n") * 6
+        )
+        with self.assertRaises(VaultSecurityError):
+            _parse_pdf_structured(
+                many_streams_pdf,
+                max_decomp_bytes=MAX_PDF_TOTAL_DECOMP_BYTES,
+                max_streams=5,
+            )
+
+    def test_negative_control_pdf_pypdf_path_enforces_cumulative_char_cap(self):
+        """Optional pypdf path must enforce cumulative extracted character cap and not swallow VaultSecurityError."""
+        import types
+
+        class _FakePage:
+            def __init__(self, text: str):
+                self._text = text
+
+            def extract_text(self) -> str:
+                return self._text
+
+        class _FakeReader:
+            def __init__(self, _stream):
+                self.pages = [_FakePage("X" * 600), _FakePage("Y" * 600)]
+
+        fake_pypdf = types.ModuleType("pypdf")
+        fake_pypdf.PdfReader = _FakeReader  # type: ignore[attr-defined]
+
+        with patch.dict(sys.modules, {"pypdf": fake_pypdf}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000)
+
+            with self.assertRaises(VaultSecurityError):
+                bridge_server._extract_pdf_text_structured(
+                    b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000
+                )
+
     def test_session_deletion_and_clear_all_removes_vault_files(self):
         png_bytes = _make_valid_png_bytes()
         m1 = self.vault.save_attachment("sess_del_1", "a.png", png_bytes)
@@ -483,6 +571,102 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         cleared = self.vault.clear_all_sessions()
         self.assertGreaterEqual(cleared, 1)
         self.assertFalse((Path(self.tmp.name) / "sess_del_2").exists())
+
+    def test_negative_control_verify_mime_sanitizes_crlf_and_active_web_mimes(self):
+        # CRLF / control characters / whitespace in declared_mime must be rejected
+        for bad_mime in (
+            "text/plain\r\nX-Injected-Header: crlf-proof",
+            "text/plain\nX-Injected: 1",
+            "text/plain\rX-Injected: 1",
+            "text/plain; charset=utf-8",
+            "text/plain\x00evil",
+            " image/png ",
+        ):
+            ext, mime = verify_mime_and_magic(
+                "note.custom", b"hello", declared_mime=bad_mime
+            )
+            self.assertEqual(ext, "custom")
+            self.assertEqual(mime, "text/plain")
+            self.assertNotIn("\r", mime)
+            self.assertNotIn("\n", mime)
+
+        # Active web content MIME types on unknown extensions must fall back to application/octet-stream
+        for active_mime in (
+            "text/html",
+            "TEXT/HTML",
+            "image/svg+xml",
+            "application/xhtml+xml",
+            "application/javascript",
+            "text/javascript",
+        ):
+            _, mime = verify_mime_and_magic(
+                "payload.custom", b"<svg/>", declared_mime=active_mime
+            )
+            self.assertEqual(mime, "application/octet-stream")
+
+        # Valid non-active custom MIME token is preserved in lowercase
+        _, custom_mime = verify_mime_and_magic(
+            "data.custom", b"hello", declared_mime="Application/X-Custom+JSON"
+        )
+        self.assertEqual(custom_mime, "application/x-custom+json")
+
+    def test_negative_control_load_thumbnail_rejects_non_image_and_tampered_meta(self):
+        # Non-image uploads (.html, .svg, .custom, .txt) must never return thumbnail bytes
+        for fname, mime, content in (
+            ("page.html", "text/html", b"<h1>hello</h1>"),
+            ("vector.svg", "image/svg+xml", b"<svg onload=alert(1)></svg>"),
+            (
+                "note.custom",
+                "text/plain\r\nX-Injected-Header: crlf-proof",
+                b"hello",
+            ),
+            ("readme.txt", "text/plain", b"plain text"),
+        ):
+            meta = self.vault.save_attachment(
+                "sess_non_img", fname, content, declared_mime=mime
+            )
+            self.assertNotIn("\r", meta["mime_type"])
+            self.assertNotIn("\n", meta["mime_type"])
+            self.assertIsNone(
+                self.vault.load_thumbnail_bytes("sess_non_img", meta["attachment_id"])
+            )
+
+        # Legacy or tampered on-disk meta.json with type='image' but unsafe MIME or non-raster bytes must be rejected
+        png_bytes = _make_valid_png_bytes(16, 16)
+        img_meta = self.vault.save_attachment("sess_tamper", "ok.png", png_bytes)
+        att_dir = Path(self.tmp.name) / "sess_tamper" / img_meta["attachment_id"]
+        meta_path = att_dir / "meta.json"
+
+        # 1. Tampered MIME with CRLF injection
+        tampered = json.loads(meta_path.read_text(encoding="utf-8"))
+        tampered["thumb_mime"] = "image/png\r\nX-Injected: 1"
+        meta_path.write_text(json.dumps(tampered), encoding="utf-8")
+        self.assertIsNone(
+            self.vault.load_thumbnail_bytes("sess_tamper", img_meta["attachment_id"])
+        )
+
+        # 2. Tampered MIME with SVG/HTML
+        tampered["thumb_mime"] = "image/svg+xml"
+        meta_path.write_text(json.dumps(tampered), encoding="utf-8")
+        self.assertIsNone(
+            self.vault.load_thumbnail_bytes("sess_tamper", img_meta["attachment_id"])
+        )
+
+        # 3. Allowlisted MIME but non-raster HTML bytes on disk
+        tampered["thumb_mime"] = "image/png"
+        meta_path.write_text(json.dumps(tampered), encoding="utf-8")
+        (att_dir / tampered["thumb_file"]).write_bytes(b"<h1>not a png</h1>")
+        self.assertIsNone(
+            self.vault.load_thumbnail_bytes("sess_tamper", img_meta["attachment_id"])
+        )
+
+        # Valid raster thumbnail still returns bytes and allowlisted MIME
+        valid_meta = self.vault.save_attachment("sess_tamper", "valid.png", png_bytes)
+        loaded_thumb = self.vault.load_thumbnail_bytes(
+            "sess_tamper", valid_meta["attachment_id"]
+        )
+        self.assertIsNotNone(loaded_thumb)
+        self.assertIn(loaded_thumb[1], SAFE_THUMBNAIL_MIME_TYPES)
 
 
 class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
@@ -582,13 +766,19 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 urllib.request.urlopen(unauth_req, timeout=15)
             self.assertEqual(ctx.exception.code, 403)
 
-            # Authenticated thumbnail request returns 200 PNG bytes
+            # Authenticated thumbnail request returns 200 PNG bytes with hardened security headers
             auth_thumb_req = urllib.request.Request(
                 f"{self.base_url}{thumb_url}",
                 headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
             )
             with urllib.request.urlopen(auth_thumb_req, timeout=15) as resp:
                 self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), "image/png")
+                self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(
+                    resp.headers.get("Content-Security-Policy"),
+                    "default-src 'none'; sandbox",
+                )
                 self.assertTrue(resp.read().startswith(b"\x89PNG"))
 
             # Authenticated preview request returns metadata
@@ -636,6 +826,67 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
                 self.assertTrue(del_data["success"])
                 self.assertEqual(del_data["removed_attachments"], 1)
             self.assertIsNone(self.vault.get_metadata("http_sess_1", att_id))
+
+    def test_negative_control_http_parse_file_and_rag_upload_reject_pdf_bomb(self):
+        """POST /api/chat/parse_file and POST /api/rag/collections/upload must return HTTP 400 on multi-stream PDF decompression bombs."""
+        chunk = zlib.compress(b"(" + b"A" * (1024 * 1024) + b") Tj", level=9)
+        bomb_pdf = b"%PDF-1.4\n" + (b"stream\n" + chunk + b"\nendstream\n") * 20
+        b64_bomb = base64.b64encode(bomb_pdf).decode("ascii")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as iso_dir:
+            iso_vault = AttachmentVault(root_dir=Path(iso_dir))
+            with patch.object(
+                bridge_server, "get_attachment_vault", return_value=iso_vault
+            ):
+                req = urllib.request.Request(
+                    f"{self.base_url}/api/chat/parse_file",
+                    data=json.dumps(
+                        {
+                            "name": "bomb.pdf",
+                            "session_id": "http_pdf_bomb",
+                            "base64": b64_bomb,
+                        }
+                    ).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-HUGUR-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req, timeout=15)
+                self.assertEqual(ctx.exception.code, 400)
+                err_body = json.loads(ctx.exception.read().decode("utf-8"))
+                self.assertFalse(err_body["success"])
+                self.assertIn("cap", err_body["error"].lower())
+
+                # No partial attachment directories left on disk
+                sess_dir = Path(iso_dir) / "http_pdf_bomb"
+                if sess_dir.exists():
+                    self.assertEqual(list(sess_dir.iterdir()), [])
+
+        # Also verify POST /api/rag/collections/upload returns HTTP 400 on the same PDF bomb
+        rag_req = urllib.request.Request(
+            f"{self.base_url}/api/rag/collections/upload",
+            data=json.dumps(
+                {
+                    "collection_id": "col_test",
+                    "name": "bomb.pdf",
+                    "base64": b64_bomb,
+                }
+            ).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "X-HUGUR-Token": PAI_BRIDGE_TOKEN,
+            },
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as rag_ctx:
+            urllib.request.urlopen(rag_req, timeout=15)
+        self.assertEqual(rag_ctx.exception.code, 400)
+        rag_err = json.loads(rag_ctx.exception.read().decode("utf-8"))
+        self.assertFalse(rag_err["success"])
+        self.assertIn("cap", rag_err["error"].lower())
 
     def test_negative_control_delete_clear_all_and_session_require_explicit_confirm(
         self,
@@ -829,6 +1080,114 @@ class TestVisionCapabilityAndBridgeIntegration(unittest.TestCase):
             )
         self.assertTrue(res_cloud.get("success"))
         self.assertEqual(captured_cloud.get("images"), [expected_b64])
+
+    def test_negative_control_thumbnail_blocks_crlf_injection_html_and_svg(self):
+        """Regression test for CWE-113 (CRLF header injection) and CWE-79 (HTML/SVG serving on /thumbnail)."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as iso_dir:
+            iso_vault = AttachmentVault(root_dir=Path(iso_dir))
+
+            def _post_parse(payload_dict):
+                req = urllib.request.Request(
+                    f"{self.base_url}/api/chat/parse_file",
+                    data=json.dumps(payload_dict).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-PAI-Token": PAI_BRIDGE_TOKEN,
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    self.assertEqual(resp.status, 200)
+                    return json.loads(resp.read().decode("utf-8"))
+
+            with patch.object(
+                bridge_server, "get_attachment_vault", return_value=iso_vault
+            ):
+                # Case 1: CRLF injection via declared mime_type on custom extension
+                crlf_res = _post_parse(
+                    {
+                        "session_id": "sess-verify-1",
+                        "filename": "note.custom",
+                        "mime_type": "text/plain\r\nX-Injected-Header: crlf-proof",
+                        "base64": base64.b64encode(b"hello").decode("ascii"),
+                    }
+                )
+                self.assertTrue(crlf_res["success"])
+                self.assertNotIn("\r", crlf_res["mime_type"])
+                self.assertNotIn("\n", crlf_res["mime_type"])
+                crlf_aid = crlf_res["attachment_id"]
+
+                crlf_thumb_req = urllib.request.Request(
+                    f"{self.base_url}/api/chat/attachments/sess-verify-1/{crlf_aid}/thumbnail",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as crlf_ctx:
+                    urllib.request.urlopen(crlf_thumb_req, timeout=15)
+                self.assertEqual(crlf_ctx.exception.code, 404)
+                self.assertIsNone(crlf_ctx.exception.headers.get("X-Injected-Header"))
+
+                # Case 2: Active HTML and SVG uploads must not be served on /thumbnail, while /preview still works
+                for fname, mime_val, raw_body in (
+                    ("page.html", "text/html", b"<h1>hello</h1>"),
+                    (
+                        "vector.svg",
+                        "image/svg+xml",
+                        b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+                    ),
+                ):
+                    upload_res = _post_parse(
+                        {
+                            "session_id": "sess-verify-1",
+                            "filename": fname,
+                            "mime_type": mime_val,
+                            "base64": base64.b64encode(raw_body).decode("ascii"),
+                        }
+                    )
+                    self.assertTrue(upload_res["success"])
+                    aid = upload_res["attachment_id"]
+
+                    thumb_req = urllib.request.Request(
+                        f"{self.base_url}/api/chat/attachments/sess-verify-1/{aid}/thumbnail",
+                        headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as thumb_ctx:
+                        urllib.request.urlopen(thumb_req, timeout=15)
+                    self.assertEqual(thumb_ctx.exception.code, 404)
+
+                    # Preview metadata endpoint remains functional for documents
+                    prev_req = urllib.request.Request(
+                        f"{self.base_url}/api/chat/attachments/sess-verify-1/{aid}/preview",
+                        headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                    )
+                    with urllib.request.urlopen(prev_req, timeout=15) as prev_resp:
+                        self.assertEqual(prev_resp.status, 200)
+                        prev_data = json.loads(prev_resp.read().decode("utf-8"))
+                        self.assertTrue(prev_data["success"])
+                        self.assertEqual(prev_data["attachment"]["attachment_id"], aid)
+
+                # Case 3: Handler-level defense-in-depth rejects non-allowlisted or CRLF MIME with HTTP 415
+                fake_aid = "a" * 32
+                for bad_thumb in (
+                    (b"<h1>xss</h1>", "text/html"),
+                    (b"<svg/>", "image/svg+xml"),
+                    (
+                        _make_valid_png_bytes(8, 8),
+                        "image/png\r\nX-Injected-Header: crlf-proof",
+                    ),
+                ):
+                    with patch.object(
+                        iso_vault, "load_thumbnail_bytes", return_value=bad_thumb
+                    ):
+                        req = urllib.request.Request(
+                            f"{self.base_url}/api/chat/attachments/sess-verify-1/{fake_aid}/thumbnail",
+                            headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                        )
+                        with self.assertRaises(urllib.error.HTTPError) as err_ctx:
+                            urllib.request.urlopen(req, timeout=15)
+                        self.assertEqual(err_ctx.exception.code, 415)
+                        self.assertIsNone(
+                            err_ctx.exception.headers.get("X-Injected-Header")
+                        )
 
 
 if __name__ == "__main__":

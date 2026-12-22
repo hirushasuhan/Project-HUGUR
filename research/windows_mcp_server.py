@@ -31,7 +31,6 @@ if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
 if __package__:
-    from . import automation
     from .capabilities import PermissionDenied, ToolRequest
     from .desktop_control import DesktopControlError, DesktopController
     from .mcp_stdio_server import (
@@ -40,7 +39,6 @@ if __package__:
         run_jsonrpc_stdio_loop,
     )
 else:
-    import automation
     from capabilities import PermissionDenied, ToolRequest
     from desktop_control import DesktopControlError, DesktopController
     from mcp_stdio_server import (
@@ -225,20 +223,7 @@ class WindowsMCPServer:
 
         if name == "Launch-Tool":
             app_key = str(args.get("app", "")).strip().lower()
-            if self.controller.broker._confirm is None:
-                raise PermissionDenied(
-                    "Launch-Tool requires active confirmation policy."
-                )
-            req = ToolRequest(
-                "Launch-Tool",
-                2,
-                json.dumps({"app": app_key}),
-                True,
-                "launching allowlisted desktop app",
-            )
-            if not self.controller.broker._confirm(req):
-                raise PermissionDenied("Launch-Tool declined by confirmation.")
-            ok, msg = automation._launch_app(app_key)
+            ok, msg = self.controller.launch_app(app_key)
             return {"content": [{"type": "text", "text": msg}], "isError": not ok}
 
         if name == "Window-Tool":
@@ -331,7 +316,7 @@ class WindowsMCPServer:
             }
 
         if name == "Clipboard-Tool":
-            ok = automation.copy_to_clipboard(str(args.get("text", "")))
+            ok = self.controller.copy_to_clipboard(str(args.get("text", "")))
             return {
                 "content": [
                     {

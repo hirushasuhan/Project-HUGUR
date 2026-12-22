@@ -715,6 +715,170 @@ runTest("DOMParser primary path falls back to strict default policy on CRLF cspH
 
   passed += 1;
   console.log("ok - T105 negative control: _renderHardwareInspector runtime slots keep hostile fields text-only in summary rows and raw JSON disclosure");
+
+  // 4. Dedicated Native MCP App Renderers behavioral & negative-control tests
+  const toolCalls = [];
+  const nativeHost = loadHost({
+    __HUGUR_API_BASE__: "http://127.0.0.1:8765",
+    document: {
+      createElement: (tag) => makeStrictFakeEl(tag),
+      getElementById: () => null,
+      body: makeStrictFakeEl("body"),
+      activeElement: null,
+    },
+    fetch: async (url, init) => {
+      const body = init && init.body ? JSON.parse(init.body) : {};
+      toolCalls.push({ url: String(url), body });
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          structuredContent: { affected: [{ id: "n1" }], saved: true },
+        }),
+      };
+    },
+  });
+
+  // 4a. ui://hugur/thinking-graph-explorer
+  const tgContainer = makeStrictFakeEl("div");
+  nativeHost._activeUri = "ui://hugur/thinking-graph-explorer";
+  nativeHost._nativeEl = tgContainer;
+  nativeHost._viewCache = null;
+  nativeHost._renderBuiltinPane(tgContainer, "ui://hugur/thinking-graph-explorer", {
+    god_nodes: [
+      { label: "McpAppsHostManager", source_file: "research/mcp_apps_host.py", line: 775 },
+      { label: "<script>alert(1)</script>", source_file: "desktop/ui/app.js", line: 10 },
+    ],
+    thoughts: [
+      { verdict: "CONFIRMED", depth: 2, content: "Mount order verified." },
+      { verdict: "REFUTED", depth: 3, content: "<img src=x onerror=alert(2)>" },
+    ],
+    files_touched: ["desktop/ui/mcp_app_host.js"],
+    seed_node_ids: ["node-1"],
+  });
+  const tgTexts = [];
+  let tgDetails = null;
+  walkTree(tgContainer, (node) => {
+    if (node.tagName === "DETAILS") tgDetails = node;
+    if (node.textContent) tgTexts.push(node.textContent);
+  });
+  assert.ok(tgTexts.some((t) => t.includes("2 code nodes · 2 thoughts")), "Thinking graph summary badge must show node and thought counts");
+  assert.ok(tgTexts.some((t) => t.includes("research/mcp_apps_host.py:775")), "Thinking graph must show source_file:line");
+  assert.ok(tgTexts.some((t) => t.includes("CONFIRMED")) && tgTexts.some((t) => t.includes("REFUTED")), "Thinking graph must render verdict badges");
+  assert.ok(tgDetails && !tgDetails.open, "Thinking graph raw JSON disclosure must start collapsed");
+
+  const btnBlast = tgContainer._findByText("Inspect Blast Radius");
+  const btnUseful = tgContainer._findByText("Mark Useful");
+  assert.ok(btnBlast && btnUseful, "Thinking graph action buttons must be present");
+  await btnBlast.dispatchEvent("click");
+  await btnUseful.dispatchEvent("click");
+  assert.ok(toolCalls.some((c) => c.body.name === "graph_affected" && c.body.confirm === false), "Inspect Blast Radius must call graph_affected");
+  assert.ok(toolCalls.some((c) => c.body.name === "graph_reflect_annotate" && c.body.confirm === true), "Mark Useful must call graph_reflect_annotate");
+  passed += 1;
+  console.log("ok - ui://hugur/thinking-graph-explorer renders native clusters, thoughts, actions, and collapsed JSON safely");
+
+  // 4b. ui://hugur/desktop-autonomy-live (including unsafe screenshot_b64 negative control)
+  const cuContainer = makeStrictFakeEl("div");
+  nativeHost._activeUri = "ui://hugur/desktop-autonomy-live";
+  nativeHost._nativeEl = cuContainer;
+  nativeHost._viewCache = null;
+  nativeHost._renderBuiltinPane(cuContainer, "ui://hugur/desktop-autonomy-live", {
+    status: "Running verification step",
+    screenshot_b64: "data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+",
+    steps: [{ step: 1, action: "click", target: "Save button", delta_ok: true }],
+  });
+  let cuImg = null;
+  walkTree(cuContainer, (node) => {
+    if (node.tagName === "IMG") cuImg = node;
+  });
+  assert.ok(cuImg, "Autonomy pane must contain an IMG element");
+  assert.ok(!cuImg.src, "Unsafe SVG data URL must be blocked from screenshot_b64");
+
+  // Valid base64 PNG should be accepted
+  nativeHost.pushToolResult({
+    status: "Step 2 complete",
+    screenshot_b64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    steps: [
+      { step: 1, action: "click", target: "Save button", delta_ok: true },
+      { step: 2, action: "verify", target: "Toast visible", status: "OK" },
+    ],
+  });
+  assert.ok(
+    typeof cuImg.src === "string" && cuImg.src.startsWith("data:image/png;base64,iVBORw0KGgo"),
+    "Valid base64 PNG must render in screenshot preview"
+  );
+  const btnAbort = cuContainer._findByText("Abort & Take Over");
+  assert.ok(btnAbort, "Abort & Take Over button must be rendered");
+  await btnAbort.dispatchEvent("click");
+  assert.ok(toolCalls.some((c) => c.body.name === "desktop_abort" && c.body.confirm === true), "Abort & Take Over must call desktop_abort");
+  passed += 1;
+  console.log("ok - ui://hugur/desktop-autonomy-live validates screenshot_b64, renders structured steps, and forwards desktop_abort");
+
+  // 4c. ui://hugur/skill-eval-viewer (in-place pushToolResult preserves textarea instance & user input)
+  const seContainer = makeStrictFakeEl("div");
+  nativeHost._activeUri = "ui://hugur/skill-eval-viewer";
+  nativeHost._nativeEl = seContainer;
+  nativeHost._viewCache = null;
+  nativeHost._renderBuiltinPane(seContainer, "ui://hugur/skill-eval-viewer", {
+    skill_id: "skill-alpha",
+    summary: { pass_rate: "92%", winner: "Candidate B" },
+    blind_ab: [{ case: "Refactor auth", winner: "B", delta: "+12%" }],
+  });
+  let noteArea = null;
+  walkTree(seContainer, (node) => {
+    if (node.tagName === "TEXTAREA") noteArea = node;
+  });
+  assert.ok(noteArea, "Skill eval viewer must render qualitative review textarea");
+  noteArea.value = "Candidate B preserves edge-case error handling cleanly.";
+  nativeHost.pushToolResult({
+    skill_id: "skill-alpha",
+    summary: { pass_rate: "95%", winner: "Candidate B" },
+    blind_ab: [{ case: "Refactor auth", winner: "B", delta: "+15%" }],
+  });
+  let noteAreaAfter = null;
+  walkTree(seContainer, (node) => {
+    if (node.tagName === "TEXTAREA") noteAreaAfter = node;
+  });
+  assert.strictEqual(noteAreaAfter, noteArea, "pushToolResult must patch skill-eval-viewer in place without recreating textarea");
+  assert.equal(noteAreaAfter.value, "Candidate B preserves edge-case error handling cleanly.", "pushToolResult must preserve unsaved review text");
+  await noteArea.dispatchEvent("blur");
+  assert.ok(
+    toolCalls.some(
+      (c) =>
+        c.body.name === "save_eval_feedback" &&
+        c.body.confirm === true &&
+        c.body.arguments.skill_id === "skill-alpha" &&
+        c.body.arguments.note === "Candidate B preserves edge-case error handling cleanly."
+    ),
+    "Textarea blur must dispatch save_eval_feedback"
+  );
+  passed += 1;
+  console.log("ok - ui://hugur/skill-eval-viewer patches in place preserving textarea and saves feedback on blur");
+
+  // 4d. ui://hugur/eval-replay-matrix
+  const erContainer = makeStrictFakeEl("div");
+  nativeHost._activeUri = "ui://hugur/eval-replay-matrix";
+  nativeHost._nativeEl = erContainer;
+  nativeHost._viewCache = null;
+  nativeHost._renderBuiltinPane(erContainer, "ui://hugur/eval-replay-matrix", {
+    status: "PASS",
+    summary: { suite: "overmind-v2", pass_rate: "100%" },
+    trajectories: [{ trace_id: "tr-01", status: "PASS", latency_ms: 420, steps: 5 }],
+    comparisons: [{ case: "SQL guard", baseline: "0.80", candidate: "0.95", delta: "+0.15", winner: "CANDIDATE" }],
+  });
+  const erTexts = [];
+  let erDetails = null;
+  walkTree(erContainer, (node) => {
+    if (node.tagName === "DETAILS") erDetails = node;
+    if (node.textContent) erTexts.push(node.textContent);
+  });
+  assert.ok(erTexts.some((t) => t.includes("tr-01")), "Eval replay matrix must render trajectory rows");
+  assert.ok(erTexts.some((t) => t.includes("SQL guard")), "Eval replay matrix must render paired comparison rows");
+  assert.ok(erDetails && !erDetails.open, "Eval replay matrix raw JSON disclosure must start collapsed");
+  passed += 1;
+  console.log("ok - ui://hugur/eval-replay-matrix renders trajectories, paired eval rows, and collapsed raw JSON");
+
   console.log(`\nSUCCESS: ${passed} JavaScript MCP App Host CSP tests passed.`);
 })().catch((err) => {
   console.error(err);

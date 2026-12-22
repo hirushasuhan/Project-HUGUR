@@ -51,9 +51,11 @@ def _run_node_harness(script: str) -> dict:
     if not node_bin:
         raise unittest.SkipTest("node binary not available in test environment")
     proc = subprocess.run(
-        [node_bin, "-e", script],
+        [node_bin, "-"],
+        input=script,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=20,
         check=False,
     )
@@ -365,6 +367,7 @@ class TestMultimodalAttachments(unittest.TestCase):
         # 2. Frontend sanitizer and tray/message renderers must reject SVG/JS URIs
         #    and HTML-escape malicious filenames and truncation reasons
         app_js = (_REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        markdown_core_js_path = str(_REPO_ROOT / "desktop" / "ui" / "markdown_core.js")
         funcs = "\n".join(
             _extract_js_function(app_js, fn)
             for fn in (
@@ -385,9 +388,11 @@ class TestMultimodalAttachments(unittest.TestCase):
             )
         )
         harness = f"""
+const fs = require('fs');
 const vm = require('vm');
 const trayEl = {{ innerHTML: '', classList: {{ add(){{}}, remove(){{}}, toggle(){{}} }}, querySelectorAll() {{ return []; }} }};
 const ctx = {{
+  window: {{}},
   chatAttachmentsTray: trayEl,
   document: {{
     createElement() {{ return {{ textContent: '', get innerHTML() {{ return String(this.textContent).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }} }}; }},
@@ -418,7 +423,9 @@ const ctx = {{
     }}
   ]
 }};
-vm.runInNewContext({json.dumps(funcs)} + `
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({json.dumps(markdown_core_js_path)}, 'utf8'), ctx);
+vm.runInContext({json.dumps(funcs)} + `
   const svgOk = isSafeImageDataUrl('data:image/svg+xml;base64,PHN2Zz4=');
   const jsOk = isSafeImageDataUrl('javascript:alert(1)');
   const quoteOk = isSafeImageDataUrl('data:image/png;base64,AAAA" onerror="alert(1)');

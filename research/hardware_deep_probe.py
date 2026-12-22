@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import platform
 import shutil
@@ -1088,6 +1089,55 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
     return {"available": bool(devices), "source": source, "gpus": devices}
 
 
+def _query_gpu_vram_via_nvml() -> Optional[Dict[str, Any]]:
+    """Lightweight memory-only NVML probe (device count + nvmlDeviceGetMemoryInfo only).
+
+    Avoids utilization, thermal, power, clock, throttle, and per-PID process
+    queries on live VRAM telemetry ticks.
+    """
+    lib, _err = _load_nvml_dll()
+    if lib is None:
+        return None
+    count = ctypes.c_uint(0)
+    try:
+        if lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or count.value == 0:
+            return {
+                "available": False,
+                "source": "nvml",
+                "gpus": [],
+                "error": "no_nvidia_devices",
+            }
+    except Exception:
+        return None
+
+    devices: List[Dict[str, Any]] = []
+    for idx in range(min(int(count.value), 8)):
+        handle = ctypes.c_void_p()
+        if lib.nvmlDeviceGetHandleByIndex_v2(idx, ctypes.byref(handle)) != 0:
+            continue
+
+        mem = _NvmlMemory()
+        vram_tot = vram_used = vram_free = None
+        if lib.nvmlDeviceGetMemoryInfo(handle, ctypes.byref(mem)) == 0:
+            vram_tot = round(mem.total / MiB, 1)
+            vram_used = round(mem.used / MiB, 1)
+            vram_free = round(mem.free / MiB, 1)
+
+        devices.append(
+            {
+                "index": idx,
+                "vendor": "nvidia",
+                "backend": "cuda",
+                "vram_total_mb": vram_tot,
+                "vram_used_mb": vram_used,
+                "vram_free_mb": vram_free,
+            }
+        )
+
+    source = "win32-nvml" if sys.platform == "win32" else "linux-nvml"
+    return {"available": bool(devices), "source": source, "gpus": devices}
+
+
 def _lookup_process_basename(pid: int, nvml_lib: Any = None) -> str:
     if nvml_lib is not None and hasattr(nvml_lib, "nvmlSystemGetProcessName"):
         buf = ctypes.create_string_buffer(128)
@@ -1197,6 +1247,88 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
         return res
     except Exception:
         return None
+
+
+def _extract_max_nvidia_vram_metrics(
+    probe_res: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Extracts total, used, free VRAM (MB), and utilization percentage for the largest NVIDIA GPU."""
+    if not isinstance(probe_res, dict):
+        return None
+    gpus = probe_res.get("gpus")
+    if not isinstance(gpus, list):
+        return None
+
+    def _opt_nonneg_float(raw: Any) -> Optional[float]:
+        if raw is None or isinstance(raw, bool):
+            return None
+        try:
+            parsed = float(raw)
+        except (TypeError, ValueError):
+            return None
+        if math.isfinite(parsed) and parsed >= 0:
+            return parsed
+        return None
+
+    best: Optional[Dict[str, Any]] = None
+    for gpu in gpus:
+        if not isinstance(gpu, dict):
+            continue
+        vendor = str(gpu.get("vendor") or "").strip().lower()
+        if vendor and vendor != "nvidia":
+            continue
+        total_f = _opt_nonneg_float(gpu.get("vram_total_mb"))
+        if total_f is None or total_f <= 0:
+            continue
+        total_mb = int(total_f)
+        if total_mb <= 0:
+            continue
+        used_f = _opt_nonneg_float(gpu.get("vram_used_mb"))
+        free_f = _opt_nonneg_float(gpu.get("vram_free_mb"))
+        used_mb = int(round(used_f)) if used_f is not None else None
+        free_mb = int(round(free_f)) if free_f is not None else None
+        if used_mb is not None and free_mb is None:
+            free_mb = max(0, total_mb - used_mb)
+        elif free_mb is not None and used_mb is None:
+            used_mb = max(0, total_mb - free_mb)
+        used_pct = (
+            round(min(100.0, max(0.0, (used_mb / float(total_mb)) * 100.0)), 1)
+            if used_mb is not None
+            else 0.0
+        )
+        cand: Dict[str, Any] = {
+            "vram_total_mb": total_mb,
+            "vram_used_mb": used_mb,
+            "vram_free_mb": free_mb,
+            "vram_used_pct": used_pct,
+        }
+        if best is None or int(cand["vram_total_mb"]) > int(best["vram_total_mb"]):
+            best = cand
+    return best
+
+
+_ORIG_QUERY_GPUS_VIA_NVML = _query_gpus_via_nvml
+
+
+def probe_nvidia_vram_metrics() -> Optional[Dict[str, Any]]:
+    """Queries NVML (memory-only) then cached/hardened nvidia-smi for the largest NVIDIA GPU's VRAM metrics."""
+    if sys.platform != "win32" and not sys.platform.startswith("linux"):
+        return None
+    try:
+        if _query_gpus_via_nvml is not _ORIG_QUERY_GPUS_VIA_NVML:
+            nvml_res = _query_gpus_via_nvml()
+        else:
+            nvml_res = _query_gpu_vram_via_nvml()
+    except Exception:
+        nvml_res = None
+    metrics = _extract_max_nvidia_vram_metrics(nvml_res)
+    if metrics is not None:
+        return metrics
+    try:
+        smi_res = _query_gpus_via_nvidia_smi()
+    except Exception:
+        smi_res = None
+    return _extract_max_nvidia_vram_metrics(smi_res)
 
 
 def _read_int_file(path: Path) -> Optional[int]:

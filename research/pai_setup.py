@@ -1102,10 +1102,6 @@ class CancelToken:
     def is_cancelled(self) -> bool:
         return self._cancelled.is_set()
 
-    def raise_if_cancelled(self) -> None:
-        if self._cancelled.is_set():
-            raise DownloadCancelledError("Download cancelled by user")
-
 
 class PullProgressTracker:
     """
@@ -1805,7 +1801,6 @@ class ProgressEmitter:
         "done",
         "error",
     }
-    P3_EVENTS = SUPPORTED_EVENTS  # Backward compatibility alias
 
     def __init__(self, enabled: bool = False):
         self.enabled = enabled
