@@ -5728,6 +5728,11 @@ def _handle_get_model_load_config(
     ok_m, err_m = _validate_model_name_param(model_name)
     if not ok_m:
         return 400, {"success": False, "error": err_m}
+    if ".." in model_name or "\\" in model_name or model_name.startswith("/"):
+        return 400, {
+            "success": False,
+            "error": "Invalid model name: path traversal rejected.",
+        }
 
     _, saved_override = _lookup_saved_model_load_override(cfg_d, model_name)
     preview_ovr: Dict[str, Any] = dict(saved_override)
@@ -5870,6 +5875,11 @@ def _handle_post_model_load_config(
     ok_m, err_m = _validate_model_name_param(model_name)
     if not ok_m:
         return 400, {"success": False, "error": err_m}
+    if ".." in model_name or "\\" in model_name or model_name.startswith("/"):
+        return 400, {
+            "success": False,
+            "error": "Invalid model name: path traversal rejected.",
+        }
 
     gguf_path, size_gb = _resolve_gguf_model_metadata(model_name)
     try:
@@ -7294,7 +7304,11 @@ def _preload_coordinator_loop() -> None:
                     _PRELOAD_WORKER_ACTIVE = False
                     _PRELOAD_WORKER_THREAD = None
                     return
-                gen, model_name, runtime, gguf_path, force_restart = req
+                if len(req) == 5:
+                    gen, model_name, runtime, gguf_path, force_restart = req
+                else:
+                    gen, model_name, runtime, gguf_path = req
+                    force_restart = False
             _publish_memory_status_event()
             _wake_runtime_lifecycle_waiters()
             preload_failed = False
