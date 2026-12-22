@@ -20,6 +20,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -959,6 +960,142 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                     self.assertEqual(output_text, expected_line)
                 finally:
                     gh_out.unlink(missing_ok=True)
+
+    def test_all_discovered_browser_tests_and_axe_lockfiles_trigger_desktop_ci(
+        self,
+    ) -> None:
+        import ci_gate_runner
+
+        discovered = ci_gate_runner.discover_browser_test_files(REPO_ROOT)
+        self.assertGreaterEqual(
+            len(discovered),
+            21,
+            f"Expected at least 21 discovered Playwright modules, got {len(discovered)}",
+        )
+        for test_file in discovered:
+            rel_path = test_file.relative_to(REPO_ROOT).as_posix()
+            with self.subTest(browser_test=rel_path):
+                res = self.helper.evaluate_changed_files(
+                    [rel_path], repo_root=REPO_ROOT, rules=self.rules
+                )
+                self.assertTrue(
+                    res.desktop,
+                    f"Discovered browser test {rel_path!r} must trigger Desktop CI",
+                )
+                self.assertFalse(res.fail_open)
+                self.assertEqual(
+                    res.matches,
+                    ((rel_path, "browser_suite:discover_browser_test_files"),),
+                )
+
+        for axe_file in ("tools/axe/package.json", "tools/axe/package-lock.json"):
+            with self.subTest(axe_file=axe_file):
+                res = self.helper.evaluate_changed_files(
+                    [axe_file], repo_root=REPO_ROOT, rules=self.rules
+                )
+                self.assertTrue(
+                    res.desktop,
+                    f"Axe dependency file {axe_file!r} must trigger Desktop CI",
+                )
+                self.assertFalse(res.fail_open)
+                self.assertEqual(res.matches, ((axe_file, "explicit:tools/axe/**"),))
+
+    def test_dynamic_discovery_picks_up_new_playwright_tests_without_hardcoding(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._create_synthetic_repo(root)
+            (root / "tests").mkdir(parents=True, exist_ok=True)
+            (root / "research" / "tests").mkdir(parents=True, exist_ok=True)
+
+            (root / "tests" / "test_synthetic_browser_suite.py").write_text(
+                "from playwright.sync_api import sync_playwright\n",
+                encoding="utf-8",
+            )
+            (
+                root / "research" / "tests" / "test_synthetic_research_browser.py"
+            ).write_text(
+                "import playwright_test_helper\n",
+                encoding="utf-8",
+            )
+            (root / "tests" / "test_synthetic_unit_only.py").write_text(
+                "import unittest\n",
+                encoding="utf-8",
+            )
+
+            for browser_path in (
+                "tests/test_synthetic_browser_suite.py",
+                "research/tests/test_synthetic_research_browser.py",
+            ):
+                with self.subTest(browser_path=browser_path):
+                    res = self.helper.evaluate_changed_files(
+                        [browser_path], repo_root=root
+                    )
+                    self.assertTrue(res.desktop)
+                    self.assertFalse(res.fail_open)
+                    self.assertEqual(
+                        res.matches,
+                        ((browser_path, "browser_suite:discover_browser_test_files"),),
+                    )
+
+            non_browser = self.helper.evaluate_changed_files(
+                ["tests/test_synthetic_unit_only.py"], repo_root=root
+            )
+            self.assertFalse(non_browser.desktop)
+            self.assertFalse(non_browser.fail_open)
+
+    def test_deleted_browser_test_paths_trigger_desktop_ci(self) -> None:
+        deleted_test_paths = (
+            "tests/test_deleted_browser_suite.py",
+            "tests/nested/test_deleted_nested_suite.py",
+            "research/tests/test_deleted_research_suite.py",
+        )
+        for path in deleted_test_paths:
+            with self.subTest(deleted_path=path):
+                res = self.helper.evaluate_changed_files(
+                    [path], repo_root=REPO_ROOT, rules=self.rules
+                )
+                self.assertTrue(
+                    res.desktop,
+                    f"Deleted test path {path!r} must trigger Desktop CI",
+                )
+                self.assertFalse(res.fail_open)
+                self.assertEqual(
+                    res.matches, ((path, "deleted_test:potential_browser_suite"),)
+                )
+
+        # Negative controls: deleted non-test files and existing non-Playwright tests
+        # must remain desktop=False.
+        non_matching_paths = (
+            "tests/deleted_notes.md",
+            "tests/helper_removed.py",
+            "research/tests/conftest_removed.py",
+            "research/tests/test_claims.py",
+        )
+        for path in non_matching_paths:
+            with self.subTest(non_matching_path=path):
+                res = self.helper.evaluate_changed_files(
+                    [path], repo_root=REPO_ROOT, rules=self.rules
+                )
+                self.assertFalse(
+                    res.desktop,
+                    f"Path {path!r} must not trigger Desktop CI (matches={res.matches})",
+                )
+                self.assertFalse(res.fail_open)
+
+    def test_fail_open_when_browser_test_discovery_raises(self) -> None:
+        import ci_gate_runner
+
+        with mock.patch.object(
+            ci_gate_runner,
+            "discover_browser_test_files",
+            side_effect=RuntimeError("synthetic discovery failure"),
+        ):
+            res = self.helper.evaluate_changed_files(["README.md"], repo_root=REPO_ROOT)
+        self.assertTrue(res.desktop)
+        self.assertTrue(res.fail_open)
+        self.assertIn("synthetic discovery failure", res.reason)
 
 
 class TestMasterRulesetAndDocs(unittest.TestCase):
