@@ -64,6 +64,7 @@ def _run_app_js_eval(script_body: str) -> dict:
         const fs = require("fs");
         const vm = require("vm");
         const appSrc = fs.readFileSync({json.dumps(str(UI_DIR / "app.js"))}, "utf8");
+        const markdownCoreSrc = fs.readFileSync({json.dumps(str(UI_DIR / "markdown_core.js"))}, "utf8");
         const openuiSrc = fs.readFileSync({json.dumps(str(UI_DIR / "openui_host.js"))}, "utf8");
 
         function extractFunction(src, name) {{
@@ -100,6 +101,7 @@ def _run_app_js_eval(script_body: str) -> dict:
         const currentDeliverables = {{}};
         const SVG_ICONS = {{ dev: "<svg></svg>" }};
         const context = vm.createContext({{
+          window: {{}},
           console,
           Array,
           Object,
@@ -113,6 +115,7 @@ def _run_app_js_eval(script_body: str) -> dict:
           currentDeliverables,
           SVG_ICONS,
         }});
+        vm.runInContext(markdownCoreSrc, context);
         vm.runInContext(extracted, context);
         {script_body}
         """
@@ -341,17 +344,27 @@ class TestScrollAndTableAccessibility(unittest.TestCase):
             fallback_match, "_renderFallback not found in openui_host.js"
         )
         assert fallback_match is not None
-        pre_match = re.search(r"<pre\b[^>]*></pre>", fallback_match.group("body"))
-        self.assertIsNotNone(
-            pre_match, "Fallback <pre> template not found in _renderFallback"
-        )
-        assert pre_match is not None
-        fallback_parsed = _parse_html(pre_match.group(0))
-        fallback_pres = fallback_parsed.by_tag("pre")
-        self.assertEqual(len(fallback_pres), 1)
-        self._assert_scroll_region(fallback_pres[0][0])
+        fallback_body = fallback_match.group("body")
         self.assertIn(
-            "hugur-openui-source-pre", fallback_pres[0][0].get("class", "").split()
+            'document.createElement("pre")',
+            fallback_body,
+            "Fallback <pre> element creation not found in _renderFallback",
+        )
+        class_match = re.search(r'pre\.className\s*=\s*"([^"]+)"', fallback_body)
+        self.assertIsNotNone(
+            class_match,
+            "Fallback <pre> className assignment not found in _renderFallback",
+        )
+        assert class_match is not None
+        fallback_pre_attrs: dict[str, str] = {"class": class_match.group(1)}
+        for attr_match in re.finditer(
+            r'pre\.setAttribute\(\s*"([^"]+)"\s*,\s*"([^"]*)"\s*\)',
+            fallback_body,
+        ):
+            fallback_pre_attrs[attr_match.group(1)] = attr_match.group(2)
+        self._assert_scroll_region(fallback_pre_attrs)
+        self.assertIn(
+            "hugur-openui-source-pre", fallback_pre_attrs.get("class", "").split()
         )
 
     def test_helpers_escape_untrusted_accessible_labels_and_captions(self) -> None:

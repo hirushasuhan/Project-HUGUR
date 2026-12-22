@@ -20,7 +20,7 @@ Verifies:
 """
 
 import json
-import os
+import sys
 import threading
 import unittest
 from collections import Counter
@@ -31,20 +31,20 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
-REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-try:
-    from playwright.sync_api import sync_playwright
-
-    HAS_PLAYWRIGHT = True
-except Exception:
-    HAS_PLAYWRIGHT = False
+from tools.playwright_test_helper import (  # noqa: E402
+    start_playwright_chromium,
+    stop_playwright_chromium,
+)
 
 
 class _DesktopHtmlInspector(HTMLParser):
     def __init__(self):
         super().__init__()
         self.ids = []
+        self.elements_by_id = {}
         self.modals = []
         self.buttons = []
         self._cur_btn = None
@@ -55,6 +55,7 @@ class _DesktopHtmlInspector(HTMLParser):
         line = self.getpos()[0]
         if "id" in d:
             self.ids.append((d["id"], tag, line))
+            self.elements_by_id[d["id"]] = (tag, d, line)
         cls = d.get("class", "")
         if "modal-backdrop" in cls.split():
             self.modals.append((line, d))
@@ -154,11 +155,11 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
         self.assertIn("btn-toggle-key-visibility", self.all_id_set)
         self.assertIn("btn-toggle-modal-key-visibility", self.all_id_set)
 
-    def test_all_12_modals_have_required_dialog_aria_attributes(self):
+    def test_all_15_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
-            13,
-            f"Expected 13 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+            15,
+            f"Expected 15 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
         alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
         expected_describedby = {
@@ -166,6 +167,7 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
             "api-key-remove-modal": "remove-key-modal-desc",
             "online-consent-modal": "online-consent-lead",
             "pai-dialog-modal": "pai-dialog-message",
+            "mcp-secret-modal": "mcp-secret-storage-notice",
         }
         for line, attrs in self.inspector.modals:
             modal_id = attrs.get("id", f"<line {line}>")
@@ -228,54 +230,84 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
                     f"Decorative <svg> inside icon-only button {btn_id} (L{btn['line']}) missing aria-hidden='true'",
                 )
 
+    def test_mcp_inspector_server_strip_omits_static_tablist_role(self):
+        # Empty/loading placeholder div inside #mcp-inspector-server-strip must not
+        # be wrapped in static role="tablist" (WCAG 2.2 SC 1.3.1 / aria-required-children).
+        import re
 
-@unittest.skipUnless(
-    HAS_PLAYWRIGHT or REQUIRE_BROWSER_TESTS,
-    "playwright is required for live browser behavioral checks",
-)
+        m = re.search(
+            r'<div[^>]*\bid="mcp-inspector-server-strip"[^>]*>',
+            self.html_text,
+        )
+        self.assertIsNotNone(m, "#mcp-inspector-server-strip not found in index.html")
+        tag = m.group(0)
+        self.assertNotIn('role="tablist"', tag)
+        self.assertNotIn('aria-label="Configured MCP Servers"', tag)
+
+    def test_command_palette_combobox_and_listbox_aria_attributes(self):
+        self.assertIn("command-palette-input", self.inspector.elements_by_id)
+        self.assertIn("command-palette-list", self.inspector.elements_by_id)
+        _, input_attrs, _ = self.inspector.elements_by_id["command-palette-input"]
+        _, list_attrs, _ = self.inspector.elements_by_id["command-palette-list"]
+        self.assertEqual(input_attrs.get("role"), "combobox")
+        self.assertEqual(input_attrs.get("aria-autocomplete"), "list")
+        self.assertEqual(input_attrs.get("aria-expanded"), "false")
+        self.assertEqual(input_attrs.get("aria-controls"), "command-palette-list")
+        self.assertTrue((input_attrs.get("aria-label") or "").strip())
+        self.assertEqual(list_attrs.get("role"), "listbox")
+        self.assertTrue((list_attrs.get("aria-label") or "").strip())
+
+
 class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not HAS_PLAYWRIGHT:
-            raise AssertionError(
-                "HUGUR_REQUIRE_BROWSER_TESTS=1 is set, but playwright is not installed."
+        cls.pw = None
+        cls.browser = None
+        cls.server = None
+        cls.pw, cls.browser = start_playwright_chromium()
+        try:
+            cls.server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), _MockDesktopBridgeHandler
             )
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockDesktopBridgeHandler)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
+            cls.port = cls.server.server_address[1]
+            cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+            cls.thread.start()
 
-        cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(headless=True)
-        cls.page = cls.browser.new_page(viewport={"width": 1280, "height": 860})
-        cls.page.add_init_script(
-            f"window.__HUGUR_API_BASE__ = 'http://127.0.0.1:{cls.port}';"
-        )
-        cls.page.goto(
-            f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
-        )
-        # Wait for DOMContentLoaded startup handlers to wire modals and controller
-        cls.page.wait_for_function(
-            "() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'",
-            timeout=15000,
-        )
-        # Hide startup overlay if still visible and pin mock API base
-        cls.page.evaluate(
-            """() => {
-                const ov = document.getElementById('startup-resource-overlay');
-                if (ov) ov.style.display = 'none';
-                window.__HUGUR_API_BASE__ = window.location.origin;
-            }"""
-        )
+            cls.page = cls.browser.new_page(viewport={"width": 1280, "height": 860})
+            cls.page.add_init_script(
+                f"window.__HUGUR_API_BASE__ = 'http://127.0.0.1:{cls.port}';"
+            )
+            cls.page.goto(
+                f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
+            )
+            # Wait for DOMContentLoaded startup handlers to wire modals and controller
+            cls.page.wait_for_function(
+                "() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'",
+                timeout=15000,
+            )
+            # Hide startup overlay if still visible and pin mock API base
+            cls.page.evaluate(
+                """() => {
+                    const ov = document.getElementById('startup-resource-overlay');
+                    if (ov) ov.style.display = 'none';
+                    window.__HUGUR_API_BASE__ = window.location.origin;
+                }"""
+            )
+        except BaseException:
+            cls.tearDownClass()
+            raise
 
     @classmethod
     def tearDownClass(cls):
-        try:
-            cls.browser.close()
-        finally:
-            cls.pw.stop()
+        stop_playwright_chromium(
+            getattr(cls, "pw", None), getattr(cls, "browser", None)
+        )
+        cls.browser = None
+        cls.pw = None
+        if getattr(cls, "server", None):
             cls.server.shutdown()
             cls.server.server_close()
+            cls.server = None
 
     def _is_hidden(self, modal_id):
         return self.page.evaluate(
@@ -720,10 +752,19 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
                 const titlebar = document.getElementById('desktop-titlebar');
                 const appContainer = document.querySelector('.app-container');
                 const toastContainer = document.getElementById('toast-container');
+                const politeLive = document.getElementById('hugur-a11y-live-polite');
+                const assertiveLive = document.getElementById('hugur-a11y-live-assertive');
 
                 const titlebarInertOnOpen = Boolean(titlebar && titlebar.inert && titlebar.hasAttribute('inert'));
                 const appInertOnOpen = Boolean(appContainer && appContainer.inert && appContainer.hasAttribute('inert'));
                 const toastNonInertOnOpen = Boolean(toastContainer && !toastContainer.inert && !toastContainer.hasAttribute('inert'));
+                const politeNonInertOnOpen = Boolean(politeLive && !politeLive.inert && !politeLive.hasAttribute('inert'));
+                const assertiveNonInertOnOpen = Boolean(assertiveLive && !assertiveLive.inert && !assertiveLive.hasAttribute('inert'));
+                const exemptAttrsValid = Boolean(
+                    toastContainer?.getAttribute('data-a11y-inert-exempt') === 'true' &&
+                    politeLive?.getAttribute('data-a11y-inert-exempt') === 'true' &&
+                    assertiveLive?.getAttribute('data-a11y-inert-exempt') === 'true'
+                );
 
                 // Negative control: attempting to focus background control while modal is open
                 bgBtn.focus();
@@ -747,6 +788,8 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
                 const m2 = document.getElementById('pai-dialog-modal');
                 const lowerModalInertWhenStacked = Boolean(m1.inert && m1.hasAttribute('inert'));
                 const toastStillNonInertStacked = Boolean(!toastContainer.inert && !toastContainer.hasAttribute('inert'));
+                const politeStillNonInertStacked = Boolean(politeLive && !politeLive.inert && !politeLive.hasAttribute('inert'));
+                const assertiveStillNonInertStacked = Boolean(assertiveLive && !assertiveLive.inert && !assertiveLive.hasAttribute('inert'));
 
                 // Close stacked #pai-dialog-modal -> #api-key-modal un-inerted, .app-container still inert
                 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
@@ -771,12 +814,17 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
                     titlebarInertOnOpen,
                     appInertOnOpen,
                     toastNonInertOnOpen,
+                    politeNonInertOnOpen,
+                    assertiveNonInertOnOpen,
+                    exemptAttrsValid,
                     activeStayedInModal,
                     bgHasFocus,
                     bgClicks,
                     toastInteractive,
                     lowerModalInertWhenStacked,
                     toastStillNonInertStacked,
+                    politeStillNonInertStacked,
+                    assertiveStillNonInertStacked,
                     lowerModalUninertAfterPop,
                     appStillInertAfterPop,
                     titlebarInertAfterClose,
@@ -822,12 +870,17 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(state["titlebarInertOnOpen"])
         self.assertTrue(state["appInertOnOpen"])
         self.assertTrue(state["toastNonInertOnOpen"])
+        self.assertTrue(state["politeNonInertOnOpen"])
+        self.assertTrue(state["assertiveNonInertOnOpen"])
+        self.assertTrue(state["exemptAttrsValid"])
         self.assertTrue(state["activeStayedInModal"])
         self.assertFalse(state["bgHasFocus"])
         self.assertEqual(state["bgClicks"], 0)
         self.assertTrue(state["toastInteractive"])
         self.assertTrue(state["lowerModalInertWhenStacked"])
         self.assertTrue(state["toastStillNonInertStacked"])
+        self.assertTrue(state["politeStillNonInertStacked"])
+        self.assertTrue(state["assertiveStillNonInertStacked"])
         self.assertTrue(state["lowerModalUninertAfterPop"])
         self.assertTrue(state["appStillInertAfterPop"])
         self.assertFalse(state["titlebarInertAfterClose"])
@@ -835,6 +888,237 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(state["branchesInertPreserved"])
         self.assertTrue(state["m2Hidden"])
         self.assertTrue(state["m1Hidden"])
+
+    def test_live_regions_stay_non_inert_and_exposed_in_cdp_ax_tree_during_modals(
+        self,
+    ):
+        def _find_non_ignored_static_text(cdp_session, expected_text):
+            tree = cdp_session.send("Accessibility.getFullAXTree")
+            matches = []
+            for node in tree.get("nodes", []):
+                if node.get("ignored"):
+                    continue
+                role = (node.get("role") or {}).get("value")
+                name = (node.get("name") or {}).get("value")
+                if role == "StaticText" and name == expected_text:
+                    matches.append(node)
+            return matches
+
+        # 1. Verify inert-exemption contract across single managed dialogs and #chat-interactive-dock
+        dialog_checks = self.page.evaluate(
+            """async () => {
+                const results = [];
+                const checkLiveSurfaces = () => {
+                    const polite = document.getElementById('hugur-a11y-live-polite');
+                    const assertive = document.getElementById('hugur-a11y-live-assertive');
+                    const toast = document.getElementById('toast-container');
+                    return {
+                        exemptAttr: window.HugurA11y?.INERT_EXEMPT_ATTR || null,
+                        politeNonInert: Boolean(polite && !polite.inert && !polite.hasAttribute('inert')),
+                        assertiveNonInert: Boolean(assertive && !assertive.inert && !assertive.hasAttribute('inert')),
+                        toastNonInert: Boolean(toast && !toast.inert && !toast.hasAttribute('inert')),
+                        politeRole: polite?.getAttribute('role') || null,
+                        politeLive: polite?.getAttribute('aria-live') || null,
+                        assertiveRole: assertive?.getAttribute('role') || null,
+                        assertiveLive: assertive?.getAttribute('aria-live') || null,
+                    };
+                };
+
+                for (const modalId of [
+                    'command-palette-modal',
+                    'model-install-modal',
+                    'update-modal',
+                    'api-key-modal',
+                ]) {
+                    const m = document.getElementById(modalId);
+                    m.classList.remove('hidden');
+                    m.style.display = 'flex';
+                    await new Promise(r => setTimeout(r, 30));
+                    const appInert = Boolean(document.querySelector('.app-container')?.inert);
+                    results.push({ id: modalId, bgInert: appInert, ...checkLiveSurfaces() });
+                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                    await new Promise(r => setTimeout(r, 30));
+                }
+
+                const dock = document.getElementById('chat-interactive-dock');
+                dock.classList.remove('hidden');
+                await new Promise(r => setTimeout(r, 30));
+                const titlebarInert = Boolean(document.getElementById('desktop-titlebar')?.inert);
+                results.push({ id: 'chat-interactive-dock', bgInert: titlebarInert, ...checkLiveSurfaces() });
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 30));
+
+                return results;
+            }"""
+        )
+
+        for entry in dialog_checks:
+            self.assertEqual(
+                entry["exemptAttr"],
+                "data-a11y-inert-exempt",
+                f"Unexpected INERT_EXEMPT_ATTR for {entry['id']}",
+            )
+            self.assertTrue(entry["bgInert"], f"Background not inert for {entry['id']}")
+            self.assertTrue(
+                entry["politeNonInert"], f"Polite region marked inert for {entry['id']}"
+            )
+            self.assertTrue(
+                entry["assertiveNonInert"],
+                f"Assertive region marked inert for {entry['id']}",
+            )
+            self.assertTrue(
+                entry["toastNonInert"],
+                f"Toast container marked inert for {entry['id']}",
+            )
+            self.assertEqual(entry["politeRole"], "status")
+            self.assertEqual(entry["politeLive"], "polite")
+            self.assertEqual(entry["assertiveRole"], "alert")
+            self.assertEqual(entry["assertiveLive"], "assertive")
+
+        # 2. Verify Chromium CDP Accessibility.getFullAXTree exposes non-ignored StaticText
+        #    for progress milestones, polite status, and assertive alerts during single and stacked modals
+        cdp = self.page.context.new_cdp_session(self.page)
+        try:
+            cdp.send("Accessibility.enable")
+
+            # Single modal: #model-install-modal + announceProgressMilestone()
+            self.page.evaluate(
+                """() => {
+                    const m = document.getElementById('model-install-modal');
+                    m.classList.remove('hidden');
+                    m.style.display = 'flex';
+                }"""
+            )
+            self.page.wait_for_function(
+                "() => Boolean(document.querySelector('.app-container')?.inert)"
+            )
+            self.page.evaluate(
+                """() => {
+                    window.HugurA11y.resetProgressMilestones('cdp-test-model');
+                    window.HugurA11y.announceProgressMilestone('cdp-test-model', {
+                        label: 'Llama3',
+                        status: 'progress',
+                        pct: 50,
+                    });
+                }"""
+            )
+            self.page.wait_for_function(
+                "() => document.getElementById('hugur-a11y-live-polite')?.textContent === 'Llama3: 50% complete.'"
+            )
+            milestone_nodes = _find_non_ignored_static_text(
+                cdp, "Llama3: 50% complete."
+            )
+            self.assertGreater(
+                len(milestone_nodes),
+                0,
+                "Expected non-ignored StaticText node in AXTree for progress milestone while #model-install-modal is open",
+            )
+            focus_in_install_modal = self.page.evaluate(
+                "() => document.getElementById('model-install-modal').contains(document.activeElement)"
+            )
+            self.assertTrue(focus_in_install_modal)
+
+            self.page.evaluate(
+                "() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"
+            )
+            self.page.wait_for_function(
+                "() => !document.querySelector('.app-container')?.inert"
+            )
+
+            # Stacked modals: #pai-dialog-modal over #api-key-modal + announceStatus() & announceAlert()
+            self.page.evaluate(
+                """() => {
+                    const m1 = document.getElementById('api-key-modal');
+                    m1.classList.remove('hidden');
+                    m1.style.display = 'flex';
+                    window.__stackedLivePromise = showPaiConfirm({
+                        title: 'Confirm Key Update',
+                        message: 'Proceed with stacked modal live-region verification?',
+                    });
+                }"""
+            )
+            self.page.wait_for_function(
+                """() => Boolean(
+                    document.getElementById('api-key-modal')?.inert &&
+                    !document.getElementById('pai-dialog-modal')?.classList.contains('hidden')
+                )"""
+            )
+            self.page.evaluate(
+                """() => {
+                    window.HugurA11y.announceStatus('Stacked status confirmation', {
+                        force: true,
+                        throttleMs: 0,
+                    });
+                    window.HugurA11y.announceAlert('Stacked error alert message', {
+                        force: true,
+                    });
+                }"""
+            )
+            self.page.wait_for_function(
+                """() => (
+                    document.getElementById('hugur-a11y-live-polite')?.textContent === 'Stacked status confirmation' &&
+                    document.getElementById('hugur-a11y-live-assertive')?.textContent === 'Stacked error alert message'
+                )"""
+            )
+            status_nodes = _find_non_ignored_static_text(
+                cdp, "Stacked status confirmation"
+            )
+            alert_nodes = _find_non_ignored_static_text(
+                cdp, "Stacked error alert message"
+            )
+            self.assertGreater(
+                len(status_nodes),
+                0,
+                "Expected non-ignored StaticText node for announceStatus() during stacked modals",
+            )
+            self.assertGreater(
+                len(alert_nodes),
+                0,
+                "Expected non-ignored StaticText node for announceAlert() during stacked modals",
+            )
+            focus_in_stacked_modal = self.page.evaluate(
+                "() => document.getElementById('pai-dialog-modal').contains(document.activeElement)"
+            )
+            self.assertTrue(focus_in_stacked_modal)
+
+            # Negative control: forcing inert=true on #hugur-a11y-live-polite removes its StaticText from non-ignored AXTree nodes
+            self.page.evaluate(
+                """() => {
+                    const polite = document.getElementById('hugur-a11y-live-polite');
+                    polite.inert = true;
+                    polite.setAttribute('inert', '');
+                }"""
+            )
+            inert_status_nodes = _find_non_ignored_static_text(
+                cdp, "Stacked status confirmation"
+            )
+            self.assertEqual(
+                len(inert_status_nodes),
+                0,
+                "Negative control failed: inert live region must not expose non-ignored StaticText in AXTree",
+            )
+            self.page.evaluate(
+                """() => {
+                    const polite = document.getElementById('hugur-a11y-live-polite');
+                    polite.inert = false;
+                    polite.removeAttribute('inert');
+                }"""
+            )
+
+            # Cleanly close both stacked modals
+            self.page.evaluate(
+                """async () => {
+                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                    if (window.__stackedLivePromise) await window.__stackedLivePromise;
+                    await new Promise(r => setTimeout(r, 20));
+                    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                }"""
+            )
+            self.page.wait_for_function(
+                "() => !document.querySelector('.app-container')?.inert"
+            )
+        finally:
+            cdp.detach()
 
     def test_destructive_modals_never_default_focus_destructive_confirm_button(self):
         # 1. Static destructive modals (#model-delete-confirm-modal and #api-key-remove-modal)
@@ -942,23 +1226,17 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
     def test_chat_interactive_dock_focus_trap_inert_isolation_and_escape_restoration(
         self,
     ):
-        # #chat-interactive-dock (role="dialog") hosts HITL permission prompts and agent
-        # clarification questions; it must be managed by setupModalAccessibilityController().
+        # #chat-interactive-dock (role="dialog") hosts agent clarification questions;
+        # it must be managed by setupModalAccessibilityController().
         res = self.page.evaluate(
             """async () => {
                 const trigger = document.getElementById('chat-input');
                 trigger.focus();
 
-                showChatPermissionDock(
-                    {
-                        action_id: 'act-a11y-1',
-                        title: 'Run shell command',
-                        command: 'echo hello',
-                        safety: 'Verify command before approving.',
-                        options: ['Approve once', 'Deny'],
-                    },
-                    async () => {}
-                );
+                showChatQuestionDock({
+                    question: 'Which workspace target should be audited?',
+                    options: ['Current workspace', 'Cancel'],
+                });
                 await new Promise(r => setTimeout(r, 30));
 
                 const dock = document.getElementById('chat-interactive-dock');
@@ -1111,6 +1389,637 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertTrue(len(res["ariaLabel"]) > 0)
         self.assertGreater(res["listItemCount"], 0)
         self.assertEqual(res["bareListItems"], 0)
+
+    def test_mcp_inspector_tablist_aria_keyboard_and_focus_preservation(self):
+        # Make the Skills view visible so MCP inspector controls are focusable in Chromium
+        res = self.page.evaluate(
+            """async () => {
+                // Switch to skills view so #mcp-inspector-server-strip is rendered and focusable
+                const prevViews = Array.from(document.querySelectorAll('.view-panel')).map(v => ({
+                    el: v,
+                    wasActive: v.classList.contains('active'),
+                    prevDisplay: v.style.display,
+                }));
+                const skillsView = document.getElementById('view-skills');
+                if (skillsView) {
+                    skillsView.classList.add('active');
+                    skillsView.style.display = 'flex';
+                }
+
+                const strip = document.getElementById('mcp-inspector-server-strip');
+                const toolsList = document.getElementById('mcp-inspector-tools-list');
+                const filterInput = document.getElementById('mcp-tool-filter-input');
+
+                // Save original state
+                const origServers = _mcpStudioServers;
+                const origLiveTools = _mcpStudioLiveTools;
+                const origProbeCache = _mcpStudioProbeCache;
+                const origSelected = _mcpSelectedServerName;
+                const origExpanded = new Set(_mcpExpandedToolKeys);
+
+                try {
+                    // 1. Empty state: must omit role="tablist" and role="tabpanel"
+                    _mcpStudioServers = [];
+                    _mcpStudioLiveTools = [];
+                    _mcpStudioProbeCache = {};
+                    _mcpSelectedServerName = "";
+                    _mcpExpandedToolKeys.clear();
+                    renderMcpInspector();
+
+                    const emptyState = {
+                        stripRole: strip.getAttribute('role'),
+                        stripLabel: strip.getAttribute('aria-label'),
+                        toolsRole: toolsList.getAttribute('role'),
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                    };
+
+                    // 2. Populated state: 3 servers (alpha + beta have tools, gamma has 0 tools)
+                    _mcpStudioServers = [
+                        { name: 'alpha-srv', transport: 'stdio', live_connected: true, enabled: true, tools_count: 2 },
+                        { name: 'beta-srv', transport: 'sse', live_connected: true, enabled: true, tools_count: 1 },
+                        { name: 'gamma-srv', transport: 'stdio', live_connected: false, enabled: true, tools_count: 0 },
+                    ];
+                    _mcpStudioLiveTools = [
+                        { server: 'alpha-srv', tool: 'read_file', description: 'Read a file', risk: 'READ', input_schema: { type: 'object', properties: {} } },
+                        { server: 'alpha-srv', tool: 'list_files', description: 'List files', risk: 'READ', input_schema: { type: 'object', properties: {} } },
+                        { server: 'beta-srv', tool: 'query_db', description: 'Query DB', risk: 'WRITE', input_schema: { type: 'object', properties: {} } },
+                    ];
+                    _mcpSelectedServerName = 'alpha-srv';
+                    _mcpExpandedToolKeys.clear();
+                    renderMcpInspector();
+
+                    const tabs0 = Array.from(strip.querySelectorAll('.mcp-server-pill'));
+                    const populatedState = {
+                        stripRole: strip.getAttribute('role'),
+                        stripLabel: strip.getAttribute('aria-label'),
+                        toolsRole: toolsList.getAttribute('role'),
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                        tabIds: tabs0.map(t => t.id),
+                        tabRoles: tabs0.map(t => t.getAttribute('role')),
+                        tabControls: tabs0.map(t => t.getAttribute('aria-controls')),
+                        tabIndexes: tabs0.map(t => t.getAttribute('tabindex')),
+                        tabSelected: tabs0.map(t => t.getAttribute('aria-selected')),
+                    };
+
+                    // 3. Keyboard navigation: ArrowRight, End (to 0-tool server), ArrowRight (wrap), ArrowLeft (wrap), Home
+                    tabs0[0].focus();
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+                    const afterArrowRight = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                        tabIndexes: Array.from(strip.querySelectorAll('.mcp-server-pill')).map(t => t.getAttribute('tabindex')),
+                    };
+
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+                    const afterEnd = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                    };
+
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+                    const afterWrapRight = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+                    const afterWrapLeft = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    strip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+                    const afterHome = {
+                        selected: _mcpSelectedServerName,
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    // 4. Tool card disclosure toggle in place (no DOM replacement, focus preserved)
+                    const firstHeader = toolsList.querySelector('.mcp-tool-card-header');
+                    const firstBodyId = firstHeader.getAttribute('aria-controls');
+                    const firstBody = document.getElementById(firstBodyId);
+                    const chevronAriaHidden = firstHeader.querySelector('.mcp-tool-chevron')?.getAttribute('aria-hidden');
+
+                    firstHeader.focus();
+                    firstHeader.click();
+                    const afterCollapse = {
+                        sameNodeFocused: document.activeElement === firstHeader,
+                        ariaExpanded: firstHeader.getAttribute('aria-expanded'),
+                        bodyHidden: firstBody ? firstBody.classList.contains('hidden') : null,
+                    };
+
+                    firstHeader.click();
+                    const afterExpand = {
+                        sameNodeFocused: document.activeElement === firstHeader,
+                        ariaExpanded: firstHeader.getAttribute('aria-expanded'),
+                        bodyHidden: firstBody ? firstBody.classList.contains('hidden') : null,
+                    };
+
+                    // 5. Focus restoration when tools list rebuilds during refresh
+                    const secondHeader = toolsList.querySelectorAll('.mcp-tool-card-header')[1];
+                    secondHeader.focus();
+                    renderMcpInspector();
+                    const afterRefreshSameTool = {
+                        activeToolKey: document.activeElement?.dataset?.toolKey || null,
+                    };
+
+                    // When focused tool disappears on refresh, fall back to active server tab
+                    _mcpStudioLiveTools = _mcpStudioLiveTools.filter(t => t.tool !== 'list_files');
+                    renderMcpInspector();
+                    const afterFocusedToolRemoved = {
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    // 6. Do not steal focus when typing in filter input
+                    filterInput.focus();
+                    filterInput.value = 'read';
+                    renderMcpInspector();
+                    const afterFilterInput = {
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+                    filterInput.value = '';
+
+                    // 7. Returning to empty state removes tablist/tabpanel roles again
+                    _mcpStudioServers = [];
+                    _mcpStudioLiveTools = [];
+                    renderMcpInspector();
+                    const afterReturnEmpty = {
+                        stripRole: strip.getAttribute('role'),
+                        toolsRole: toolsList.getAttribute('role'),
+                        toolsLabelledBy: toolsList.getAttribute('aria-labelledby'),
+                    };
+
+                    return {
+                        emptyState,
+                        populatedState,
+                        afterArrowRight,
+                        afterEnd,
+                        afterWrapRight,
+                        afterWrapLeft,
+                        afterHome,
+                        firstBodyId,
+                        chevronAriaHidden,
+                        afterCollapse,
+                        afterExpand,
+                        afterRefreshSameTool,
+                        afterFocusedToolRemoved,
+                        afterFilterInput,
+                        afterReturnEmpty,
+                    };
+                } finally {
+                    _mcpStudioServers = origServers;
+                    _mcpStudioLiveTools = origLiveTools;
+                    _mcpStudioProbeCache = origProbeCache;
+                    _mcpSelectedServerName = origSelected;
+                    _mcpExpandedToolKeys.clear();
+                    origExpanded.forEach(k => _mcpExpandedToolKeys.add(k));
+                    renderMcpInspector();
+                    prevViews.forEach(({ el, wasActive, prevDisplay }) => {
+                        el.classList.toggle('active', wasActive);
+                        el.style.display = prevDisplay;
+                    });
+                }
+            }"""
+        )
+
+        # 1. Empty state
+        self.assertIsNone(res["emptyState"]["stripRole"])
+        self.assertIsNone(res["emptyState"]["stripLabel"])
+        self.assertIsNone(res["emptyState"]["toolsRole"])
+        self.assertIsNone(res["emptyState"]["toolsLabelledBy"])
+
+        # 2. Populated state
+        self.assertEqual(res["populatedState"]["stripRole"], "tablist")
+        self.assertEqual(res["populatedState"]["stripLabel"], "Configured MCP Servers")
+        self.assertEqual(res["populatedState"]["toolsRole"], "tabpanel")
+        self.assertEqual(res["populatedState"]["toolsLabelledBy"], "mcp-server-tab-0")
+        self.assertEqual(
+            res["populatedState"]["tabIds"],
+            ["mcp-server-tab-0", "mcp-server-tab-1", "mcp-server-tab-2"],
+        )
+        self.assertEqual(res["populatedState"]["tabRoles"], ["tab", "tab", "tab"])
+        self.assertEqual(
+            res["populatedState"]["tabControls"],
+            [
+                "mcp-inspector-tools-list",
+                "mcp-inspector-tools-list",
+                "mcp-inspector-tools-list",
+            ],
+        )
+        self.assertEqual(res["populatedState"]["tabIndexes"], ["0", "-1", "-1"])
+        self.assertEqual(
+            res["populatedState"]["tabSelected"], ["true", "false", "false"]
+        )
+
+        # 3. Keyboard navigation & focus preservation across server switches
+        self.assertEqual(res["afterArrowRight"]["selected"], "beta-srv")
+        self.assertEqual(res["afterArrowRight"]["activeId"], "mcp-server-tab-1")
+        self.assertEqual(res["afterArrowRight"]["toolsLabelledBy"], "mcp-server-tab-1")
+        self.assertEqual(res["afterArrowRight"]["tabIndexes"], ["-1", "0", "-1"])
+
+        self.assertEqual(res["afterEnd"]["selected"], "gamma-srv")
+        self.assertEqual(res["afterEnd"]["activeId"], "mcp-server-tab-2")
+        self.assertEqual(res["afterEnd"]["toolsLabelledBy"], "mcp-server-tab-2")
+
+        self.assertEqual(res["afterWrapRight"]["selected"], "alpha-srv")
+        self.assertEqual(res["afterWrapRight"]["activeId"], "mcp-server-tab-0")
+
+        self.assertEqual(res["afterWrapLeft"]["selected"], "gamma-srv")
+        self.assertEqual(res["afterWrapLeft"]["activeId"], "mcp-server-tab-2")
+
+        self.assertEqual(res["afterHome"]["selected"], "alpha-srv")
+        self.assertEqual(res["afterHome"]["activeId"], "mcp-server-tab-0")
+
+        # 4. In-place tool card disclosure toggle
+        self.assertEqual(res["firstBodyId"], "mcp-tool-card-body-0")
+        self.assertEqual(res["chevronAriaHidden"], "true")
+        self.assertTrue(res["afterCollapse"]["sameNodeFocused"])
+        self.assertEqual(res["afterCollapse"]["ariaExpanded"], "false")
+        self.assertTrue(res["afterCollapse"]["bodyHidden"])
+        self.assertTrue(res["afterExpand"]["sameNodeFocused"])
+        self.assertEqual(res["afterExpand"]["ariaExpanded"], "true")
+        self.assertFalse(res["afterExpand"]["bodyHidden"])
+
+        # 5. Refresh focus restoration and fallback
+        self.assertEqual(
+            res["afterRefreshSameTool"]["activeToolKey"], "alpha-srv::list_files"
+        )
+        self.assertEqual(res["afterFocusedToolRemoved"]["activeId"], "mcp-server-tab-0")
+
+        # 6. No focus theft when filtering
+        self.assertEqual(res["afterFilterInput"]["activeId"], "mcp-tool-filter-input")
+
+        # 7. Returning to empty state clears roles
+        self.assertIsNone(res["afterReturnEmpty"]["stripRole"])
+        self.assertIsNone(res["afterReturnEmpty"]["toolsRole"])
+        self.assertIsNone(res["afterReturnEmpty"]["toolsLabelledBy"])
+
+    def test_command_palette_combobox_aria_keyboard_live_region_and_focus_handoff(self):
+        # 1. Open Command Palette from a known trigger (#btn-new-chat) and inspect
+        #    combobox/listbox ARIA, groups, option IDs/tabindex, and live-region inert exemption.
+        open_state = self.page.evaluate(
+            """async () => {
+                const trigger = document.getElementById('btn-new-chat');
+                trigger.focus();
+                openCommandPalette();
+                await new Promise(r => setTimeout(r, 40));
+
+                const input = document.getElementById('command-palette-input');
+                const list = document.getElementById('command-palette-list');
+                const groups = Array.from(list.querySelectorAll('.command-palette-group'));
+                const options = Array.from(list.querySelectorAll('[role="option"]'));
+                const livePolite = document.getElementById('hugur-a11y-live-polite');
+                const liveAssertive = document.getElementById('hugur-a11y-live-assertive');
+                const appContainer = document.querySelector('.app-container');
+
+                const groupChecks = groups.map((g) => {
+                    const labelledBy = g.getAttribute('aria-labelledby');
+                    const titleEl = labelledBy ? document.getElementById(labelledBy) : null;
+                    return {
+                        role: g.getAttribute('role'),
+                        labelledBy,
+                        titleExists: Boolean(titleEl && titleEl.classList.contains('command-palette-group-title')),
+                    };
+                });
+                const optionIds = options.map((o) => o.id);
+                const uniqueOptionIds = new Set(optionIds.filter(Boolean));
+                const allTabindexNegOne = options.every((o) => o.getAttribute('tabindex') === '-1');
+
+                return {
+                    activeId: document.activeElement ? document.activeElement.id : null,
+                    role: input.getAttribute('role'),
+                    ariaAutocomplete: input.getAttribute('aria-autocomplete'),
+                    ariaExpanded: input.getAttribute('aria-expanded'),
+                    ariaControls: input.getAttribute('aria-controls'),
+                    ariaActiveDescendant: input.getAttribute('aria-activedescendant'),
+                    listRole: list.getAttribute('role'),
+                    groupCount: groups.length,
+                    groupChecks,
+                    optionCount: options.length,
+                    uniqueOptionIdCount: uniqueOptionIds.size,
+                    firstOptionId: optionIds[0] || null,
+                    lastOptionId: optionIds[optionIds.length - 1] || null,
+                    firstSelected: options[0]?.getAttribute('aria-selected'),
+                    allTabindexNegOne,
+                    appInert: Boolean(appContainer && appContainer.inert),
+                    livePoliteInert: Boolean(livePolite && (livePolite.inert || livePolite.hasAttribute('inert'))),
+                    liveAssertiveInert: Boolean(liveAssertive && (liveAssertive.inert || liveAssertive.hasAttribute('inert'))),
+                };
+            }"""
+        )
+        self.assertEqual(open_state["activeId"], "command-palette-input")
+        self.assertEqual(open_state["role"], "combobox")
+        self.assertEqual(open_state["ariaAutocomplete"], "list")
+        self.assertEqual(open_state["ariaExpanded"], "true")
+        self.assertEqual(open_state["ariaControls"], "command-palette-list")
+        self.assertEqual(open_state["listRole"], "listbox")
+        self.assertGreater(open_state["groupCount"], 0)
+        for grp in open_state["groupChecks"]:
+            self.assertEqual(grp["role"], "group")
+            self.assertTrue(grp["titleExists"])
+        self.assertGreater(open_state["optionCount"], 2)
+        self.assertEqual(open_state["uniqueOptionIdCount"], open_state["optionCount"])
+        self.assertEqual(
+            open_state["ariaActiveDescendant"], open_state["firstOptionId"]
+        )
+        self.assertEqual(open_state["firstSelected"], "true")
+        self.assertTrue(open_state["allTabindexNegOne"])
+        self.assertTrue(open_state["appInert"])
+        self.assertFalse(open_state["livePoliteInert"])
+        self.assertFalse(open_state["liveAssertiveInert"])
+
+        # 2. Keyboard navigation: ArrowDown, End, Home, and Tab skipping options to shortcuts button
+        self.page.keyboard.press("ArrowDown")
+        after_down = self.page.evaluate(
+            "() => document.getElementById('command-palette-input').getAttribute('aria-activedescendant')"
+        )
+        self.assertEqual(after_down, "command-palette-option-1")
+
+        self.page.keyboard.press("End")
+        after_end = self.page.evaluate(
+            "() => document.getElementById('command-palette-input').getAttribute('aria-activedescendant')"
+        )
+        self.assertEqual(after_end, open_state["lastOptionId"])
+
+        self.page.keyboard.press("Home")
+        after_home = self.page.evaluate(
+            "() => document.getElementById('command-palette-input').getAttribute('aria-activedescendant')"
+        )
+        self.assertEqual(after_home, open_state["firstOptionId"])
+
+        self.page.keyboard.press("Tab")
+        tab_target = self.page.evaluate(
+            "() => document.activeElement ? document.activeElement.id : null"
+        )
+        self.assertEqual(tab_target, "btn-palette-open-shortcuts")
+
+        self.page.keyboard.press("Shift+Tab")
+        shift_tab_target = self.page.evaluate(
+            "() => document.activeElement ? document.activeElement.id : null"
+        )
+        self.assertEqual(shift_tab_target, "command-palette-input")
+
+        # 3. Filtering announces result count and empty state via #hugur-a11y-live-polite,
+        #    clears aria-activedescendant when empty, and keeps Enter a no-op on empty list.
+        self.page.fill("#command-palette-input", "Toggle Dark / Light Theme")
+        self.page.wait_for_function(
+            "() => (document.getElementById('hugur-a11y-live-polite')?.textContent || '').includes('1 matching command')",
+            timeout=3000,
+        )
+        self.page.fill("#command-palette-input", "zzzz-no-match-999")
+        self.page.wait_for_function(
+            "() => (document.getElementById('hugur-a11y-live-polite')?.textContent || '').includes('No matching commands')",
+            timeout=3000,
+        )
+        empty_state = self.page.evaluate(
+            """() => {
+                const input = document.getElementById('command-palette-input');
+                return {
+                    hasActiveDescendant: input.hasAttribute('aria-activedescendant'),
+                    liveText: document.getElementById('hugur-a11y-live-polite')?.textContent || '',
+                };
+            }"""
+        )
+        self.assertFalse(empty_state["hasActiveDescendant"])
+        self.assertIn("No matching commands", empty_state["liveText"])
+
+        self.page.keyboard.press("Enter")
+        self.assertFalse(self._is_hidden("command-palette-modal"))
+
+        # 4. Escape closes palette, resets combobox ARIA, and restores trigger focus (#btn-new-chat)
+        self.page.keyboard.press("Escape")
+        esc_state = self.page.evaluate(
+            """async () => {
+                await new Promise(r => setTimeout(r, 40));
+                const input = document.getElementById('command-palette-input');
+                return {
+                    hidden: document.getElementById('command-palette-modal').classList.contains('hidden'),
+                    ariaExpanded: input.getAttribute('aria-expanded'),
+                    hasActiveDescendant: input.hasAttribute('aria-activedescendant'),
+                    activeId: document.activeElement ? document.activeElement.id : null,
+                };
+            }"""
+        )
+        self.assertTrue(esc_state["hidden"])
+        self.assertEqual(esc_state["ariaExpanded"], "false")
+        self.assertFalse(esc_state["hasActiveDescendant"])
+        self.assertEqual(esc_state["activeId"], "btn-new-chat")
+
+        # 5. Executing a slash command preserves focus on #chat-input (not stolen back to #btn-new-chat)
+        self.page.evaluate(
+            """async () => {
+                document.getElementById('btn-new-chat').focus();
+                openCommandPalette();
+                await new Promise(r => setTimeout(r, 40));
+            }"""
+        )
+        self.page.fill("#command-palette-input", "/help")
+        self.page.keyboard.press("Enter")
+        slash_focus = self.page.evaluate(
+            """async () => {
+                await new Promise(r => setTimeout(r, 60));
+                return {
+                    hidden: document.getElementById('command-palette-modal').classList.contains('hidden'),
+                    appInert: Boolean(document.querySelector('.app-container')?.inert),
+                    activeId: document.activeElement ? document.activeElement.id : null,
+                };
+            }"""
+        )
+        self.assertTrue(slash_focus["hidden"])
+        self.assertFalse(slash_focus["appInert"])
+        self.assertEqual(slash_focus["activeId"], "chat-input")
+
+        # 6. Executing a non-focusing command restores trigger focus instead of dropping to BODY
+        self.page.evaluate(
+            """async () => {
+                document.getElementById('btn-new-chat').focus();
+                openCommandPalette();
+                await new Promise(r => setTimeout(r, 40));
+            }"""
+        )
+        self.page.fill("#command-palette-input", "Toggle Dark / Light Theme")
+        self.page.keyboard.press("Enter")
+        theme_focus = self.page.evaluate(
+            """async () => {
+                await new Promise(r => setTimeout(r, 60));
+                return {
+                    hidden: document.getElementById('command-palette-modal').classList.contains('hidden'),
+                    activeId: document.activeElement ? document.activeElement.id : null,
+                };
+            }"""
+        )
+        self.assertTrue(theme_focus["hidden"])
+        self.assertEqual(theme_focus["activeId"], "btn-new-chat")
+
+        # 7. Modal-to-modal handoff to #shortcuts-help-modal focuses inside shortcuts modal cleanly
+        self.page.evaluate(
+            """async () => {
+                document.getElementById('btn-new-chat').focus();
+                openCommandPalette();
+                await new Promise(r => setTimeout(r, 40));
+            }"""
+        )
+        self.page.click("#btn-palette-open-shortcuts")
+        handoff_state = self.page.evaluate(
+            """async () => {
+                await new Promise(r => setTimeout(r, 60));
+                const shortcuts = document.getElementById('shortcuts-help-modal');
+                return {
+                    paletteHidden: document.getElementById('command-palette-modal').classList.contains('hidden'),
+                    shortcutsVisible: !shortcuts.classList.contains('hidden'),
+                    focusInShortcuts: shortcuts.contains(document.activeElement),
+                };
+            }"""
+        )
+        self.assertTrue(handoff_state["paletteHidden"])
+        self.assertTrue(handoff_state["shortcutsVisible"])
+        self.assertTrue(handoff_state["focusInShortcuts"])
+        self.page.keyboard.press("Escape")
+        self.assertTrue(self._is_hidden("shortcuts-help-modal"))
+
+    def test_mcp_secret_modal_masking_dom_clearing_and_json_safe_insert(self):
+        # 1. Verify #mcp-secret-modal opens on click, masks input, toggles visibility,
+        #    and clears secret from DOM on Escape without mutating mcp.json.
+        escape_res = self.page.evaluate(
+            """async () => {
+                const editor = document.getElementById('mcp-json-editor');
+                const initialJson = JSON.stringify({
+                    mcpServers: {
+                        github: {
+                            command: "npx",
+                            args: ["-y", "@modelcontextprotocol/server-github"],
+                            env: { GITHUB_PERSONAL_ACCESS_TOKEN: "" }
+                        }
+                    }
+                }, null, 2);
+                editor.value = initialJson;
+                const pos = initialJson.indexOf('""') + 1;
+                editor.selectionStart = pos;
+                editor.selectionEnd = pos;
+
+                document.getElementById('btn-mcp-vault-secret').click();
+                await new Promise(r => setTimeout(r, 30));
+
+                const modal = document.getElementById('mcp-secret-modal');
+                const paiDialog = document.getElementById('pai-dialog-modal');
+                const refInput = document.getElementById('mcp-secret-ref-input');
+                const valInput = document.getElementById('mcp-secret-value-input');
+                const toggleBtn = document.getElementById('btn-toggle-mcp-secret-visibility');
+                const noticeText = (document.getElementById('mcp-secret-storage-notice')?.textContent || '').trim();
+
+                const initialType = valInput.type;
+                refInput.value = 'github_token';
+                refInput.dispatchEvent(new Event('input', { bubbles: true }));
+                valInput.value = 'ghp_' + 'EscapeClearTest123456';
+
+                toggleBtn.click();
+                const revealedType = valInput.type;
+                const pressedAfterReveal = toggleBtn.getAttribute('aria-pressed');
+
+                toggleBtn.click();
+                const reMaskedType = valInput.type;
+
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 30));
+
+                return {
+                    modalOpened: !modal.classList.contains('hidden') ? false : true,
+                    paiDialogRemainedHidden: paiDialog.classList.contains('hidden'),
+                    initialType,
+                    revealedType,
+                    pressedAfterReveal,
+                    reMaskedType,
+                    clearedAfterEscape: valInput.value === '',
+                    resetTypeAfterEscape: valInput.type === 'password',
+                    editorUnchanged: editor.value === initialJson,
+                    noticeText,
+                };
+            }"""
+        )
+        self.assertTrue(escape_res["modalOpened"])
+        self.assertTrue(escape_res["paiDialogRemainedHidden"])
+        self.assertEqual(escape_res["initialType"], "password")
+        self.assertEqual(escape_res["revealedType"], "text")
+        self.assertEqual(escape_res["pressedAfterReveal"], "true")
+        self.assertEqual(escape_res["reMaskedType"], "password")
+        self.assertTrue(escape_res["clearedAfterEscape"])
+        self.assertTrue(escape_res["resetTypeAfterEscape"])
+        self.assertTrue(escape_res["editorUnchanged"])
+        self.assertNotIn("DPAPI", escape_res["noticeText"])
+        self.assertNotIn("mcp_vault.json", escape_res["noticeText"])
+
+        # 2. Verify submitting #mcp-secret-modal stores via bridge, inserts valid JSON,
+        #    and clears the secret input value immediately from the DOM.
+        submit_res = self.page.evaluate(
+            """async () => {
+                const editor = document.getElementById('mcp-json-editor');
+                const pos = editor.value.indexOf('""') + 1;
+                editor.selectionStart = pos;
+                editor.selectionEnd = pos;
+
+                document.getElementById('btn-mcp-vault-secret').click();
+                await new Promise(r => setTimeout(r, 30));
+
+                const refInput = document.getElementById('mcp-secret-ref-input');
+                const valInput = document.getElementById('mcp-secret-value-input');
+                refInput.value = 'github_token';
+                valInput.value = 'ghp_' + 'SubmitInsertTest98765';
+
+                document.getElementById('btn-save-mcp-secret-modal').click();
+                await new Promise(r => setTimeout(r, 150));
+
+                const modalHidden = document.getElementById('mcp-secret-modal').classList.contains('hidden');
+                let parsed = null;
+                try { parsed = JSON.parse(editor.value); } catch (_) {}
+                return {
+                    modalHidden,
+                    valCleared: valInput.value === '',
+                    insertedTokenRef: parsed?.mcpServers?.github?.env?.GITHUB_PERSONAL_ACCESS_TOKEN || null,
+                };
+            }"""
+        )
+        self.assertTrue(submit_res["modalHidden"])
+        self.assertTrue(submit_res["valCleared"])
+        self.assertEqual(submit_res["insertedTokenRef"], "${VAULT:github_token}")
+
+        # 3. Verify showPaiPrompt({ secret: true }) masks #pai-dialog-input and clears on close.
+        prompt_res = self.page.evaluate(
+            """async () => {
+                const p = showPaiPrompt({
+                    title: 'Sensitive Prompt',
+                    message: 'Enter token',
+                    secret: true,
+                });
+                await new Promise(r => setTimeout(r, 30));
+                const input = document.getElementById('pai-dialog-input');
+                const toggle = document.getElementById('pai-dialog-input-toggle');
+                const maskedType = input.type;
+                const toggleVisible = !toggle.classList.contains('hidden');
+                input.value = 'tok_' + 'PaiPromptMasked12345';
+                toggle.click();
+                const revealedType = input.type;
+                document.getElementById('pai-dialog-cancel').click();
+                const resolved = await p;
+                return {
+                    maskedType,
+                    toggleVisible,
+                    revealedType,
+                    resolved,
+                    clearedAfterClose: input.value === '',
+                    resetTypeAfterClose: input.type === 'text',
+                    toggleHiddenAfterClose: toggle.classList.contains('hidden'),
+                };
+            }"""
+        )
+        self.assertEqual(prompt_res["maskedType"], "password")
+        self.assertTrue(prompt_res["toggleVisible"])
+        self.assertEqual(prompt_res["revealedType"], "text")
+        self.assertIsNone(prompt_res["resolved"])
+        self.assertTrue(prompt_res["clearedAfterClose"])
+        self.assertTrue(prompt_res["resetTypeAfterClose"])
+        self.assertTrue(prompt_res["toggleHiddenAfterClose"])
 
 
 if __name__ == "__main__":

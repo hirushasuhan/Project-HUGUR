@@ -730,6 +730,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             ),
             patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen),
             patch.object(local_sidecars.time, "sleep", return_value=None),
+            patch.object(mgr, "_start_idle_reaper", return_value=None),
         ):
             # 1. Start with model_a
             ok1, _ = mgr.ensure_llama_server(model_path=model_a)
@@ -991,9 +992,63 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             ref_obj = json.loads(raw_r.decode("utf-8"))
             self.assertTrue(ref_obj.get("success"))
             self.assertEqual(ref_obj.get("sync", {}).get("source"), "offline_cache")
-            mock_guarded.assert_not_called()
+            # A background Ollama health probe may use the shared opener while
+            # these HTTP requests run. Offline mode permits that loopback probe;
+            # the HF/catalog routes must never request an external URL.
+            for call in mock_guarded.call_args_list:
+                request = call.args[0]
+                self.assertEqual(request.full_url.split("/", 3)[2], "127.0.0.1:11434")
+                self.assertTrue(call.kwargs.get("allow_loopback"))
 
         self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+
+    def test_bridge_delegates_hf_helpers_without_duplicate_regexes(self) -> None:
+        self.assertFalse(hasattr(bridge_server, "_HF_PARAM_RE"))
+        self.assertFalse(hasattr(bridge_server, "_HF_SPLIT_SHARD_RE"))
+        self.assertFalse(hasattr(bridge_server, "_extract_param_badge"))
+
+        mock_repos = [
+            {
+                "id": "org/custom-gguf-repo",
+                "author": "org",
+                "downloads": 123,
+                "likes": 4,
+                "tags": ["gguf", "32b"],
+                "lastModified": "2026-01-10T00:00:00Z",
+            },
+        ]
+        raw = json.dumps(mock_repos).encode("utf-8")
+        captured_headers: dict[str, str] = {}
+
+        def _fake_open(url, headers=None, timeout=15.0):
+            if isinstance(headers, dict):
+                captured_headers.update(headers)
+            return _FakeHTTPResp(raw)
+
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(
+                bridge_server,
+                "get_provider_key",
+                return_value="test-bearer-placeholder",
+            ),
+            patch.object(
+                bridge_server.net_guard,
+                "validate_url",
+                return_value=(None, ["1.2.3.4"]),
+            ),
+            patch.object(sidecar_installer, "_validated_open", side_effect=_fake_open),
+        ):
+            st, data = self._req("GET", "/api/models/search?q=custom")
+            self.assertEqual(st, 200)
+            obj = json.loads(data.decode("utf-8"))
+            self.assertTrue(obj["success"])
+            self.assertEqual(len(obj["results"]), 1)
+            self.assertEqual(obj["results"][0]["param_badge"], "32B")
+            self.assertEqual(
+                captured_headers.get("Authorization"),
+                "Bearer test-bearer-placeholder",
+            )
 
 
 if __name__ == "__main__":
