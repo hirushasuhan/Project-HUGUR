@@ -4585,6 +4585,9 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/mcp/prompts"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("project_path",)
     ),
+    ("GET", "/api/prompts"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
     ("GET", "/api/skills/learned"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("project_path",)
     ),
@@ -4871,6 +4874,15 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/hub/reindex"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/queue"): WorkspaceRoutePolicy(
         mode="model_root", param_names=("target_dir",), require_existing_dir=False
+    ),
+    ("POST", "/api/prompts"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/prompts/delete"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/prompts/import"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
     ),
 }
 
@@ -8430,6 +8442,404 @@ def get_plugins_config_path() -> Path:
     p = Path.home() / ".pai" / "plugins.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
+
+
+_PROMPT_TEMPLATE_CMD_RE = re.compile(r"^/[a-z0-9][a-z0-9_-]{0,62}$")
+_PROMPT_TEMPLATE_MAX_PER_SCOPE = 500
+_PROMPT_TEMPLATE_MAX_CONTENT_CHARS = 65536
+_PROMPT_TEMPLATE_MAX_IMPORT_ITEMS = 500
+
+
+def _get_local_prompt_user_name() -> str:
+    """Return a safe display user name for {{USER_NAME}} expansion."""
+    for env_key in ("HUGUR_USER_NAME", "USER", "USERNAME"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val[:64]
+    try:
+        import getpass
+
+        val = (getpass.getuser() or "").strip()
+        if val:
+            return val[:64]
+    except Exception as exc:
+        _log.debug(
+            "_get_local_prompt_user_name fallback after getpass failure: %s", exc
+        )
+    return "User"
+
+
+def normalize_prompt_command(raw_command: Any) -> str:
+    """Normalize a slash prompt trigger to a lowercase slug without spaces (e.g. '/review')."""
+    text = str(raw_command or "").strip().lower()
+    if not text:
+        return ""
+    text = text.lstrip("/")
+    text = re.sub(r"[^a-z0-9_-]+", "-", text)
+    text = re.sub(r"-{2,}", "-", text).strip("-_")
+    if not text:
+        return ""
+    slug = f"/{text[:63]}"
+    if not _PROMPT_TEMPLATE_CMD_RE.match(slug):
+        return ""
+    return slug
+
+
+class PromptTemplateStore:
+    """Local JSON persistence for global and workspace-scoped plain-text prompt templates."""
+
+    def __init__(self, global_path: Optional[Path] = None) -> None:
+        self._global_path = global_path
+        self._lock = threading.RLock()
+
+    def _resolve_global_path(self) -> Path:
+        if self._global_path is not None:
+            return self._global_path
+        return _pai_state_dir() / "prompt_templates.json"
+
+    def _resolve_workspace_file(
+        self, project_path: str, create_dir: bool = False
+    ) -> Tuple[Optional[Path], Optional[str]]:
+        raw = str(project_path or "").strip()
+        if not raw:
+            return None, None
+        resolved_root, _status, ws_err = _resolve_registered_workspace(
+            raw, require_existing_dir=True
+        )
+        if resolved_root is None:
+            return None, ws_err or "Workspace path is not registered."
+        root_path = Path(resolved_root).resolve()
+        hugur_dir = root_path / ".hugur"
+        if hugur_dir.is_symlink():
+            return None, "Workspace .hugur directory symlink is not permitted."
+        target = hugur_dir / "prompt_templates.json"
+        if target.is_symlink():
+            return None, "Workspace prompt_templates.json symlink is not permitted."
+        try:
+            resolved_parent = hugur_dir.resolve() if hugur_dir.exists() else root_path
+            if not resolved_parent.is_relative_to(root_path):
+                return None, "Workspace prompt template path escapes workspace root."
+        except Exception:
+            return None, "Failed to validate workspace prompt template path."
+        if create_dir:
+            hugur_dir.mkdir(parents=True, exist_ok=True)
+        return target, None
+
+    @staticmethod
+    def _atomic_write_list(target: Path, items: List[Dict[str, Any]]) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        payload = {
+            "version": 1,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "prompts": items,
+        }
+        try:
+            tmp_path.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            os.replace(tmp_path, target)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _sanitize_record(
+        raw: Dict[str, Any], scope: str, existing: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        if not isinstance(raw, dict):
+            return None, "Prompt template payload must be an object."
+        cmd = normalize_prompt_command(raw.get("command"))
+        if not cmd:
+            return (
+                None,
+                "Valid slash command trigger is required (lowercase letters, digits, '-' or '_').",
+            )
+        content = raw.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return None, "Prompt template content is required."
+        if len(content) > _PROMPT_TEMPLATE_MAX_CONTENT_CHARS:
+            return (
+                None,
+                f"Prompt template content exceeds {_PROMPT_TEMPLATE_MAX_CONTENT_CHARS} characters.",
+            )
+        title = str(raw.get("title") or "").strip()[:120]
+        if not title:
+            title = cmd.lstrip("/").replace("-", " ").replace("_", " ").title()
+        description = str(raw.get("description") or "").strip()[:400]
+        category = str(raw.get("category") or "General").strip()[:48] or "General"
+        raw_tags = raw.get("tags")
+        tags: List[str] = []
+        if isinstance(raw_tags, list):
+            for t in raw_tags[:16]:
+                if isinstance(t, str) and t.strip():
+                    tags.append(t.strip()[:32])
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        rec_id = str(
+            raw.get("id")
+            or (existing.get("id") if existing else "")
+            or uuid.uuid4().hex
+        ).strip()[:64]
+        created_at = (
+            str(existing.get("created_at") or now_iso)
+            if existing
+            else str(raw.get("created_at") or now_iso)
+        )
+        return (
+            {
+                "id": rec_id,
+                "command": cmd,
+                "title": title,
+                "description": description,
+                "content": content,
+                "category": category,
+                "scope": "workspace" if scope == "workspace" else "global",
+                "tags": tags,
+                "created_at": created_at,
+                "updated_at": now_iso,
+            },
+            None,
+        )
+
+    def _read_file(self, path: Path, scope: str) -> List[Dict[str, Any]]:
+        if not path.is_file() or path.is_symlink():
+            return []
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        raw_list = parsed.get("prompts") if isinstance(parsed, dict) else parsed
+        if not isinstance(raw_list, list):
+            return []
+        out: List[Dict[str, Any]] = []
+        seen_cmds: set[str] = set()
+        for item in raw_list[:_PROMPT_TEMPLATE_MAX_PER_SCOPE]:
+            rec, err = self._sanitize_record(item, scope=scope)
+            if rec and not err and rec["command"] not in seen_cmds:
+                seen_cmds.add(rec["command"])
+                out.append(rec)
+        return out
+
+    def list_templates(
+        self, project_path: str = ""
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        with self._lock:
+            global_items = self._read_file(self._resolve_global_path(), scope="global")
+            ws_items: List[Dict[str, Any]] = []
+            if str(project_path or "").strip():
+                ws_file, ws_err = self._resolve_workspace_file(
+                    project_path, create_dir=False
+                )
+                if ws_err:
+                    return [], ws_err
+                if ws_file is not None:
+                    ws_items = self._read_file(ws_file, scope="workspace")
+            merged = list(global_items) + list(ws_items)
+            merged.sort(
+                key=lambda r: (r.get("scope") != "workspace", r.get("command", ""))
+            )
+            return merged, None
+
+    def save_template(
+        self, payload: Dict[str, Any], project_path: str = ""
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+        scope = str(payload.get("scope") or "global").strip().lower()
+        if scope not in ("global", "workspace"):
+            return None, "Scope must be 'global' or 'workspace'.", 400
+        with self._lock:
+            if scope == "workspace":
+                if not str(project_path or "").strip():
+                    return (
+                        None,
+                        "An active project workspace is required for workspace-scoped prompts.",
+                        400,
+                    )
+                target, ws_err = self._resolve_workspace_file(
+                    project_path, create_dir=True
+                )
+                if ws_err or target is None:
+                    return None, ws_err or "Invalid workspace path.", 403
+            else:
+                target = self._resolve_global_path()
+
+            items = self._read_file(target, scope=scope)
+            req_id = str(payload.get("id") or "").strip()
+            existing_idx = next(
+                (i for i, it in enumerate(items) if req_id and it.get("id") == req_id),
+                None,
+            )
+            existing = items[existing_idx] if existing_idx is not None else None
+            record, err = self._sanitize_record(payload, scope=scope, existing=existing)
+            if err or record is None:
+                return None, err or "Invalid prompt template.", 400
+
+            for i, it in enumerate(items):
+                if i != existing_idx and it.get("command") == record["command"]:
+                    return (
+                        None,
+                        f"A {scope} prompt template with trigger '{record['command']}' already exists.",
+                        409,
+                    )
+
+            if existing_idx is not None:
+                items[existing_idx] = record
+            else:
+                if len(items) >= _PROMPT_TEMPLATE_MAX_PER_SCOPE:
+                    return (
+                        None,
+                        f"Maximum of {_PROMPT_TEMPLATE_MAX_PER_SCOPE} templates per scope reached.",
+                        400,
+                    )
+                items.append(record)
+
+            self._atomic_write_list(target, items)
+            return record, None, 200 if existing_idx is not None else 201
+
+    def delete_template(
+        self,
+        template_id: str = "",
+        command: str = "",
+        scope: str = "global",
+        project_path: str = "",
+    ) -> Tuple[bool, Optional[str], int]:
+        norm_scope = str(scope or "global").strip().lower()
+        if norm_scope not in ("global", "workspace"):
+            return False, "Scope must be 'global' or 'workspace'.", 400
+        tid = str(template_id or "").strip()
+        norm_cmd = normalize_prompt_command(command) if command else ""
+        if not tid and not norm_cmd:
+            return False, "Template id or command is required.", 400
+        with self._lock:
+            if norm_scope == "workspace":
+                target, ws_err = self._resolve_workspace_file(
+                    project_path, create_dir=False
+                )
+                if ws_err or target is None:
+                    return False, ws_err or "Invalid workspace path.", 403
+            else:
+                target = self._resolve_global_path()
+            items = self._read_file(target, scope=norm_scope)
+            kept = [
+                it
+                for it in items
+                if not (
+                    (tid and it.get("id") == tid)
+                    or (norm_cmd and it.get("command") == norm_cmd)
+                )
+            ]
+            if len(kept) == len(items):
+                return False, "Prompt template not found.", 404
+            self._atomic_write_list(target, kept)
+            return True, None, 200
+
+    def import_templates(
+        self,
+        raw_items: Any,
+        scope: str = "global",
+        project_path: str = "",
+        mode: str = "skip",
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+        norm_scope = str(scope or "global").strip().lower()
+        if norm_scope not in ("global", "workspace"):
+            return None, "Scope must be 'global' or 'workspace'.", 400
+        if isinstance(raw_items, dict):
+            raw_items = (
+                raw_items.get("prompts")
+                or raw_items.get("templates")
+                or raw_items.get("data")
+            )
+        if not isinstance(raw_items, list):
+            return None, "Import payload must contain a JSON array of prompts.", 400
+        if len(raw_items) > _PROMPT_TEMPLATE_MAX_IMPORT_ITEMS:
+            return (
+                None,
+                f"Import exceeds maximum of {_PROMPT_TEMPLATE_MAX_IMPORT_ITEMS} prompts.",
+                400,
+            )
+        overwrite = str(mode or "skip").strip().lower() == "overwrite"
+        with self._lock:
+            if norm_scope == "workspace":
+                if not str(project_path or "").strip():
+                    return (
+                        None,
+                        "An active project workspace is required for workspace import.",
+                        400,
+                    )
+                target, ws_err = self._resolve_workspace_file(
+                    project_path, create_dir=True
+                )
+                if ws_err or target is None:
+                    return None, ws_err or "Invalid workspace path.", 403
+            else:
+                target = self._resolve_global_path()
+
+            existing_items = self._read_file(target, scope=norm_scope)
+            by_cmd: Dict[str, int] = {
+                it["command"]: idx for idx, it in enumerate(existing_items)
+            }
+            imported: List[Dict[str, Any]] = []
+            skipped: List[str] = []
+            errors: List[str] = []
+
+            for idx, entry in enumerate(raw_items):
+                if not isinstance(entry, dict):
+                    errors.append(f"Item #{idx + 1}: expected JSON object.")
+                    continue
+                # Open WebUI compatibility: extract command/title/content/description
+                normalized_input = {
+                    "command": entry.get("command") or entry.get("trigger") or "",
+                    "title": entry.get("title") or entry.get("name") or "",
+                    "description": entry.get("description") or "",
+                    "content": entry.get("content") or entry.get("prompt") or "",
+                    "category": entry.get("category") or "Imported",
+                    "tags": entry.get("tags")
+                    if isinstance(entry.get("tags"), list)
+                    else [],
+                }
+                rec, err = self._sanitize_record(normalized_input, scope=norm_scope)
+                if err or rec is None:
+                    errors.append(f"Item #{idx + 1}: {err}")
+                    continue
+                cmd = rec["command"]
+                if cmd in by_cmd:
+                    if overwrite:
+                        old = existing_items[by_cmd[cmd]]
+                        rec["id"] = old["id"]
+                        rec["created_at"] = old.get("created_at", rec["created_at"])
+                        existing_items[by_cmd[cmd]] = rec
+                        imported.append(rec)
+                    else:
+                        skipped.append(cmd)
+                else:
+                    if len(existing_items) >= _PROMPT_TEMPLATE_MAX_PER_SCOPE:
+                        errors.append(
+                            f"Item #{idx + 1} ({cmd}): scope template limit reached."
+                        )
+                        continue
+                    by_cmd[cmd] = len(existing_items)
+                    existing_items.append(rec)
+                    imported.append(rec)
+
+            if imported:
+                self._atomic_write_list(target, existing_items)
+            return (
+                {
+                    "success": True,
+                    "imported": len(imported),
+                    "skipped": len(skipped),
+                    "skipped_commands": skipped,
+                    "errors": errors,
+                    "prompts": imported,
+                },
+                None,
+                200,
+            )
+
+
+_prompt_template_store = PromptTemplateStore()
 
 
 def load_plugins_list(
@@ -16358,6 +16768,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "db_path": str(_local_rag_store.db_path),
                 }
             )
+        elif path == "/api/prompts":
+            proj_q = query_params.get("project_path", [""])[0].strip()
+            templates, err = _prompt_template_store.list_templates(project_path=proj_q)
+            if err:
+                self._send_json({"success": False, "error": err}, status=403)
+            else:
+                self._send_json(
+                    {
+                        "success": True,
+                        "prompts": templates,
+                        "user_name": _get_local_prompt_user_name(),
+                        "workspace_path": proj_q,
+                    }
+                )
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -20381,6 +20805,55 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "collection": created}, status=201)
             except ValueError as exc:
                 self._send_json({"success": False, "error": str(exc)}, status=400)
+        # 20. Reusable Prompt Templates (Global + Workspace CRUD & Open WebUI JSON Import)
+        elif path == "/api/prompts":
+            proj_path = str(body.get("project_path") or "").strip()
+            saved, err, code = _prompt_template_store.save_template(
+                body, project_path=proj_path
+            )
+            if err or saved is None:
+                self._send_json(
+                    {"success": False, "error": err or "Failed to save prompt."},
+                    status=code,
+                )
+            else:
+                self._send_json({"success": True, "prompt": saved}, status=code)
+        elif path == "/api/prompts/delete":
+            proj_path = str(body.get("project_path") or "").strip()
+            ok_del, err, code = _prompt_template_store.delete_template(
+                template_id=str(body.get("id") or ""),
+                command=str(body.get("command") or ""),
+                scope=str(body.get("scope") or "global"),
+                project_path=proj_path,
+            )
+            if not ok_del:
+                self._send_json(
+                    {"success": False, "error": err or "Prompt template not found."},
+                    status=code,
+                )
+            else:
+                self._send_json({"success": True, "deleted": True}, status=200)
+        elif path == "/api/prompts/import":
+            proj_path = str(body.get("project_path") or "").strip()
+            raw_prompts = (
+                body.get("prompts")
+                if "prompts" in body
+                else body.get("templates")
+                if "templates" in body
+                else body.get("data")
+            )
+            res_payload, err, code = _prompt_template_store.import_templates(
+                raw_items=raw_prompts,
+                scope=str(body.get("scope") or "global"),
+                project_path=proj_path,
+                mode=str(body.get("mode") or "skip"),
+            )
+            if err or res_payload is None:
+                self._send_json(
+                    {"success": False, "error": err or "Import failed."}, status=code
+                )
+            else:
+                self._send_json(res_payload, status=code)
         elif path == "/api/rag/collections/delete":
             col_id = str(body.get("collection_id") or body.get("id") or "").strip()
             if not col_id:
