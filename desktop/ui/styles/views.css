@@ -595,7 +595,14 @@
     max-width: 0;
     border-left: none;
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
+  }
+  .btn-toggle-params:focus-visible,
+  .btn-params-reset:focus-visible,
+  .btn-params-close:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
   }
   .params-inspector-header {
     padding: 12px 16px;
@@ -1002,14 +1009,22 @@
     min-width: 0;
     flex: 1;
   }
-  @media (max-width: 1024px) {
-    .chat-params-inspector {
+  @media (max-width: 1320px) {
+    .chat-params-inspector:not(.collapsed) {
       position: absolute;
       right: 0;
       top: 0;
       bottom: 0;
-      z-index: 25;
-      box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
+      width: min(300px, 100%);
+      min-width: 0;
+      max-width: 100%;
+      z-index: var(--z-drawer);
+      box-shadow: var(--shadow-lg);
+    }
+  }
+  @media (max-width: 540px) {
+    .chat-params-inspector:not(.collapsed) {
+      width: 100%;
     }
   }
   .chat-header-bar {

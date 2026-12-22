@@ -5810,15 +5810,52 @@ function persistActiveSessionInferenceParams(partialUpdate) {
   return merged;
 }
 
-function setParamsInspectorOpen(isOpen) {
+function setParamsInspectorOpen(isOpen, options = {}) {
   const inspector = document.getElementById("chat-params-inspector");
   const toggleBtn = document.getElementById("btn-toggle-params-inspector");
   if (!inspector) return;
-  inspector.classList.toggle("collapsed", !isOpen);
-  inspector.setAttribute("aria-hidden", String(!isOpen));
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-pressed", String(isOpen));
-    toggleBtn.classList.toggle("active", isOpen);
+  const open = Boolean(isOpen);
+  if (open) {
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+      RightDrawerCoordinator.beforeOpen("params");
+    }
+    if (typeof window !== "undefined" && window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
+      window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
+    }
+    inspector.classList.remove("collapsed");
+    inspector.removeAttribute("inert");
+    inspector.inert = false;
+    inspector.setAttribute("aria-hidden", "false");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-pressed", "true");
+      toggleBtn.classList.add("active");
+    }
+    if (options.focus !== false) {
+      const focusTarget =
+        document.getElementById("btn-close-params-inspector") ||
+        inspector.querySelector('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus();
+      }
+    }
+  } else {
+    const hadFocusInside = Boolean(
+      typeof document !== "undefined" &&
+      document.activeElement &&
+      typeof inspector.contains === "function" &&
+      inspector.contains(document.activeElement)
+    );
+    inspector.classList.add("collapsed");
+    inspector.setAttribute("inert", "");
+    inspector.inert = true;
+    inspector.setAttribute("aria-hidden", "true");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-pressed", "false");
+      toggleBtn.classList.remove("active");
+    }
+    if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside) && toggleBtn && typeof toggleBtn.focus === "function") {
+      toggleBtn.focus();
+    }
   }
 }
 
@@ -5837,7 +5874,7 @@ function initChatParamsInspector() {
   const ctxSelect = document.getElementById("chat-param-num-ctx");
 
   // Always start collapsed by default for a clean chat workspace
-  setParamsInspectorOpen(false);
+  setParamsInspectorOpen(false, { restoreFocus: false });
   syncParamsInspectorFromSession(getActiveSessionObj());
 
   toggleBtn?.addEventListener("click", () => {
@@ -5846,8 +5883,25 @@ function initChatParamsInspector() {
   });
 
   closeBtn?.addEventListener("click", () => {
-    setParamsInspectorOpen(false);
+    setParamsInspectorOpen(false, { restoreFocus: true });
   });
+
+  if (typeof document !== "undefined" && document.documentElement && !document.documentElement.dataset.paramsInspectorEscBound) {
+    document.documentElement.dataset.paramsInspectorEscBound = "1";
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const drawer = document.getElementById("chat-params-inspector");
+      if (!drawer || drawer.classList.contains("collapsed")) return;
+      const chatOptionsPopover = document.getElementById("chat-options-popover");
+      if (chatOptionsPopover && !chatOptionsPopover.classList.contains("hidden")) return;
+      const hasOpenModal = typeof hasOpenModalForDrawerEscape === "function"
+        ? hasOpenModalForDrawerEscape()
+        : Boolean(document.querySelector('.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'));
+      if (hasOpenModal) return;
+      e.preventDefault();
+      setParamsInspectorOpen(false, { restoreFocus: true });
+    });
+  }
 
   sysInput?.addEventListener("input", () => {
     persistActiveSessionInferenceParams({ custom_system_prompt: sysInput.value });
@@ -6011,7 +6065,7 @@ function hasOpenModalForDrawerEscape() {
   const candidates = document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"]');
   for (let i = 0; i < candidates.length; i += 1) {
     const el = candidates[i];
-    if (!el || el.id === "security-verification-drawer" || el.id === "branches-drawer" || el.id === "documents-drawer") {
+    if (!el || el.id === "security-verification-drawer" || el.id === "branches-drawer" || el.id === "documents-drawer" || el.id === "chat-params-inspector") {
       continue;
     }
     if (el.classList.contains("hidden") || el.hasAttribute("hidden")) continue;
@@ -6052,6 +6106,18 @@ const RightDrawerCoordinator = {
 if (typeof window !== "undefined") {
   window.RightDrawerCoordinator = RightDrawerCoordinator;
 }
+
+RightDrawerCoordinator.register("params", {
+  isOpen: () => {
+    const el = document.getElementById("chat-params-inspector");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof setParamsInspectorOpen === "function") {
+      setParamsInspectorOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
 
 RightDrawerCoordinator.register("security", {
   isOpen: () => {
@@ -12131,7 +12197,10 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     const uiModeSelect = document.getElementById("select-openui-mode");
     const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
     const activeInfParams = getActiveSessionInferenceParams();
-    const structuredGuard = ensureStructuredOutputValidBeforeSend(activeInfParams);
+    const structuredGuard =
+      typeof ensureStructuredOutputValidBeforeSend === "function"
+        ? ensureStructuredOutputValidBeforeSend(activeInfParams)
+        : { ok: true };
     if (!structuredGuard.ok) {
       activeChatJobs.delete(pendingKey);
       syncSendButtonForActiveSession();
