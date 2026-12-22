@@ -583,7 +583,11 @@ class TestDesktopProjectEditorGuardrails(unittest.TestCase):
         # Choose "Open Existing File" -> loads README.md content without overwriting
         self.page.click("#pai-dialog-confirm")
         self.page.wait_for_function(
-            "() => document.getElementById('current-open-filename').textContent === 'README.md'"
+            """() => {
+                const ta = document.getElementById('code-editor-textarea');
+                const fn = document.getElementById('current-open-filename');
+                return fn && fn.textContent === 'README.md' && ta && !ta.hasAttribute('readonly');
+            }"""
         )
         self.assertEqual(
             self.page.input_value("#code-editor-textarea"), "# Project HUGUR\n"
@@ -614,8 +618,12 @@ class TestDesktopProjectEditorGuardrails(unittest.TestCase):
 
         # Clicking Retry loads the file cleanly and hides the banner
         self.page.click("#btn-retry-open-file")
-        self.page.wait_for_selector(
-            "#editor-load-error-banner.hidden", state="attached"
+        self.page.wait_for_function(
+            """() => {
+                const banner = document.getElementById('editor-load-error-banner');
+                const ta = document.getElementById('code-editor-textarea');
+                return banner && banner.classList.contains('hidden') && ta && !ta.hasAttribute('readonly');
+            }"""
         )
         self.assertIn("def handle_save", self.page.input_value("#code-editor-textarea"))
         self.assertIsNone(
