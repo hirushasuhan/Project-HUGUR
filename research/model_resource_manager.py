@@ -585,20 +585,29 @@ def resolve_model_arch(
     )
 
 
+ALLOWED_OVERRIDE_KV_DTYPES = ("f16", "q8_0", "q4_0")
+
+
 def kv_cache_gb(
     arch: ModelArchSpec,
     n_ctx: int,
     kv_dtype: str = "q8_0",
     n_parallel: int = 1,
+    kv_dtype_k: Optional[str] = None,
+    kv_dtype_v: Optional[str] = None,
 ) -> float:
     """Computes exact KV cache footprint in GiB using Overmind sequence_cap() physics."""
-    bpe = KV_DTYPE_BYTES.get(kv_dtype.lower(), 1.0625)
+    k_dt = (kv_dtype_k or kv_dtype or "q8_0").strip().lower()
+    v_dt = (kv_dtype_v or kv_dtype or "q8_0").strip().lower()
+    bpe_k = KV_DTYPE_BYTES.get(k_dt, 1.0625)
+    bpe_v = KV_DTYPE_BYTES.get(v_dt, 1.0625)
+    avg_bpe = (bpe_k + bpe_v) / 2.0
     per_tok = (
         2.0
         * max(1, arch.num_full_attn_layers)
         * max(1, arch.num_kv_heads)
         * max(32, arch.head_dim)
-        * bpe
+        * avg_bpe
     )
     return round((per_tok * max(256, int(n_ctx)) * max(1, int(n_parallel))) / GiB, 3)
 
@@ -611,8 +620,11 @@ def solve_optimal_runtime_profile(
     profile: str = "auto_balanced",
     requested_ctx: Optional[int] = None,
     n_parallel: int = 1,
+    overrides: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Solves Pareto-optimal runtime configuration (`ngl`, `n_ctx`, `kv_dtype`, `cache_ram_mb`, `fit_mode`)."""
+    ovr = dict(overrides) if isinstance(overrides, dict) else {}
+    has_custom_override = bool(ovr)
     prof = (profile or "auto_balanced").strip().lower()
     if prof == "max_context":
         kv_dtype = "q4_0"
@@ -627,6 +639,51 @@ def solve_optimal_runtime_profile(
         prof = "auto_balanced"
         kv_dtype = "q8_0"
         candidate_ctxs = [16384, 8192, 4096, 2048]
+
+    kv_cache_k = kv_dtype
+    kv_cache_v = kv_dtype
+    if "kv_cache_k" in ovr and ovr["kv_cache_k"] is not None:
+        raw_k = str(ovr["kv_cache_k"]).strip().lower()
+        if raw_k not in ALLOWED_OVERRIDE_KV_DTYPES:
+            raise ValueError(
+                f"Unsupported K cache quantization type '{raw_k}'; must be one of {ALLOWED_OVERRIDE_KV_DTYPES}"
+            )
+        kv_cache_k = raw_k
+    if "kv_cache_v" in ovr and ovr["kv_cache_v"] is not None:
+        raw_v = str(ovr["kv_cache_v"]).strip().lower()
+        if raw_v not in ALLOWED_OVERRIDE_KV_DTYPES:
+            raise ValueError(
+                f"Unsupported V cache quantization type '{raw_v}'; must be one of {ALLOWED_OVERRIDE_KV_DTYPES}"
+            )
+        kv_cache_v = raw_v
+    if kv_cache_k == kv_cache_v:
+        kv_dtype = kv_cache_k
+    else:
+        kv_dtype = f"{kv_cache_k}/{kv_cache_v}"
+
+    flash_attention = (
+        bool(ovr["flash_attention"])
+        if "flash_attention" in ovr and ovr["flash_attention"] is not None
+        else True
+    )
+    ovr_kv_offload: Optional[bool] = (
+        bool(ovr["offload_kv_cache_to_gpu"])
+        if "offload_kv_cache_to_gpu" in ovr
+        and ovr["offload_kv_cache_to_gpu"] is not None
+        else None
+    )
+    ovr_ctx_size: Optional[int] = None
+    if "ctx_size" in ovr and ovr["ctx_size"] is not None:
+        if isinstance(ovr["ctx_size"], bool) or not isinstance(ovr["ctx_size"], int):
+            raise ValueError("'ctx_size' override must be an integer")
+        ovr_ctx_size = max(512, int(ovr["ctx_size"]))
+    ovr_ngl: Optional[int] = None
+    if "n_gpu_layers" in ovr and ovr["n_gpu_layers"] is not None:
+        if isinstance(ovr["n_gpu_layers"], bool) or not isinstance(
+            ovr["n_gpu_layers"], int
+        ):
+            raise ValueError("'n_gpu_layers' override must be an integer")
+        ovr_ngl = max(0, int(ovr["n_gpu_layers"]))
 
     dwm_reserve_mb = 640.0 if sys_is_windows() else 256.0
     try:
@@ -716,16 +773,24 @@ def solve_optimal_runtime_profile(
         effective_ram_mb = max(0.0, phys_avail_mb)
 
     vram_free_mb = 0.0
+    vram_total_mb = 0.0
     vram_source = "none"
     if primary_gpu:
+        if primary_gpu.get("vram_total_mb") is not None:
+            vram_total_mb = float(primary_gpu["vram_total_mb"])
         if primary_gpu.get("vram_free_mb") is not None:
             vram_free_mb = float(primary_gpu["vram_free_mb"])
             vram_source = "live-free"
+            if vram_total_mb <= 0.0:
+                vram_total_mb = vram_free_mb
         elif primary_gpu.get("vram_total_mb") is not None:
             vram_free_mb = float(primary_gpu["vram_total_mb"]) * 0.85
             vram_source = "reported-total"
 
-    if requested_ctx and requested_ctx >= 1024:
+    if ovr_ctx_size is not None:
+        clamped_ovr_ctx = max(512, min(arch.native_ctx, ovr_ctx_size))
+        candidate_ctxs = [clamped_ovr_ctx]
+    elif requested_ctx and requested_ctx >= 1024:
         candidate_ctxs = [
             min(arch.native_ctx, int(requested_ctx)),
             *[c for c in candidate_ctxs if c < int(requested_ctx)],
@@ -734,6 +799,8 @@ def solve_optimal_runtime_profile(
         candidate_ctxs = [min(arch.native_ctx, c) for c in candidate_ctxs]
 
     compute_scratch_mb = max(320.0, min(1024.0, weight_gb * 96.0))
+    if not flash_attention:
+        compute_scratch_mb = round(compute_scratch_mb * 1.25, 1)
     usable_vram_mb = max(0.0, vram_free_mb - dwm_reserve_mb - compute_scratch_mb)
     weight_mb = max(256.0, float(weight_gb) * 1024.0)
     per_layer_mb = weight_mb / max(1, arch.num_layers + 2)
@@ -741,39 +808,73 @@ def solve_optimal_runtime_profile(
     best: Optional[Dict[str, Any]] = None
     for n_ctx in candidate_ctxs:
         kv_mb = (
-            kv_cache_gb(arch, n_ctx, kv_dtype=kv_dtype, n_parallel=n_parallel) * 1024.0
+            kv_cache_gb(
+                arch,
+                n_ctx,
+                kv_dtype=kv_cache_k,
+                n_parallel=n_parallel,
+                kv_dtype_k=kv_cache_k,
+                kv_dtype_v=kv_cache_v,
+            )
+            * 1024.0
         )
-        # Keep KV cache VRAM-resident first if GPU has room beyond KV + 2 layers
-        if usable_vram_mb >= (kv_mb + per_layer_mb * 2):
-            vram_for_weights = usable_vram_mb - kv_mb
-            kv_on_gpu = True
-            if vram_for_weights >= weight_mb:
+        if ovr_ngl is not None:
+            ngl = max(0, min(arch.num_layers, ovr_ngl))
+            full_gpu = ngl >= arch.num_layers
+            if ovr_kv_offload is not None:
+                kv_on_gpu = ovr_kv_offload
+            else:
+                kv_on_gpu = bool(ngl > 0 and usable_vram_mb >= kv_mb)
+        elif ovr_kv_offload is False:
+            kv_on_gpu = False
+            if usable_vram_mb >= weight_mb:
                 full_gpu = True
                 ngl = arch.num_layers
-            else:
+            elif usable_vram_mb >= 512.0:
                 full_gpu = False
                 ngl = min(
                     max(0, arch.num_layers - 1),
-                    max(0, int(vram_for_weights // per_layer_mb)),
+                    max(0, int(usable_vram_mb // per_layer_mb)),
                 )
-        elif usable_vram_mb >= 512.0:
-            vram_for_weights = usable_vram_mb
-            kv_on_gpu = False
-            full_gpu = False
-            max_hybrid_ngl = (
-                arch.num_layers
-                if vram_for_weights >= weight_mb
-                else max(0, arch.num_layers - 1)
-            )
-            ngl = min(max_hybrid_ngl, max(0, int(vram_for_weights // per_layer_mb)))
+            else:
+                full_gpu = False
+                ngl = 0
         else:
-            ngl = 0
-            kv_on_gpu = False
-            full_gpu = False
+            # Keep KV cache VRAM-resident first if GPU has room beyond KV + 2 layers
+            if usable_vram_mb >= (kv_mb + per_layer_mb * 2):
+                vram_for_weights = usable_vram_mb - kv_mb
+                kv_on_gpu = True
+                if vram_for_weights >= weight_mb:
+                    full_gpu = True
+                    ngl = arch.num_layers
+                else:
+                    full_gpu = False
+                    ngl = min(
+                        max(0, arch.num_layers - 1),
+                        max(0, int(vram_for_weights // per_layer_mb)),
+                    )
+            elif usable_vram_mb >= 512.0:
+                vram_for_weights = usable_vram_mb
+                kv_on_gpu = (
+                    bool(ovr_kv_offload) if ovr_kv_offload is not None else False
+                )
+                full_gpu = False
+                max_hybrid_ngl = (
+                    arch.num_layers
+                    if vram_for_weights >= weight_mb
+                    else max(0, arch.num_layers - 1)
+                )
+                ngl = min(max_hybrid_ngl, max(0, int(vram_for_weights // per_layer_mb)))
+            else:
+                ngl = 0
+                kv_on_gpu = (
+                    bool(ovr_kv_offload) if ovr_kv_offload is not None else False
+                )
+                full_gpu = False
 
         if full_gpu:
             gpu_weight_mb = weight_mb
-            cpu_weight_mb = 0.0
+            cpu_weight_mb = 0.0 if kv_on_gpu else kv_mb
         else:
             gpu_weight_mb = min(weight_mb, ngl * per_layer_mb)
             cpu_weight_mb = max(0.0, weight_mb - gpu_weight_mb) + (
@@ -783,22 +884,40 @@ def solve_optimal_runtime_profile(
 
         ram_fits = (effective_ram_mb - os_ram_reserve_mb) >= cpu_weight_mb
         if (
-            prof == "max_speed"
+            ovr_ctx_size is None
+            and ovr_ngl is None
+            and prof == "max_speed"
             and not full_gpu
             and vram_free_mb > 0
             and n_ctx > candidate_ctxs[-1]
         ):
             continue
         if ram_fits or n_ctx == candidate_ctxs[-1]:
-            if full_gpu and ram_fits:
+            vram_needed_mb = (
+                gpu_weight_mb
+                + (kv_mb if kv_on_gpu else 0.0)
+                + (compute_scratch_mb if (ngl > 0 or kv_on_gpu) else 0.0)
+            )
+            vram_spill_risk = bool(
+                (ngl > 0 or kv_on_gpu)
+                and (
+                    vram_free_mb <= 0
+                    or (gpu_weight_mb + (kv_mb if kv_on_gpu else 0.0) + dwm_reserve_mb)
+                    > vram_free_mb
+                )
+            )
+            if full_gpu and ram_fits and not vram_spill_risk:
                 fit_mode = "GPU_FULL"
-                ngl_out = 999
-            elif ngl > 0 and ram_fits:
+                ngl_out = ngl if ovr_ngl is not None else 999
+            elif ngl > 0 and ram_fits and not vram_spill_risk:
                 fit_mode = "HYBRID_GPU_RAM_OFFLOAD"
                 ngl_out = ngl
-            elif ram_fits:
+            elif ngl == 0 and ram_fits and not vram_spill_risk:
                 fit_mode = "CPU_RAM_ONLY"
                 ngl_out = 0
+            elif ngl > 0 and ram_fits and vram_spill_risk:
+                fit_mode = "HYBRID_GPU_RAM_OFFLOAD"
+                ngl_out = ngl
             else:
                 fit_mode = "LOW_HEADROOM_WARN"
                 ngl_out = ngl
@@ -821,15 +940,11 @@ def solve_optimal_runtime_profile(
                 cpu.get("physical_cores") or max(2, (os.cpu_count() or 4) // 2)
             )
             n_threads = max(2, min(12, phys_cores))
-            vram_spill_risk = bool(
-                vram_free_mb > 0
-                and (gpu_weight_mb + (kv_mb if kv_on_gpu else 0.0) + dwm_reserve_mb)
-                > vram_free_mb
-            )
 
             best = {
                 "model": model_name,
                 "profile": prof,
+                "has_custom_override": has_custom_override,
                 "arch": arch.to_dict(),
                 "fit_mode": fit_mode,
                 "allowed": bool(fit_mode != "LOW_HEADROOM_WARN"),
@@ -839,14 +954,19 @@ def solve_optimal_runtime_profile(
                 ),
                 "recommended_ctx_size": int(n_ctx),
                 "kv_dtype": kv_dtype,
+                "kv_cache_k": kv_cache_k,
+                "kv_cache_v": kv_cache_v,
+                "flash_attention": flash_attention,
                 "kv_cache_gb": round(kv_mb / 1024.0, 3),
                 "kv_on_gpu": kv_on_gpu,
                 "gpu_weights_gb": round(gpu_weight_mb / 1024.0, 2),
                 "ram_weights_gb": round(cpu_weight_mb / 1024.0, 2),
+                "vram_used_est_gb": round(vram_needed_mb / 1024.0, 2),
                 "cache_ram_mb": cache_ram_mb,
                 "fit_target_mb": int(dwm_reserve_mb + 256),
                 "n_threads": n_threads,
                 "vram_free_mb": round(vram_free_mb, 1),
+                "vram_total_mb": round(vram_total_mb, 1),
                 "vram_source": vram_source,
                 "effective_ram_mb": round(effective_ram_mb, 1),
                 "vram_spillover_risk": vram_spill_risk,
@@ -897,11 +1017,16 @@ def build_model_fit_matrix(
     models: Sequence[Dict[str, Any]],
     hw_snapshot: Optional[Dict[str, Any]] = None,
     profile: str = "auto_balanced",
+    per_model_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Evaluates a list of local GGUF / Ollama models against live hardware using exact KV physics."""
     snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(
         cpu_sample_ms=10
     )
+    ovr_map = per_model_overrides if isinstance(per_model_overrides, dict) else {}
+    ovr_lower = {
+        str(k).strip().lower(): v for k, v in ovr_map.items() if isinstance(v, dict)
+    }
     results: List[Dict[str, Any]] = []
     for item in models:
         if not isinstance(item, dict):
@@ -915,9 +1040,19 @@ def build_model_fit_matrix(
         if size_gb <= 0.0:
             size_gb = 4.0
         gpath = Path(item["path"]) if item.get("path") else None
+        model_ovr = ovr_map.get(name) or ovr_lower.get(name.strip().lower())
+        if not model_ovr and gpath is not None:
+            model_ovr = ovr_lower.get(gpath.name.lower()) or ovr_lower.get(
+                gpath.stem.lower()
+            )
         results.append(
             solve_optimal_runtime_profile(
-                name, size_gb, hw_snapshot=snap, gguf_path=gpath, profile=profile
+                name,
+                size_gb,
+                hw_snapshot=snap,
+                gguf_path=gpath,
+                profile=profile,
+                overrides=model_ovr,
             )
         )
     return results

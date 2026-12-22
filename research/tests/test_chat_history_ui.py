@@ -418,15 +418,20 @@ process.stdout.write(JSON.stringify({
         self.assertTrue(single["exportedAt"])
 
         bulk = json.loads(_run_js_helper("formatAllSessionsAsJson", [s1, s2]))
-        self.assertEqual(bulk["version"], 1)
+        self.assertEqual(bulk["version"], 2)
+        self.assertEqual(bulk["folderCount"], 0)
+        self.assertEqual(bulk["folders"], [])
         self.assertEqual(bulk["sessionCount"], 2)
         self.assertEqual([s["id"] for s in bulk["sessions"]], ["s1", "s2"])
+        self.assertIsNone(bulk["sessions"][0]["folderId"])
 
 
 class TestChatHistoryUIContracts(unittest.TestCase):
     def test_index_html_controls_accessibility_and_no_inline_handlers(self):
         html = INDEX_HTML.read_text(encoding="utf-8")
         required_ids = (
+            "btn-new-folder",
+            "folder-settings-drawer",
             "chat-history-search",
             "btn-clear-chat-search",
             "btn-export-all-history",
@@ -439,6 +444,8 @@ class TestChatHistoryUIContracts(unittest.TestCase):
 
         # Verify aria-label presence on the search/export controls
         for elem_id in (
+            "btn-new-folder",
+            "folder-settings-drawer",
             "chat-history-search",
             "btn-clear-chat-search",
             "btn-export-all-history",
