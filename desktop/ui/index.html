@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="styles/reset.css?v=20261212" />
   <link rel="stylesheet" href="styles/layout.css?v=20261212" />
   <link rel="stylesheet" href="styles/components.css?v=20261212" />
+  <link rel="stylesheet" href="assets/vendor/katex.min.css?v=20261221" />
   <link rel="stylesheet" href="styles/views.css?v=20261212" />
   <link rel="stylesheet" href="openui_theme.css?v=20261212" />
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
@@ -108,7 +109,7 @@
 
       <div class="sidebar-footer">
         <!-- Engine Health Popover (anchored above Engine Ready button) -->
-        <div class="engine-health-popover hidden" id="engine-health-popover" role="dialog" aria-label="Engine Health">
+        <div class="engine-health-popover hidden" id="engine-health-popover" role="dialog" aria-label="Engine Health" aria-hidden="true" inert>
           <div class="engine-popover-header">
             <span class="engine-popover-title">Engine Health</span>
             <span class="engine-popover-badge online" id="popover-health-badge">
@@ -127,6 +128,9 @@
             </div>
           </div>
           <div class="engine-popover-actions">
+            <button type="button" class="engine-popover-action" id="popover-open-diagnostics-btn">
+              <span>Open System Diagnostics</span>
+            </button>
             <button type="button" class="engine-popover-action" id="popover-view-logs-btn">
               <span>View Live Logs</span>
               <span class="engine-popover-kbd">Ctrl+Shift+L</span>
@@ -177,11 +181,16 @@
               <select id="header-model-select" class="nav-control-select hidden-accessible" aria-labelledby="header-model-select-label" aria-label="Select AI Model or Strategy" title="Select AI Model or Strategy">
                 <option value="">Loading installed models...</option>
               </select>
+              <button type="button" class="compare-mode-toggle" id="btn-compare-mode-toggle" aria-pressed="false" title="Compare 2 to 4 models side by side">
+                <svg class="compare-toggle-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1"></rect><rect x="14" y="4" width="7" height="16" rx="1"></rect></svg>
+                <span id="compare-mode-toggle-label">Compare</span>
+              </button>
               <div class="custom-model-dropdown" id="custom-model-dropdown">
                 <button type="button" class="custom-model-trigger" id="custom-model-trigger" aria-haspopup="dialog" aria-controls="custom-model-menu" aria-expanded="false" title="Select AI model, inspect VRAM fit, switch KV profile, and optimize memory">
                   <span class="cmd-trigger-summary">
                     <span class="cmd-trigger-text" id="cmd-trigger-text">Auto (Balanced Routing)</span>
                     <span class="cmd-status-badge hidden" id="cmd-model-status-badge">Standby</span>
+                    <span class="cmd-trigger-warn hidden" id="cmd-trigger-warn"></span>
                     <span class="cmd-trigger-sep hidden" id="cmd-trigger-fit-sep" aria-hidden="true">·</span>
                     <span class="cmd-trigger-fit hidden" id="cmd-trigger-fit"></span>
                     <span class="cmd-trigger-sep" id="cmd-trigger-mem-sep" aria-hidden="true">·</span>
@@ -192,7 +201,7 @@
                   </span>
                   <svg class="cmd-chevron" aria-hidden="true" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
-                <div class="custom-model-menu is-unified-popover hidden" id="custom-model-menu" role="dialog" aria-label="Model selector and memory readiness" hidden>
+                <div class="custom-model-menu is-unified-popover hidden" id="custom-model-menu" role="dialog" aria-label="Model selector and memory readiness" aria-hidden="true" hidden inert>
                   <div class="cmd-popover-col cmd-popover-models-col" id="cmd-models-col" role="menu" aria-label="AI Model and Strategy Selector"></div>
                   <div class="cmd-popover-col cmd-popover-memory-col" id="cmd-memory-col">
                     <div class="cmd-memory-top">
@@ -215,7 +224,7 @@
                         <span class="cmd-mem-engines-label">Resident Engines:</span>
                         <span class="cmd-mem-engines-val" id="popover-mem-engines-val">Idle (none resident)</span>
                       </div>
-                      <div id="mem-pop-engines-list" class="mem-pop-engines-list"></div>
+                      <div id="mem-pop-engines-list" class="mem-pop-engines-list" tabindex="0" role="region" aria-label="Resident local engines"></div>
                       <div class="cmd-mem-apps-wrap hidden" id="popover-mem-apps-wrap">
                         <div class="cmd-mem-apps-label">Top Memory Apps:</div>
                         <div class="cmd-mem-apps-list" id="popover-mem-apps-list"></div>
@@ -279,7 +288,7 @@
               <span class="pulse-indicator" id="header-update-pulse"></span>
               <span id="header-update-text">HUGUR Update (0%)</span>
             </button>
-            <button type="button" id="btn-theme-mode-toggle" class="theme-toggle-btn" title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+L)">
+            <button type="button" id="btn-theme-mode-toggle" class="theme-toggle-btn" title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+D)">
               <svg class="theme-icon icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
               <svg class="theme-icon icon-sun hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
               <span id="theme-mode-text" class="theme-mode-text">Dark</span>
@@ -311,7 +320,7 @@
             <span id="rt-load-progress-text" class="rt-progress-text">0%</span>
           </div>
 
-          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" title="Click to toggle VRAM &amp; Engine Inspector drawer">
+          <button type="button" id="rt-vram-gauge-btn" class="rt-vram-gauge-btn" aria-label="VRAM telemetry. Click to toggle VRAM and Engine Inspector drawer" aria-expanded="false" aria-controls="vram-inspector-drawer" title="Click to toggle VRAM &amp; Engine Inspector drawer">
             <span class="rt-vram-track" aria-hidden="true">
               <span id="rt-vram-fill" class="rt-vram-fill" style="width: 0%;"></span>
             </span>
@@ -354,8 +363,22 @@
               <div class="chat-history-header">
                 <div class="chat-history-header-top">
                   <button type="button" class="btn btn-primary btn-sm btn-new-chat" id="btn-new-chat" title="Start a fresh conversation">
-                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                     <span>New Chat</span>
+                  </button>
+                  <button type="button" class="btn-new-temp-chat" id="btn-new-temp-chat" title="New Temporary Chat (Ctrl+Shift+&apos;)" aria-label="New Temporary Chat">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                      <path d="M9 10h.01"></path>
+                      <path d="M15 10h.01"></path>
+                      <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"></path>
+                    </svg>
+                  </button>
+                  <button type="button" class="btn-new-folder" id="btn-new-folder" title="New Folder (Ctrl+Shift+N)" aria-label="New Folder">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                      <line x1="12" y1="11" x2="12" y2="17"></line>
+                      <line x1="9" y1="14" x2="15" y2="14"></line>
+                    </svg>
                   </button>
                   <button type="button" class="btn-close-history-drawer" id="btn-close-history-drawer" title="Close History Drawer" aria-label="Close History Drawer">&times;</button>
                 </div>
@@ -385,6 +408,9 @@
               <div class="chat-history-title-row">
                 <span class="chat-history-heading">Saved Chats</span>
                 <div class="chat-history-title-actions">
+                  <button type="button" class="btn-import-history-compact" id="btn-import-chat-history" title="Import chats from HUGUR, ChatGPT, or Open WebUI JSON" aria-label="Import saved chats from JSON">
+                    <span>Import</span>
+                  </button>
                   <button type="button" class="btn-export-history-compact" id="btn-export-all-history" title="Export all saved chats as JSON" aria-label="Export all saved chats as JSON">
                     <span>Export</span>
                   </button>
@@ -393,6 +419,10 @@
                     <span>Clear</span>
                   </button>
                 </div>
+                <input type="file" id="chat-import-file-input" accept=".json,application/json" aria-label="Import chat history JSON file" hidden />
+              </div>
+              <div class="chat-history-drop-banner hidden" id="chat-history-drop-banner" aria-hidden="true">
+                Drop .json chat export to import
               </div>
               <div class="chat-history-list" id="chat-history-list">
                 <!-- Dynamically populated chat sessions -->
@@ -408,8 +438,17 @@
                   <span>History</span>
                 </button>
                 <div class="chat-session-indicator" id="chat-session-indicator">
-                  <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-label="Rename current conversation">New Conversation</span>
+                  <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
+                  <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
                 </div>
+                <button type="button" id="btn-toggle-temp-chat" class="btn-toggle-temp-chat" aria-pressed="false" aria-label="Toggle Temporary Chat mode" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
+                  <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M9 10h.01"></path>
+                    <path d="M15 10h.01"></path>
+                    <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"></path>
+                  </svg>
+                  <span>Temp Chat</span>
+                </button>
                 <div class="chat-header-export-wrap" id="chat-header-export-wrap">
                   <button type="button" class="btn-chat-header-export" id="btn-export-current-chat" title="Export current conversation" aria-label="Export current conversation" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-header-export-menu">
                     <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -430,12 +469,32 @@
                   <span>Branches (<span id="branches-count-badge">0</span>)</span>
                 </button>
                 <button type="button" id="btn-toggle-documents-drawer" class="btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
                   <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
                 </button>
+                <button type="button" id="btn-toggle-preview-drawer" class="btn-toggle-branches btn-toggle-preview" aria-expanded="false" aria-controls="artifact-preview-drawer" title="Toggle Sandboxed HTML/SVG Preview Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                  <span>Preview (<span id="preview-count-badge">0</span>)</span>
+                </button>
+                <button type="button" id="btn-toggle-prompts-drawer" class="btn-toggle-branches btn-toggle-prompts" aria-expanded="false" aria-controls="prompts-drawer" title="Toggle Prompt Templates Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                  <span>Prompts (<span id="prompts-count-badge">0</span>)</span>
+                </button>
+                <button type="button" id="btn-new-preset-header" class="btn-new-preset-header" aria-expanded="false" aria-controls="preset-editor-drawer" title="Create a new Custom Assistant Preset">
+                  <span>+ New Preset</span>
+                </button>
+                <div id="chat-active-preset-badge" class="chat-active-preset-badge hidden" title="Active Custom Assistant Preset">
+                  <span class="chat-preset-badge-dot" aria-hidden="true"></span>
+                  <button type="button" id="btn-edit-active-preset" class="chat-preset-badge-trigger" title="Edit active assistant preset" aria-label="Edit active assistant preset">
+                    <span id="chat-engine-badge-text"></span>
+                  </button>
+                  <button type="button" id="btn-clear-active-preset" class="chat-preset-badge-clear" title="Clear active preset and return to standard routing" aria-label="Clear active assistant preset">
+                    <span aria-hidden="true">&times;</span>
+                  </button>
+                </div>
                 <div class="chat-header-actions flex-center-gap">
-                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
-                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-expanded="false" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
                     <span>Params</span>
                     <span class="params-active-dot hidden" id="params-active-dot" aria-hidden="true"></span>
                   </button>
@@ -445,12 +504,12 @@
                   <div class="chat-active-mode-chips" id="chat-active-mode-chips" aria-label="Active chat modes"></div>
                   <div class="chat-options-wrapper" id="chat-options-wrapper">
                     <button type="button" id="btn-chat-options" class="btn-chat-options" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-options-popover" title="Configure chat grounding, reasoning, output, and session options">
-                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="7" rx="3.5"></rect><circle cx="8" cy="7.5" r="1.5" fill="currentColor"></circle><rect x="2" y="13" width="20" height="7" rx="3.5"></rect><circle cx="16" cy="16.5" r="1.5" fill="currentColor"></circle></svg>
                       <span>Chat Options</span>
                       <span class="chat-options-badge hidden" id="chat-options-badge">0</span>
                     </button>
 
-                    <div id="chat-options-popover" class="chat-options-popover hidden" role="dialog" aria-label="Chat Options">
+                    <div id="chat-options-popover" class="chat-options-popover hidden" role="dialog" aria-label="Chat Options" aria-hidden="true" inert>
                       <!-- Group 1: Grounding -->
                       <div class="chat-options-section">
                         <div class="chat-options-section-title">Grounding</div>
@@ -506,6 +565,11 @@
                             <option value="markdown">Text Only</option>
                           </select>
                         </div>
+                        <label class="chat-opt-row" id="label-auto-open-preview" title="Automatically open the side Preview drawer when a reply finishes with HTML or SVG code">
+                          <span class="chat-opt-label">Auto-open Preview</span>
+                          <input type="checkbox" id="chk-auto-open-preview" class="chat-opt-checkbox" checked />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
                       </div>
 
                       <div class="chat-options-divider"></div>
@@ -534,6 +598,35 @@
                 <button type="button" class="btn-clear-proj" id="btn-clear-chat-proj" title="Detach project" aria-label="Detach active project"><span aria-hidden="true">&times;</span></button>
               </div>
 
+              <!-- Temporary Chat Banner -->
+              <div id="temporary-chat-banner" class="temporary-chat-banner hidden" role="status" aria-live="polite">
+                <div class="temporary-chat-banner-copy">
+                  <svg class="temporary-chat-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+                    <line x1="1" y1="1" x2="23" y2="23"></line>
+                  </svg>
+                  <span>Temporary Chat &middot; Not saved to history or memory</span>
+                </div>
+                <button type="button" id="btn-save-temp-chat" class="btn-save-temp-chat" aria-label="Save temporary chat to history">
+                  Save Chat
+                </button>
+              </div>
+
+              <!-- Non-blocking Preset Missing Resource Warning Banner -->
+              <div id="chat-preset-warning-banner" class="preset-warning-banner hidden" role="status" aria-live="polite">
+                <div class="preset-warning-copy">
+                  <svg class="preset-warning-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+                  <span id="chat-preset-warning-text"></span>
+                </div>
+                <div class="preset-warning-actions">
+                  <button type="button" id="btn-preset-warning-edit" class="btn btn-secondary btn-xs">Edit Preset</button>
+                  <button type="button" id="btn-preset-warning-dismiss" class="preset-warning-dismiss" title="Dismiss preset warning" aria-label="Dismiss preset warning">
+                    <span aria-hidden="true">&times;</span>
+                  </button>
+                </div>
+              </div>
+
               <!-- Consolidated Inline Onboarding & Zero-Key Cloud / Local AI Setup Banner -->
               <div id="zero-key-setup-banner" class="zero-key-setup-banner hidden" role="status" aria-live="polite">
                 <div class="zero-key-banner-main">
@@ -550,8 +643,8 @@
                   <div class="zero-key-banner-actions" id="inline-setup-actions">
                     <button type="button" id="btn-banner-setup-local" class="btn btn-primary btn-xs zero-key-btn-primary">Set Up Local AI</button>
                     <div class="zero-key-provider-wrap">
-                      <button type="button" id="btn-banner-switch-provider" class="btn btn-secondary btn-xs zero-key-btn-secondary" aria-haspopup="menu" aria-expanded="false">Switch Provider</button>
-                      <div id="zero-key-provider-popover" class="zero-key-provider-popover hidden" role="menu" aria-label="Switch Zero-Key Cloud Provider"></div>
+                      <button type="button" id="btn-banner-switch-provider" class="btn btn-secondary btn-xs zero-key-btn-secondary" aria-haspopup="menu" aria-expanded="false" aria-controls="zero-key-provider-popover">Switch Provider</button>
+                      <div id="zero-key-provider-popover" class="zero-key-provider-popover hidden" role="menu" aria-label="Switch Zero-Key Cloud Provider" aria-hidden="true" inert></div>
                     </div>
                     <button type="button" id="btn-banner-dismiss" class="zero-key-banner-dismiss" title="Dismiss banner" aria-label="Dismiss setup banner">
                       <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -682,6 +775,7 @@
                   </svg>
                   <span id="composer-privacy-text" class="composer-privacy-text">Local-Only · Prompts stay on device</span>
                 </div>
+                <span id="composer-attachment-wait-status" class="composer-attachment-wait-status hidden" role="status" aria-live="polite" aria-atomic="true"></span>
                 <button type="button" id="btn-composer-privacy-action" class="composer-privacy-action-btn">Enable Online...</button>
               </div>
 
@@ -712,7 +806,7 @@
                 <div class="composer-context-track" role="progressbar" aria-label="Context window usage" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="composer-context-track">
                   <div id="composer-context-fill" class="composer-context-fill" style="width: 0%;"></div>
                 </div>
-                <div id="composer-context-popover" class="composer-context-popover hidden" role="region" aria-label="Context window breakdown">
+                <div id="composer-context-popover" class="composer-context-popover hidden" role="region" aria-label="Context window breakdown" aria-hidden="true" tabindex="-1" inert>
                   <div class="composer-context-popover-header">
                     <span class="composer-context-popover-title">Context Window Breakdown</span>
                     <span id="composer-context-popover-meta" class="composer-context-popover-meta"></span>
@@ -720,6 +814,14 @@
                   <div id="composer-context-sections" class="composer-context-sections"></div>
                   <div id="composer-context-footer" class="composer-context-popover-footer"></div>
                 </div>
+              </div>
+
+              <!-- Inline Local Audio Status / Error Notice (Mic Denied / Missing Runtime) -->
+              <div id="composer-audio-notice" class="composer-audio-notice hidden" role="status" aria-live="polite" aria-atomic="true">
+                <div class="composer-audio-notice-body">
+                  <span id="composer-audio-notice-text" class="composer-audio-notice-text"></span>
+                </div>
+                <button type="button" id="btn-dismiss-audio-notice" class="composer-audio-notice-dismiss" aria-label="Dismiss audio notice" title="Dismiss">&times;</button>
               </div>
 
               <form id="chat-form" class="chat-form">
@@ -739,6 +841,47 @@
                   placeholder="Ask anything, paste images (Ctrl+V), drop large files to auto-chunk, or type @ /..."
                   rows="1"
                 ></textarea>
+                <!-- Inline Local Dictation Recording Bar (shown while recording) -->
+                <div id="composer-recording-bar" class="composer-recording-bar hidden" role="region" aria-label="Local voice dictation controls">
+                  <div class="recording-status-group">
+                    <span class="recording-dot" aria-hidden="true"></span>
+                    <span id="recording-status-text" class="recording-status-text" aria-live="polite">Recording locally · 0:00</span>
+                  </div>
+                  <div id="recording-level-meter" class="recording-level-meter" role="meter" aria-label="Microphone audio input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                  </div>
+                  <div class="recording-actions-group">
+                    <button type="button" id="btn-recording-cancel" class="btn-recording-cancel" title="Cancel recording and discard audio">Cancel</button>
+                    <button type="button" id="btn-recording-confirm" class="btn-recording-confirm" title="Stop recording and transcribe locally">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                      <span>Transcribe</span>
+                    </button>
+                  </div>
+                </div>
+                <button type="button" id="btn-dictate" class="btn-dictate" title="Dictate message locally (offline microphone STT)" aria-label="Dictate message locally" aria-pressed="false">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="23"></line>
+                    <line x1="8" y1="23" x2="16" y2="23"></line>
+                  </svg>
+                </button>
                 <button type="submit" id="btn-send" class="btn-send" title="Send message" aria-label="Send message">
                   <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <line x1="12" y1="19" x2="12" y2="5"></line>
@@ -750,7 +893,7 @@
                 </div><!-- /.chat-main-column -->
 
                 <!-- Collapsible Right-Side Inference Parameters Inspector -->
-                <aside id="chat-params-inspector" class="chat-params-inspector collapsed" aria-label="Inference Parameters" aria-hidden="true">
+                <aside id="chat-params-inspector" class="chat-params-inspector collapsed" aria-label="Inference Parameters" aria-hidden="true" inert>
                   <div class="params-inspector-header">
                     <h2 class="params-inspector-title">Inference Parameters</h2>
                     <div class="params-inspector-header-actions">
@@ -784,7 +927,7 @@
                       <label class="params-label" for="chat-param-max-tokens">Max Tokens</label>
                       <div class="params-inline-controls">
                         <input type="number" id="chat-param-max-tokens" class="params-number-input" min="1" max="131072" step="64" placeholder="Auto" />
-                        <button type="button" id="btn-chat-param-max-tokens-auto" class="btn-params-auto active" title="Use adaptive Auto max tokens">Auto</button>
+                        <button type="button" id="btn-chat-param-max-tokens-auto" class="btn-params-auto active" aria-pressed="true" title="Use adaptive Auto max tokens">Auto</button>
                       </div>
                     </div>
 
@@ -803,6 +946,153 @@
                       </div>
                       <p class="params-helper-text">Clamped safely to local RAM/VRAM budget</p>
                     </div>
+
+                    <hr class="params-divider" />
+
+                    <section id="chat-param-structured-section" class="params-structured-section" aria-label="Structured Output">
+                      <div class="params-label-row">
+                        <label class="params-label params-label-strong" for="chat-param-structured-toggle">Structured Output</label>
+                        <button
+                          type="button"
+                          id="chat-param-structured-toggle"
+                          class="params-switch"
+                          role="switch"
+                          aria-label="Enable Structured Output"
+                          aria-checked="false"
+                          aria-controls="chat-param-structured-controls"
+                          title="Enable grammar-constrained JSON output for this chat"
+                        >
+                          <span class="params-switch-thumb" aria-hidden="true"></span>
+                        </button>
+                      </div>
+
+                      <div id="chat-param-structured-controls" class="params-structured-controls hidden">
+                        <div class="params-segmented" role="group" aria-label="Structured Output Mode">
+                          <button type="button" id="btn-structured-mode-schema" class="params-segmented-btn active" data-mode="json_schema" aria-pressed="true">JSON Schema</button>
+                          <button type="button" id="btn-structured-mode-object" class="params-segmented-btn" data-mode="json_object" aria-pressed="false">JSON Object</button>
+                        </div>
+
+                        <div id="chat-param-schema-fields" class="params-schema-fields">
+                          <div class="params-field-inline params-schema-name-row">
+                            <label class="params-label" for="chat-param-schema-name">Schema Name</label>
+                            <input
+                              type="text"
+                              id="chat-param-schema-name"
+                              class="params-text-input font-mono-target"
+                              maxlength="64"
+                              value="response_schema"
+                              placeholder="response_schema"
+                              spellcheck="false"
+                            />
+                          </div>
+
+                          <div class="params-schema-toolbar">
+                            <select id="chat-param-schema-template" class="params-select params-schema-template-select" aria-label="Starter JSON Schema template">
+                              <option value="empty_object">Empty Object</option>
+                              <option value="entity_extraction" selected>Entity Extraction</option>
+                              <option value="classification">Classification</option>
+                              <option value="list_of_items">List of Items</option>
+                              <option value="custom">Custom Schema</option>
+                            </select>
+                            <button type="button" id="btn-format-json-schema" class="btn-params-format" title="Format JSON Schema">Format</button>
+                          </div>
+
+                          <textarea
+                            id="chat-param-schema-editor"
+                            class="params-textarea params-schema-textarea font-mono-target"
+                            rows="9"
+                            maxlength="32768"
+                            spellcheck="false"
+                            aria-label="JSON Schema editor"
+                            placeholder='{"type": "object", "properties": {}}'
+                          ></textarea>
+
+                          <div id="chat-param-schema-status" class="params-schema-status valid" role="status" aria-live="polite">
+                            <span class="params-schema-status-dot" aria-hidden="true"></span>
+                            <span id="chat-param-schema-status-text" class="params-schema-status-text">Valid JSON Schema</span>
+                          </div>
+                        </div>
+
+                        <p id="chat-param-json-object-note" class="params-helper-text hidden">
+                          Model will return any valid JSON object without enforcing a specific schema.
+                        </p>
+                      </div>
+                    </section>
+                  </div>
+                </aside>
+
+                <!-- Collapsible Right-Side Folder Settings Drawer -->
+                <aside id="folder-settings-drawer" class="folder-settings-drawer collapsed" role="region" aria-label="Folder Settings" aria-hidden="true" inert>
+                  <div class="folder-settings-header">
+                    <h2 id="folder-settings-title" class="folder-settings-title">Folder Settings</h2>
+                    <button type="button" id="btn-close-folder-settings" class="btn-params-close" title="Close Folder Settings" aria-label="Close Folder Settings">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </button>
+                  </div>
+                  <div class="folder-settings-body">
+                    <div class="params-field">
+                      <label class="params-label" for="folder-settings-name">Folder Name</label>
+                      <input type="text" id="folder-settings-name" class="folder-settings-input" maxlength="80" autocomplete="off" placeholder="Folder name" aria-label="Folder Name" />
+                    </div>
+
+                    <div class="params-field">
+                      <label class="params-label" for="folder-settings-system-prompt">Default System Prompt</label>
+                      <textarea id="folder-settings-system-prompt" class="params-textarea font-mono-target" rows="4" maxlength="8000" placeholder="Optional default system prompt inherited by new chats in this folder..."></textarea>
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-label-row">
+                        <label class="params-label" for="folder-settings-temperature">Default Temperature</label>
+                        <span class="params-value" id="folder-settings-temperature-val">0.30</span>
+                      </div>
+                      <input type="range" id="folder-settings-temperature" class="params-slider" min="0" max="2" step="0.05" value="0.30" />
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-label-row">
+                        <label class="params-label" for="folder-settings-top-p">Default Top-P</label>
+                        <span class="params-value" id="folder-settings-top-p-val">0.90</span>
+                      </div>
+                      <input type="range" id="folder-settings-top-p" class="params-slider" min="0.05" max="1" step="0.05" value="0.90" />
+                    </div>
+
+                    <div class="params-field params-field-inline">
+                      <label class="params-label" for="folder-settings-max-tokens">Default Max Tokens</label>
+                      <div class="params-inline-controls">
+                        <input type="number" id="folder-settings-max-tokens" class="params-number-input" min="1" max="131072" step="64" placeholder="Auto" />
+                        <button type="button" id="btn-folder-settings-max-tokens-auto" class="btn-params-auto active" title="Use adaptive Auto max tokens">Auto</button>
+                      </div>
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-field-inline">
+                        <label class="params-label" for="folder-settings-num-ctx">Default Context Length</label>
+                        <select id="folder-settings-num-ctx" class="params-select">
+                          <option value="" selected>Auto (Adaptive)</option>
+                          <option value="2048">2,048 tokens</option>
+                          <option value="4096">4,096 tokens</option>
+                          <option value="8192">8,192 tokens</option>
+                          <option value="16384">16,384 tokens</option>
+                          <option value="32768">32,768 tokens</option>
+                          <option value="65536">65,536 tokens</option>
+                        </select>
+                      </div>
+                      <div class="folder-settings-reset-row">
+                        <span class="params-helper-text">Per-chat Params always override folder defaults</span>
+                        <button type="button" id="btn-reset-folder-defaults" class="btn-params-reset" title="Reset folder inference defaults to Auto">Reset</button>
+                      </div>
+                    </div>
+
+                    <div class="params-field">
+                      <span class="params-label">Default RAG Collections</span>
+                      <div id="folder-settings-rag-list" class="folder-settings-rag-list" role="group" aria-label="Default RAG Collections">
+                        <div class="folder-settings-rag-empty">No saved RAG collections available.</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="folder-settings-footer">
+                    <button type="button" id="btn-cancel-folder-settings" class="btn btn-secondary btn-sm">Cancel</button>
+                    <button type="button" id="btn-save-folder-settings" class="btn btn-primary btn-sm">Save Defaults</button>
                   </div>
                 </aside>
               </div><!-- /.chat-body-split -->
@@ -842,8 +1132,8 @@
                 </div>
               </form>
               <div id="rag-embedding-notice" class="rag-embedding-notice hidden" role="status">
-                <div class="rag-notice-text" id="rag-embedding-notice-text">No local embedding model installed — using offline SQLite FTS5 BM25 search. Install nomic-embed-text for semantic vector search.</div>
-                <button type="button" id="btn-rag-install-embed" class="btn-rag-notice-action">Install Embedding Model</button>
+                <div class="rag-notice-text" id="rag-embedding-notice-text">Keyword search active. Install <code class="rag-notice-code">nomic-embed-text</code> for semantic search.</div>
+                <button type="button" id="btn-rag-install-embed" class="btn-rag-notice-action">Install nomic-embed-text</button>
               </div>
               <div class="rag-collections-section">
                 <span class="rag-section-label">SAVED COLLECTIONS</span>
@@ -854,13 +1144,261 @@
               <div class="rag-dropzone" id="rag-dropzone" role="button" tabindex="0" aria-label="Drop PDF, Markdown, or TXT files to index locally">
                 <svg class="rag-dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <p class="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
-                <span class="rag-dropzone-target" id="rag-dropzone-target">Indexes into active collection or pinned chat</span>
+                <span class="rag-dropzone-target" id="rag-dropzone-target">Select a collection above to index files</span>
                 <input type="file" id="rag-file-input" class="hidden" aria-label="Upload document to local RAG collection" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
               </div>
             </div>
             <div class="documents-drawer-footer">
-              <span class="rag-footer-status" id="rag-footer-status">Local SQLite RAG · Offline</span>
+              <span class="rag-footer-status" id="rag-footer-status">Local Docs · Keyword Search</span>
               <span class="rag-status-dot" aria-hidden="true"></span>
+            </div>
+          </aside>
+          <!-- Right-side Collapsible Sandboxed Artifact Preview Drawer -->
+          <aside class="artifact-preview-drawer collapsed" id="artifact-preview-drawer" aria-label="Sandboxed Artifact Preview" aria-hidden="true" inert>
+            <div class="preview-drawer-header">
+              <div class="preview-drawer-title-group">
+                <h2 class="preview-drawer-title" id="artifact-preview-title">Preview</h2>
+                <label class="sr-only" for="preview-version-select">Preview version</label>
+                <select id="preview-version-select" class="preview-version-select" aria-label="Select preview version" disabled>
+                  <option value="">No versions</option>
+                </select>
+              </div>
+              <button type="button" class="btn-close-preview-drawer" id="btn-close-preview-drawer" title="Close preview drawer" aria-label="Close preview drawer">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="preview-drawer-toolbar">
+              <div class="preview-mode-tabs" role="tablist" aria-label="Preview display mode">
+                <button type="button" id="btn-preview-tab-live" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-stage">Preview</button>
+                <button type="button" id="btn-preview-tab-source" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="artifact-preview-source">Source</button>
+              </div>
+              <div class="preview-svg-controls hidden" id="preview-svg-controls" role="group" aria-label="SVG zoom controls">
+                <button type="button" id="btn-preview-svg-zoom-out" class="preview-toolbar-btn preview-zoom-btn" title="Zoom out SVG" aria-label="Zoom out SVG">&minus;</button>
+                <button type="button" id="btn-preview-svg-zoom-reset" class="preview-toolbar-btn preview-zoom-reset" title="Reset SVG zoom and pan" aria-label="Reset SVG zoom and pan"><span id="preview-svg-zoom-label">100%</span></button>
+                <button type="button" id="btn-preview-svg-zoom-in" class="preview-toolbar-btn preview-zoom-btn" title="Zoom in SVG" aria-label="Zoom in SVG">+</button>
+              </div>
+              <div class="preview-toolbar-actions">
+                <button type="button" id="btn-preview-reload" class="preview-toolbar-btn" title="Reload preview iframe" disabled>Reload</button>
+                <button type="button" id="btn-preview-fullscreen" class="preview-toolbar-btn" aria-pressed="false" title="Toggle fullscreen preview">Fullscreen</button>
+                <button type="button" id="btn-preview-download" class="preview-toolbar-btn" title="Download artifact file" disabled>Download</button>
+              </div>
+            </div>
+            <div class="preview-drawer-body">
+              <div id="artifact-preview-empty" class="preview-drawer-empty">
+                <p>No HTML or SVG previews in this conversation yet.</p>
+                <p class="preview-drawer-empty-hint">Click <strong>Preview</strong> on any fenced <code>html</code> or <code>svg</code> code block to render it in a local-only sandbox.</p>
+              </div>
+              <div id="artifact-preview-stage" class="artifact-preview-stage hidden" role="tabpanel" aria-labelledby="btn-preview-tab-live">
+                <iframe id="artifact-preview-iframe" class="artifact-preview-iframe" sandbox="allow-scripts" title="Sandboxed artifact preview"></iframe>
+              </div>
+              <div id="artifact-preview-source" class="artifact-preview-source hidden" role="tabpanel" aria-labelledby="btn-preview-tab-source">
+                <pre class="artifact-preview-source-pre a11y-scroll-region" tabindex="0" role="region" aria-label="Artifact source code"><code id="artifact-preview-source-code" class="font-mono-target"></code></pre>
+              </div>
+            </div>
+            <div class="preview-drawer-footer">
+              <span class="preview-footer-status">Sandboxed &middot; Local-only</span>
+              <span class="preview-footer-dimensions" id="preview-footer-dimensions">&mdash;</span>
+            </div>
+          </aside>
+          <!-- Right-side Collapsible Prompt Templates Drawer -->
+          <aside class="prompts-drawer collapsed" id="prompts-drawer" aria-label="Prompt Templates" aria-hidden="true" inert>
+            <div class="prompts-drawer-header">
+              <div class="prompts-drawer-title-group">
+                <h2 class="prompts-drawer-title">Prompts</h2>
+              </div>
+              <div class="prompts-drawer-header-actions">
+                <button type="button" class="btn-prompt-icon-action" id="btn-import-prompts" title="Import JSON (Open WebUI compatible)" aria-label="Import prompt templates JSON">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                </button>
+                <button type="button" class="btn-prompt-icon-action" id="btn-export-prompts" title="Export JSON" aria-label="Export prompt templates JSON">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                </button>
+                <button type="button" class="btn btn-primary btn-xs btn-new-prompt" id="btn-new-prompt">+ New Prompt</button>
+                <button type="button" class="btn-close-prompts-drawer" id="btn-close-prompts-drawer" title="Collapse prompts drawer" aria-label="Collapse prompts drawer">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                </button>
+                <input type="file" id="prompts-import-file-input" class="hidden" accept=".json,application/json" aria-label="Select prompt templates JSON file to import" />
+              </div>
+            </div>
+            <div class="prompts-drawer-controls">
+              <div class="prompts-search-wrap">
+                <svg class="prompts-search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="text" id="prompts-search-input" class="prompts-search-input" placeholder="Search prompts or /commands..." aria-label="Search prompts or slash commands" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="prompts-filter-row">
+                <div class="prompts-scope-pills" id="prompts-scope-pills" role="group" aria-label="Prompt scope filter">
+                  <button type="button" class="prompt-scope-pill active" data-prompt-scope="all" aria-pressed="true">All</button>
+                  <button type="button" class="prompt-scope-pill" data-prompt-scope="global" aria-pressed="false">Global</button>
+                  <button type="button" class="prompt-scope-pill" data-prompt-scope="workspace" aria-pressed="false">Workspace</button>
+                </div>
+                <select id="prompts-category-filter" class="prompts-category-select" aria-label="Filter prompts by category">
+                  <option value="all">All Categories</option>
+                </select>
+              </div>
+            </div>
+            <div class="prompts-drawer-body">
+              <!-- Import Preview Panel -->
+              <div id="prompt-import-preview-panel" class="prompt-import-preview hidden" role="region" aria-label="Import prompt templates preview">
+                <div class="prompt-editor-header">
+                  <span class="prompt-editor-heading">Import Preview</span>
+                  <span class="prompt-import-summary" id="prompt-import-summary">0 templates</span>
+                </div>
+                <div class="prompt-import-list" id="prompt-import-list"></div>
+                <div class="prompt-editor-actions">
+                  <button type="button" class="btn btn-xs" id="btn-cancel-prompt-import">Cancel</button>
+                  <button type="button" class="btn btn-primary btn-xs" id="btn-confirm-prompt-import">Import Templates</button>
+                </div>
+              </div>
+
+              <!-- Create / Edit Prompt Form -->
+              <form id="prompt-editor-panel" class="prompt-editor-panel hidden" novalidate>
+                <div class="prompt-editor-header">
+                  <span class="prompt-editor-heading" id="prompt-editor-heading">New Prompt Template</span>
+                  <button type="button" class="btn-prompt-icon-action" id="btn-close-prompt-editor" title="Close editor" aria-label="Close prompt editor">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                  </button>
+                </div>
+                <input type="hidden" id="prompt-form-id" value="" />
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-command">Slash Trigger</label>
+                  <input type="text" id="prompt-form-command" class="form-input form-input-sm font-mono-target" placeholder="/review" maxlength="64" autocomplete="off" spellcheck="false" required />
+                  <div id="prompt-command-preview" class="prompt-form-hint">Normalized: /review</div>
+                  <div id="prompt-command-collision-warning" class="prompt-collision-warning hidden" role="alert"></div>
+                </div>
+                <div class="prompt-form-row">
+                  <div class="prompt-form-field">
+                    <label class="prompt-form-label" for="prompt-form-title">Title</label>
+                    <input type="text" id="prompt-form-title" class="form-input form-input-sm" placeholder="Code Review" maxlength="120" autocomplete="off" />
+                  </div>
+                  <div class="prompt-form-field">
+                    <label class="prompt-form-label" for="prompt-form-category">Category</label>
+                    <input type="text" id="prompt-form-category" class="form-input form-input-sm" placeholder="Engineering" maxlength="48" autocomplete="off" />
+                  </div>
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-scope">Scope</label>
+                  <select id="prompt-form-scope" class="form-input form-input-sm">
+                    <option value="global">Global (All Chats)</option>
+                    <option value="workspace">Workspace (Active Project)</option>
+                  </select>
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-description">Description</label>
+                  <input type="text" id="prompt-form-description" class="form-input form-input-sm" placeholder="Structured code review for correctness and edge cases" maxlength="400" autocomplete="off" />
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-content">Prompt Content</label>
+                  <textarea id="prompt-form-content" class="form-input form-input-sm prompt-form-textarea" rows="5" placeholder="Review this {{language | select:options=[&quot;Python&quot;,&quot;JavaScript&quot;,&quot;Rust&quot;]}} snippet ({{CURRENT_DATE}}):&#10;&#10;{{CLIPBOARD}}" required></textarea>
+                </div>
+                <div class="prompt-helper-chips-section">
+                  <span class="prompt-helper-label">Insert Variable</span>
+                  <div class="prompt-helper-chips" id="prompt-helper-chips">
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CLIPBOARD}}">{{CLIPBOARD}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CURRENT_DATE}}">{{CURRENT_DATE}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CURRENT_DATETIME}}">{{CURRENT_DATETIME}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{USER_NAME}}">{{USER_NAME}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{WORKSPACE_PATH}}">{{WORKSPACE_PATH}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{topic | text:required}}">{{text:required}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{focus | textarea}}">{{textarea}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var='{{language | select:options=["Python","JavaScript","Rust"]}}'>{{select}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{due_date | date}}">{{date}}</button>
+                  </div>
+                </div>
+                <div id="prompt-form-error" class="prompt-form-error hidden" role="alert"></div>
+                <div class="prompt-editor-actions">
+                  <button type="button" class="btn btn-xs btn-danger-outline hidden" id="btn-delete-prompt-editing">Delete</button>
+                  <div class="prompt-editor-actions-right">
+                    <button type="button" class="btn btn-xs" id="btn-cancel-prompt-editor">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-xs" id="btn-save-prompt">Save Prompt</button>
+                  </div>
+                </div>
+              </form>
+
+              <!-- Saved Prompt Cards -->
+              <div class="prompts-drawer-list" id="prompts-drawer-list" tabindex="0" role="region" aria-label="Saved prompt templates">
+                <div class="prompts-drawer-empty">No saved prompt templates yet. Click + New Prompt or Import JSON to build your library.</div>
+              </div>
+            </div>
+            <div class="prompts-drawer-footer">
+              <span class="prompts-footer-status" id="prompts-footer-status">Local Prompt Library · Offline</span>
+              <span class="rag-status-dot" aria-hidden="true"></span>
+            </div>
+          </aside>
+          <!-- Right-side Slide-Over Custom Assistant Preset Editor Drawer -->
+          <aside class="preset-editor-drawer collapsed" id="preset-editor-drawer" role="dialog" aria-modal="false" aria-labelledby="preset-editor-title" aria-hidden="true" inert>
+            <div class="preset-drawer-header">
+              <h2 class="preset-drawer-title" id="preset-editor-title">Edit Assistant Preset</h2>
+              <div class="preset-drawer-header-actions">
+                <button type="button" id="btn-preset-clone-agency" class="btn-preset-clone-agency" aria-expanded="false" aria-controls="preset-agency-picker">Clone from Agency</button>
+                <button type="button" class="btn-close-preset-drawer" id="btn-close-preset-drawer" title="Close preset editor drawer" aria-label="Close preset editor drawer">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              </div>
+            </div>
+            <div id="preset-agency-picker" class="preset-agency-picker hidden">
+              <label class="hidden-accessible" for="preset-agency-picker-search">Search Agency roles to clone</label>
+              <input type="text" id="preset-agency-picker-search" class="preset-input" placeholder="Search Agency roles (e.g. security, python, architect)..." autocomplete="off" />
+              <div id="preset-agency-picker-list" class="preset-agency-picker-list" role="listbox" aria-label="Agency roles"></div>
+            </div>
+            <form id="preset-editor-form" class="preset-drawer-body" novalidate>
+              <input type="hidden" id="preset-field-id" value="" />
+              <input type="hidden" id="preset-field-source-agency-id" value="" />
+              <div class="preset-field-group">
+                <label class="preset-field-label" for="preset-field-name">Preset Name</label>
+                <input type="text" id="preset-field-name" class="preset-input" maxlength="80" placeholder="e.g. Security Auditor" autocomplete="off" required />
+              </div>
+              <div class="preset-field-group">
+                <label class="preset-field-label" for="preset-field-description">Description</label>
+                <input type="text" id="preset-field-description" class="preset-input" maxlength="500" placeholder="Short summary of this assistant's workflow (optional)" autocomplete="off" />
+              </div>
+              <div class="preset-field-group">
+                <label class="preset-field-label" for="preset-field-model">Base Model</label>
+                <select id="preset-field-model" class="preset-select">
+                  <option value="auto">Auto (Balanced Routing)</option>
+                </select>
+              </div>
+              <div class="preset-field-group">
+                <label class="preset-field-label" for="preset-field-system-prompt">System Prompt</label>
+                <textarea id="preset-field-system-prompt" class="preset-textarea" rows="4" maxlength="8000" placeholder="Instructions prepended to every chat turn when this preset is active..."></textarea>
+              </div>
+              <div class="preset-field-group">
+                <span class="preset-field-label">Sampling</span>
+                <div class="preset-sampling-grid">
+                  <div>
+                    <label class="preset-sub-label" for="preset-field-temperature">Temperature</label>
+                    <input type="number" id="preset-field-temperature" class="preset-input preset-input-mono" min="0" max="2" step="0.1" value="0.3" />
+                  </div>
+                  <div>
+                    <label class="preset-sub-label" for="preset-field-top-p">Top P</label>
+                    <input type="number" id="preset-field-top-p" class="preset-input preset-input-mono" min="0.05" max="1" step="0.05" value="0.9" />
+                  </div>
+                  <div>
+                    <label class="preset-sub-label" for="preset-field-max-tokens">Max Tokens</label>
+                    <input type="number" id="preset-field-max-tokens" class="preset-input preset-input-mono" min="1" max="131072" step="64" placeholder="Auto" />
+                  </div>
+                </div>
+              </div>
+              <div class="preset-field-group">
+                <span class="preset-field-label">RAG Collections</span>
+                <div id="preset-collections-list" class="preset-checklist-box" role="group" aria-label="RAG Collections">
+                  <div class="preset-checklist-empty">No RAG collections created yet.</div>
+                </div>
+              </div>
+              <div class="preset-field-group">
+                <span class="preset-field-label">MCP Server Allowlist</span>
+                <div id="preset-mcp-list" class="preset-checklist-box" role="group" aria-label="MCP Server Allowlist">
+                  <div class="preset-checklist-empty">No MCP servers configured.</div>
+                </div>
+                <p class="preset-field-hint">Leave unchecked to allow all enabled MCP servers. Allowlists only restrict already-enabled servers.</p>
+              </div>
+              <div id="preset-editor-error" class="preset-editor-error hidden" role="alert"></div>
+            </form>
+            <div class="preset-drawer-footer">
+              <div class="preset-footer-left">
+                <button type="button" id="btn-preset-delete" class="btn-preset-text-danger hidden">Delete</button>
+                <button type="button" id="btn-preset-duplicate" class="btn-preset-text-muted hidden">Duplicate</button>
+              </div>
+              <button type="submit" form="preset-editor-form" id="btn-preset-save" class="btn-preset-save">Save Preset</button>
             </div>
           </aside>
         </div>
@@ -1012,7 +1550,7 @@
                 <span class="active-badge" id="mcp-servers-count">0 Connected</span>
               </div>
             </div>
-            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and local Vault credentials.</p>
+            <p class="text-muted mb-3">Connect local or remote tool servers with safety guardrails and Local Secret Vault credentials.</p>
 
             <!-- Quick 1-Click MCP Registry Presets -->
             <div class="mcp-preset-pills">
@@ -1043,15 +1581,15 @@
                     <button type="button" id="btn-mcp-import-file" class="mcp-toolbar-btn" title="Import servers from an external mcp.json file into the editor">Import File</button>
                     <input type="file" id="mcp-json-file-input" accept=".json,application/json" class="hidden" aria-label="Import external mcp.json file" />
                     <button type="button" id="btn-mcp-format-json" class="mcp-toolbar-btn" title="Pretty-print mcp.json">Format JSON</button>
-                    <button type="button" id="btn-mcp-vault-secret" class="mcp-toolbar-btn" title="Encrypt a token in DPAPI Vault and insert ${VAULT:<ref>}">Vault Secret</button>
+                    <button type="button" id="btn-mcp-vault-secret" class="mcp-toolbar-btn" title="Save a secret in Local Secret Vault and insert ${VAULT:<ref>}">Add Secret</button>
                   </div>
                 </div>
                 <!-- Plaintext Secret Warning Banner (shown on paste/lint when raw secrets are found) -->
                 <div class="mcp-secret-warning hidden" id="mcp-secret-warning-banner" role="alert">
                   <div class="mcp-secret-warning-text" id="mcp-secret-warning-text">
-                    Plaintext secret detected in mcp.json. Move it to DPAPI Vault before applying.
+                    Plaintext secret detected in mcp.json. Move it to Local Secret Vault before applying.
                   </div>
-                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to DPAPI Vault</button>
+                  <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to Local Secret Vault</button>
                 </div>
 
                 <!-- Monospace JSON Editor -->
@@ -1071,7 +1609,7 @@
 
                 <!-- Editor Footer Actions -->
                 <div class="mcp-pane-footer">
-                  <span class="mcp-footer-note">DPAPI Vault references encrypted at rest</span>
+                  <span class="mcp-footer-note" id="mcp-vault-footer-note">Local Secret Vault references are stored separately from mcp.json</span>
                   <div class="mcp-footer-actions">
                     <button type="button" id="btn-mcp-probe-changes" class="btn btn-secondary btn-xs" title="Run a read-only pre-save handshake and tool discovery probe">Probe Changes</button>
                     <button type="button" id="btn-mcp-validate-apply" class="btn btn-primary btn-xs" title="Validate mcp.json, review diff, persist, and reconnect changed servers">Validate &amp; Apply</button>
@@ -1087,7 +1625,7 @@
                 </div>
 
                 <!-- Server Selector Strip -->
-                <div class="mcp-server-strip" id="mcp-inspector-server-strip" role="tablist" aria-label="Configured MCP Servers">
+                <div class="mcp-server-strip" id="mcp-inspector-server-strip">
                   <div class="mcp-inspector-empty-inline">Loading MCP servers...</div>
                 </div>
 
@@ -1125,7 +1663,7 @@
               <div class="tech-details-body">
                 <div><strong>Protocol:</strong> Model Context Protocol (MCP) over local STDIO subprocess or remote Streamable HTTP/SSE.</div>
                 <div><strong>Config storage:</strong> Server definitions are saved in <code>~/.pai/mcp_servers.json</code>.</div>
-                <div><strong>Credential storage:</strong> Access tokens are encrypted at rest via Windows DPAPI on Windows (owner-only <code>0o600</code> local vault on POSIX) and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
+                <div><strong>Credential storage:</strong> <span id="mcp-tech-credential-storage">Stored locally with owner-only file permissions (or Windows Credential Protection on Windows)</span> and referenced as <code>${VAULT:&lt;ref&gt;}</code> in JSON.</div>
               </div>
             </details>
 
@@ -1323,28 +1861,22 @@
           <!-- Hub Tab Bar -->
           <div class="hub-tab-bar" data-purpose="hub-tab-bar">
             <div class="hub-tabs" role="tablist" aria-label="Model Hub Sections">
-              <button type="button" role="tab" aria-selected="true" class="hub-tab-btn active" data-hub-tab="discover" id="hub-tab-discover">
+              <button type="button" role="tab" aria-selected="true" aria-controls="hub-panel-discover" tabindex="0" class="hub-tab-btn active" data-hub-tab="discover" id="hub-tab-discover">
                 <span>Discover</span>
               </button>
-              <button type="button" role="tab" aria-selected="false" class="hub-tab-btn" data-hub-tab="local" id="hub-tab-local">
+              <button type="button" role="tab" aria-selected="false" aria-controls="hub-panel-local" tabindex="-1" class="hub-tab-btn" data-hub-tab="local" id="hub-tab-local">
                 <span>Local Libraries</span>
                 <span class="hub-tab-count font-mono" id="hub-local-count-badge">0</span>
               </button>
-              <button type="button" role="tab" aria-selected="false" class="hub-tab-btn" data-hub-tab="queue" id="hub-tab-queue">
+              <button type="button" role="tab" aria-selected="false" aria-controls="hub-panel-queue" tabindex="-1" class="hub-tab-btn" data-hub-tab="queue" id="hub-tab-queue">
                 <span>Download Queue</span>
                 <span class="hub-tab-count font-mono" id="hub-queue-count-badge">0</span>
-              </button>
-            </div>
-            <div class="hub-tab-actions">
-              <button type="button" class="btn btn-secondary btn-sm hub-outline-btn" id="btn-hub-import-folder" title="Connect a local GGUF folder or LM Studio models directory">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 7v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2z"></path></svg>
-                <span>Import Folder</span>
               </button>
             </div>
           </div>
 
           <!-- TAB 1: DISCOVER -->
-          <div class="hub-tab-panel active" id="hub-panel-discover" role="tabpanel">
+          <div class="hub-tab-panel active" id="hub-panel-discover" role="tabpanel" aria-labelledby="hub-tab-discover">
             <!-- Unified Search & Facet Bar -->
             <div class="hub-facet-bar" data-purpose="search-facet-bar">
               <div class="hub-search-wrap">
@@ -1354,9 +1886,10 @@
               </div>
 
               <div class="hub-segmented" role="group" aria-label="Registry Filter" id="hub-registry-filter">
-                <button type="button" class="hub-seg-btn active" data-registry="all">All</button>
-                <button type="button" class="hub-seg-btn" data-registry="huggingface">Hugging Face</button>
-                <button type="button" class="hub-seg-btn" data-registry="ollama">Ollama</button>
+                <button type="button" class="hub-seg-btn active" data-registry="all" aria-pressed="true">All</button>
+                <button type="button" class="hub-seg-btn" data-registry="huggingface" aria-pressed="false">Hugging Face</button>
+                <button type="button" class="hub-seg-btn" data-registry="ollama" aria-pressed="false">Ollama</button>
+                <button type="button" class="hub-seg-btn" data-registry="curated" aria-pressed="false">Curated</button>
               </div>
 
               <div class="hub-select-wrap">
@@ -1375,6 +1908,11 @@
                   <span class="hub-switch-knob"></span>
                 </button>
               </label>
+
+              <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-hub-check-updates" title="Fetch latest remote catalog and refresh search results">
+                <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                <span>Check for Updates</span>
+              </button>
             </div>
 
             <div id="hub-offline-banner" class="hub-offline-banner hidden">
@@ -1393,74 +1931,11 @@
                 </div>
               </aside>
             </div>
-
-            <!-- Recommended Models (1-Click Install & Curated Catalog Refresh) -->
-            <div class="glass-card mt-4 mb-4">
-              <div class="rec-card-header-row">
-                <div>
-                  <h3 class="card-title flex-center-gap" style="margin-bottom: 4px;">
-                    <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-                    <span>Recommended Models for Coding, Reasoning &amp; Vision (1-Click Install)</span>
-                  </h3>
-                  <p class="text-muted mb-0">High-performance open weights calibrated for coding, fast chat, deep multi-agent reasoning, and multimodal computer vision.</p>
-                </div>
-                <div class="rec-header-actions">
-                  <span class="rec-sync-status font-mono-target" id="recommended-sync-status">Cached defaults</span>
-                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-recommended" title="Fetch latest remote catalog and refresh recommended models">
-                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                    <span>Check for Updates</span>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Compact Filter Toolbar -->
-              <div class="rec-filter-toolbar">
-                <div class="rec-filter-search-wrap">
-                  <svg class="rec-filter-search-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
-                  <input type="text" id="recommended-filter-input" class="form-input font-mono-target rec-filter-input" placeholder="Filter models by name or tag..." aria-label="Filter recommended models by name, tag, or description" />
-                </div>
-                <div class="rec-category-pills" id="recommended-category-pills" role="group" aria-label="Model categories">
-                  <button type="button" class="rec-category-pill active" data-category="all" aria-pressed="true">All</button>
-                  <button type="button" class="rec-category-pill" data-category="coding" aria-pressed="false">Coding</button>
-                  <button type="button" class="rec-category-pill" data-category="reasoning" aria-pressed="false">Reasoning</button>
-                  <button type="button" class="rec-category-pill" data-category="vision" aria-pressed="false">Vision</button>
-                </div>
-              </div>
-
-              <div class="recommended-models-grid" id="recommended-models-grid">
-                <div class="loading-spinner">Checking models...</div>
-              </div>
-            </div>
-
-            <!-- Direct Hugging Face GGUF Live Search & Hardware Fit Explorer -->
-            <div class="glass-card mt-4" id="discover-models-card">
-              <div class="flex-between mb-3" style="flex-wrap: wrap; gap: 10px;">
-                <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
-                  <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><path d="M21 21l-4.35-4.35"></path></svg>
-                  <span>Discover &amp; Search GGUF Models</span>
-                </h3>
-                <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-discover-refresh" title="Refresh catalog and re-run active search">
-                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                  <span>Check for Updates</span>
-                </button>
-              </div>
-              <div class="hf-search-bar mb-3">
-                <input type="text" id="hf-search-input" class="form-input font-mono-target" placeholder="Search Hugging Face GGUF models... (e.g. qwen2.5-coder, llama-3.2)" aria-label="Search Hugging Face GGUF models" />
-                <button type="button" id="btn-hf-search" class="btn btn-primary btn-sm">Search</button>
-              </div>
-              <div id="hf-offline-notice" class="hf-offline-notice hidden" role="status">
-                <span class="hf-offline-dot"></span>
-                <span id="hf-offline-notice-text">Offline Mode is active. Enable Internet in the top bar to search Hugging Face GGUF models.</span>
-              </div>
-              <div id="hf-search-results" class="hf-search-results">
-                <div class="text-muted text-xs font-mono">Search Hugging Face for GGUF repositories to compare quantizations and live GPU/RAM fit badges.</div>
-              </div>
-            </div>
           </div>
 
           <!-- TAB 2: LOCAL LIBRARIES -->
-          <div class="hub-tab-panel" id="hub-panel-local" role="tabpanel">
-            <!-- Watch Folders & LM Studio One-Click Import -->
+          <div class="hub-tab-panel" id="hub-panel-local" role="tabpanel" aria-labelledby="hub-tab-local">
+            <!-- Watch Folders & External GGUF Libraries -->
             <div class="hub-watch-bar">
               <div class="hub-watch-header">
                 <div>
@@ -1468,24 +1943,25 @@
                   <p class="text-muted text-xs">Index nested .gguf weights incrementally with hardware fit telemetry. Unlinking a folder only removes index records and never deletes disk files.</p>
                 </div>
                 <div class="hub-watch-actions">
-                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-import-local-gguf" title="Link an existing local folder of .gguf weights without copying files">
-                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                    <span>Import Local GGUF</span>
+                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap" id="btn-refresh-models">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                    <span>Refresh All</span>
                   </button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-add-watch-folder">+ Add Watch Folder</button>
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-reindex">Re-index</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-models">Refresh All</button>
+                  <button type="button" class="btn btn-primary btn-sm flex-center-gap" id="btn-hub-import-local-model" title="Link a watch folder or register a single local .gguf file">
+                    <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    <span>Import Local Model</span>
+                  </button>
                 </div>
               </div>
 
               <div id="hub-detected-folders-bar" class="hub-detected-bar hidden"></div>
-              <div id="hub-watch-folders-list" class="hub-watch-chips"></div>
-              <div class="linked-gguf-roots-bar" id="linked-gguf-roots-bar" aria-label="Linked External GGUF Folders"></div>
+              <div id="hub-watch-folders-list" class="hub-watch-chips" aria-label="Linked Watch Folders"></div>
             </div>
             <!-- Indexed External GGUF Models -->
             <div class="hub-local-section">
               <div class="hub-local-section-header">
-                <h3 class="hub-section-title">Indexed GGUF Models (Watch Folders)</h3>
+                <h3 class="hub-section-title">Indexed GGUF Models</h3>
                 <span class="text-xs font-mono text-muted" id="hub-indexed-summary">0 indexed</span>
               </div>
               <div id="hub-indexed-gguf-list" class="hub-local-grid"></div>
@@ -1503,7 +1979,7 @@
           </div>
 
           <!-- TAB 3: DOWNLOAD QUEUE -->
-          <div class="hub-tab-panel" id="hub-panel-queue" role="tabpanel">
+          <div class="hub-tab-panel" id="hub-panel-queue" role="tabpanel" aria-labelledby="hub-tab-queue">
             <div class="hub-queue-header">
               <div>
                 <h3 class="hub-section-title">Resumable Multi-File Download Queue</h3>
@@ -1516,20 +1992,15 @@
               <div class="hub-empty-state">No downloads in queue. Select a model in Discover to queue a download.</div>
             </div>
 
-            <!-- Install Any Custom Model Card (Tabbed: Pull Remote Tag | Import Local GGUF) -->
+            <!-- Pull Remote Tag Card -->
             <div class="glass-card mt-4 mb-4" id="custom-model-install-card">
               <div class="custom-model-card-header">
                 <h3 class="card-title flex-center-gap" style="margin-bottom: 0;">
                   <svg class="title-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                  <span>Install Any Custom Model</span>
+                  <span>Pull Remote Tag</span>
                 </h3>
-                <div class="custom-model-tabs" role="tablist" aria-label="Custom model install method">
-                  <button type="button" id="tab-custom-pull" class="custom-model-tab active" role="tab" aria-selected="true" aria-controls="panel-custom-pull">Pull Remote Tag</button>
-                  <button type="button" id="tab-custom-gguf" class="custom-model-tab" role="tab" aria-selected="false" aria-controls="panel-custom-gguf">Import Local GGUF</button>
-                </div>
               </div>
-              <!-- Tab 1: Pull Remote Tag (Ollama or hf.co GGUF) -->
-              <div id="panel-custom-pull" class="custom-model-tabpanel" role="tabpanel" aria-labelledby="tab-custom-pull">
+              <div id="panel-custom-pull" class="custom-model-tabpanel">
                 <p class="text-muted mb-3">Pull any open-weight model from the Ollama library or Hugging Face GGUF registry (e.g. <code>deepseek-r1:1.5b</code>, <code>mistral:7b</code>, <code>hf.co/&lt;user&gt;/&lt;repo&gt;:&lt;quant&gt;</code> such as <code>hf.co/bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M</code>) into your selected storage path.</p>
                 <div class="custom-pull-form-grid mb-3">
                   <div class="form-group mb-2">
@@ -1546,7 +2017,7 @@
                   </div>
                 </div>
                 <button type="button" id="btn-pull-model" class="btn btn-primary btn-sm flex-center-gap">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                   <span>Start Download &amp; Install</span>
                 </button>
 
@@ -1560,47 +2031,88 @@
                   </div>
                   <div class="progress-page-actions flex-between">
                     <button type="button" class="btn btn-secondary btn-xs flex-center-gap" id="btn-expand-download-modal" title="View detailed progress popup">
-                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                      <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
                       <span>View Details Popup</span>
                     </button>
                     <button type="button" class="btn btn-secondary btn-xs flex-center-gap text-danger" id="btn-page-pause-download" title="Pause or cancel active download">
-                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                      <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
                       <span>Pause / Cancel</span>
                     </button>
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
 
-              <!-- Tab 2: Import Local GGUF -->
-              <div id="panel-custom-gguf" class="custom-model-tabpanel hidden" role="tabpanel" aria-labelledby="tab-custom-gguf">
-                <div class="gguf-picker-row">
-                  <input type="text" id="gguf-import-path" class="form-input font-mono-target" placeholder="Select .gguf file or folder..." aria-label="Local GGUF file or folder path" />
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf">Browse GGUF</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf-folder" title="Select a folder containing .gguf files">Browse Folder</button>
+          <!-- Unified Import Local Model Slide-Over Drawer (Single GGUF File | Watch Folder) -->
+          <div id="hub-import-drawer-backdrop" class="hub-import-drawer-backdrop hidden" aria-hidden="true"></div>
+          <aside id="hub-import-drawer" class="hub-import-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="hub-import-drawer-title">
+            <div class="hub-import-drawer-body">
+              <div class="hub-import-drawer-header">
+                <h2 id="hub-import-drawer-title" class="hub-import-drawer-title">Import Local Model</h2>
+                <button type="button" id="btn-close-hub-import-drawer" class="hub-import-drawer-close" aria-label="Close Import Local Model drawer">
+                  <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              </div>
+
+              <div class="hub-import-mode-toggle" role="tablist" aria-label="Local model import mode">
+                <button type="button" id="tab-import-single-gguf" class="hub-import-mode-btn active" role="tab" aria-selected="true" aria-controls="panel-import-single-gguf">Single GGUF File</button>
+                <button type="button" id="tab-import-watch-folder" class="hub-import-mode-btn" role="tab" aria-selected="false" aria-controls="panel-import-watch-folder">Watch Folder</button>
+              </div>
+
+              <!-- Mode 1: Single GGUF File -->
+              <div id="panel-import-single-gguf" class="hub-import-mode-panel" role="tabpanel" aria-labelledby="tab-import-single-gguf">
+                <div class="hub-import-field">
+                  <label class="hub-import-label" for="gguf-import-path">GGUF File Path</label>
+                  <div class="gguf-picker-row">
+                    <input type="text" id="gguf-import-path" class="form-input font-mono-target" placeholder="Select a local .gguf file..." aria-label="Local GGUF file path" />
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-gguf">Browse GGUF</button>
+                  </div>
                 </div>
 
                 <div id="gguf-import-error" class="gguf-inline-error hidden" role="alert"></div>
 
                 <div id="gguf-inspect-preview" class="gguf-inspect-preview hidden" aria-live="polite"></div>
 
-                <div class="gguf-runtime-row">
-                  <span class="gguf-runtime-label font-mono-target">TARGET RUNTIME:</span>
-                  <label class="gguf-runtime-option">
-                    <input type="radio" name="gguf-runtime" value="ollama" checked />
-                    <span>Register in Ollama</span>
-                  </label>
-                  <label class="gguf-runtime-option">
-                    <input type="radio" name="gguf-runtime" value="llamacpp" />
-                    <span>Link to llama.cpp</span>
-                  </label>
+                <div class="hub-import-field">
+                  <span class="hub-import-label">Target Runtime</span>
+                  <div class="hub-import-runtime-group" role="radiogroup" aria-label="Target Runtime">
+                    <label class="hub-import-runtime-card selected">
+                      <input type="radio" name="gguf-runtime" value="ollama" checked />
+                      <span>Register in Ollama</span>
+                    </label>
+                    <label class="hub-import-runtime-card">
+                      <input type="radio" name="gguf-runtime" value="llamacpp" />
+                      <span>Link to llama.cpp</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Mode 2: Watch Folder -->
+              <div id="panel-import-watch-folder" class="hub-import-mode-panel hidden" role="tabpanel" aria-labelledby="tab-import-watch-folder">
+                <div class="hub-import-field">
+                  <label class="hub-import-label" for="hub-watch-folder-path">Watch Folder Path</label>
+                  <div class="gguf-picker-row">
+                    <input type="text" id="hub-watch-folder-path" class="form-input font-mono-target" placeholder="e.g. ~/.lmstudio/models or /Volumes/AI/gguf" aria-label="Watch folder path" />
+                    <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-watch-folder">Browse Folder</button>
+                  </div>
                 </div>
 
-                <div class="gguf-actions-row">
-                  <button type="button" id="btn-register-gguf" class="btn btn-primary btn-sm">Register Local Model</button>
+                <div id="hub-watch-folder-error" class="gguf-inline-error hidden" role="alert"></div>
+
+                <div class="hub-import-info-box">
+                  <span class="hub-import-label">Zero-Copy Indexing</span>
+                  <p class="text-muted text-xs mb-0">Recursively indexes <code>.gguf</code> weights into your local library with hardware fit telemetry. Unlinking a watch folder only removes index records and never deletes files on disk.</p>
                 </div>
               </div>
             </div>
-          </div>
+
+            <div class="hub-import-drawer-footer">
+              <button type="button" id="btn-register-gguf" class="btn btn-primary hub-import-submit-btn">Register Local Model</button>
+              <button type="button" id="btn-submit-watch-folder" class="btn btn-primary hub-import-submit-btn hidden">Add Watch Folder</button>
+            </div>
+          </aside>
 
           <!-- Fine-Tuning Lab (Opt-in via Settings -> Labs & Optional Modules) -->
           <div class="glass-card mt-4 hidden" id="finetune-lab-card">
@@ -1719,37 +2231,70 @@
                 <button type="button" class="preset-pill" data-name="Meta-Llama-3_3-70B-Instruct" data-url="https://oai.endpoints.kepler.ai.cloud.ovh.net/v1" data-type="chat" data-prov="ovh" data-zero="true">OVH AI (Zero-Key)</button>
                 <button type="button" class="preset-pill" data-name="koboldcpp/Mixtral-8x7B-Instruct-v0.1" data-url="https://oai.aihorde.net/v1" data-type="chat" data-prov="aihorde" data-zero="true">AI Horde (Zero-Key)</button>
                 <button type="button" class="preset-pill" data-name="openai" data-url="https://text.pollinations.ai/openai" data-type="chat" data-prov="pollinations" data-zero="true">Pollinations (Zero-Key)</button>
-                <button type="button" class="preset-pill" data-name="auto" data-url="http://127.0.0.1:3001/v1" data-type="chat" data-prov="custom" data-zero="true">FreeLLMAPI Local (:3001)</button>
-                <button type="button" class="preset-pill" data-name="imagen-3.0-generate-002" data-url="https://generativelanguage.googleapis.com/v1beta" data-type="image" data-prov="gemini">Google Imagen 3</button>
-                <button type="button" class="preset-pill" data-name="dall-e-3" data-url="https://api.openai.com/v1" data-type="image" data-prov="openai">DALL-E 3</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:1234/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">LM Studio (:1234)</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:8000/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">vLLM (:8000)</button>
+                <button type="button" class="preset-pill" data-name="" data-url="http://127.0.0.1:8080/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">llama-server (:8080)</button>
+                <button type="button" class="preset-pill" data-name="auto" data-url="http://127.0.0.1:3001/v1" data-type="chat" data-prov="custom" data-zero="true" data-local="true" aria-pressed="false">FreeLLMAPI Local (:3001)</button>
+                <button type="button" class="preset-pill" data-name="imagen-3.0-generate-002" data-url="https://generativelanguage.googleapis.com/v1beta" data-type="image" data-prov="gemini" aria-pressed="false">Google Imagen 3</button>
+                <button type="button" class="preset-pill" data-name="dall-e-3" data-url="https://api.openai.com/v1" data-type="image" data-prov="openai" aria-pressed="false">DALL-E 3</button>
               </div>
             </div>
 
             <form id="cloud-model-form" class="cloud-form">
-              <!-- 1. Model Name -->
+              <!-- 1. Provider / Base URL + Fetch Models -->
+              <div class="form-group mb-3">
+                <div class="cloud-field-header">
+                  <label for="cfg-provider-url" class="form-label">Provider / Base URL <span class="req">*</span></label>
+                  <span id="cloud-discover-status" class="cloud-discover-status" role="status" aria-live="polite"></span>
+                </div>
+                <div class="cloud-url-fetch-row">
+                  <input type="text" id="cfg-provider-url" class="input-text" placeholder="e.g. http://127.0.0.1:1234/v1 or https://api.openai.com/v1" required />
+                  <button type="button" class="btn btn-secondary btn-fetch-models" id="btn-fetch-cloud-models" title="Query GET /models to discover available models">
+                    <span id="btn-fetch-cloud-models-label">Fetch Models</span>
+                  </button>
+                </div>
+                <span class="field-hint">Base endpoint URL of the API service or local OpenAI-compatible server (Ollama, LM Studio, vLLM, llama-server).</span>
+              </div>
+
+              <!-- 2. Model Name + Inline Searchable Discovered Picker -->
               <div class="form-group mb-3">
                 <label for="cfg-model-name" class="form-label">Model Name <span class="req">*</span></label>
-                <input type="text" id="cfg-model-name" class="input-text" placeholder="e.g. gemini-2.0-flash, imagen-3.0-generate-002, gpt-4o, deepseek-chat" required />
-                <span class="field-hint">The exact model name or ID as recognized by the provider API.</span>
+                <div class="cloud-model-picker-shell">
+                  <div class="cloud-model-input-wrap">
+                    <input type="text" id="cfg-model-name" class="input-text cloud-model-name-input" placeholder="Click Fetch Models or type exact model ID (e.g. gemini-2.5-flash)" required />
+                    <button type="button" class="btn btn-secondary btn-model-picker-toggle" id="btn-toggle-model-picker" aria-label="Toggle discovered models list" aria-expanded="false" hidden>
+                      <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+                  </div>
+                  <div id="cloud-model-picker" class="cloud-model-picker" hidden>
+                    <div class="cloud-model-search-row">
+                      <svg class="cloud-model-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                      <input type="text" id="cfg-model-search" class="cloud-model-search-input" placeholder="Filter discovered models..." aria-label="Filter discovered models" />
+                    </div>
+                    <ul id="cloud-discovered-models-list" class="cloud-model-picker-list" role="listbox" aria-label="Discovered models"></ul>
+                  </div>
+                </div>
+                <div id="cloud-discover-notice" class="cloud-discover-notice" role="status" aria-live="polite" hidden></div>
+                <span class="field-hint">Select a discovered model above or type an exact provider model ID manually.</span>
               </div>
 
-              <!-- 2. Provider / Base URL -->
-              <div class="form-group mb-3">
-                <label for="cfg-provider-url" class="form-label">Provider / Base URL <span class="req">*</span></label>
-                <input type="text" id="cfg-provider-url" class="input-text" placeholder="e.g. https://generativelanguage.googleapis.com/v1beta/openai/ or https://api.openai.com/v1" required />
-                <span class="field-hint">Base endpoint URL of the API service or proxy.</span>
-              </div>
-
-              <!-- 3. API Key -->
+              <!-- 3. API Key + Custom Localhost Port Trust -->
               <div class="form-group mb-3">
                 <label for="cfg-api-key" class="form-label">API Key</label>
                 <div class="input-pw-wrap">
-                  <input type="password" id="cfg-api-key" class="input-text" placeholder="Enter API Key (or leave blank for Zero-Key / FreeLLMAPI local :3001)" />
+                  <input type="password" id="cfg-api-key" class="input-text" placeholder="Optional for keyless local servers or Zero-Key presets" />
                   <button type="button" class="btn btn-secondary btn-pw-toggle" id="btn-toggle-key-visibility" title="Toggle visibility" aria-label="Show API key" aria-pressed="false">
                     <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                   </button>
                 </div>
-                <span class="field-hint">Your secret key (optional for Zero-Key presets or local proxy :3001). Saved only in local app data on this device.</span>
+                <div id="cloud-trust-port-row" class="cloud-trust-port-row" hidden>
+                  <label class="cloud-trust-port-label" for="cfg-trust-loopback-port">
+                    <input type="checkbox" id="cfg-trust-loopback-port" class="cloud-trust-port-checkbox" />
+                    <span id="cloud-trust-port-text">Trust custom localhost port</span>
+                  </label>
+                  <span id="cloud-trust-port-hint" class="field-hint">Saves this non-privileged localhost port to local trusted ports. Privileged ports (&lt;1024) and HUGUR's bridge port remain blocked.</span>
+                </div>
+                <span class="field-hint">Optional for keyless local servers (:1234, :1337, :3001, :8000, :8080, :10000, :11434) or Zero-Key presets. Saved only in local app data on this device.</span>
                 <details class="tech-details-disclosure mt-2">
                   <summary>Technical details (Local storage path)</summary>
                   <div class="tech-details-body">
@@ -2090,6 +2635,73 @@
             </div>
           </div>
 
+          <!-- Audio & Voice (Local-Only STT & TTS) Settings Card -->
+          <div class="glass-card mb-4" id="audio-voice-settings-card">
+            <div class="flex-between mb-3">
+              <h3 class="card-title flex-center-gap">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" y1="19" x2="12" y2="23"></line>
+                  <line x1="8" y1="23" x2="16" y2="23"></line>
+                </svg>
+                <span>Audio &amp; Voice (Local-Only)</span>
+              </h3>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-audio-status" title="Re-check local STT and TTS runtimes">Refresh Runtimes</button>
+            </div>
+            <p class="field-hint mb-3">
+              All voice dictation and Read Aloud synthesis run strictly offline on 127.0.0.1 with zero cloud audio uploads.
+            </p>
+
+            <div class="grid-2-cols mb-3">
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-stt-model">Local STT Model Size</label>
+                <select id="setting-audio-stt-model" class="input-text">
+                  <option value="tiny">tiny (Fastest, lowest RAM)</option>
+                  <option value="base" selected>base (Balanced local dictation)</option>
+                  <option value="small">small (Higher accuracy)</option>
+                  <option value="medium">medium (Best accuracy, more RAM)</option>
+                </select>
+                <span class="field-hint">Used by local faster-whisper / whisper-cli when transcribing microphone audio.</span>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-tts-voice">Local TTS Voice</label>
+                <select id="setting-audio-tts-voice" class="input-text">
+                  <option value="system:default" selected>System Default (Offline)</option>
+                </select>
+                <span class="field-hint">Selects Piper, Kokoro, or OS-native offline speech synthesis voice.</span>
+              </div>
+            </div>
+
+            <div class="grid-2-cols mb-3">
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-tts-speed">Read Aloud Playback Speed</label>
+                <select id="setting-audio-tts-speed" class="input-text">
+                  <option value="0.75">0.75x (Slow)</option>
+                  <option value="1" selected>1.0x (Normal)</option>
+                  <option value="1.25">1.25x (Brisk)</option>
+                  <option value="1.5">1.5x (Fast)</option>
+                  <option value="2">2.0x (Very Fast)</option>
+                </select>
+                <span class="field-hint">Default speed for per-message Read Aloud audio playback.</span>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-auto-read">Auto-Read Replies</label>
+                <label class="audio-settings-toggle-row">
+                  <input type="checkbox" id="setting-audio-auto-read" />
+                  <span>Automatically read new assistant replies aloud</span>
+                </label>
+                <span class="field-hint">Plays synthesized audio when an assistant reply completes in the active chat.</span>
+              </div>
+            </div>
+
+            <div id="audio-runtime-status" class="audio-runtime-status" role="status" aria-live="polite">
+              Checking local STT &amp; TTS runtimes...
+            </div>
+          </div>
+
           <!-- Application Lifecycle & Background System Tray Settings Card -->
           <div class="glass-card mb-4">
             <h3 class="card-title flex-center-gap mb-3">
@@ -2129,6 +2741,17 @@
                 <span id="lifecycle-notify-label" style="font-size: 13px;">Show Desktop Notification when a background task or Cowork sprint completes</span>
               </label>
               <span class="field-hint hidden" id="lifecycle-notify-disabled-reason" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);"></span>
+            </div>
+
+            <div class="form-group mb-3">
+              <span class="form-label" style="font-weight: 600;">Chat Privacy</span>
+              <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <input type="checkbox" id="setting-temp-chat-default" />
+                <span id="setting-temp-chat-default-label" style="font-size: 13px;">Temporary Chat by Default — open new sessions in unsaved temporary mode automatically</span>
+              </label>
+              <span class="field-hint" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);">
+                Temporary chats write zero entries to browser storage, disk session files, or automatic memory unless you click Save Chat.
+              </span>
             </div>
             <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
           </div>
@@ -2351,32 +2974,63 @@
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
                 <span>System Health &amp; Hardware Diagnostics</span>
               </h3>
-              <div class="flex-center-gap settings-health-actions" style="flex-wrap: wrap;">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-preflight-modal" title="Inspect Python, Ollama, local models, and cloud readiness">
-                  <span>System Preflight</span>
+              <div class="flex-center-gap settings-health-actions">
+                <div class="settings-health-menu-wrap">
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm settings-health-menu-trigger"
+                    id="btn-export-diagnostics-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="settings-export-diagnostics-menu"
+                    title="Export redacted diagnostics or report an issue"
+                  >
+                    <span>Export Diagnostics</span>
+                    <svg class="settings-health-menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="settings-health-dropdown hidden" id="settings-export-diagnostics-menu" role="menu" aria-label="Export Diagnostics Options">
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-export-diagnostics" title="Download redacted diagnostics ZIP bundle">
+                      <span>Download ZIP Bundle</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-export-diagnostics-json" title="Download a redacted JSON diagnostics snapshot">
+                      <span>Download JSON Snapshot</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-copy-diagnostics-summary" title="Copy a redacted plain-text diagnostic summary to clipboard">
+                      <span>Copy Summary</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-report-issue" title="Open HUGUR Studio issue tracker">
+                      <span>Report Issue</span>
+                    </button>
+                  </div>
+                </div>
+
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics" title="Refresh hardware telemetry, sidecars, and traces">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                  <span>Refresh</span>
                 </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-export-diagnostics-json" title="Download a redacted JSON diagnostics snapshot">
-                  <span>Export Diagnostics JSON</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
-                  <span>Deep Hardware &amp; KV Inspector</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                  <span>Refresh Diagnostics</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" title="Open live runtime log drawer (Ctrl+Shift+L)">
-                  <span>View Live Logs</span>
-                </button>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-export-diagnostics" title="Download redacted diagnostics ZIP bundle">
-                  <span>Export Diagnostics Bundle</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-diagnostics-summary" title="Copy a redacted plain-text diagnostic summary to clipboard">
-                  <span>Copy Summary</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-report-issue" title="Open HUGUR Studio issue tracker">
-                  <span>Report Issue</span>
-                </button>
+
+                <div class="settings-health-menu-wrap">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm settings-health-menu-trigger"
+                    id="btn-health-tools-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="settings-health-tools-menu"
+                    title="Open System Preflight or Deep Hardware &amp; KV Inspector"
+                  >
+                    <span>Tools</span>
+                    <svg class="settings-health-menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="settings-health-dropdown hidden" id="settings-health-tools-menu" role="menu" aria-label="System Health Tools">
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-open-preflight-modal" title="Inspect Python, Ollama, local models, and cloud readiness">
+                      <span>System Preflight</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
+                      <span>Deep Hardware &amp; KV Inspector</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
             <div id="doctor-telemetry-box" class="telemetry-grid">
@@ -2447,65 +3101,33 @@
             </div>
           </div>
 
-          <!-- Runtime Logs, Sidecars & Traces Console Card -->
+          <!-- Runtime Sidecars & Traces Console Card -->
           <div class="glass-card runtime-diag-card" id="settings-runtime-diagnostics-card">
             <div class="runtime-diag-title-row">
-              <h3 class="card-title">Runtime Logs, Sidecars &amp; Traces</h3>
-              <span class="runtime-diag-meta" id="diag-log-file-path">~/.pai/logs/bridge.log</span>
+              <h3 class="card-title">Runtime Sidecars &amp; Traces</h3>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" aria-controls="developer-log-drawer" title="Open live runtime log drawer (Ctrl+Shift+L)">
+                <span>Open Live Log Drawer</span>
+              </button>
             </div>
 
             <div class="runtime-diag-header">
               <div class="runtime-diag-tabs" role="tablist" aria-label="Runtime Diagnostics Views">
-                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" data-diag-tab="logs" id="diag-tab-logs">
-                  Runtime Logs
-                </button>
-                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" data-diag-tab="sidecars" id="diag-tab-sidecars">
+                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" aria-controls="diag-panel-sidecars" tabindex="0" data-diag-tab="sidecars" id="diag-tab-sidecars">
                   Sidecars (0)
                 </button>
-                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" data-diag-tab="traces" id="diag-tab-traces">
+                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" aria-controls="diag-panel-traces" tabindex="-1" data-diag-tab="traces" id="diag-tab-traces">
                   Recent Traces (0)
                 </button>
               </div>
 
               <div class="runtime-diag-toolbar">
-                <select id="diag-log-level" class="select-field runtime-diag-select" aria-label="Filter log level">
-                  <option value="">All Levels</option>
-                  <option value="INFO">INFO</option>
-                  <option value="WARN">WARN</option>
-                  <option value="ERROR">ERROR</option>
-                  <option value="DEBUG">DEBUG</option>
-                </select>
-                <input type="search" id="diag-log-search" class="input-field runtime-diag-search" placeholder="Search logs..." aria-label="Search runtime logs" />
-                <label class="runtime-diag-autorefresh" title="Poll /api/logs every 5 seconds while Settings is active">
-                  <input type="checkbox" id="diag-auto-refresh" />
-                  <span>Auto-Refresh (5s)</span>
-                </label>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-diag-refresh">Refresh</button>
-              </div>
-            </div>
-
-            <!-- Sub-tab Panel: Runtime Logs -->
-            <div class="runtime-diag-panel active" id="diag-panel-logs" role="tabpanel" aria-labelledby="diag-tab-logs">
-              <div class="runtime-diag-table-wrap">
-                <table class="runtime-diag-table" aria-label="Runtime Logs">
-                  <thead>
-                    <tr>
-                      <th class="col-time">TIME</th>
-                      <th class="col-level">LEVEL</th>
-                      <th class="col-source">SOURCE</th>
-                      <th class="col-msg">MESSAGE</th>
-                    </tr>
-                  </thead>
-                  <tbody id="diag-logs-tbody">
-                    <tr><td colspan="4" class="runtime-diag-empty">Click Refresh or switch to Settings to load runtime logs.</td></tr>
-                  </tbody>
-                </table>
               </div>
             </div>
 
             <!-- Sub-tab Panel: Sidecars -->
             <div class="runtime-diag-panel" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
-              <div class="runtime-diag-table-wrap">
+              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Local sidecars table">
                 <table class="runtime-diag-table" aria-label="Local Sidecars Status">
                   <thead>
                     <tr>
@@ -2522,8 +3144,8 @@
             </div>
 
             <!-- Sub-tab Panel: Recent Traces -->
-            <div class="runtime-diag-panel" id="diag-panel-traces" role="tabpanel" aria-labelledby="diag-tab-traces">
-              <div class="runtime-diag-table-wrap">
+            <div class="runtime-diag-panel hidden" id="diag-panel-traces" role="tabpanel" aria-labelledby="diag-tab-traces">
+              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Recent execution traces table">
                 <table class="runtime-diag-table" aria-label="Recent Execution Traces">
                   <thead>
                     <tr>
@@ -2739,8 +3361,8 @@
                   <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                   <span>Run Agent or Team Sprint</span>
                 </h3>
-                <span class="office-policy-pill" id="office-policy-pill" title="Host RAM/VRAM execution strategy">
-                  Sequential RAM-Safe
+                <span class="office-policy-pill" id="office-policy-pill" title="Runs one local specialist at a time to protect host memory">
+                  One-at-a-Time (Memory-Safe)
                 </span>
               </div>
 
@@ -2770,13 +3392,13 @@
                         <label for="team-runbook-select" class="form-label">Workflow Runbook</label>
                         <select id="team-runbook-select" class="select-field">
                           <option value="auto">Auto-Detect Best Workflow</option>
-                          <option value="startup_mvp">NEXUS-Sprint: Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
-                          <option value="frontend_ui_craft">NEXUS-Micro: Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
-                          <option value="backend_architecture">NEXUS-Sprint: Backend &amp; API Architecture (Schema + Security Audit)</option>
-                          <option value="security_hardening">NEXUS-Micro: AI-Code Security Audit &amp; Hardening (CWE Review)</option>
-                          <option value="bug_fix_micro">NEXUS-Micro: Bug Triage &amp; Minimal Root-Cause Fix</option>
-                          <option value="game_simulation">NEXUS-Sprint: Interactive 2D/3D Game &amp; Canvas Simulation</option>
-                          <option value="research_strategy">NEXUS-Micro: Deep Research &amp; Architecture Brief</option>
+                          <option value="startup_mvp">Startup MVP Build (UX + Rapid Dev + Reality Checker)</option>
+                          <option value="frontend_ui_craft">Frontend &amp; Web App Craft (UX + UI + Evidence QA)</option>
+                          <option value="backend_architecture">Backend &amp; API Architecture (Schema + Security Audit)</option>
+                          <option value="security_hardening">AI-Code Security Audit &amp; Hardening (CWE Review)</option>
+                          <option value="bug_fix_micro">Bug Triage &amp; Minimal Root-Cause Fix</option>
+                          <option value="game_simulation">Interactive 2D/3D Game &amp; Canvas Simulation</option>
+                          <option value="research_strategy">Deep Research &amp; Architecture Brief</option>
                         </select>
                       </div>
                       <div class="form-group mb-0">
@@ -2834,7 +3456,7 @@
             <div class="glass-card office-stage-card mb-4" id="virtual-office-card">
               <div class="office-topbar">
                 <div class="office-topbar-left">
-                  <span class="office-live-badge" id="office-overall-status">IDLE</span>
+                  <span class="office-live-badge" id="office-overall-status" role="status" aria-live="polite" aria-atomic="true">IDLE</span>
                   <span class="office-baton-label" id="office-baton-label">Ready — assign a goal above or pick a desk to inspect</span>
                 </div>
                 <div class="office-topbar-right">
@@ -2844,11 +3466,11 @@
                   </label>
                   <div class="office-overall-meter" title="Overall Sprint Completion">
                     <span class="font-mono text-xs" id="office-overall-pct">0%</span>
-                    <div class="office-progress-track">
+                    <div class="office-progress-track" id="office-overall-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Overall sprint completion">
                       <div class="office-progress-fill" id="office-overall-bar-fill" style="width: 0%;"></div>
                     </div>
                   </div>
-                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-hire-agent" title="Hire a new specialist onto the Org Chart">+ Hire Specialist</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-office-hire-agent" aria-expanded="false" aria-controls="office-hire-drawer" title="Hire a new specialist onto the Org Chart">+ Hire Specialist</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-office-preview-web" title="Open live web preview or index.html in browser">Preview Web App</button>
                   <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-office-cancel-run" title="Stop active sprint">Stop</button>
                 </div>
@@ -2859,28 +3481,27 @@
                 <div class="office-budget-left">
                   <span class="office-budget-label">BUDGET</span>
                   <span class="font-mono text-xs" id="office-budget-text">0 / 28 calls · 0 / 120k est. tok</span>
-                  <div class="office-budget-track"><div class="office-budget-fill" id="office-budget-fill" style="width: 0%;"></div></div>
+                  <div class="office-budget-track" id="office-budget-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Sprint budget utilization"><div class="office-budget-fill" id="office-budget-fill" style="width: 0%;"></div></div>
                 </div>
                 <div class="office-budget-actions">
-                  <span class="office-budget-pill" id="office-budget-status">OK</span>
+                  <span class="office-budget-pill" id="office-budget-status" role="status" aria-live="polite" aria-atomic="true">OK</span>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-office-raise-budget" title="Raise sprint call & token guardrails">+ Cap</button>
                 </div>
               </div>
 
               <!-- Inline Hire Specialist Drawer (Collapsed by default) -->
-              <div class="office-hire-drawer hidden" id="office-hire-drawer">
+              <div class="office-hire-drawer hidden" id="office-hire-drawer" aria-hidden="true" inert>
                 <div class="office-hire-catalog" id="office-hire-catalog">
                   <div class="office-hire-catalog-toolbar">
                     <input type="text" id="hire-catalog-search" class="input-text" aria-label="Search specialist catalog roles" placeholder="Search 165 catalog roles (e.g. security, frontend, @ai-generated-code-auditor)..." autocomplete="off" />
                     <select id="hire-catalog-division" class="select-field" aria-label="Filter catalog roles by division">
                       <option value="all">All Divisions</option>
                     </select>
-                    <span class="office-hire-catalog-meta text-xs text-muted" id="hire-catalog-meta">Pick a catalog role or enter a custom specialist below</span>
+                    <span class="office-hire-catalog-meta text-xs text-muted" id="hire-catalog-meta" role="status" aria-live="polite" aria-atomic="true">Pick a catalog role or enter a custom specialist below</span>
                     <button type="button" class="btn btn-secondary btn-xs hidden" id="btn-clear-hire-catalog" title="Clear selected catalog role">Clear</button>
                   </div>
-                  <div class="office-hire-catalog-list" id="hire-catalog-results" role="listbox" aria-label="Catalog specialist roles">
-                    <div class="text-xs text-muted p-2">Loading specialist catalog...</div>
-                  </div>
+                  <div class="office-hire-catalog-empty text-xs text-muted p-2" id="hire-catalog-empty">Loading specialist catalog...</div>
+                  <div class="office-hire-catalog-list hidden" id="hire-catalog-results" role="listbox" aria-label="Catalog specialist roles"></div>
                 </div>
                 <div class="office-hire-grid">
                   <div class="form-group mb-0">
@@ -2936,8 +3557,8 @@
                     </div>
                   </div>
                   <div class="flex-center-gap">
-                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this desk (Paperclip lifecycle hold)">Pause Desk</button>
-                    <span class="office-role-status-pill" id="office-insp-status">WAITING</span>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this specialist desk">Pause Desk</button>
+                    <span class="office-role-status-pill" id="office-insp-status" role="status" aria-live="polite" aria-atomic="true">WAITING</span>
                     <span class="font-mono text-xs" id="office-insp-pct">0%</span>
                   </div>
                 </div>
@@ -2995,7 +3616,7 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-add-ticket">+ Add Ticket</button>
                 </div>
                 <div id="office-ticket-board" class="office-list-stack">
-                  <div class="text-xs text-muted">Start a sprint or add a ticket above to track HUG-* ownership and blockers.</div>
+                  <div class="text-xs text-muted">Start a sprint or add a ticket above to track ownership and blockers.</div>
                 </div>
               </div>
 
@@ -3172,17 +3793,17 @@
 
       </main>
       <!-- Persistent Collapsible Right-Side Security & Verification Drawer -->
-      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer">
+      <aside id="security-verification-drawer" class="security-drawer collapsed" aria-label="Security &amp; Verification Drawer" aria-hidden="true" inert>
         <div class="sd-header">
           <div class="sd-header-title">
-            <svg class="sd-shield-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <svg class="sd-shield-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z"></path>
             </svg>
             <h2>Security &amp; Verification</h2>
           </div>
           <div class="sd-header-controls">
-            <span class="sd-mode-pill" id="sd-mode-pill">DOCKED</span>
-            <button type="button" id="btn-close-security-drawer" class="sd-close-btn" title="Collapse Security Drawer" aria-label="Collapse Security Drawer">&times;</button>
+            <kbd class="sd-esc-hint" aria-hidden="true">Esc</kbd>
+            <button type="button" id="btn-close-security-drawer" class="sd-close-btn" title="Collapse Security Drawer (Esc)" aria-label="Collapse Security Drawer">&times;</button>
           </div>
         </div>
 
@@ -3223,35 +3844,21 @@
             </div>
           </section>
 
-          <!-- Section 3: Interactive MCP Policy Matrix -->
+          <!-- Section 3: Read-Only MCP Policy Summary -->
           <section class="sd-section" id="sd-mcp-section">
             <div class="sd-section-head">
-              <h3 class="sd-section-title">MCP POLICY MATRIX</h3>
+              <h3 class="sd-section-title">MCP POLICY SUMMARY</h3>
             </div>
-            <div class="sd-mcp-table-wrap">
-              <table class="sd-mcp-table" aria-label="MCP Policy Matrix">
-                <thead>
-                  <tr>
-                    <th>SERVER</th>
-                    <th class="sd-col-center">ENABLED</th>
-                    <th class="sd-col-center">READ-ONLY</th>
-                    <th class="sd-col-center">LOCKDOWN</th>
-                  </tr>
-                </thead>
-                <tbody id="sd-mcp-matrix-body">
-                  <tr>
-                    <td colspan="4" class="sd-mcp-empty">No MCP servers configured.</td>
-                  </tr>
-                </tbody>
-              </table>
+            <div id="sd-mcp-matrix-body" class="sd-mcp-summary-list" role="list" aria-label="MCP Policy Summary">
+              <div class="sd-mcp-empty">No MCP servers configured.</div>
             </div>
           </section>
         </div>
       </aside>
 
       <!-- Collapsible Right-Side VRAM & Engine Inspector Drawer -->
-      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector">
-        <div class="vram-drawer-scroll">
+      <aside id="vram-inspector-drawer" class="vram-inspector-drawer hidden" aria-label="VRAM and Engine Inspector" aria-hidden="true" inert>
+        <div class="vram-drawer-scroll" tabindex="0" role="region" aria-label="VRAM and engine details">
           <div class="vram-drawer-header">
             <h2 class="vram-drawer-title">VRAM &amp; Engine Inspector</h2>
             <button type="button" id="btn-vram-inspector-close" class="vram-drawer-close" title="Collapse Inspector" aria-label="Collapse Inspector">
@@ -3271,10 +3878,11 @@
                 <span id="vram-stream-badge-text">Connecting</span>
               </span>
             </div>
-            <div class="vram-drawer-bar-track">
+            <div class="vram-drawer-bar-track" aria-hidden="true">
               <div id="vram-drawer-bar-fill" class="vram-drawer-bar-fill" style="width: 0%;"></div>
             </div>
-            <div id="vram-drawer-breakdown" class="vram-drawer-breakdown">Detecting GPU VRAM...</div>
+            <div id="vram-drawer-breakdown" class="vram-drawer-breakdown" aria-describedby="vram-drawer-status-note">Detecting GPU VRAM...</div>
+            <div id="vram-drawer-status-note" class="vram-drawer-status-note hidden" role="status" aria-live="polite"></div>
             <div id="vram-drawer-ram" class="vram-drawer-ram">Host RAM: --</div>
           </section>
 
@@ -3296,10 +3904,144 @@
           <button type="button" id="btn-vram-evict-all" class="vram-evict-all-btn">Evict All Local Engines</button>
         </div>
       </aside>
+
+      <!-- Per-Model Load Settings Slide-Over Drawer -->
+      <aside id="model-load-settings-drawer" class="model-load-drawer hidden" aria-label="Model Load Settings" aria-hidden="true">
+        <div class="model-load-drawer-header">
+          <div class="model-load-drawer-title-wrap">
+            <div class="model-load-drawer-title-row">
+              <h2 class="model-load-drawer-title">Load Settings</h2>
+              <span id="load-settings-mode-badge" class="model-load-mode-badge font-mono-target">Auto Profile</span>
+            </div>
+            <p id="load-settings-model-name" class="model-load-model-name font-mono-target">No model selected</p>
+          </div>
+          <button type="button" id="btn-close-load-settings-drawer" class="model-load-close-btn" title="Close Load Settings" aria-label="Close Load Settings">
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+
+        <div class="model-load-drawer-body">
+          <!-- Live VRAM & RAM Fit Bar -->
+          <div class="model-load-fit-card" id="load-settings-vram-fit-bar" role="status" aria-live="polite">
+            <div class="model-load-fit-header font-mono-target">
+              <span id="load-settings-fit-vram-text">Calculating VRAM fit...</span>
+              <span id="load-settings-fit-mode-text" class="model-load-fit-status fit-ok">GPU_FULL</span>
+            </div>
+            <div class="model-load-fit-track" role="progressbar" id="load-settings-fit-progress" aria-label="Estimated VRAM utilization" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="load-settings-fit-fill" class="model-load-fit-fill fit-ok" style="width: 0%;"></div>
+            </div>
+            <div id="load-settings-fit-subtext" class="model-load-fit-subtext font-mono-target">KV Cache: -- · RAM: --</div>
+          </div>
+
+          <!-- Context Length -->
+          <div class="model-load-field">
+            <div class="model-load-field-row">
+              <label for="load-settings-ctx-input" class="model-load-label">Context Length</label>
+              <span id="load-settings-native-ctx" class="model-load-meta font-mono-target">Native max: 32768</span>
+            </div>
+            <div class="model-load-slider-row">
+              <input type="range" id="load-settings-ctx-slider" class="model-load-slider" min="512" max="131072" step="512" value="8192" aria-label="Context Length Slider" />
+              <input type="number" id="load-settings-ctx-input" class="model-load-number font-mono-target" min="512" max="131072" step="512" value="8192" />
+            </div>
+          </div>
+
+          <!-- GPU Offload Layers -->
+          <div class="model-load-field">
+            <div class="model-load-field-row">
+              <label for="load-settings-ngl-slider" class="model-load-label">GPU Offload Layers</label>
+              <span id="load-settings-ngl-readout" class="model-load-value font-mono-target">0 / 32 layers</span>
+            </div>
+            <input type="range" id="load-settings-ngl-slider" class="model-load-slider" min="0" max="32" step="1" value="0" />
+          </div>
+
+          <!-- KV Cache Quantization -->
+          <div class="model-load-field">
+            <div class="model-load-label">KV Cache Quantization</div>
+            <div class="model-load-kv-grid">
+              <div class="model-load-sub-field">
+                <label for="load-settings-kv-k" class="model-load-sub-label">K Cache</label>
+                <select id="load-settings-kv-k" class="model-load-select font-mono-target">
+                  <option value="q4_0">q4_0</option>
+                  <option value="q8_0" selected>q8_0</option>
+                  <option value="f16">f16</option>
+                </select>
+              </div>
+              <div class="model-load-sub-field">
+                <label for="load-settings-kv-v" class="model-load-sub-label">V Cache</label>
+                <select id="load-settings-kv-v" class="model-load-select font-mono-target">
+                  <option value="q4_0">q4_0</option>
+                  <option value="q8_0" selected>q8_0</option>
+                  <option value="f16">f16</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Toggle Switches: Flash Attention & Offload KV Cache -->
+          <div class="model-load-toggles">
+            <div class="model-load-toggle-row">
+              <div class="model-load-toggle-copy">
+                <span class="model-load-label" id="label-load-settings-flash-attn">Flash Attention</span>
+                <span class="model-load-hint">Reduces VRAM usage at high context</span>
+              </div>
+              <button type="button" role="switch" aria-checked="true" aria-label="Flash Attention" aria-labelledby="label-load-settings-flash-attn" id="load-settings-flash-attn" class="model-load-switch">
+                <span class="model-load-switch-knob"></span>
+              </button>
+            </div>
+            <div class="model-load-toggle-row">
+              <div class="model-load-toggle-copy">
+                <span class="model-load-label" id="label-load-settings-kv-offload">Offload KV Cache to GPU</span>
+                <span class="model-load-hint">Keep attention state in VRAM</span>
+              </div>
+              <button type="button" role="switch" aria-checked="true" aria-label="Offload KV Cache to GPU" aria-labelledby="label-load-settings-kv-offload" id="load-settings-kv-offload" class="model-load-switch">
+                <span class="model-load-switch-knob"></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Idle TTL & Auto-Evict -->
+          <div class="model-load-section-divider">
+            <div class="model-load-ttl-row">
+              <label for="load-settings-idle-ttl" class="model-load-label">Idle TTL</label>
+              <div class="model-load-ttl-controls">
+                <select id="load-settings-idle-ttl" class="model-load-select model-load-ttl-select font-mono-target">
+                  <option value="5">5 min</option>
+                  <option value="15">15 min</option>
+                  <option value="30">30 min</option>
+                  <option value="60">60 min</option>
+                  <option value="0">Never</option>
+                  <option value="custom">Custom...</option>
+                </select>
+                <input type="number" id="load-settings-idle-ttl-custom" class="model-load-number model-load-ttl-custom font-mono-target hidden" min="1" max="10080" step="1" value="45" aria-label="Custom Idle TTL in minutes" placeholder="min" />
+              </div>
+            </div>
+            <div class="model-load-toggle-row">
+              <div class="model-load-toggle-copy">
+                <span class="model-load-label" id="label-load-settings-auto-evict">Auto-Evict Competing Engines</span>
+                <span class="model-load-hint">Unload other resident models on load</span>
+              </div>
+              <button type="button" role="switch" aria-checked="true" aria-label="Auto-Evict Competing Engines" aria-labelledby="label-load-settings-auto-evict" id="load-settings-auto-evict" class="model-load-switch">
+                <span class="model-load-switch-knob"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <footer class="model-load-drawer-footer">
+          <button type="button" id="btn-load-settings-reset" class="btn btn-secondary btn-sm">Reset to Auto</button>
+          <div class="model-load-footer-actions">
+            <button type="button" id="btn-load-settings-save" class="btn btn-secondary btn-sm">Save</button>
+            <button type="button" id="btn-load-settings-save-load" class="btn btn-primary btn-sm">Save &amp; Load</button>
+          </div>
+        </footer>
+      </aside>
       </div>
 
       <!-- Global Collapsible Bottom Developer Log Drawer -->
-      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer">
+      <section class="developer-log-drawer hidden" id="developer-log-drawer" aria-label="Developer Logs Drawer" aria-hidden="true" inert>
         <div class="log-drawer-toolbar">
           <div class="log-drawer-toolbar-left">
             <div class="log-drawer-title-group">
@@ -3307,15 +4049,15 @@
               <span class="log-drawer-title" id="log-drawer-title">Developer Logs · Live</span>
             </div>
             <div class="log-filter-group" role="group" aria-label="Log Level Filters">
-              <button type="button" class="log-filter-btn active" data-log-filter="ALL">ALL</button>
-              <button type="button" class="log-filter-btn" data-log-filter="INFO">INFO</button>
-              <button type="button" class="log-filter-btn warn" data-log-filter="WARN">WARN</button>
-              <button type="button" class="log-filter-btn error" data-log-filter="ERROR">ERROR</button>
+              <button type="button" class="log-filter-btn active" data-log-filter="ALL" aria-pressed="true">ALL</button>
+              <button type="button" class="log-filter-btn" data-log-filter="INFO" aria-pressed="false">INFO</button>
+              <button type="button" class="log-filter-btn warn" data-log-filter="WARN" aria-pressed="false">WARN</button>
+              <button type="button" class="log-filter-btn error" data-log-filter="ERROR" aria-pressed="false">ERROR</button>
             </div>
             <input type="text" class="log-search-input" id="log-search-input" placeholder="Filter logs..." aria-label="Filter logs" />
           </div>
           <div class="log-drawer-toolbar-right">
-            <button type="button" class="log-toolbar-btn" id="log-pause-btn" title="Toggle live auto-scroll">Pause</button>
+            <button type="button" class="log-toolbar-btn" id="log-pause-btn" aria-pressed="false" title="Toggle live auto-scroll">Pause</button>
             <button type="button" class="log-toolbar-btn" id="log-copy-btn" title="Copy visible logs to clipboard">Copy Logs</button>
             <button type="button" class="log-toolbar-btn" id="log-clear-btn" title="Clear log display">Clear</button>
             <button type="button" class="log-toolbar-close" id="log-close-btn" title="Close Developer Logs" aria-label="Close Developer Logs">
@@ -3323,7 +4065,7 @@
             </button>
           </div>
         </div>
-        <div class="log-stream-body" id="log-stream-body" role="log" aria-live="polite">
+        <div class="log-stream-body" id="log-stream-body" role="log" aria-live="polite" tabindex="0" aria-label="Developer log stream">
           <div class="log-empty-state">Connecting to live bridge log stream...</div>
         </div>
       </section>
@@ -3894,7 +4636,12 @@
         <pre id="pai-dialog-code" class="pai-dialog-code a11y-scroll-region hidden" tabindex="0" role="region" aria-label="Dialog command or code details"></pre>
         <div id="pai-dialog-input-wrap" class="form-group hidden" style="margin-top: 12px; margin-bottom: 0;">
           <label class="hidden-accessible" for="pai-dialog-input">Dialog input</label>
-          <input type="text" id="pai-dialog-input" class="input-text" placeholder="" autocomplete="off" />
+          <div class="pai-secret-input-wrap">
+            <input type="text" id="pai-dialog-input" class="input-text" placeholder="" autocomplete="off" />
+            <button type="button" id="pai-dialog-input-toggle" class="pai-secret-toggle-btn hidden" title="Show or hide value" aria-label="Show secret value" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            </button>
+          </div>
         </div>
       </div>
       <div class="modal-footer flex-between">
@@ -3905,6 +4652,68 @@
           <button type="button" class="btn btn-primary" id="pai-dialog-confirm">Confirm</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Unified Add Secret to Local Vault Modal (MCP Studio) -->
+  <div id="mcp-secret-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mcp-secret-modal-title" aria-describedby="mcp-secret-storage-notice">
+    <div class="modal-card mcp-secret-modal-card">
+      <div class="modal-header flex-between">
+        <h3 class="modal-title" id="mcp-secret-modal-title" style="margin: 0;">Add Secret to Local Vault</h3>
+        <button type="button" class="btn-close-modal" id="btn-close-mcp-secret-modal" title="Close" aria-label="Close Add Secret modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="mcp-secret-modal-form" autocomplete="off">
+        <div class="modal-body mcp-secret-modal-body">
+          <div class="mcp-secret-field">
+            <label for="mcp-secret-ref-input" class="mcp-secret-label">Reference Name</label>
+            <input type="text" id="mcp-secret-ref-input" class="input-text mcp-secret-mono-input" placeholder="github_token" autocomplete="off" spellcheck="false" />
+            <p class="mcp-secret-placeholder-preview" id="mcp-secret-placeholder-preview">
+              Placeholder: <code id="mcp-secret-placeholder-code">${VAULT:github_token}</code>
+            </p>
+          </div>
+
+          <div class="mcp-secret-field">
+            <label for="mcp-secret-value-input" class="mcp-secret-label">Secret Value</label>
+            <div class="pai-secret-input-wrap">
+              <input type="password" id="mcp-secret-value-input" class="input-text mcp-secret-mono-input mcp-secret-value-input" placeholder="Paste API key or token..." autocomplete="off" spellcheck="false" />
+              <button type="button" id="btn-toggle-mcp-secret-visibility" class="pai-secret-toggle-btn" title="Show or hide secret" aria-label="Show secret value" aria-pressed="false">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="mcp-secret-field">
+            <span class="mcp-secret-label" id="mcp-secret-placement-label">Placement</span>
+            <div class="mcp-secret-placement-group" id="mcp-secret-placement-group" role="radiogroup" aria-labelledby="mcp-secret-placement-label">
+              <button type="button" id="btn-mcp-secret-place-cursor" class="mcp-secret-placement-btn active" role="radio" aria-checked="true" data-placement="cursor">
+                Insert at cursor (inside string)
+              </button>
+              <button type="button" id="btn-mcp-secret-place-copy" class="mcp-secret-placement-btn" role="radio" aria-checked="false" data-placement="copy">
+                Copy placeholder only
+              </button>
+            </div>
+            <p class="mcp-secret-placement-hint hidden" id="mcp-secret-placement-hint"></p>
+          </div>
+
+          <div class="mcp-secret-error hidden" id="mcp-secret-modal-error" role="alert"></div>
+
+          <div class="mcp-secret-notice-box" id="mcp-secret-storage-notice-box">
+            <svg class="mcp-secret-notice-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <p class="mcp-secret-notice-text" id="mcp-secret-storage-notice">
+              Stored locally with owner-only file permissions. Never written into mcp.json.
+            </p>
+          </div>
+        </div>
+        <div class="modal-footer mcp-secret-modal-footer">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-mcp-secret-modal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btn-save-mcp-secret-modal">Save &amp; Insert</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -3983,11 +4792,11 @@
             <circle cx="11" cy="11" r="7.5"></circle>
             <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
           </svg>
-          <input type="text" id="command-palette-input" class="command-palette-input" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
+          <input type="text" id="command-palette-input" class="command-palette-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="command-palette-list" placeholder="Search chats, models, commands..." autocomplete="off" spellcheck="false" aria-label="Search chats, models, tabs, and commands" />
         </div>
         <kbd class="command-palette-kbd">Esc</kbd>
       </div>
-      <div id="command-palette-list" class="command-palette-list" role="listbox" aria-label="Command palette results"></div>
+      <div id="command-palette-list" class="command-palette-list" role="listbox" tabindex="-1" aria-label="Command palette results"></div>
       <div class="command-palette-footer">
         <div class="command-palette-footer-hints">
           <span><strong>Up/Down</strong> Navigate</span>
@@ -4001,7 +4810,7 @@
     </div>
   </div>
 
-  <!-- Keyboard Shortcuts Help Modal (Ctrl+/ or ?) -->
+  <!-- Keyboard Shortcuts Help Modal (Ctrl+/) -->
   <div id="shortcuts-help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-help-title">
     <div class="modal-card shortcuts-help-card">
       <div class="modal-header flex-between">
@@ -4018,13 +4827,141 @@
     </div>
   </div>
 
+  <!-- Attachment Preview Lightbox Modal -->
+  <div id="attachment-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="attachment-preview-title">
+    <div class="modal-card attachment-preview-card">
+      <div class="modal-header flex-between attachment-preview-header">
+        <div class="attachment-preview-header-main">
+          <span id="attachment-preview-icon" class="attachment-preview-icon" aria-hidden="true"></span>
+          <div class="attachment-preview-title-group">
+            <h3 class="modal-title attachment-preview-title" id="attachment-preview-title">Attachment Preview</h3>
+            <p class="attachment-preview-meta" id="attachment-preview-meta"></p>
+          </div>
+        </div>
+        <button type="button" class="btn-close-modal attachment-preview-close-btn" id="btn-close-attachment-preview" title="Close preview (Esc)" aria-label="Close attachment preview">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          <span>Close</span>
+        </button>
+      </div>
+      <div class="modal-body attachment-preview-body">
+        <div id="attachment-preview-truncation" class="attachment-preview-truncation hidden" role="note"></div>
+        <div id="attachment-preview-image-wrap" class="attachment-preview-image-wrap hidden">
+          <img id="attachment-preview-image" class="attachment-preview-image" alt="" />
+        </div>
+        <div id="attachment-preview-text-wrap" class="attachment-preview-text-wrap hidden">
+          <pre id="attachment-preview-text" class="attachment-preview-text font-mono-target"></pre>
+        </div>
+        <div id="attachment-preview-note" class="attachment-preview-note hidden">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+          <span id="attachment-preview-note-text"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fill Prompt Variables Modal -->
+  <div id="prompt-variables-modal" class="prompt-variables-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prompt-vars-modal-title">
+    <div class="prompt-variables-modal-card">
+      <div class="prompt-vars-modal-header">
+        <h2 class="prompt-vars-modal-title" id="prompt-vars-modal-title">
+          Fill Prompt Variables — <span class="prompt-vars-modal-cmd font-mono-target" id="prompt-vars-modal-cmd">/prompt</span>
+        </h2>
+        <button type="button" class="btn-close-modal" id="btn-close-prompt-vars-modal" title="Close" aria-label="Close Fill Prompt Variables modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="prompt-vars-form" class="prompt-vars-form" novalidate>
+        <div class="prompt-vars-modal-body">
+          <div id="prompt-vars-auto-chip" class="prompt-vars-auto-chip hidden" role="status">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="2" width="6" height="4" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path></svg>
+            <span id="prompt-vars-auto-chip-text" class="font-mono-target"></span>
+          </div>
+          <div id="prompt-vars-fields" class="prompt-vars-fields"></div>
+          <div id="prompt-vars-error" class="prompt-form-error hidden" role="alert"></div>
+        </div>
+        <div class="prompt-vars-modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-prompt-vars">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-insert-prompt-vars">Insert into Chat</button>
+        </div>
+      </form>
+
+    </div>
+  </div>
+
+  <!-- Guided Import Chats Modal (HUGUR, ChatGPT, Open WebUI) -->
+  <div id="chat-import-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="chat-import-modal-title">
+    <div class="modal-card chat-import-modal-card">
+      <div class="modal-header flex-between chat-import-modal-header">
+        <h3 class="modal-title" id="chat-import-modal-title" style="margin: 0;">Import Chats</h3>
+        <button type="button" class="btn-close-modal" id="btn-close-chat-import-modal" title="Close" aria-label="Close Import Chats modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body chat-import-modal-body">
+        <!-- Loaded File Bar -->
+        <div class="chat-import-file-bar" id="chat-import-file-bar">
+          <div class="chat-import-file-meta">
+            <svg class="chat-import-file-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+            </svg>
+            <span class="chat-import-filename" id="chat-import-filename">No file selected</span>
+            <span class="chat-import-summary-pill hidden" id="chat-import-summary-pill"></span>
+          </div>
+          <button type="button" class="btn-chat-import-change-file" id="btn-chat-import-change-file">Change File</button>
+        </div>
+
+        <!-- Large File (>25 MB) Warning Banner -->
+        <div class="chat-import-warning-banner hidden" id="chat-import-size-warning" role="alert">
+          <div class="chat-import-banner-text" id="chat-import-size-warning-text"></div>
+          <div class="chat-import-banner-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-chat-import-parse-large">Parse Anyway</button>
+          </div>
+        </div>
+
+        <!-- Actionable Inline Error Banner -->
+        <div class="chat-import-error-banner hidden" id="chat-import-error-banner" role="alert"></div>
+
+        <!-- Skipped Invalid Entries Notice -->
+        <div class="chat-import-info-banner hidden" id="chat-import-skipped-notice"></div>
+
+        <!-- Duplicate Handling Segmented Control -->
+        <div class="chat-import-section" id="chat-import-conflict-section">
+          <div class="chat-import-section-label">Duplicate Handling</div>
+          <div class="chat-import-segmented" id="chat-import-conflict-group" role="radiogroup" aria-label="Duplicate Handling">
+            <button type="button" class="chat-import-seg-btn is-active" role="radio" aria-checked="true" data-conflict-mode="skip">Skip duplicates</button>
+            <button type="button" class="chat-import-seg-btn" role="radio" aria-checked="false" data-conflict-mode="keep_both">Keep both</button>
+            <button type="button" class="chat-import-seg-btn" role="radio" aria-checked="false" data-conflict-mode="overwrite">Overwrite existing</button>
+          </div>
+        </div>
+
+        <!-- Scrollable Conversation Preview List -->
+        <div class="chat-import-list-wrap" id="chat-import-list-wrap">
+          <div class="chat-import-list" id="chat-import-list" role="group" aria-label="Conversations to import"></div>
+        </div>
+      </div>
+      <div class="modal-footer flex-between chat-import-modal-footer">
+        <span class="chat-import-footer-status" id="chat-import-footer-status">Select a JSON export to preview conversations</span>
+        <div class="chat-import-footer-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-chat-import-modal">Cancel</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-confirm-chat-import" disabled>Import Chats</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- In-App Notification Toast Container -->
-  <div id="toast-container" class="toast-container" role="region" aria-label="Notifications"></div>
+  <div id="toast-container" class="toast-container" role="region" aria-label="Notifications" data-a11y-inert-exempt="true"></div>
 
   <script src="a11y_live.js?v=20261212"></script>
-  <script src="markdown_core.js?v=20261212"></script>
+  <script src="assets/vendor/hljs.min.js?v=20261221"></script>
+  <script src="assets/vendor/katex.min.js?v=20261221"></script>
+  <script src="assets/vendor/mermaid.min.js?v=20261221"></script>
+  <script src="markdown_core.js?v=20261221"></script>
+  <script src="rich_render.js?v=20261221"></script>
   <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
+  <script src="assets/artifact_preview_host.js?v=20261221"></script>
   <script src="poller.js?v=20261212"></script>
   <script src="keyboard_menu_helper.js?v=20261212"></script>
   <script src="app.js?v=20261209b"></script>

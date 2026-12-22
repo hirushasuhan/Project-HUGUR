@@ -1245,17 +1245,6 @@ class MCPClient:
         self._prompts_loaded = True
         return out
 
-    def get_prompt(
-        self, prompt_name: str, arguments: Optional[Dict[str, str]] = None
-    ) -> Dict[str, Any]:
-        """Resolves a prompt template on the MCP server with user arguments."""
-        if not self.is_initialized:
-            self.initialize()
-        return self.transport.send_request(
-            "prompts/get",
-            {"name": str(prompt_name), "arguments": arguments or {}},
-        )
-
     def call_tool(
         self,
         tool_name: str,
@@ -1410,48 +1399,6 @@ class MCPRegistry:
                 old_client.close()
             except Exception:
                 pass
-
-    @classmethod
-    def connect_stdio(
-        cls,
-        name: str,
-        command: Sequence[str],
-        env: Optional[Dict[str, str]] = None,
-        broker: Optional[ToolBroker] = None,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
-        tainted: bool = False,
-        allow_unpinned: bool = False,
-        policy: Optional[MCPServerPolicy] = None,
-    ) -> MCPClient:
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError("MCP server name must be a non-empty string")
-        if broker is None and confirm is None:
-            raise PermissionDenied(
-                "MCP stdio registration requires ToolBroker or explicit confirmation"
-            )
-        transport = StdioMCPTransport(
-            command=command,
-            env=env,
-            broker=broker,
-            confirm=confirm,
-            tainted=tainted,
-            allow_unpinned=allow_unpinned,
-            require_confirmation=True,
-        )
-        client = MCPClient(name=name.strip(), transport=transport, policy=policy)
-        try:
-            cls.register_server(
-                name=name.strip(),
-                client=client,
-                broker=broker,
-                confirm=confirm,
-                tainted=tainted,
-                require_confirmation=True,
-            )
-        except Exception:
-            client.close()
-            raise
-        return client
 
     @classmethod
     def connect_http(

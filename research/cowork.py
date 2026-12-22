@@ -801,22 +801,3 @@ class CoworkOrchestrator:
     def get_task(self, task_id: str) -> Optional[CoworkTask]:
         with self._lock:
             return self._tasks.get(task_id)
-
-    def format_cowork_dispatch_reply(
-        self, message: str, task: Optional[CoworkTask] = None
-    ) -> Dict[str, Any]:
-        """Encapsulates output in Anthropic SendUserMessage format."""
-        envelope: Dict[str, Any] = {
-            "type": "SendUserMessage",
-            "message": message,
-            "timestamp": time.time(),
-        }
-        if task:
-            envelope["task"] = {
-                "id": task.task_id,
-                "title": task.title,
-                "status": task.status,
-                "checklist": task.checklist,
-                "deliverables": task.deliverables,
-            }
-        return envelope

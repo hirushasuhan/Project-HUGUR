@@ -13,13 +13,15 @@ const UI_DIR = path.join(REPO_ROOT, "desktop", "ui");
 const require = createRequire(import.meta.url);
 
 const MarkdownCore = require(path.join(UI_DIR, "markdown_core.js"));
+const markdownCoreSrc = fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8");
 const workerSrc = fs.readFileSync(path.join(UI_DIR, "markdown_worker.js"), "utf8");
 const appJsSrc = fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8");
 const openuiHostSrc = fs.readFileSync(path.join(UI_DIR, "openui_host.js"), "utf8");
 
 /**
- * Load the synchronous fallback formatMarkdown / sanitizeUrl / escapeHtml directly from app.js
- * without HugurMarkdownCore present so we can verify byte-for-byte parity.
+ * Load the main-thread formatMarkdown / sanitizeUrl / escapeHtml wrappers from app.js
+ * with markdown_core.js preloaded on window.HugurMarkdownCore so we can verify
+ * byte-for-byte parity between the Web Worker and main-thread execution.
  */
 function loadAppJsSyncFallbackFormatMarkdown() {
   const extractFn = (name) => {
@@ -57,6 +59,8 @@ function loadAppJsSyncFallbackFormatMarkdown() {
   };
 
   const sandbox = { window: {} };
+  vm.createContext(sandbox);
+  vm.runInContext(markdownCoreSrc, sandbox);
   const snippet = [
     extractFn("sanitizeUrl"),
     extractFn("escapeHtml"),
@@ -73,7 +77,7 @@ function loadAppJsSyncFallbackFormatMarkdown() {
     extractFn("_renderMdTableRowCellsHtml"),
     extractFn("formatMarkdown"),
   ].join("\n\n");
-  vm.runInNewContext(snippet, sandbox);
+  vm.runInContext(snippet, sandbox);
   return sandbox.formatMarkdown;
 }
 
@@ -113,7 +117,19 @@ function createInProcessWorkerHarness() {
   return workerApi;
 }
 
+function loadMainThreadMarkdownCoreWithVendor() {
+  const sandbox = { window: null, console };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "hljs.min.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "katex.min.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8"), ctx);
+  return sandbox.HugurMarkdownCore;
+}
+
 test("Parity and XSS sanitization: worker output matches synchronous formatMarkdown byte-for-byte", () => {
+  const mainThreadCore = loadMainThreadMarkdownCoreWithVendor();
   const appSyncFormatMarkdown = loadAppJsSyncFallbackFormatMarkdown();
   const worker = createInProcessWorkerHarness();
 
@@ -188,8 +204,13 @@ test("Parity and XSS sanitization: worker output matches synchronous formatMarkd
     assert.equal(workerResult.result.hasOpenUI, false);
 
     const workerHtml = workerResult.result.blocks.join("\n");
-    const syncHtml = appSyncFormatMarkdown(sample);
-    assert.equal(workerHtml, syncHtml, "Worker HTML must match synchronous formatMarkdown byte-for-byte");
+    const mainThreadHtml = mainThreadCore.formatMarkdown(sample);
+    assert.equal(workerHtml, mainThreadHtml, "Worker HTML must match main-thread markdown_core formatMarkdown byte-for-byte");
+
+    // Verify synchronous fallback in app.js also sanitizes XSS cleanly
+    const syncFallbackHtml = appSyncFormatMarkdown(sample);
+    assert.equal(syncFallbackHtml.includes("<script>"), false);
+    assert.equal(syncFallbackHtml.includes("javascript:alert"), false);
 
     // Verify XSS controls
     assert.equal(workerHtml.includes("<script>"), false);
@@ -197,6 +218,100 @@ test("Parity and XSS sanitization: worker output matches synchronous formatMarkd
     assert.equal(workerHtml.includes("vbscript:"), false);
     assert.equal(workerHtml.includes("data:text/html"), false);
   }
+});
+
+test("Rich rendering: Highlight.js, KaTeX (with mhchem + currency guard), and Mermaid placeholders in worker", () => {
+  const mainThreadCore = loadMainThreadMarkdownCoreWithVendor();
+  const worker = createInProcessWorkerHarness();
+  let reply = null;
+  worker.onmessage = (ev) => {
+    reply = ev.data;
+  };
+
+  const richInput = [
+    "Inline math $E = mc^2$ and \\(d_k\\) plus chemistry $\\ce{H2O}$ and currency Costs $25 to $50 or $100 or $25-$50.",
+    "",
+    "$$",
+    "\\text{Attention}(Q, K, V) = \\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V",
+    "$$",
+    "",
+    "\\[",
+    "\\int_0^\\infty e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}",
+    "\\]",
+    "",
+    "```python",
+    "def scaled_dot_product(q, k):",
+    "    return q @ k  # <script>alert(1)</script>",
+    "```",
+    "",
+    "```rust",
+    "fn main() { let x: u32 = 42; println!(\"{}\", x); }",
+    "```",
+    "",
+    "```typescript",
+    "export const add = (a: number, b: number): number => a + b;",
+    "```",
+    "",
+    "```json",
+    "{\"status\": \"ok\", \"count\": 3}",
+    "```",
+    "",
+    "```bash",
+    "echo \"hello\" && exit 0",
+    "```",
+    "",
+    "```mermaid",
+    "graph LR",
+    "  A[Input] --> B[<script>alert(1)</script>]",
+    "```",
+  ].join("\n");
+
+  worker.postMessage({ type: "parse", taskId: "rich", gen: 1, text: richInput, isStreaming: false });
+  assert.equal(reply.type, "parsed");
+  const workerHtml = reply.result.blocks.join("\n");
+  assert.equal(workerHtml, mainThreadCore.formatMarkdown(richInput));
+
+  // Highlight.js tokens present for Python, Rust, TypeScript, JSON, Bash
+  assert.ok(workerHtml.includes('class="language-python font-mono-target hljs"'));
+  assert.ok(workerHtml.includes('class="language-rust font-mono-target hljs"'));
+  assert.ok(workerHtml.includes('class="language-typescript font-mono-target hljs"'));
+  assert.ok(workerHtml.includes('class="language-json font-mono-target hljs"'));
+  assert.ok(workerHtml.includes('class="language-bash font-mono-target hljs"'));
+  assert.ok(workerHtml.includes("hljs-keyword"));
+  assert.ok(workerHtml.includes("hljs-string"));
+  assert.ok(workerHtml.includes("hljs-number"));
+
+  // KaTeX inline & display math rendered with click-to-copy metadata
+  assert.ok(workerHtml.includes("hugur-math-inline"));
+  assert.ok(workerHtml.includes("hugur-math-display"));
+  assert.ok(workerHtml.includes('data-action="copy-latex"'));
+  assert.ok(workerHtml.includes('class="katex"'));
+  assert.ok(workerHtml.includes('class="katex-display"'));
+
+  // Currency strings MUST remain plain text
+  assert.ok(workerHtml.includes("Costs $25 to $50 or $100 or $25-$50."));
+
+  // Mermaid structured placeholder emitted with preserved escaped source
+  assert.ok(workerHtml.includes("mermaid-block-wrapper"));
+  assert.ok(workerHtml.includes('data-mermaid-rendered="false"'));
+  assert.ok(workerHtml.includes('data-action="mermaid-view-diagram"'));
+  assert.ok(workerHtml.includes('data-action="mermaid-view-source"'));
+  assert.ok(workerHtml.includes('data-action="mermaid-zoom-in"'));
+  assert.ok(workerHtml.includes("graph LR"));
+
+  // Negative controls: no raw <script> tags
+  assert.equal(workerHtml.includes("<script>"), false);
+
+  // Negative control: KaTeX trust:false blocks executable javascript: href anchor injection
+  const hostileMath = "$\\href{javascript:alert(1)}{click}$";
+  const hostileHtml = mainThreadCore.formatMarkdown(hostileMath);
+  assert.equal(/<a\b/i.test(hostileHtml), false);
+  assert.equal(/href\s*=\s*["']?\s*javascript:/i.test(hostileHtml), false);
+
+  // Negative control: unclosed streaming mermaid block marked data-mermaid-streaming="true"
+  const streamingMermaid = "```mermaid\ngraph TD\n  A --> B";
+  const streamingHtml = mainThreadCore.formatMarkdown(streamingMermaid);
+  assert.ok(streamingHtml.includes('data-mermaid-streaming="true"'));
 });
 
 test("Hybrid OpenUI parsing strips ]]>openui:scripts in worker (T55)", () => {
@@ -230,6 +345,70 @@ test("Hybrid OpenUI parsing strips ]]>openui:scripts in worker (T55)", () => {
   assert.equal(reply.result.segments[1].content.includes("alert(1)"), false);
   assert.equal(reply.result.segments[2].type, "markdown");
   assert.deepEqual(Array.from(reply.result.segments[2].blocks), ["<p>Summary <strong>below</strong>.</p>"]);
+});
+
+test("parseHybridSegments incremental scanState matches stateless core and delegates from openui_host.js", () => {
+  const fullHybrid = [
+    "Intro paragraph with **markdown**.",
+    "",
+    "```openui-lang",
+    "root = Card([hdr])",
+    'hdr = CardHeader("Metrics", "Live")',
+    "]]>openui:scripts {\"count\": 1}",
+    '[{"name":"evil","code":"alert(1)"}]',
+    "```",
+    "",
+    "Middle markdown section.",
+    "",
+    "```openui",
+    'root = Stack([Text("Second card")])',
+    "```",
+    "",
+    "Closing summary.",
+  ].join("\n");
+
+  const fakeWindow = {};
+  const hostCtx = vm.createContext({
+    window: fakeWindow,
+    document: { documentElement: null, querySelectorAll: () => [] },
+    Proxy,
+    WeakMap,
+    MutationObserver: undefined,
+  });
+  vm.runInContext(markdownCoreSrc, hostCtx);
+  vm.runInContext(openuiHostSrc, hostCtx);
+
+  const Host = fakeWindow.HugurOpenUIHost;
+  const coreState = { committedOffset: 0, committedPrefix: "", committedSegments: [] };
+  const hostState = { committedOffset: 0, committedPrefix: "", committedSegments: [] };
+
+  for (let end = 1; end <= fullHybrid.length; end += 7) {
+    const chunk = fullHybrid.slice(0, end);
+    const isStreaming = end < fullHybrid.length;
+    const stateless = MarkdownCore.parseHybridSegments(chunk, isStreaming);
+    const coreInc = MarkdownCore.parseHybridSegments(chunk, isStreaming, coreState);
+    const hostInc = JSON.parse(JSON.stringify(Host.parseHybridSegments(chunk, isStreaming, hostState)));
+    assert.deepEqual(coreInc, stateless, `Incremental core mismatch at offset ${end}`);
+    assert.deepEqual(hostInc, stateless, `Host delegated parse mismatch at offset ${end}`);
+  }
+
+  const finalStateless = MarkdownCore.parseHybridSegments(fullHybrid, false);
+  const finalCore = MarkdownCore.parseHybridSegments(fullHybrid, false, coreState);
+  const finalHost = JSON.parse(JSON.stringify(Host.parseHybridSegments(fullHybrid, false, hostState)));
+  assert.deepEqual(finalCore, finalStateless);
+  assert.deepEqual(finalHost, finalStateless);
+  assert.ok(coreState.committedOffset > 0, "scanState.committedOffset must advance across closed fences");
+  assert.equal(hostState.committedOffset, coreState.committedOffset);
+  assert.equal(finalCore[1].content.includes("openui:scripts"), false);
+
+  // Prefix mismatch resets scanState cleanly
+  const resetSegs = MarkdownCore.parseHybridSegments("Different intro\n\n```openui-lang\nroot = Card([])\n```", false, coreState);
+  assert.equal(resetSegs.length, 2);
+  assert.equal(resetSegs[0].content, "Different intro");
+
+  // Empty text resets scanState cleanly
+  assert.deepEqual(MarkdownCore.parseHybridSegments("   ", false, coreState), []);
+  assert.equal(coreState.committedOffset, 0);
 });
 
 test("Ordering, latest-wins coalescing, reset, done, and session switch drop stale worker responses", () => {

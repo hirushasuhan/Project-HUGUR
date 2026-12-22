@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socketserver
+import sys
 import threading
 import unittest
 from pathlib import Path
@@ -15,10 +16,15 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 APP_JS_PATH = UI_DIR / "app.js"
-PLAYWRIGHT_SKIP_REASON = (
-    "Playwright browser tests run in Desktop CI "
-    "(set HUGUR_REQUIRE_BROWSER_TESTS=1 to fail closed)"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.playwright_test_helper import (  # noqa: E402
+    BROWSER_TESTS_DESKTOP_CI_SKIP_REASON,
+    managed_playwright_chromium,
 )
+
+PLAYWRIGHT_SKIP_REASON = BROWSER_TESTS_DESKTOP_CI_SKIP_REASON
 
 
 def _make_exchanges(count: int, prefix: str):
@@ -194,31 +200,21 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
     """End-to-end headless Chromium Playwright regression tests (required in Desktop CI)."""
 
     def _run_with_page(self, sessions_seed, api_handler, callback):
-        try:
-            from playwright.sync_api import sync_playwright
-        except ImportError as exc:
-            if os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS") == "1":
-                self.fail(
-                    "Playwright is required when HUGUR_REQUIRE_BROWSER_TESTS=1, "
-                    f"but playwright.sync_api could not be imported: {exc}"
-                )
-            self.skipTest(PLAYWRIGHT_SKIP_REASON)
+        with managed_playwright_chromium(skip_reason=PLAYWRIGHT_SKIP_REASON) as browser:
 
-        class _QuietHandler(http.server.SimpleHTTPRequestHandler):
-            def __init__(self, *args, **kwargs):
-                super().__init__(*args, directory=str(UI_DIR), **kwargs)
+            class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+                def __init__(self, *args, **kwargs):
+                    super().__init__(*args, directory=str(UI_DIR), **kwargs)
 
-            def log_message(self, format, *args):
-                pass
+                def log_message(self, format, *args):
+                    pass
 
-        server = socketserver.TCPServer(("127.0.0.1", 0), _QuietHandler)
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
+            server = socketserver.TCPServer(("127.0.0.1", 0), _QuietHandler)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
 
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
+            try:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 800})
                 page = ctx.new_page()
                 page.route("**/api/**", api_handler)
@@ -231,12 +227,10 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
                 page.goto(
                     f"http://127.0.0.1:{port}/index.html", wait_until="domcontentloaded"
                 )
-                result = callback(page)
-                browser.close()
-                return result
-        finally:
-            server.shutdown()
-            server.server_close()
+                return callback(page)
+            finally:
+                server.shutdown()
+                server.server_close()
 
     def test_turn_completion_and_session_switch_at_150_exchanges(self):
         msgs1, dag1 = _make_exchanges(150, "s1")
@@ -1176,6 +1170,138 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
             [req.get("turn_id") for req in switch_requests],
             ["vs_a_1_v1", "vs_u_1_v1"],
         )
+
+    def test_apply_dag_tree_uses_has_turns_and_turn_count_without_turns_map(self):
+        """Verify applyDagTreeToUi honors has_turns/turn_count without turns and stays backward-compatible."""
+        sessions_seed = [
+            {
+                "id": "session_fb",
+                "title": "Fallback Session",
+                "messages": [
+                    {"role": "user", "text": "Local fallback prompt"},
+                    {"role": "assistant", "text": "Local fallback reply"},
+                ],
+                "updatedAt": "2026-12-21T00:00:00Z",
+            }
+        ]
+
+        def handle_api(route):
+            url = route.request.url
+            if "/api/sessions/session_fb/dag" in url:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps(
+                        {
+                            "success": True,
+                            "session_id": "session_fb",
+                            "active_topic_id": None,
+                            "branches": [],
+                            "active_path": [],
+                            "turn_count": 0,
+                            "has_turns": False,
+                        }
+                    ),
+                )
+            else:
+                route.fulfill(
+                    status=200,
+                    content_type="application/json",
+                    body=json.dumps({"success": True}),
+                )
+
+        def run_checks(page):
+            page.wait_for_function(
+                "() => typeof activeSessionId !== 'undefined' && activeSessionId === 'session_fb' && document.querySelectorAll('#messages-list .message:not(.welcome)').length === 2",
+                timeout=15000,
+            )
+            return page.evaluate(
+                """() => {
+                // 1. Empty active_path + has_turns: false + turn_count: 0 (no turns key) -> preserve localStorage fallback
+                applyDagTreeToUi('session_fb', {
+                    success: true,
+                    session_id: 'session_fb',
+                    active_topic_id: null,
+                    branches: [],
+                    active_path: [],
+                    turn_count: 0,
+                    has_turns: false,
+                });
+                const afterEmptyBackend = {
+                    msgCount: messagesList.querySelectorAll('.message:not(.welcome)').length,
+                    hasWelcome: !!messagesList.querySelector('.message.welcome'),
+                };
+
+                // 2. Empty active_path + has_turns: true (dormant turns exist, no turns key) -> skip fallback, render empty state
+                applyDagTreeToUi('session_fb', {
+                    success: true,
+                    session_id: 'session_fb',
+                    active_topic_id: 't_empty',
+                    branches: [{ topic_id: 't_dormant', label: 'Dormant', status: 'dormant', turn_count: 3 }],
+                    active_path: [],
+                    turn_count: 3,
+                    has_turns: true,
+                });
+                const afterDormantHasTurns = {
+                    msgCount: messagesList.querySelectorAll('.message:not(.welcome)').length,
+                    hasWelcome: !!messagesList.querySelector('.message.welcome'),
+                };
+
+                // 3. Re-seed localStorage fallback and test turn_count > 0 alone (without has_turns or turns)
+                const sess = chatSessions.find((s) => s.id === 'session_fb');
+                sess.messages = [
+                    { role: 'user', text: 'Local fallback prompt 2' },
+                    { role: 'assistant', text: 'Local fallback reply 2' },
+                ];
+                switchChatSession('session_fb');
+                applyDagTreeToUi('session_fb', {
+                    success: true,
+                    session_id: 'session_fb',
+                    active_topic_id: 't_empty',
+                    branches: [],
+                    active_path: [],
+                    turn_count: 2,
+                });
+                const afterTurnCountOnly = {
+                    msgCount: messagesList.querySelectorAll('.message:not(.welcome)').length,
+                    hasWelcome: !!messagesList.querySelector('.message.welcome'),
+                };
+
+                // 4. Backward compatibility: chat completion payload omitting has_turns, turn_count, and turns
+                applyDagTreeToUi('session_fb', {
+                    active_topic_id: 't_main',
+                    branches: [{ topic_id: 't_main', label: 'Main', status: 'active', turn_count: 2 }],
+                    active_path: [
+                        { turn_id: 'fb_u1', parent_turn_id: null, topic_id: 't_main', role: 'user', content: 'Completed prompt', sibling_index: 0, sibling_count: 1, sibling_ids: ['fb_u1'], edited: false },
+                        { turn_id: 'fb_a1', parent_turn_id: 'fb_u1', topic_id: 't_main', role: 'assistant', content: 'Completed reply', sibling_index: 0, sibling_count: 1, sibling_ids: ['fb_a1'], edited: false },
+                    ],
+                });
+                const afterCompatCallback = {
+                    msgCount: messagesList.querySelectorAll('.message:not(.welcome)').length,
+                    hasWelcome: !!messagesList.querySelector('.message.welcome'),
+                };
+
+                return {
+                    afterEmptyBackend,
+                    afterDormantHasTurns,
+                    afterTurnCountOnly,
+                    afterCompatCallback,
+                };
+                }"""
+            )
+
+        out = self._run_with_page(sessions_seed, handle_api, run_checks)
+        self.assertEqual(out["afterEmptyBackend"]["msgCount"], 2)
+        self.assertFalse(out["afterEmptyBackend"]["hasWelcome"])
+
+        self.assertEqual(out["afterDormantHasTurns"]["msgCount"], 0)
+        self.assertTrue(out["afterDormantHasTurns"]["hasWelcome"])
+
+        self.assertEqual(out["afterTurnCountOnly"]["msgCount"], 0)
+        self.assertTrue(out["afterTurnCountOnly"]["hasWelcome"])
+
+        self.assertEqual(out["afterCompatCallback"]["msgCount"], 2)
+        self.assertFalse(out["afterCompatCallback"]["hasWelcome"])
 
 
 if __name__ == "__main__":

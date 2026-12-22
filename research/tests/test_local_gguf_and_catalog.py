@@ -178,18 +178,29 @@ class TestLocalGgufImport(unittest.TestCase):
 
     def test_register_gguf_in_llamacpp_persists_and_discovers_and_unlinks_safely(self):
         cfg_file = self.pai_home / "desktop_config.json"
+        index_file = self.pai_home / "gguf_index.json"
+        isolated_indexer = bridge_server._model_hub_mod.LocalGGUFIndexer(
+            index_path=index_file
+        )
         with (
             mock.patch.object(
                 bridge_server, "get_pai_config_path", return_value=cfg_file
+            ),
+            mock.patch.object(bridge_server, "_gguf_indexer", isolated_indexer),
+            mock.patch.object(
+                bridge_server._model_hub_mod,
+                "_get_pai_home",
+                return_value=self.pai_home,
             ),
             mock.patch.object(
                 local_sidecars, "_get_pai_home", return_value=self.pai_home
             ),
         ):
-            # Default runtime (omitted) matches PR #103 zero-copy external_gguf_roots contract
+            # Default runtime (omitted) persists zero-copy watch folder in gguf_index.json
             res = bridge_server.import_local_gguf_models(str(self.gguf_file))
             self.assertTrue(res["success"], res)
             self.assertEqual(res["runtime"], "llama.cpp")
+            self.assertEqual(res["persistence"], "gguf_index.watch_folders")
             self.assertEqual(
                 Path(res["root"]).resolve(), self.gguf_file.parent.resolve()
             )
@@ -197,12 +208,11 @@ class TestLocalGgufImport(unittest.TestCase):
             self.assertEqual(len(res["imported"]), 1)
             reg_name = res["registered"][0]["registered_name"]
 
-            # Persisted in desktop_config.json under external_gguf_roots (no external_gguf_models.json)
-            cfg_data = json.loads(cfg_file.read_text(encoding="utf-8"))
-            self.assertIn("external_gguf_roots", cfg_data)
-            self.assertIn(
-                str(self.gguf_file.parent.resolve()), cfg_data["external_gguf_roots"]
-            )
+            # Persisted in gguf_index.json under watch_folders (not duplicated in desktop_config.json)
+            idx_data = json.loads(index_file.read_text(encoding="utf-8"))
+            wf_paths = [w["path"] for w in idx_data.get("watch_folders", [])]
+            self.assertIn(str(self.gguf_file.parent.resolve()), wf_paths)
+            self.assertFalse(cfg_file.exists())
             self.assertFalse((self.pai_home / "external_gguf_models.json").exists())
 
             ext_roots = bridge_server.get_external_gguf_roots()
@@ -211,9 +221,11 @@ class TestLocalGgufImport(unittest.TestCase):
                 external_gguf_roots=ext_roots,
             )
             installed = sc.list_installed_gguf_models()
-            names = [m["name"] for m in installed]
-            self.assertIn(reg_name, names)
-            matched = next(m for m in installed if m["name"] == reg_name)
+            names = [m["name"].lower() for m in installed]
+            self.assertIn(reg_name.lower(), names)
+            matched = next(
+                m for m in installed if m["name"].lower() == reg_name.lower()
+            )
             self.assertTrue(matched["is_external"])
             self.assertEqual(matched["quantization"], "Q4_K_M")
 
@@ -233,7 +245,7 @@ class TestLocalGgufImport(unittest.TestCase):
             self.assertIn("unlink", msg_del.lower())
             self.assertTrue(self.gguf_file.is_file())
 
-            # Unlinking root removes it from desktop_config.json without deleting the user's .gguf file
+            # Unlinking root removes it from gguf_index.json without deleting the user's .gguf file
             status_code, unlink_res = bridge_server.unlink_external_gguf_root(
                 str(self.gguf_file.parent)
             )
@@ -247,7 +259,9 @@ class TestLocalGgufImport(unittest.TestCase):
                 external_gguf_roots=bridge_server.get_external_gguf_roots(),
             )
             installed_after = sc_after.list_installed_gguf_models()
-            self.assertNotIn(reg_name, [m["name"] for m in installed_after])
+            self.assertNotIn(
+                reg_name.lower(), [m["name"].lower() for m in installed_after]
+            )
 
     def test_directory_import_skips_corrupt_and_registers_valid(self):
         folder = self.tmp_path / "models_dir"
@@ -299,25 +313,30 @@ class TestLocalGgufImport(unittest.TestCase):
         self.assertIn("symlink", res_dir["error"].lower())
 
     def test_unlink_external_gguf_root_fails_closed_when_save_fails(self):
-        cfg_file = self.pai_home / "desktop_config.json"
+        index_file = self.pai_home / "gguf_index.json"
+        isolated_indexer = bridge_server._model_hub_mod.LocalGGUFIndexer(
+            index_path=index_file
+        )
         root_dir = self.gguf_file.parent.resolve()
-        initial_cfg = {
-            "theme": "dark",
-            "external_gguf_roots": [str(root_dir)],
-        }
-        cfg_file.write_text(json.dumps(initial_cfg, indent=2), encoding="utf-8")
+        add_res = isolated_indexer.add_watch_folder(str(root_dir), scan_now=True)
+        self.assertTrue(add_res["success"])
+        initial_index_text = index_file.read_text(encoding="utf-8")
 
         fake_sidecar = mock.MagicMock()
         fake_sidecar._loaded_model_path = self.gguf_file
 
-        # 1) Mocked save_external_gguf_roots returning False must not return 200,
+        # 1) Mocked remove_watch_folder returning failure must not return 200,
         # invalidate the local-models cache, or stop the active llama-server.
         with (
+            mock.patch.object(bridge_server, "_gguf_indexer", isolated_indexer),
             mock.patch.object(
-                bridge_server, "get_pai_config_path", return_value=cfg_file
-            ),
-            mock.patch.object(
-                bridge_server, "save_external_gguf_roots", return_value=False
+                isolated_indexer,
+                "remove_watch_folder",
+                return_value={
+                    "success": False,
+                    "removed": False,
+                    "error": "write blocked",
+                },
             ),
             mock.patch.object(
                 bridge_server, "invalidate_local_models_cache"
@@ -329,22 +348,17 @@ class TestLocalGgufImport(unittest.TestCase):
             )
             self.assertEqual(status_code, 500)
             self.assertFalse(payload["success"])
-            self.assertIn("desktop_config.json", payload["error"])
             mock_invalidate.assert_not_called()
             fake_sidecar.stop_llama_server.assert_not_called()
-            self.assertEqual(
-                json.loads(cfg_file.read_text(encoding="utf-8")), initial_cfg
-            )
+            self.assertEqual(index_file.read_text(encoding="utf-8"), initial_index_text)
 
-        # 2) Simulated atomic_write_json OSError must also fail closed without
-        # truncating unrelated desktop_config.json keys or invalidating cache.
+        # 2) Simulated _save_state OSError must also fail closed without
+        # corrupting gguf_index.json or invalidating cache.
         with (
+            mock.patch.object(bridge_server, "_gguf_indexer", isolated_indexer),
             mock.patch.object(
-                bridge_server, "get_pai_config_path", return_value=cfg_file
-            ),
-            mock.patch.object(
-                bridge_server._atomic_io_mod,
-                "atomic_write_json",
+                isolated_indexer,
+                "_save_state",
                 side_effect=OSError("disk full"),
             ),
             mock.patch.object(
@@ -357,11 +371,10 @@ class TestLocalGgufImport(unittest.TestCase):
             )
             self.assertEqual(status_code, 500)
             self.assertFalse(payload["success"])
+            self.assertIn("gguf_index.json", payload["error"])
             mock_invalidate.assert_not_called()
             fake_sidecar.stop_llama_server.assert_not_called()
-            self.assertEqual(
-                json.loads(cfg_file.read_text(encoding="utf-8")), initial_cfg
-            )
+            self.assertEqual(index_file.read_text(encoding="utf-8"), initial_index_text)
 
 
 class TestRemoteCatalogRefresh(unittest.TestCase):

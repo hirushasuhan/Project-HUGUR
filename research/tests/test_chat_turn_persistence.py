@@ -51,6 +51,8 @@ EXPECTED_ASSISTANT_KEYS = frozenset(
         "openui_profile",
         "inference_telemetry",
         "context_telemetry",
+        "structured_output",
+        "response_format",
         "timestamp",
     }
 )
@@ -88,6 +90,8 @@ def _make_rich_pipeline_result(**overrides: Any) -> Dict[str, Any]:
             "completion_tokens": 128,
         },
         "context_telemetry": {"used_tokens": 2048, "num_ctx": 8192, "fill_pct": 25.0},
+        "structured_output": True,
+        "response_format": {"type": "json_object"},
     }
     res.update(overrides)
     return res
@@ -394,6 +398,8 @@ class TestChatTurnPersistenceParity(unittest.TestCase):
         self.assertEqual(saved_asst["topic_id"], "body_topic_override")
         self.assertEqual(saved_asst["model"], "fallback-model:3b")
         self.assertEqual(saved_asst["openui_profile"], "off")
+        self.assertFalse(saved_asst["structured_output"])
+        self.assertIsNone(saved_asst["response_format"])
         self.assertIsNone(mock_save.call_args.kwargs["parent_turn_id"])
         self.assertEqual(mock_save.call_args.kwargs["topic_id"], "body_topic_override")
         self.assertTrue(mock_save.call_args.kwargs["regenerate"])
