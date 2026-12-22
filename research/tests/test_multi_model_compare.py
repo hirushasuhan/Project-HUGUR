@@ -91,8 +91,10 @@ class TestConversationDAGCompareMetadata(unittest.TestCase):
         self.assertIn("ProcessPoolExecutor", history_a2[1]["content"])
         self.assertNotIn("avoids the GIL", history_a2[1]["content"])
 
-        # Serialize tree response includes compare metadata on turns
-        tree = dag.serialize_tree_response()
+        # Tree snapshots omit the turns map by default; opt in when checking
+        # sibling metadata and keep the compact default as a negative control.
+        self.assertNotIn("turns", dag.serialize_tree_response())
+        tree = dag.serialize_tree_response(include_turns=True)
         self.assertEqual(tree["turns"][a1.turn_id]["model"], "qwen3.5:4b")
         self.assertEqual(tree["turns"][a2.turn_id]["compare_group_id"], "cmp_group_1")
 
