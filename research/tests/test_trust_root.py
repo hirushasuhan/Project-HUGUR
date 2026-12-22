@@ -20,8 +20,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-import _bootstrap  # noqa: F401
-import ed25519_ref
+_TESTS_DIR = Path(__file__).resolve().parent
+if str(_TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TESTS_DIR))
+
+import _bootstrap  # noqa: E402, F401
+import ed25519_ref  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -68,29 +72,9 @@ class TestLiveTrustRootParity(unittest.TestCase):
     def test_codeowners_covers_required_trust_root_and_ci_paths(self):
         codeowners_path = REPO_ROOT / ".github" / "CODEOWNERS"
         self.assertTrue(codeowners_path.is_file(), ".github/CODEOWNERS must exist")
-        text = codeowners_path.read_text(encoding="utf-8")
-        entries = {}
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split()
-            entries[parts[0].lstrip("/")] = parts[1:]
-
-        required_paths = (
-            "docs/CONSTITUTION.md",
-            "research/trust.json",
-            ".github/CODEOWNERS",
-            ".github/workflows/",
-            ".github/rulesets/",
-            ".github/rulesets/master-ci-gate.json",
-            "tools/check_trust_root.py",
-            "tools/check_threat_model_sync.py",
-            "tools/check_codeowners_parity.py",
-        )
-        for path in required_paths:
-            self.assertIn(path, entries, f"Missing CODEOWNERS rule for {path}")
-            self.assertIn("@hirushasuhan", entries[path])
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertTrue(passed, "\n".join(errors))
+        self.assertEqual(errors, [])
 
 
 class TestTrustRootNegativeControls(unittest.TestCase):
@@ -182,19 +166,165 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             "docs/CONSTITUTION.md",
             "research/trust.json",
             ".github/CODEOWNERS",
+            ".github/workflows/windows-ci.yml",
+            ".github/workflows/release.yml",
             ".github/rulesets/master-ci-gate.json",
+            ".github/rulesets/new-rule.json",
+            "tools/check_trust_root.py",
             "tools/check_threat_model_sync.py",
             "tools/check_codeowners_parity.py",
+            "tools/check_unsafe_isolation.py",
+            "tools/check_secrets.py",
+            "tools/check_pins.py",
+            "tools/check_n_plus_1.py",
+            "tools/ci_gate_runner.py",
         ):
-            passed, lines = check_trust_root.check_pr_diff_guard(
-                changed_files=["README.md", protected],
-                pr_labels=["enhancement"],
+            with self.subTest(protected=protected):
+                passed, lines = check_trust_root.check_pr_diff_guard(
+                    changed_files=["README.md", protected],
+                    pr_labels=[],
+                )
+                report = "\n".join(lines)
+                self.assertFalse(
+                    passed, f"Unapproved diff touching {protected} must fail"
+                )
+                self.assertIn("AGENTS.md", report)
+                self.assertIn("trust-root-approved", report)
+                self.assertIn(protected, report)
+
+    def test_protected_paths_parity_and_non_matching_prefixes(self):
+        # Every required CODEOWNERS governance path must be protected by the PR diff guard.
+        for req_path in check_trust_root.REQUIRED_CODEOWNERS_PATHS:
+            self.assertIn(
+                req_path,
+                check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+                f"REQUIRED_CODEOWNERS_PATHS entry {req_path!r} missing from PROTECTED_TRUST_ROOT_FILES",
             )
-            report = "\n".join(lines)
-            self.assertFalse(passed, f"Unapproved diff touching {protected} must fail")
-            self.assertIn("AGENTS.md", report)
-            self.assertIn("trust-root-approved", report)
-            self.assertIn(protected, report)
+
+        # Threat-model docs must remain unprotected so normal feature PRs can update them.
+        for excluded_doc in (
+            "docs/TRUST_BOUNDARY_DIAGRAM.md",
+            "docs/STRIDE_THREAT_MODEL.md",
+            "docs/THREAT_MODEL.md",
+        ):
+            self.assertNotIn(
+                excluded_doc,
+                check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+            )
+
+        # Near-match sibling directories and unprotected files must pass with zero labels.
+        passed, lines = check_trust_root.check_pr_diff_guard(
+            changed_files=[
+                ".github/workflows_extra/sample.yml",
+                ".github/rulesets_backup/rule.json",
+                "README.md",
+                "docs/THREAT_MODEL.md",
+                "docs/STRIDE_THREAT_MODEL.md",
+                "docs/TRUST_BOUNDARY_DIAGRAM.md",
+            ],
+            pr_labels=[],
+        )
+        self.assertTrue(passed, "\n".join(lines))
+
+    def test_base_ref_temp_copy_with_repo_root_blocks_self_tampering(self):
+        fake_repo = self.tmp / "git_repo"
+        (fake_repo / "research").mkdir(parents=True)
+        (fake_repo / "docs").mkdir(parents=True)
+        (fake_repo / "tools").mkdir(parents=True)
+
+        # Copy live trust-root, updater modules, and guard script into a standalone git repo.
+        for py_file in (REPO_ROOT / "research").glob("*.py"):
+            shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        shutil.copyfile(
+            REPO_ROOT / "research" / "trust.json",
+            fake_repo / "research" / "trust.json",
+        )
+        shutil.copyfile(
+            REPO_ROOT / "docs" / "CONSTITUTION.md",
+            fake_repo / "docs" / "CONSTITUTION.md",
+        )
+        shutil.copyfile(
+            REPO_ROOT / "tools" / "check_trust_root.py",
+            fake_repo / "tools" / "check_trust_root.py",
+        )
+
+        def _git(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", *args],
+                cwd=fake_repo,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+        _git("init")
+        _git("config", "user.email", "test@example.com")
+        _git("config", "user.name", "Test User")
+        _git("add", ".")
+        _git("commit", "-m", "base commit")
+        base_sha = _git("rev-parse", "HEAD").stdout.strip()
+
+        # Simulate a malicious PR commit that weakens tools/check_trust_root.py to always exit 0.
+        (fake_repo / "tools" / "check_trust_root.py").write_text(
+            "import sys\nsys.exit(0)\n",
+            encoding="utf-8",
+        )
+        _git("add", "tools/check_trust_root.py")
+        _git("commit", "-m", "weaken trust-root guard")
+
+        # Extract base-ref copy of the guard script into a temporary file outside fake_repo.
+        extracted_guard = self.tmp / "extracted_check_trust_root.py"
+        show_proc = _git("show", f"{base_sha}:tools/check_trust_root.py")
+        extracted_guard.write_text(show_proc.stdout, encoding="utf-8")
+
+        # Without trust-root-approved label, the extracted base guard must fail closed.
+        fail_proc = subprocess.run(
+            [
+                sys.executable,
+                str(extracted_guard),
+                "--repo-root",
+                str(fake_repo),
+                "--pr-base-ref",
+                base_sha,
+                "--pr-labels",
+                "",
+            ],
+            cwd=self.tmp,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            fail_proc.returncode,
+            1,
+            f"Expected base-ref guard to fail closed:\nSTDOUT:\n{fail_proc.stdout}\nSTDERR:\n{fail_proc.stderr}",
+        )
+        self.assertIn("PR DIFF GUARD: FAIL", fail_proc.stdout)
+        self.assertIn("tools/check_trust_root.py", fail_proc.stdout)
+
+        # With trust-root-approved label, the extracted base guard passes.
+        pass_proc = subprocess.run(
+            [
+                sys.executable,
+                str(extracted_guard),
+                "--repo-root",
+                str(fake_repo),
+                "--pr-base-ref",
+                base_sha,
+                "--pr-labels",
+                "trust-root-approved",
+            ],
+            cwd=self.tmp,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            pass_proc.returncode,
+            0,
+            f"Expected base-ref guard to pass with approval label:\nSTDOUT:\n{pass_proc.stdout}\nSTDERR:\n{pass_proc.stderr}",
+        )
+        self.assertIn("PR DIFF GUARD: PASS", pass_proc.stdout)
 
     def test_approved_pr_diff_and_unrelated_diff_pass(self):
         passed_approved, lines_approved = check_trust_root.check_pr_diff_guard(
@@ -297,7 +427,7 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             mock.patch.object(
                 check_trust_root,
                 "get_pr_changed_files",
-                return_value=[".github/CODEOWNERS", "tools/check_trust_root.py"],
+                return_value=[".github/CODEOWNERS", "README.md"],
             ),
             mock.patch.object(
                 check_trust_root,
@@ -360,27 +490,121 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             self.assertEqual(rc, 1, buf.getvalue())
             self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
 
-        # 4. Initial bootstrap cannot exempt docs/CONSTITUTION.md or research/trust.json
-        with (
-            mock.patch.object(
-                check_trust_root,
-                "get_pr_changed_files",
-                return_value=[".github/CODEOWNERS", "docs/CONSTITUTION.md"],
-            ),
-            mock.patch.object(
-                check_trust_root,
-                "file_exists_in_git_ref",
-                return_value=False,
-            ),
-        ):
-            buf = io.StringIO()
-            with redirect_stdout(buf):
-                rc = check_trust_root.main(
-                    ["--pr-base-ref", "origin/master", "--pr-labels", ""]
-                )
-            self.assertEqual(rc, 1, buf.getvalue())
-            self.assertIn("docs/CONSTITUTION.md", buf.getvalue())
-            self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
+        # 4. Initial bootstrap cannot exempt docs/CONSTITUTION.md, research/trust.json,
+        # or tools/check_trust_root.py
+        for extra_protected in ("docs/CONSTITUTION.md", "tools/check_trust_root.py"):
+            with self.subTest(extra_protected=extra_protected):
+                with (
+                    mock.patch.object(
+                        check_trust_root,
+                        "get_pr_changed_files",
+                        return_value=[".github/CODEOWNERS", extra_protected],
+                    ),
+                    mock.patch.object(
+                        check_trust_root,
+                        "file_exists_in_git_ref",
+                        return_value=False,
+                    ),
+                ):
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        rc = check_trust_root.main(
+                            ["--pr-base-ref", "origin/master", "--pr-labels", ""]
+                        )
+                    self.assertEqual(rc, 1, buf.getvalue())
+                    self.assertIn(extra_protected, buf.getvalue())
+                    self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
+
+    def _write_codeowners(self, lines: list[str]) -> Path:
+        codeowners_path = self.tmp / "CODEOWNERS"
+        codeowners_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return codeowners_path
+
+    def _base_required_codeowners_lines(self) -> list[str]:
+        return [
+            f"/{path} {check_trust_root.REQUIRED_CODEOWNER}"
+            for path in check_trust_root.REQUIRED_CODEOWNERS_PATHS
+        ]
+
+    def test_verify_codeowners_rules_rejects_unowned_override(self):
+        codeowners_path = self._write_codeowners(
+            [
+                *self._base_required_codeowners_lines(),
+                "/docs/CONSTITUTION.md",
+            ]
+        )
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertFalse(passed, "Later unowned override must fail closed")
+        self.assertTrue(
+            any("docs/CONSTITUTION.md" in err for err in errors),
+            errors,
+        )
+
+    def test_verify_codeowners_rules_rejects_commented_out_owner(self):
+        lines = [
+            (
+                "/docs/CONSTITUTION.md # @hirushasuhan"
+                if line.startswith("/docs/CONSTITUTION.md ")
+                else line
+            )
+            for line in self._base_required_codeowners_lines()
+        ]
+        codeowners_path = self._write_codeowners(lines)
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertFalse(
+            passed,
+            "Inline # comment hiding required owner must fail closed",
+        )
+        self.assertTrue(
+            any("docs/CONSTITUTION.md" in err for err in errors),
+            errors,
+        )
+
+    def test_verify_codeowners_rules_accepts_directory_glob_rule(self):
+        lines = [
+            (
+                "/docs/ @hirushasuhan"
+                if line.startswith("/docs/CONSTITUTION.md ")
+                else line
+            )
+            for line in self._base_required_codeowners_lines()
+        ]
+        codeowners_path = self._write_codeowners(lines)
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertTrue(
+            passed,
+            f"Directory rule covering required file should pass: {errors}",
+        )
+        self.assertEqual(errors, [])
+
+    def test_verify_codeowners_rules_rejects_later_directory_override(self):
+        codeowners_path = self._write_codeowners(
+            [
+                *self._base_required_codeowners_lines(),
+                "/docs/ @otheruser",
+                "/.github/workflows/ @otheruser",
+            ]
+        )
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertFalse(
+            passed,
+            "Later directory override to another owner must fail closed",
+        )
+        self.assertTrue(
+            any("docs/CONSTITUTION.md" in err for err in errors),
+            errors,
+        )
+        self.assertTrue(
+            any(".github/workflows/" in err for err in errors),
+            errors,
+        )
+
+    def test_verify_codeowners_rules_missing_file_fails_closed(self):
+        missing_path = self.tmp / "MISSING_CODEOWNERS"
+        passed, errors = check_trust_root.verify_codeowners_rules(missing_path)
+        self.assertFalse(passed)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("not found", errors[0])
 
 
 if __name__ == "__main__":
