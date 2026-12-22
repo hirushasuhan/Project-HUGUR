@@ -1,14 +1,14 @@
 # Release N+1 Freeze Checklist & Evaluation Window Guide
 
-## v1.5.4-beta.7 Candidate Pins (2026-12-21)
+## Post-beta.7 development pins (2026-12-21)
 
-These are candidate pins for beta.7. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; the published beta.6 tag must not be moved.
+These pins track the current development tree after the published beta.7 tag. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; published tags must not be moved.
 
-- `core/` tree ID: `73992e8cf06b4cb42bf55184c05a29ae4a5b751a`
+- `core/` tree ID: `18da2616d720adb5f77eee313cbb41d9db9ac0e1`
 - `research/` tree ID: `fc80f158f874533c4eadfc3fb7df4fe3046edf87`
-- `pai-core.exe` SHA-256: `6b355fc90e8a0fd1106b512d933303637ae80be494e7183a6ca32793ff3f59e8`
+- `pai-core.exe` SHA-256: `e9520822dc6e79879ebc4f99a8d678a527a14cfc7f39d0b4517910e6fb7b1c76`
 
-The binary hash matches independent Windows CI artifacts, including [run 50681063510](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/50681063510). The beta.3 draft release build produced a different `pai-core.exe` SHA-256 (`fb86a731fb57b130da9755bc11fe04cd5dff8cc7e4565970d4b7da4c8f827a6a`) because its Cargo build command differed from Windows CI. Keep beta.3 unpublished. Beta.4 passed the binary pin but omitted `attachment_vault.py` from its signed payload; do not edit that signed slot in place. The beta.5 release workflow must pass `tools/check_pins.py --require-binary`, include `attachment_vault.py`, and pass installed-slot bridge readiness before publication. Recheck the final archive hash and keep the `rel-1` private key offline.
+The development binary hash comes from the MSVC release artifact of [PR #401 Windows CI run 51026614962](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/51026614962); its `core/` source tree ID matches this branch. Recheck the binary hash on the combined integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
 
 **Document ID:** `docs/FREEZE_CHECKLIST.md`  
 **Purpose:** Defines the exact sequence, verification commands, and operational procedures required to freeze Release Candidate `v1.1.0-rc4` and execute the 14-day N+1 Evaluation Window.  
