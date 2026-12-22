@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -879,6 +880,16 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 gb_inc.edges, gb_cold.edges, msg=f"edges mismatch at {step}"
             )
             self.assertEqual(
+                gb_inc._file_edge_spans,
+                gb_cold._file_edge_spans,
+                msg=f"_file_edge_spans mismatch at {step}",
+            )
+            self.assertEqual(
+                gb_inc._ordered_files,
+                gb_cold._ordered_files,
+                msg=f"_ordered_files mismatch at {step}",
+            )
+            self.assertEqual(
                 dict(gb_inc.adj_out),
                 dict(gb_cold.adj_out),
                 msg=f"adj_out mismatch at {step}",
@@ -985,6 +996,120 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             )
             self.assertEqual(pack_inc.seed_node_ids, pack_cold.seed_node_ids)
             self.assertEqual(pack_inc.text, pack_cold.text)
+
+    def test_incremental_delta_zero_edge_file_spans_parity(self) -> None:
+        def _assert_span_parity(
+            ws: Path, gb_inc: graph_bridge.WorkspaceGraphBridge, step: str
+        ) -> None:
+            gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
+            gb_cold.ensure_index(incremental=False)
+            self.assertEqual(
+                gb_inc._ordered_files,
+                gb_cold._ordered_files,
+                msg=f"_ordered_files mismatch at {step}",
+            )
+            self.assertEqual(
+                gb_inc._file_edge_spans,
+                gb_cold._file_edge_spans,
+                msg=f"_file_edge_spans mismatch at {step}",
+            )
+            self.assertEqual(
+                gb_inc.edges, gb_cold.edges, msg=f"edges mismatch at {step}"
+            )
+            self.assertEqual(
+                dict(gb_inc.adj_out),
+                dict(gb_cold.adj_out),
+                msg=f"adj_out mismatch at {step}",
+            )
+            self.assertEqual(
+                dict(gb_inc.adj_in),
+                dict(gb_cold.adj_in),
+                msg=f"adj_in mismatch at {step}",
+            )
+            expected_topo = graph_bridge._topology_hash(
+                gb_cold.nodes.keys(),
+                ((e["source"], e["target"], e["relation"]) for e in gb_cold.edges),
+            )
+            self.assertEqual(
+                f"{gb_inc._topo_acc:032x}",
+                expected_topo,
+                msg=f"topo mismatch at {step}",
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "a.py").write_text(
+                "def helper_a():\n    return 1\n\n"
+                "def caller_a():\n    return helper_a()\n",
+                encoding="utf-8",
+            )
+            (ws / "c.py").write_text(
+                "from a import helper_a\n\ndef caller_c():\n    return helper_a()\n",
+                encoding="utf-8",
+            )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            _assert_span_parity(ws, gb, "initial")
+
+            # 1. Add a zero-edge file b.py between a.py and c.py
+            (ws / "b.py").write_text("VALUE = 42\n", encoding="utf-8")
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "add_zero_edge_middle")
+
+            # 2. Modify c.py (following b.py in walk order)
+            (ws / "c.py").write_text(
+                "from a import helper_a, caller_a\n\n"
+                "def caller_c():\n    return helper_a() + caller_a()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "modify_after_zero_edge")
+
+            # 3. Delete c.py (following b.py in walk order)
+            (ws / "c.py").unlink()
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "delete_after_zero_edge")
+
+            # 4. Add multiple zero-edge files in one batch (start, middle, end)
+            (ws / "0_start.py").write_text("START = 0\n", encoding="utf-8")
+            (ws / "b2.py").write_text("MID = 2\n", encoding="utf-8")
+            (ws / "z_end.py").write_text("END = 9\n", encoding="utf-8")
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "batch_zero_edge_start_mid_end")
+
+            # 5. Add edge-bearing d.py, drop its edges to zero, then restore edges
+            (ws / "d.py").write_text(
+                "from a import helper_a\n\ndef caller_d():\n    return helper_a()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "add_d_with_edges")
+
+            (ws / "d.py").write_text("CONSTANT_D = 1\n", encoding="utf-8")
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "drop_d_to_zero_edges")
+
+            (ws / "d.py").write_text(
+                "from a import caller_a\n\ndef caller_d():\n    return caller_a()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "restore_d_edges")
+
+            # 6. Delete a zero-edge file in a later update
+            (ws / "b.py").unlink()
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "delete_zero_edge_file")
+
+            # 7. Defensive fallback: missing predecessor span rebuilds contiguous spans from 0
+            gb._file_edge_spans.pop("b2.py", None)
+            (ws / "d.py").write_text(
+                "from a import helper_a\n\ndef caller_d_v2():\n    return helper_a()\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True)
+            _assert_span_parity(ws, gb, "missing_predecessor_span_fallback")
 
     def test_delta_journal_replay_crash_recovery_and_symlink_negative_control(
         self,
@@ -1148,6 +1273,217 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 )
             self.assertEqual(empty_overlay, {})
             self.assertEqual(len(scored_ids), 0)
+
+    def test_graph_read_methods_synchronize_on_bridge_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "alpha.py").write_text(
+                "def compute_alpha(x):\n    return x + 1\n", encoding="utf-8"
+            )
+            (ws / "beta.py").write_text(
+                "from alpha import compute_alpha\n\n"
+                "def run_beta(v):\n    return compute_alpha(v)\n",
+                encoding="utf-8",
+            )
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+
+            read_calls = [
+                ("all_symbol_names", lambda: gb.all_symbol_names()),
+                ("god_nodes", lambda: gb.god_nodes(limit=4)),
+                ("surprising_connections", lambda: gb.surprising_connections(limit=4)),
+                ("find_import_cycles", lambda: gb.find_import_cycles(limit=4)),
+                ("affected", lambda: gb.affected(["alpha.py"], hops=2)),
+                (
+                    "query_context",
+                    lambda: gb.query_context(
+                        "compute_alpha run_beta", token_budget=1200
+                    ),
+                ),
+                (
+                    "architecture_overview",
+                    lambda: gb.architecture_overview(token_budget=800),
+                ),
+            ]
+
+            for name, fn in read_calls:
+                started = threading.Event()
+                finished = threading.Event()
+                errors: list[BaseException] = []
+
+                def _reader(call=fn, s=started, f=finished, err=errors) -> None:
+                    s.set()
+                    try:
+                        call()
+                    except BaseException as exc:
+                        err.append(exc)
+                    finally:
+                        f.set()
+
+                t = threading.Thread(target=_reader, daemon=True)
+                try:
+                    with gb._lock:
+                        t.start()
+                        self.assertTrue(
+                            started.wait(timeout=5.0),
+                            msg=f"{name} reader thread failed to start",
+                        )
+                        self.assertFalse(
+                            finished.wait(timeout=0.05),
+                            msg=f"{name} completed while WorkspaceGraphBridge._lock was held",
+                        )
+                    self.assertTrue(
+                        finished.wait(timeout=5.0),
+                        msg=f"{name} did not finish after _lock release",
+                    )
+                finally:
+                    t.join(timeout=5.0)
+                self.assertFalse(t.is_alive(), msg=f"{name} reader thread hung")
+                self.assertEqual(errors, [], msg=f"{name} raised {errors!r}")
+
+    def test_concurrent_graph_reads_and_incremental_updates_raise_no_errors(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            mod_count = 16
+            for i in range(mod_count):
+                (ws / f"mod_{i:02d}.py").write_text(
+                    f"def alpha_{i:02d}(x):\n    return x + {i}\n\n"
+                    f"def beta_{i:02d}(y):\n    return alpha_{i:02d}(y)\n",
+                    encoding="utf-8",
+                )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            gb.reflector.record_outcome(
+                "useful",
+                "Keep alpha and beta synchronized",
+                ["mod_00.py::alpha_00"],
+                author_role="qa_engineer",
+            )
+
+            start_evt = threading.Event()
+            stop_evt = threading.Event()
+            errors: list[tuple[str, BaseException]] = []
+            read_counts = [0, 0]
+
+            def _query_reader(worker_idx: int) -> None:
+                start_evt.wait(timeout=5.0)
+                queries = (
+                    "alpha_05 beta_05 mod_05",
+                    "gamma_10 delta_10 mod_10",
+                    "mod_00 alpha_00",
+                    "beta_12",
+                )
+                step = 0
+                while not stop_evt.is_set():
+                    try:
+                        q = queries[step % len(queries)]
+                        mode = "bfs" if step % 2 == 0 else "dfs"
+                        pack = gb.query_context(
+                            q, mode=mode, depth=2, token_budget=1200
+                        )
+                        self.assertIsInstance(pack, graph_bridge.GraphQueryPack)
+                        if step % 3 == 0:
+                            gb.query_context(
+                                q,
+                                seeds=["mod_00.py::alpha_00"],
+                                mode="bfs",
+                                depth=2,
+                                token_budget=1200,
+                            )
+                        read_counts[worker_idx] += 1
+                        step += 1
+                    except BaseException as exc:
+                        errors.append((f"query_reader_{worker_idx}", exc))
+                        stop_evt.set()
+                        return
+
+            def _sibling_reader() -> None:
+                start_evt.wait(timeout=5.0)
+                step = 0
+                while not stop_evt.is_set():
+                    try:
+                        gb.all_symbol_names()
+                        gb.god_nodes(limit=6)
+                        gb.surprising_connections(limit=6)
+                        gb.find_import_cycles(limit=4)
+                        gb.affected([f"mod_{step % mod_count:02d}.py"], hops=2)
+                        gb.architecture_overview(token_budget=900)
+                        step += 1
+                    except BaseException as exc:
+                        errors.append(("sibling_reader", exc))
+                        stop_evt.set()
+                        return
+
+            def _writer() -> None:
+                start_evt.wait(timeout=5.0)
+                try:
+                    for round_idx in range(24):
+                        if stop_evt.is_set():
+                            return
+                        idx = round_idx % mod_count
+                        target = ws / f"mod_{idx:02d}.py"
+                        next_idx = (idx + 1) % mod_count
+                        if round_idx % 4 == 3:
+                            # Temporarily remove and recreate to exercise delete + re-add paths
+                            if target.exists():
+                                target.unlink()
+                            gb.ensure_index(
+                                incremental=True, changed_paths=[f"mod_{idx:02d}.py"]
+                            )
+                            target.write_text(
+                                f"from mod_{next_idx:02d} import alpha_{next_idx:02d}\n\n"
+                                f"def alpha_{idx:02d}(x):\n    return alpha_{next_idx:02d}(x)\n\n"
+                                f"def gamma_{idx:02d}(z):\n    return alpha_{idx:02d}(z)\n",
+                                encoding="utf-8",
+                            )
+                            gb.ensure_index(
+                                incremental=True, changed_paths=[f"mod_{idx:02d}.py"]
+                            )
+                        else:
+                            target.write_text(
+                                f"from mod_{next_idx:02d} import alpha_{next_idx:02d}\n\n"
+                                f"def alpha_{idx:02d}(x):\n    return x + {round_idx}\n\n"
+                                f"def beta_{idx:02d}(y):\n    return alpha_{next_idx:02d}(y)\n\n"
+                                f"def delta_{idx:02d}_{round_idx}(z):\n    return beta_{idx:02d}(z)\n",
+                                encoding="utf-8",
+                            )
+                            gb.ensure_index(
+                                incremental=True, changed_paths=[f"mod_{idx:02d}.py"]
+                            )
+                except BaseException as exc:
+                    errors.append(("writer", exc))
+                finally:
+                    stop_evt.set()
+
+            threads = [
+                threading.Thread(target=_query_reader, args=(0,), daemon=True),
+                threading.Thread(target=_query_reader, args=(1,), daemon=True),
+                threading.Thread(target=_sibling_reader, daemon=True),
+                threading.Thread(target=_writer, daemon=True),
+            ]
+            try:
+                for t in threads:
+                    t.start()
+                start_evt.set()
+                threads[-1].join(timeout=20.0)
+                stop_evt.set()
+            finally:
+                stop_evt.set()
+                for t in threads:
+                    t.join(timeout=5.0)
+                gb.flush_compaction(timeout=5.0)
+
+            for t in threads:
+                self.assertFalse(
+                    t.is_alive(), msg="Concurrent test thread did not exit"
+                )
+            self.assertEqual(
+                errors, [], msg=f"Concurrent read/write errors: {errors!r}"
+            )
+            self.assertGreater(sum(read_counts), 0)
 
 
 if __name__ == "__main__":

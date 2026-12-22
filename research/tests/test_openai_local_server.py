@@ -1119,6 +1119,116 @@ class TestOpenAILocalServer(unittest.TestCase):
         logs_err = self.srv.get_logs(status_filter="err", limit=500)
         self.assertTrue(all(e["status"] >= 400 for e in logs_err["logs"]))
 
+    def test_get_logs_cursor_polling_reset_and_include_headers_projection(self):
+        for i in range(5):
+            self.srv.record_log(
+                method="POST",
+                path=f"/v1/chat/completions?n={i}",
+                status=200 if i % 2 == 0 else 500,
+                latency_ms=12.5 + i,
+                model="qwen2.5-coder:7b",
+                token_estimate=40 + i,
+                headers={"Authorization": f"Bearer tok-{i}", "User-Agent": "test-cli"},
+            )
+
+        # Default get_logs() keeps headers and token_estimate, adds latest_id & reset
+        initial = self.srv.get_logs()
+        self.assertTrue(initial["success"])
+        self.assertEqual(initial["total"], 5)
+        self.assertEqual(initial["count"], 5)
+        self.assertEqual(initial["latest_id"], 5)
+        self.assertFalse(initial["reset"])
+        self.assertEqual([e["id"] for e in initial["logs"]], [5, 4, 3, 2, 1])
+        self.assertIn("headers", initial["logs"][0])
+        self.assertEqual(
+            initial["logs"][0]["headers"]["Authorization"], "Bearer [REDACTED]"
+        )
+        self.assertEqual(initial["logs"][0]["token_estimate"], 44)
+
+        # Idle poll (after_id == latest_id) short-circuits without iterating/copying _logs
+        class _NoIterDeque:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __len__(self):
+                return len(self._inner)
+
+            def __iter__(self):
+                raise AssertionError("_logs should not be copied on idle cursor poll")
+
+        orig_logs = self.srv._logs
+        try:
+            self.srv._logs = _NoIterDeque(orig_logs)
+            idle = self.srv.get_logs(after_id=5, include_headers=False)
+        finally:
+            self.srv._logs = orig_logs
+        self.assertEqual(idle["total"], 5)
+        self.assertEqual(idle["count"], 0)
+        self.assertEqual(idle["latest_id"], 5)
+        self.assertFalse(idle["reset"])
+        self.assertEqual(idle["logs"], [])
+
+        # Incremental delta returns only entries with id > after_id (newest first)
+        self.srv.record_log(
+            method="GET",
+            path="/v1/models",
+            status=200,
+            latency_ms=3.0,
+            headers={"Authorization": "Bearer tok-6"},
+        )
+        self.srv.record_log(
+            method="POST",
+            path="/v1/embeddings",
+            status=502,
+            latency_ms=8.0,
+            error="backend unavailable",
+            headers={"Authorization": "Bearer tok-7"},
+        )
+        delta_all = self.srv.get_logs(after_id=5, include_headers=False)
+        self.assertEqual(delta_all["latest_id"], 7)
+        self.assertEqual(delta_all["total"], 7)
+        self.assertFalse(delta_all["reset"])
+        self.assertEqual([e["id"] for e in delta_all["logs"]], [7, 6])
+        for entry in delta_all["logs"]:
+            self.assertNotIn("headers", entry)
+
+        # Stored entries remain untouched after include_headers=False projection
+        full_default = self.srv.get_logs()
+        self.assertIn("headers", full_default["logs"][0])
+        self.assertEqual(
+            full_default["logs"][0]["headers"]["Authorization"], "Bearer [REDACTED]"
+        )
+
+        # Incremental delta respects status_filter
+        delta_err = self.srv.get_logs(
+            status_filter="err", after_id=5, include_headers=False
+        )
+        self.assertEqual([e["id"] for e in delta_err["logs"]], [7])
+        self.assertFalse(delta_err["reset"])
+
+        # Cursor ahead of latest_id (e.g. server restart) falls back to full slice with reset=True
+        restarted = self.srv.get_logs(
+            status_filter="2xx", after_id=999, include_headers=False
+        )
+        self.assertTrue(restarted["reset"])
+        self.assertEqual(restarted["latest_id"], 7)
+        self.assertEqual([e["id"] for e in restarted["logs"]], [6, 5, 3, 1])
+        self.assertTrue(all("headers" not in e for e in restarted["logs"]))
+
+        # External clear_logs(): idle poll reports total=0; subsequent new entry triggers reset=True
+        self.srv.clear_logs()
+        after_clear = self.srv.get_logs(after_id=7, include_headers=False)
+        self.assertEqual(after_clear["total"], 0)
+        self.assertEqual(after_clear["latest_id"], 7)
+        self.assertEqual(after_clear["logs"], [])
+        self.assertFalse(after_clear["reset"])
+
+        self.srv.record_log(method="GET", path="/v1/models", status=200, latency_ms=1.0)
+        post_clear_entry = self.srv.get_logs(after_id=7, include_headers=False)
+        self.assertTrue(post_clear_entry["reset"])
+        self.assertEqual(post_clear_entry["total"], 1)
+        self.assertEqual([e["id"] for e in post_clear_entry["logs"]], [8])
+
 
 class TestBridgeLocalServerControlEndpoints(unittest.TestCase):
     """Tests for internal /api/local-server/* control endpoints on PAIBridgeHandler."""
@@ -1289,6 +1399,105 @@ class TestBridgeLocalServerControlEndpoints(unittest.TestCase):
                 self.assertFalse(disk_cfg["cors_enabled"])
         finally:
             blocker.close()
+            iso_srv.stop()
+            tmp.cleanup()
+
+    def test_http_logs_cursor_polling_and_include_headers_query_params(self):
+        tmp = tempfile.TemporaryDirectory()
+        cfg_path = Path(tmp.name) / "local_server_config.json"
+        iso_srv = OpenAILocalServer(config_path=cfg_path)
+        try:
+            iso_srv.record_log(
+                method="GET",
+                path="/v1/models",
+                status=200,
+                latency_ms=4.2,
+                headers={"Authorization": "Bearer secret-a", "X-Test": "1"},
+            )
+            iso_srv.record_log(
+                method="POST",
+                path="/v1/chat/completions",
+                status=500,
+                latency_ms=15.0,
+                error="boom",
+                headers={"Authorization": "Bearer secret-b"},
+            )
+            with patch.object(bridge_server, "_openai_local_server", iso_srv):
+                # 1. Default HTTP request preserves headers for existing callers
+                req_default = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/logs",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with urllib.request.urlopen(req_default, timeout=5) as resp:
+                    default_data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(default_data["latest_id"], 2)
+                self.assertFalse(default_data["reset"])
+                self.assertEqual(default_data["count"], 2)
+                self.assertIn("headers", default_data["logs"][0])
+
+                # 2. include_headers=false omits headers without mutating stored entries
+                req_no_hdrs = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/logs?include_headers=false",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with urllib.request.urlopen(req_no_hdrs, timeout=5) as resp:
+                    no_hdrs_data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(no_hdrs_data["count"], 2)
+                self.assertTrue(all("headers" not in e for e in no_hdrs_data["logs"]))
+
+                # 3. Idle cursor poll returns empty logs and reset=False
+                req_idle = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/logs?after_id=2&include_headers=false",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with urllib.request.urlopen(req_idle, timeout=5) as resp:
+                    idle_data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(idle_data["count"], 0)
+                self.assertEqual(idle_data["logs"], [])
+                self.assertEqual(idle_data["latest_id"], 2)
+                self.assertFalse(idle_data["reset"])
+
+                # 4. Incremental poll returns only newly recorded entries
+                iso_srv.record_log(
+                    method="POST",
+                    path="/v1/embeddings",
+                    status=200,
+                    latency_ms=6.5,
+                    headers={"Authorization": "Bearer secret-c"},
+                )
+                req_delta = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/logs?after_id=2&include_headers=false",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with urllib.request.urlopen(req_delta, timeout=5) as resp:
+                    delta_data = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(delta_data["latest_id"], 3)
+                self.assertFalse(delta_data["reset"])
+                self.assertEqual([e["id"] for e in delta_data["logs"]], [3])
+                self.assertNotIn("headers", delta_data["logs"][0])
+
+                # 5. after_id > latest_id returns reset=True and full filtered slice
+                req_reset = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/logs?after_id=9999&include_headers=false",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with urllib.request.urlopen(req_reset, timeout=5) as resp:
+                    reset_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(reset_data["reset"])
+                self.assertEqual([e["id"] for e in reset_data["logs"]], [3, 2, 1])
+                self.assertTrue(all("headers" not in e for e in reset_data["logs"]))
+
+                # 6. Non-integer after_id falls back gracefully to full slice
+                req_bad = urllib.request.Request(
+                    f"{self.base_url}/api/local-server/logs?after_id=invalid",
+                    headers={"X-PAI-Token": PAI_BRIDGE_TOKEN},
+                )
+                with urllib.request.urlopen(req_bad, timeout=5) as resp:
+                    bad_data = json.loads(resp.read().decode("utf-8"))
+                self.assertFalse(bad_data["reset"])
+                self.assertEqual(bad_data["count"], 3)
+                self.assertIn("headers", bad_data["logs"][0])
+        finally:
             iso_srv.stop()
             tmp.cleanup()
 

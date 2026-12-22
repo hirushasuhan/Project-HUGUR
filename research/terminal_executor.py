@@ -270,16 +270,20 @@ def _detect_descendant_listening_url(
         try:
             ps_cmd = (
                 f"$root = {int(root_pid)}; "
-                "$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId; "
-                "$pids = New-Object System.Collections.Generic.HashSet[int]; "
-                "[void]$pids.Add($root); "
+                "$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,CreationDate; "
+                "$rootProc = $all | Where-Object { [int]$_.ProcessId -eq $root } | Select-Object -First 1; "
+                "if ($null -ne $rootProc -and $null -ne $rootProc.CreationDate) { "
+                "$created = @{}; $created[$root] = $rootProc.CreationDate; "
                 "$changed = $true; "
                 "while ($changed) { $changed = $false; foreach ($p in $all) { "
-                "if ($pids.Contains([int]$p.ParentProcessId) -and -not $pids.Contains([int]$p.ProcessId)) { "
-                "[void]$pids.Add([int]$p.ProcessId); $changed = $true } } }; "
+                "$ppid = [int]$p.ParentProcessId; $pidVal = [int]$p.ProcessId; "
+                "if ($created.ContainsKey($ppid) -and -not $created.ContainsKey($pidVal) "
+                "-and $null -ne $p.CreationDate -and $p.CreationDate -ge $created[$ppid]) { "
+                "$created[$pidVal] = $p.CreationDate; $changed = $true } } }; "
                 "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | "
-                "Where-Object { $pids.Contains([int]$_.OwningProcess) } | "
-                "Select-Object -ExpandProperty LocalPort"
+                "Where-Object { $created.ContainsKey([int]$_.OwningProcess) -and "
+                "($_.LocalAddress -in @('127.0.0.1','0.0.0.0','::1','::')) } | "
+                "Select-Object -ExpandProperty LocalPort }"
             )
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
@@ -1145,9 +1149,9 @@ def start_dev_server_task(
                 break
 
         with server_lock:
-            if not detected_url:
+            if url_state["url"]:
                 detected_url = url_state["url"]
-            elif not url_state["url"]:
+            elif detected_url:
                 url_state["url"] = detected_url
             snapshot = list(lines)
 
@@ -1160,7 +1164,9 @@ def start_dev_server_task(
             detected_url = _probe_with_budget(full_out, allow_pid_probe=True)
             if detected_url:
                 with server_lock:
-                    if not url_state["url"]:
+                    if url_state["url"]:
+                        detected_url = url_state["url"]
+                    else:
                         url_state["url"] = detected_url
 
         clean_out = _sanitize_output(raw_out, max_chars=2500)
@@ -1269,7 +1275,9 @@ def get_dev_server_status(server_id: str) -> Dict[str, Any]:
     if url:
         if server_lock is not None and isinstance(url_state, dict):
             with server_lock:
-                if not url_state.get("url"):
+                if url_state.get("url"):
+                    url = url_state["url"]
+                else:
                     url_state["url"] = url
         with _DEV_SERVER_LOCK:
             if server_id in _ACTIVE_DEV_SERVERS:

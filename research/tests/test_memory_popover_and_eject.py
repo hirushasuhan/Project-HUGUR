@@ -431,9 +431,195 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
                 self.assertEqual(body["active_model"], "qwen2.5-coder:14b")
                 mock_set.assert_called_once_with("qwen2.5-coder:14b")
                 mock_ej2.assert_not_called()
+
+            # 4. Zero-eviction POST /api/models/eject returns evicted_count=0 and nothing_evicted=True
+            zero_res = {
+                "evicted_models": [],
+                "stopped_llama": False,
+                "evicted_count": 0,
+                "nothing_evicted": True,
+                "status": {
+                    "vram_used_mb": 0,
+                    "vram_total_mb": 8192,
+                    "resident_models": [],
+                },
+            }
+            with patch.object(
+                bridge_server.memory_optimizer,
+                "eject_resident_model",
+                return_value=zero_res,
+            ):
+                st_zero, body_zero = _post(
+                    "/api/models/eject",
+                    {"engine": "ollama", "model": "not-loaded:latest"},
+                )
+                self.assertEqual(st_zero, 200)
+                self.assertTrue(body_zero["success"])
+                self.assertEqual(body_zero["evicted_models"], [])
+                self.assertFalse(body_zero["stopped_llama"])
+                self.assertEqual(body_zero["evicted_count"], 0)
+                self.assertTrue(body_zero["nothing_evicted"])
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_evict_ollama_normalizes_latest_tag_for_target_and_except_model(
+        self,
+    ) -> None:
+        evicted_calls: list[str] = []
+
+        def _fake_evict(model_name, timeout=2.0):
+            evicted_calls.append(model_name)
+            return True
+
+        loaded_models = ["qwen2.5:latest", "llama3.2:3b"]
+        with (
+            patch.object(
+                memory_optimizer,
+                "list_loaded_ollama_models",
+                return_value=loaded_models,
+            ),
+            patch.object(
+                memory_optimizer,
+                "_evict_single_ollama_model",
+                side_effect=_fake_evict,
+            ),
+        ):
+            # Target without ':latest' matches resident 'qwen2.5:latest'
+            evicted = memory_optimizer.evict_ollama_loaded_models(
+                target_model="qwen2.5"
+            )
+            self.assertEqual(evicted, ["qwen2.5:latest"])
+            self.assertEqual(evicted_calls, ["qwen2.5:latest"])
+
+            # except_model without ':latest' preserves 'qwen2.5:latest' and evicts others
+            evicted_calls.clear()
+            evicted_others = memory_optimizer.evict_ollama_loaded_models(
+                except_model="qwen2.5"
+            )
+            self.assertEqual(evicted_others, ["llama3.2:3b"])
+            self.assertEqual(evicted_calls, ["llama3.2:3b"])
+
+    def test_evict_ollama_preserves_multiple_exempt_models_and_embeddings_with_latest_tags(
+        self,
+    ) -> None:
+        """Negative control: except_model, except_models, preserve_embedding_models,
+        and preserve_all_loaded protect all exempt models across ':latest' normalization.
+        """
+        evicted_calls: list[str] = []
+
+        def _fake_evict(model_name, timeout=2.0):
+            evicted_calls.append(model_name)
+            return True
+
+        loaded_models = [
+            "qwen2.5:latest",
+            "llama3.2:latest",
+            "mistral:7b",
+            "nomic-embed-text:latest",
+            "gemma3:4b",
+        ]
+        with (
+            patch.object(
+                memory_optimizer,
+                "list_loaded_ollama_models",
+                return_value=loaded_models,
+            ),
+            patch.object(
+                memory_optimizer,
+                "_evict_single_ollama_model",
+                side_effect=_fake_evict,
+            ),
+        ):
+            # Preserve except_model ('qwen2.5'), except_models (['llama3.2', 'mistral:7b']),
+            # and embedding model ('nomic-embed-text:latest'); evict only 'gemma3:4b'.
+            evicted = memory_optimizer.evict_ollama_loaded_models(
+                except_model="qwen2.5",
+                except_models=["llama3.2", "mistral:7b"],
+                preserve_embedding_models=True,
+            )
+            self.assertEqual(evicted, ["gemma3:4b"])
+            self.assertEqual(evicted_calls, ["gemma3:4b"])
+
+            # Negative control: only_model matching an exempt model via ':latest' is NOT evicted
+            evicted_calls.clear()
+            blocked = memory_optimizer.evict_ollama_loaded_models(
+                only_model="llama3.2",
+                except_models=["llama3.2:latest"],
+            )
+            self.assertEqual(blocked, [])
+            self.assertEqual(evicted_calls, [])
+
+            # Negative control: preserve_all_loaded=True evicts nothing
+            evicted_calls.clear()
+            preserved_all = memory_optimizer.evict_ollama_loaded_models(
+                preserve_all_loaded=True
+            )
+            self.assertEqual(preserved_all, [])
+            self.assertEqual(evicted_calls, [])
+
+    def test_eject_resident_model_returns_evicted_count_and_nothing_evicted(
+        self,
+    ) -> None:
+        fake_mgr = MagicMock()
+        fake_mgr.is_llama_server_running.return_value = False
+        fake_mgr._llama_proc = None
+
+        with (
+            patch.object(
+                memory_optimizer,
+                "list_loaded_ollama_models",
+                return_value=["qwen2.5:latest"],
+            ),
+            patch.object(
+                memory_optimizer,
+                "_evict_single_ollama_model",
+                return_value=True,
+            ),
+            patch.object(
+                memory_optimizer,
+                "get_memory_optimizer_status",
+                return_value={"vram_used_mb": 0, "resident_models": []},
+            ),
+            patch.object(memory_optimizer.time, "sleep"),
+        ):
+            res_hit = memory_optimizer.eject_resident_model(
+                model="qwen2.5",
+                engine="ollama",
+                eject_all=False,
+                sidecar_mgr=fake_mgr,
+            )
+            self.assertEqual(res_hit["evicted_models"], ["qwen2.5:latest"])
+            self.assertFalse(res_hit["stopped_llama"])
+            self.assertEqual(res_hit["evicted_count"], 1)
+            self.assertFalse(res_hit["nothing_evicted"])
+
+            res_miss = memory_optimizer.eject_resident_model(
+                model="mistral:7b",
+                engine="ollama",
+                eject_all=False,
+                sidecar_mgr=fake_mgr,
+            )
+            self.assertEqual(res_miss["evicted_models"], [])
+            self.assertFalse(res_miss["stopped_llama"])
+            self.assertEqual(res_miss["evicted_count"], 0)
+            self.assertTrue(res_miss["nothing_evicted"])
+
+    def test_ui_handles_zero_eviction_neutral_toast_and_preload_error_state(
+        self,
+    ) -> None:
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        css_text = (
+            REPO_ROOT / "desktop" / "ui" / "styles" / "components.css"
+        ).read_text(encoding="utf-8")
+        self.assertIn("is-error", app_js)
+        self.assertIn("Load Failed", app_js)
+        self.assertIn("Retry Load", app_js)
+        self.assertIn("nothing_evicted", app_js)
+        self.assertIn("was not resident in memory.", app_js)
+        self.assertIn(".cmd-status-badge.is-error", css_text)
+        self.assertIn(".cmd-mem-advisory.error", css_text)
+        self.assertIn(".cmd-mem-retry-btn", css_text)
 
 
 if __name__ == "__main__":

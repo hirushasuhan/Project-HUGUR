@@ -124,6 +124,8 @@ function createMockIndexedDB(options = {}) {
     failOpen: !!options.failOpen,
     failNextWriteTx: false,
     failWriteError: new Error("QuotaExceededError: simulated IDB write failure"),
+    failNextReadTx: false,
+    failReadError: new Error("UnknownError: simulated IDB read failure"),
     holdNextWriteTx: false,
     holdNextOpen: false,
   };
@@ -160,9 +162,14 @@ function createMockIndexedDB(options = {}) {
       close() {},
       transaction(storeNames, mode) {
         const isWrite = mode === "readwrite";
+        const isRead = mode === "readonly";
         if (isWrite) stats.writeTxCount += 1;
-        const shouldFail = isWrite && cfg.failNextWriteTx;
-        if (shouldFail) cfg.failNextWriteTx = false;
+        const shouldFailWrite = isWrite && cfg.failNextWriteTx;
+        if (shouldFailWrite) cfg.failNextWriteTx = false;
+        const shouldFailRead = isRead && cfg.failNextReadTx;
+        if (shouldFailRead) cfg.failNextReadTx = false;
+        const shouldFail = shouldFailWrite || shouldFailRead;
+        const failErr = shouldFailWrite ? cfg.failWriteError : cfg.failReadError;
 
         const tx = {
           oncomplete: null,
@@ -232,7 +239,7 @@ function createMockIndexedDB(options = {}) {
 
         const runTx = () => {
           if (shouldFail) {
-            tx.error = cfg.failWriteError;
+            tx.error = failErr;
             if (tx.onerror) tx.onerror({ target: tx });
             return;
           }
@@ -313,13 +320,18 @@ function createMockElement(tagName = "div") {
   const attrs = {};
   const classes = new Set();
   const children = [];
+  let _innerHTML = "";
   const el = {
     tagName: String(tagName || "div").toUpperCase(),
     type: "",
     className: "",
     value: "",
     textContent: "",
-    innerHTML: "",
+    get innerHTML() { return _innerHTML; },
+    set innerHTML(v) {
+      _innerHTML = String(v ?? "");
+      if (_innerHTML === "") children.length = 0;
+    },
     title: "",
     href: "",
     download: "",
@@ -495,7 +507,7 @@ function buildSandbox({ localStorage, indexedDB }) {
   vm.createContext(sandbox);
   vm.runInContext(
     storageAndInitBlock + "\n" + createSessionBlock + "\n" + switchDeleteSaveBlock + "\n" + saveTurnBlock + "\n" + chatHistoryUiBlock + "\n" +
-    "globalThis.__exports = { chatHistoryStore, initChatHistory, ensureChatHistoryReady, ensureSessionMessagesLoaded, createNewChatSession, switchChatSession, deleteChatSession, clearAllChatSessions, saveChatSessions, saveTurnToSessionById, togglePinChatSession, renameChatSession, createChatHistoryItemElement, exportChatSession, exportAllChatSessions, setActiveSessionId: (id) => { activeSessionId = id; }, setEditingSessionId: (id) => { editingSessionId = id; }, getEditingSessionId: () => editingSessionId, getState: () => ({ chatSessions, activeSessionId }) };",
+    "globalThis.__exports = { chatHistoryStore, buildSessionSearchText, matchesChatSearch, getChatSearchSnippet, renderChatHistorySidebar, initChatHistory, ensureChatHistoryReady, ensureSessionMessagesLoaded, createNewChatSession, switchChatSession, deleteChatSession, clearAllChatSessions, saveChatSessions, saveTurnToSessionById, togglePinChatSession, renameChatSession, createChatHistoryItemElement, exportChatSession, exportAllChatSessions, setActiveSessionId: (id) => { activeSessionId = id; }, setEditingSessionId: (id) => { editingSessionId = id; }, getEditingSessionId: () => editingSessionId, setSearchQuery: (q) => { chatHistorySearchQuery = q; }, setChatHistoryList: (el) => { chatHistoryList = el; }, getState: () => ({ chatSessions, activeSessionId }) };",
     sandbox
   );
   return {
@@ -1196,6 +1208,197 @@ async function runAll() {
     results.inactive_session_pin_rename_cancel_reload = "ok";
   }
 
+  // 13. Search digest persistence, unloaded body search, metadata-only preservation,
+  //     one-time lazy backfill, backfill error recovery, and fallback parity
+  {
+    // 13a. Unloaded body search across 50 saved sessions immediately after restart
+    //      with only 1 session_messages read at startup
+    const idb = createMockIndexedDB();
+    const ls = createMockLocalStorage({ pai_active_chat_session_id: "session_0" });
+    const db = await new Promise((resolve) => {
+      const req = idb.open("hugur_chat_db", 1);
+      req.onupgradeneeded = (e) => {
+        e.target.result.createObjectStore("session_meta", { keyPath: "id" });
+        e.target.result.createObjectStore("session_messages", { keyPath: "sessionId" });
+      };
+      req.onsuccess = (e) => resolve(e.target.result);
+    });
+    await new Promise((resolve) => {
+      const tx = db.transaction(["session_meta", "session_messages"], "readwrite");
+      for (let i = 0; i < 50; i++) {
+        const s = makeRichSession(i, 2);
+        if (i === 42) {
+          s.messages[1].text = "Special GGUF admission guardrail verified for session forty-two.";
+        }
+        tx.objectStore("session_meta").put({
+          id: s.id,
+          title: s.title,
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt,
+          pinned: false,
+          titleEdited: false,
+          searchText: s.messages.map((m) => m.text).join(" "),
+          searchIndexed: true,
+        });
+        tx.objectStore("session_messages").put({ sessionId: s.id, messages: s.messages });
+      }
+      tx.oncomplete = resolve;
+    });
+    idb._stats.msgGetCount = 0;
+
+    let env = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env.api.initChatHistory();
+    assert(idb._stats.msgGetCount === 1, "Indexed 50-session startup must still read only 1 active session");
+    assert(env.api.chatHistoryStore.needsSearchBackfill() === false, "Already-indexed DB must not need backfill");
+
+    const s42 = env.api.getState().chatSessions.find((s) => s.id === "session_42");
+    assert(s42._messagesLoaded === false && s42.messages === null, "session_42 must remain unloaded");
+    assert(env.api.matchesChatSearch(s42, "GGUF admission guardrail"), "Unloaded session_42 must match body query immediately");
+    assert(env.api.getChatSearchSnippet(s42, "GGUF admission guardrail").includes("GGUF admission guardrail"), "Snippet must extract matching excerpt from searchText");
+    assert(idb._stats.msgGetCount === 1, "Unloaded body search must perform 0 additional IDB reads");
+
+    // 13b. Pinning and renaming unloaded session_42 preserves searchText and searchIndexed
+    env.api.togglePinChatSession("session_42");
+    env.api.renameChatSession("session_42", "Pinned Unloaded Audit");
+    await env.api.chatHistoryStore.flushDirty();
+
+    env = buildSandbox({ localStorage: ls, indexedDB: idb });
+    await env.api.initChatHistory();
+    const s42AfterMetaSave = env.api.getState().chatSessions.find((s) => s.id === "session_42");
+    assert(s42AfterMetaSave.pinned === true && s42AfterMetaSave.title === "Pinned Unloaded Audit", "Pin and rename persisted");
+    assert(s42AfterMetaSave._messagesLoaded === false && s42AfterMetaSave.messages === null, "session_42 stays unloaded after restart");
+    assert(s42AfterMetaSave.searchIndexed === true, "searchIndexed preserved after metadata-only save");
+    assert(env.api.matchesChatSearch(s42AfterMetaSave, "GGUF admission guardrail"), "searchText preserved after pin and rename on unloaded session");
+
+    // 13c. One-time lazy backfill on legacy IndexedDB records lacking searchText/searchIndexed
+    const legacyIdb = createMockIndexedDB();
+    const legacyLs = createMockLocalStorage({ pai_active_chat_session_id: "session_0" });
+    const legacyDb = await new Promise((resolve) => {
+      const req = legacyIdb.open("hugur_chat_db", 1);
+      req.onupgradeneeded = (e) => {
+        e.target.result.createObjectStore("session_meta", { keyPath: "id" });
+        e.target.result.createObjectStore("session_messages", { keyPath: "sessionId" });
+      };
+      req.onsuccess = (e) => resolve(e.target.result);
+    });
+    await new Promise((resolve) => {
+      const tx = legacyDb.transaction(["session_meta", "session_messages"], "readwrite");
+      for (let i = 0; i < 15; i++) {
+        const s = makeRichSession(i, 2);
+        if (i === 12) {
+          s.messages[1].text = "Legacy unique-backfill-token-12 found in older conversation.";
+        }
+        // Intentionally omit searchText and searchIndexed to simulate pre-upgrade DB
+        tx.objectStore("session_meta").put({
+          id: s.id,
+          title: s.title,
+          createdAt: s.createdAt,
+          updatedAt: s.updatedAt,
+          pinned: false,
+          titleEdited: false,
+        });
+        tx.objectStore("session_messages").put({ sessionId: s.id, messages: s.messages });
+      }
+      tx.oncomplete = resolve;
+    });
+    legacyIdb._stats.msgGetCount = 0;
+
+    let legEnv = buildSandbox({ localStorage: legacyLs, indexedDB: legacyIdb });
+    await legEnv.api.initChatHistory();
+    assert(legacyIdb._stats.msgGetCount === 1, "Legacy DB startup must still read only 1 active session");
+    assert(legEnv.api.chatHistoryStore.needsSearchBackfill() === true, "Legacy DB without searchIndexed must require backfill");
+
+    const listEl = createMockElement("div");
+    legEnv.api.setChatHistoryList(listEl);
+    legEnv.api.setSearchQuery("unique-backfill-token-12");
+
+    let sawIndexingIndicator = false;
+    const backfillPromise = legEnv.api.chatHistoryStore.ensureSearchIndexBackfill(() => {
+      legEnv.api.renderChatHistorySidebar();
+      if (listEl.children.some((c) => c.className === "chat-history-search-status" && c.textContent === "Indexing saved chats...")) {
+        sawIndexingIndicator = true;
+      }
+    });
+    // Also render immediately while running
+    legEnv.api.renderChatHistorySidebar();
+    if (listEl.children.some((c) => c.className === "chat-history-search-status" && c.textContent === "Indexing saved chats...")) {
+      sawIndexingIndicator = true;
+    }
+    await backfillPromise;
+
+    assert(sawIndexingIndicator, "Backfill must display 'Indexing saved chats...' while running");
+    const legS12 = legEnv.api.getState().chatSessions.find((s) => s.id === "session_12");
+    assert(legS12._messagesLoaded === false && legS12.messages === null, "Backfill must NOT hold full session.messages arrays in memory");
+    assert(legS12.searchIndexed === true, "Backfilled session must be marked searchIndexed=true");
+    assert(legEnv.api.matchesChatSearch(legS12, "unique-backfill-token-12"), "Backfilled session_12 must match body search");
+
+    // Subsequent restart must NEVER re-scan session_messages
+    legacyIdb._stats.msgGetCount = 0;
+    legEnv = buildSandbox({ localStorage: legacyLs, indexedDB: legacyIdb });
+    await legEnv.api.initChatHistory();
+    assert(legacyIdb._stats.msgGetCount === 1, "Restart after backfill must read only 1 active session");
+    assert(legEnv.api.chatHistoryStore.needsSearchBackfill() === false, "Restart after backfill must not require another scan");
+    const legS12Restarted = legEnv.api.getState().chatSessions.find((s) => s.id === "session_12");
+    assert(legEnv.api.matchesChatSearch(legS12Restarted, "unique-backfill-token-12"), "Persisted searchText works immediately after restart");
+    assert(legacyIdb._stats.msgGetCount === 1, "Zero additional session_messages reads on subsequent searches");
+
+    // 13d. Storage read error during backfill surfaces inline error notice instead of 'No matching conversations'
+    const errIdb = createMockIndexedDB();
+    const errLs = createMockLocalStorage({ pai_active_chat_session_id: "session_0" });
+    const errDb = await new Promise((resolve) => {
+      const req = errIdb.open("hugur_chat_db", 1);
+      req.onupgradeneeded = (e) => {
+        e.target.result.createObjectStore("session_meta", { keyPath: "id" });
+        e.target.result.createObjectStore("session_messages", { keyPath: "sessionId" });
+      };
+      req.onsuccess = (e) => resolve(e.target.result);
+    });
+    await new Promise((resolve) => {
+      const tx = errDb.transaction(["session_meta", "session_messages"], "readwrite");
+      for (let i = 0; i < 3; i++) {
+        const s = makeRichSession(i, 1);
+        if (i === 2) s.messages[1].text = "Recovered-after-retry-token";
+        tx.objectStore("session_meta").put({ id: s.id, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt });
+        tx.objectStore("session_messages").put({ sessionId: s.id, messages: s.messages });
+      }
+      tx.oncomplete = resolve;
+    });
+    const errEnv = buildSandbox({ localStorage: errLs, indexedDB: errIdb });
+    await errEnv.api.initChatHistory();
+    const errListEl = createMockElement("div");
+    errEnv.api.setChatHistoryList(errListEl);
+    errEnv.api.setSearchQuery("Recovered-after-retry-token");
+
+    errIdb._cfg.failNextReadTx = true;
+    await errEnv.api.chatHistoryStore.ensureSearchIndexBackfill(() => errEnv.api.renderChatHistorySidebar());
+    errEnv.api.renderChatHistorySidebar();
+    assert(errEnv.api.chatHistoryStore.getSearchBackfillState().status === "error", "Read failure must put backfill into error state");
+    const errBanner = errListEl.children.find((c) => c.className === "chat-history-search-error");
+    assert(errBanner && errBanner.getAttribute("role") === "alert", "Backfill error must render accessible role=alert notice");
+    assert(!errListEl.children.some((c) => c.className === "chat-history-empty"), "Backfill error must not silently show 'No matching conversations'");
+
+    // Retry succeeds
+    await errEnv.api.chatHistoryStore.ensureSearchIndexBackfill(() => errEnv.api.renderChatHistorySidebar(), { forceRetry: true });
+    assert(errEnv.api.chatHistoryStore.getSearchBackfillState().status === "done", "Force retry must complete indexing");
+    const errS2 = errEnv.api.getState().chatSessions.find((s) => s.id === "session_2");
+    assert(errEnv.api.matchesChatSearch(errS2, "Recovered-after-retry-token"), "Retry must make older session searchable");
+
+    // 13e. Fallback mode (no IndexedDB) supports unloaded body search identically
+    const fbSessions = [makeRichSession(0, 1), makeRichSession(1, 1)];
+    fbSessions[1].messages[1].text = "Fallback-mode-digest-token";
+    const fbLs = createMockLocalStorage({
+      pai_chat_sessions: JSON.stringify(fbSessions),
+      pai_active_chat_session_id: "session_0",
+    });
+    const fbEnv = buildSandbox({ localStorage: fbLs, indexedDB: undefined });
+    await fbEnv.api.initChatHistory();
+    const fbS1 = fbEnv.api.getState().chatSessions.find((s) => s.id === "session_1");
+    assert(fbS1._messagesLoaded === false && fbS1.messages === null, "Fallback inactive session starts unloaded");
+    assert(fbEnv.api.matchesChatSearch(fbS1, "Fallback-mode-digest-token"), "Fallback unloaded session matches body query via searchText");
+
+    results.search_digest_and_lazy_backfill = "ok";
+  }
+
   console.log(JSON.stringify(results, null, 2));
 }
 
@@ -1290,6 +1493,7 @@ class TestChatHistoryIndexedDB(unittest.TestCase):
         self.assertEqual(data["failed_migration_delete_clear_reload"], "ok")
         self.assertEqual(data["inflight_write_delete_clear_guard"], "ok")
         self.assertEqual(data["legacy_cleanup_remove_failure_retains_tombstones"], "ok")
+        self.assertEqual(data["search_digest_and_lazy_backfill"], "ok")
 
         # Verify benchmark assertions at 50 and 100 sessions
         b50 = data["benchmarks"]["50"]
