@@ -77,6 +77,10 @@ jobs:
         run: |
           ruff format --check .
 
+      - name: Win32 Subprocess Lint Guard
+        run: |
+          python tools/check_subprocess_win32.py
+
   release-preflight:
     if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
     runs-on: ubuntu-latest

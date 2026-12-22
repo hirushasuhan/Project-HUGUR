@@ -16,6 +16,7 @@
 
   const POLITE_ID = "hugur-a11y-live-polite";
   const ASSERTIVE_ID = "hugur-a11y-live-assertive";
+  const INERT_EXEMPT_ATTR = "data-a11y-inert-exempt";
   const DEFAULT_POLITE_THROTTLE_MS = 400;
   const DEFAULT_POLITE_DEDUPE_MS = 1500;
   const DEFAULT_ASSERTIVE_DEDUPE_MS = 1000;
@@ -54,7 +55,10 @@
   function createHiddenRegion(id, role, liveMode) {
     if (typeof document === "undefined") return null;
     const existing = document.getElementById(id);
-    if (existing) return existing;
+    if (existing) {
+      existing.setAttribute(INERT_EXEMPT_ATTR, "true");
+      return existing;
+    }
     if (!document.body) return null;
     const el = document.createElement("div");
     el.id = id;
@@ -62,6 +66,7 @@
     el.setAttribute("role", role);
     el.setAttribute("aria-live", liveMode);
     el.setAttribute("aria-atomic", "true");
+    el.setAttribute(INERT_EXEMPT_ATTR, "true");
     el.setAttribute("style", SR_ONLY_STYLE);
     document.body.appendChild(el);
     return el;
@@ -72,9 +77,13 @@
     if (!document.body) return false;
     if (!politeEl || !politeEl.isConnected) {
       politeEl = createHiddenRegion(POLITE_ID, "status", "polite");
+    } else {
+      politeEl.setAttribute(INERT_EXEMPT_ATTR, "true");
     }
     if (!assertiveEl || !assertiveEl.isConnected) {
       assertiveEl = createHiddenRegion(ASSERTIVE_ID, "alert", "assertive");
+    } else {
+      assertiveEl.setAttribute(INERT_EXEMPT_ATTR, "true");
     }
     return Boolean(politeEl && assertiveEl);
   }
@@ -354,6 +363,7 @@
   const HugurA11y = {
     POLITE_ID,
     ASSERTIVE_ID,
+    INERT_EXEMPT_ATTR,
     ensureRegions,
     announceStatus,
     announceAlert,

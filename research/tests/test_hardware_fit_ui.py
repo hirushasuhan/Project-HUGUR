@@ -45,10 +45,18 @@ def _eval_app_js_fit_helpers(js: str, payload: dict) -> dict:
         raise AssertionError(
             "Node.js is required to execute JS fit-label behavioral tests"
         )
-    helpers_src = _extract_js_block(
-        js,
-        "const hwFitCache = {",
-        "function renderHardwareReadinessSummary()",
+    helpers_src = (
+        _extract_js_block(
+            js,
+            "const hwFitCache = {",
+            "function renderHardwareReadinessSummary()",
+        )
+        + "\n"
+        + _extract_js_block(
+            js,
+            "function formatFitModeInfo(",
+            "function formatPopoverCtxTokens(",
+        )
     )
     script = f"""
 const vm = require("vm");
@@ -380,7 +388,7 @@ class TestUnifiedHardwareFitUI(unittest.TestCase):
 
         self.assertEqual(
             js_out["fitModes"]["GPU_FULL"],
-            {"label": "GPU Full", "cssClass": "fit-gpu-full"},
+            {"label": "GPU Full", "cssClass": "fit-gpu fit-gpu-full"},
         )
         self.assertEqual(
             js_out["fitModes"]["HYBRID_GPU_RAM_OFFLOAD"],
@@ -392,11 +400,11 @@ class TestUnifiedHardwareFitUI(unittest.TestCase):
         )
         self.assertEqual(
             js_out["fitModes"]["LOW_HEADROOM_WARN"],
-            {"label": "Low Headroom", "cssClass": "fit-low-headroom"},
+            {"label": "Low Headroom", "cssClass": "fit-warn fit-low-headroom"},
         )
         self.assertEqual(
             js_out["fitModes"]["INVALID_GGUF"],
-            {"label": "Invalid GGUF", "cssClass": "fit-low-headroom"},
+            {"label": "Invalid GGUF", "cssClass": "fit-warn fit-low-headroom"},
         )
         self.assertEqual(
             js_out["fitModes"]["UNKNOWN_FUTURE_MODE"],

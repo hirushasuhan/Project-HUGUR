@@ -453,10 +453,37 @@ class TestWorkflowContracts(unittest.TestCase):
         self.assertIn("needs: [verify, build-desktop]", text)
         # contents: write only appears once (inside build-and-release job)
         self.assertEqual(text.count("contents: write"), 1)
+        verify_section = jobs_block.split("\n  verify:\n", 1)[1].split(
+            "\n  build-and-release:\n", 1
+        )[0]
         release_section = jobs_block.split("\n  build-and-release:\n", 1)[1]
         self.assertIn("contents: write", release_section)
         self.assertIn("tools/check_release_version.py", text)
         self.assertIn("tools/verify_release_archive.py", text)
+
+        # OpenUI bundle build must use Node 22 (not EOL Node 20)
+        self.assertIn("node-version: '22'", release_section)
+        self.assertNotIn("node-version: '20'", text)
+
+        # Pre-release verify job must install rustfmt/clippy and run desktop gates
+        self.assertIn("components: rustfmt, clippy", verify_section)
+        self.assertRegex(
+            verify_section,
+            r"working-directory:\s*desktop/src-tauri\s+run:\s*cargo fmt --all --check",
+        )
+        self.assertRegex(
+            verify_section,
+            r"working-directory:\s*desktop/src-tauri\s+run:\s*cargo clippy --all-targets -- -D warnings",
+        )
+        self.assertRegex(
+            verify_section,
+            r"working-directory:\s*desktop/src-tauri\s+run:\s*cargo test",
+        )
+        self.assertIn("python desktop/scripts/validate_tauri_config.py", verify_section)
+        self.assertIn(
+            'python -m unittest discover -s desktop/scripts -p "test_*.py" -v',
+            verify_section,
+        )
 
 
 if __name__ == "__main__":
