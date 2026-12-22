@@ -77,6 +77,10 @@ jobs:
         run: |
           ruff format --check .
 
+      - name: Win32 Subprocess Lint Guard
+        run: |
+          python tools/check_subprocess_win32.py
+
   release-preflight:
     if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
     runs-on: ubuntu-latest
@@ -129,12 +133,63 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
+          # Defense in depth: on pull_request and push diff-guard events, execute
+          # tools/check_trust_root.py from $BASE_REF rather than the head checkout so a
+          # single PR or push cannot weaken the guard script to bypass checks. Residual
+          # boundary: GitHub Actions still loads this workflow YAML from the PR merge
+          # commit on `on: pull_request`; `.github/rulesets/master-ci-gate.json`
+          # CODEOWNERS review is the secondary defense against workflow YAML tampering.
+          run_base_guard() {
+            BASE_REF="$1"
+            BASE_GUARD="$(mktemp "${RUNNER_TEMP:-/tmp}/check_trust_root_base.XXXXXX.py")"
+            trap 'rm -f "$BASE_GUARD"' EXIT
+            if ! git show "${BASE_REF}:tools/check_trust_root.py" > "$BASE_GUARD" || [ ! -s "$BASE_GUARD" ]; then
+              echo "ERROR: Failed to extract ${BASE_REF}:tools/check_trust_root.py (failing closed)." >&2
+              exit 1
+            fi
+            if grep -q -- "--repo-root" "$BASE_GUARD"; then
+              python "$BASE_GUARD" --repo-root "$PWD" --pr-base-ref "$BASE_REF"
+            else
+              # Rollout compatibility when $BASE_REF predates --repo-root: still execute
+              # the extracted $BASE_REF script with REPO_ROOT bound to the checkout.
+              python - "$BASE_GUARD" "$PWD" "$BASE_REF" <<'PY'
+          import importlib.util
+          import sys
+          from pathlib import Path
+
+          guard_path, repo_root_str, base_ref = sys.argv[1], sys.argv[2], sys.argv[3]
+          repo_root = Path(repo_root_str).resolve()
+          for p in (str(repo_root), str(repo_root / "research")):
+              if p not in sys.path:
+                  sys.path.insert(0, p)
+          spec = importlib.util.spec_from_file_location("check_trust_root_base", guard_path)
+          if spec is None or spec.loader is None:
+              raise SystemExit(f"ERROR: Failed to load base trust-root guard from {guard_path}")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          mod.REPO_ROOT = repo_root
+          sys.exit(
+              mod.main(
+                  [
+                      "--trust-json",
+                      str(repo_root / "research" / "trust.json"),
+                      "--constitution",
+                      str(repo_root / "docs" / "CONSTITUTION.md"),
+                      "--pr-base-ref",
+                      base_ref,
+                  ]
+              )
+          )
+          PY
+            fi
+          }
+
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            BASE_REF="${PR_BASE_SHA:-origin/${PR_BASE_REF}}"
-            python tools/check_trust_root.py --pr-base-ref "$BASE_REF"
+            run_base_guard "${PR_BASE_SHA:-origin/${PR_BASE_REF}}"
           elif [ "$EVENT_NAME" = "push" ] && { [ "$REF_NAME" = "master" ] || [ "$REF_NAME" = "build-stage" ]; }; then
-            BASE_REF="$PUSH_BEFORE_SHA"
+            BASE_REF="${PUSH_BEFORE_SHA:-}"
             if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "$ZERO_SHA" ]; then
               if git rev-parse --verify "${PUSH_HEAD_SHA:-HEAD}~1" >/dev/null 2>&1; then
                 BASE_REF="$(git rev-parse "${PUSH_HEAD_SHA:-HEAD}~1")"
@@ -143,7 +198,7 @@ jobs:
               fi
             fi
             if [ -n "$BASE_REF" ]; then
-              python tools/check_trust_root.py --pr-base-ref "$BASE_REF"
+              run_base_guard "$BASE_REF"
             else
               echo "Initial branch commit with no parent; running trust-root integrity check without diff range."
               python tools/check_trust_root.py

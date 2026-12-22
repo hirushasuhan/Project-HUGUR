@@ -1007,13 +1007,35 @@ def verify_authenticode_publisher(
             "No accepted thumbprints configured for Authenticode verification"
         )
 
-    # Pass paths and parameters via environment variables to prevent quote escaping bugs
+    # Use the OS PowerShell binary and its own Security module. A parent process
+    # can prepend other module roots to PSModulePath; PowerShell 5.1 may then load
+    # incompatible type data before Get-AuthenticodeSignature is available.
+    sys_root = os.environ.get("SystemRoot", r"C:\Windows")
+    ps_path = (
+        Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    )
+    security_modules = ps_path.parent / "Modules"
+    security_module = (
+        security_modules
+        / "Microsoft.PowerShell.Security"
+        / "Microsoft.PowerShell.Security.psd1"
+    )
+    if not ps_path.is_file() or not security_module.is_file():
+        raise OllamaVerificationError(
+            "Windows PowerShell Authenticode verifier is unavailable"
+        )
+
+    # Pass paths and parameters via environment variables to prevent quote escaping bugs.
     env = os.environ.copy()
+    env["PSModulePath"] = str(security_modules)
+    env["PAI_SECURITY_MODULE"] = str(security_module)
     env["PAI_INSTALLER_TARGET"] = str(p)
     env["PAI_EXPECTED_SUBJECT"] = expected_subject
     env["PAI_EXPECTED_THUMBPRINTS"] = ";".join(allowed_thumbprints)
 
     ps_code = (
+        "try { Import-Module -Name $env:PAI_SECURITY_MODULE -ErrorAction Stop } "
+        "catch { Write-Error 'Windows Authenticode module unavailable'; exit 4 }; "
         "$sig = Get-AuthenticodeSignature -LiteralPath $env:PAI_INSTALLER_TARGET; "
         "if ($sig.Status -ne 'Valid') { "
         "  Write-Error ('Invalid signature status: ' + $sig.Status); exit 1 "
@@ -1029,13 +1051,7 @@ def verify_authenticode_publisher(
         "exit 0"
     )
 
-    sys_root = os.environ.get("SystemRoot", r"C:\Windows")
-    ps_path = (
-        Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    )
-    ps_bin = str(ps_path) if ps_path.is_file() else "powershell"
-
-    cmd = [ps_bin, "-NoProfile", "-NonInteractive", "-Command", ps_code]
+    cmd = [str(ps_path), "-NoProfile", "-NonInteractive", "-Command", ps_code]
     try:
         proc = subprocess.run(
             cmd,
@@ -1051,6 +1067,10 @@ def verify_authenticode_publisher(
         )
         if proc.returncode == 0:
             return True
+        if proc.returncode == 4:
+            raise OllamaVerificationError(
+                "Windows PowerShell Authenticode verifier could not initialize"
+            )
         err_msg = proc.stderr.strip() or proc.stdout.strip()
         logger.error(
             "Authenticode verification failed: %s (code %d)", err_msg, proc.returncode
@@ -1081,10 +1101,6 @@ class CancelToken:
 
     def is_cancelled(self) -> bool:
         return self._cancelled.is_set()
-
-    def raise_if_cancelled(self) -> None:
-        if self._cancelled.is_set():
-            raise DownloadCancelledError("Download cancelled by user")
 
 
 class PullProgressTracker:
@@ -1785,7 +1801,6 @@ class ProgressEmitter:
         "done",
         "error",
     }
-    P3_EVENTS = SUPPORTED_EVENTS  # Backward compatibility alias
 
     def __init__(self, enabled: bool = False):
         self.enabled = enabled

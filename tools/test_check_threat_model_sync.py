@@ -70,6 +70,7 @@ _CI_ENV_VARS = (
     "GITHUB_ACTIONS",
     "PR_BODY",
     "PR_LABELS",
+    "PR_AUTHOR",
 )
 
 
@@ -271,6 +272,98 @@ class TestExemptions(unittest.TestCase):
             ]
         )
         self.assertEqual(code, 1)
+        self.assertIn("no non-empty reason", out)
+
+    def test_dependabot_lockfile_only_label_survives_body_rewrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "dependabot_event.json"
+            payload = {
+                "pull_request": {
+                    "body": "Bumps tauri from 2.x to 2.y.",
+                    "labels": [
+                        {"name": "dependencies"},
+                        {"name": "threat-model-exempt"},
+                    ],
+                    "user": {"login": "dependabot[bot]"},
+                }
+            }
+            event_file.write_text(json.dumps(payload), encoding="utf-8")
+            code, out, _ = _run_cli(
+                [
+                    "--changed-files",
+                    "desktop/src-tauri/Cargo.lock",
+                    "desktop/openui_bundle/package.json",
+                    "desktop/openui_bundle/package-lock.json",
+                    "--github-event-path",
+                    str(event_file),
+                ]
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("Dependabot lockfile/manifest bump", out)
+
+    def test_negative_control_dependabot_without_label_fails_closed(self) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "desktop/src-tauri/Cargo.lock",
+                "--pr-author",
+                "dependabot[bot]",
+                "--pr-body",
+                "Bumps tauri from 2.x to 2.y.",
+            ]
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("Missing required threat-model document update", out)
+
+    def test_negative_control_dependabot_mixed_code_file_fails_closed(self) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "desktop/src-tauri/Cargo.lock",
+                "desktop/bridge_server.py",
+                "--pr-author",
+                "dependabot[bot]",
+                "--pr-labels",
+                "threat-model-exempt",
+                "--pr-body",
+                "Rebased body without reason line.",
+            ]
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("no non-empty reason", out)
+
+    def test_negative_control_dependabot_config_json_fails_closed(self) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "desktop/src-tauri/tauri.conf.json",
+                "--pr-author",
+                "dependabot[bot]",
+                "--pr-labels",
+                "threat-model-exempt",
+                "--pr-body",
+                "Rebased body without reason line.",
+            ]
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("no non-empty reason", out)
+
+    def test_negative_control_human_lockfile_label_without_reason_fails_closed(
+        self,
+    ) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "desktop/src-tauri/Cargo.lock",
+                "--pr-author",
+                "alice",
+                "--pr-labels",
+                "threat-model-exempt",
+                "--pr-body",
+                "Regular PR description without a reason line.",
+            ]
+        )
+        self.assertEqual(code, 1, out)
         self.assertIn("no non-empty reason", out)
 
     def test_negative_control_placeholder_exemption_fails_closed(self) -> None:

@@ -595,7 +595,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
                 self.assertTrue(bad_obj.get("error"))
             self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
 
-            # 3. action='register' + runtime='llamacpp' links root in desktop_config.json
+            # 3. action='register' + runtime='llamacpp' links root in gguf_index.json (LocalGGUFIndexer)
             st_reg, raw_reg = self._req(
                 "POST",
                 "/api/models/import_gguf",
@@ -610,13 +610,12 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             self.assertTrue(reg_obj["success"])
             self.assertEqual(reg_obj["action"], "link_root")
             self.assertEqual(reg_obj["runtime"], "llamacpp")
-            self.assertEqual(
-                reg_obj["persistence"], "desktop_config.external_gguf_roots"
-            )
+            self.assertEqual(reg_obj["persistence"], "gguf_index.watch_folders")
             self.assertEqual(len(reg_obj["imported"]), 1)
             self.assertEqual(len(reg_obj["registered"]), 1)
             self.assertEqual(len(reg_obj["roots"]), 1)
             cfg_after_llamacpp = self.cfg_path.read_text(encoding="utf-8")
+            self.assertEqual(cfg_after_llamacpp, initial_cfg)
 
             # 4. action='register' + runtime='ollama' registers via Ollama /api/create without mutating desktop_config.json
             ollama_calls: list[dict] = []
@@ -730,6 +729,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             ),
             patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen),
             patch.object(local_sidecars.time, "sleep", return_value=None),
+            patch.object(mgr, "_start_idle_reaper", return_value=None),
         ):
             # 1. Start with model_a
             ok1, _ = mgr.ensure_llama_server(model_path=model_a)
@@ -755,24 +755,20 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
         model_file = _write_minimal_valid_gguf(
             ext_dir / "qwen2.5-7b-q4_k_m.gguf", arch="qwen2", ctx=32768
         )
-        self.cfg_path.write_text(
-            json.dumps(
-                {
-                    "models_path": str(self.managed_storage),
-                    "external_gguf_roots": [str(ext_dir.resolve())],
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
+        index_file = self.tmp_path / "gguf_index.json"
+        isolated_indexer = bridge_server._model_hub_mod.LocalGGUFIndexer(
+            index_path=index_file
         )
-        initial_cfg = self.cfg_path.read_text(encoding="utf-8")
+        add_res = isolated_indexer.add_watch_folder(
+            str(ext_dir.resolve()), scan_now=True
+        )
+        self.assertTrue(add_res["success"])
+        initial_index = index_file.read_text(encoding="utf-8")
 
         with (
+            patch.object(bridge_server, "_gguf_indexer", isolated_indexer),
             patch.object(
-                bridge_server, "get_pai_config_path", return_value=self.cfg_path
-            ),
-            patch.object(
-                bridge_server, "save_external_gguf_roots", return_value=False
+                isolated_indexer, "_save_state", side_effect=OSError("disk full")
             ) as mock_save,
             patch.object(
                 bridge_server, "invalidate_local_models_cache"
@@ -794,7 +790,7 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             mock_invalidate.assert_not_called()
             mock_stop.assert_not_called()
 
-        self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+        self.assertEqual(index_file.read_text(encoding="utf-8"), initial_index)
 
     def test_save_external_gguf_roots_uses_atomic_write_and_preserves_settings_on_failure(
         self,
@@ -991,9 +987,63 @@ class TestHFGGUFSearchAndLocalImport(unittest.TestCase):
             ref_obj = json.loads(raw_r.decode("utf-8"))
             self.assertTrue(ref_obj.get("success"))
             self.assertEqual(ref_obj.get("sync", {}).get("source"), "offline_cache")
-            mock_guarded.assert_not_called()
+            # A background Ollama health probe may use the shared opener while
+            # these HTTP requests run. Offline mode permits that loopback probe;
+            # the HF/catalog routes must never request an external URL.
+            for call in mock_guarded.call_args_list:
+                request = call.args[0]
+                self.assertEqual(request.full_url.split("/", 3)[2], "127.0.0.1:11434")
+                self.assertTrue(call.kwargs.get("allow_loopback"))
 
         self.assertEqual(self.cfg_path.read_text(encoding="utf-8"), initial_cfg)
+
+    def test_bridge_delegates_hf_helpers_without_duplicate_regexes(self) -> None:
+        self.assertFalse(hasattr(bridge_server, "_HF_PARAM_RE"))
+        self.assertFalse(hasattr(bridge_server, "_HF_SPLIT_SHARD_RE"))
+        self.assertFalse(hasattr(bridge_server, "_extract_param_badge"))
+
+        mock_repos = [
+            {
+                "id": "org/custom-gguf-repo",
+                "author": "org",
+                "downloads": 123,
+                "likes": 4,
+                "tags": ["gguf", "32b"],
+                "lastModified": "2026-01-10T00:00:00Z",
+            },
+        ]
+        raw = json.dumps(mock_repos).encode("utf-8")
+        captured_headers: dict[str, str] = {}
+
+        def _fake_open(url, headers=None, timeout=15.0):
+            if isinstance(headers, dict):
+                captured_headers.update(headers)
+            return _FakeHTTPResp(raw)
+
+        with (
+            patch.object(bridge_server, "is_internet_enabled", return_value=True),
+            patch.object(
+                bridge_server,
+                "get_provider_key",
+                return_value="test-bearer-placeholder",
+            ),
+            patch.object(
+                bridge_server.net_guard,
+                "validate_url",
+                return_value=(None, ["1.2.3.4"]),
+            ),
+            patch.object(sidecar_installer, "_validated_open", side_effect=_fake_open),
+        ):
+            st, data = self._req("GET", "/api/models/search?q=custom")
+            self.assertEqual(st, 200)
+            obj = json.loads(data.decode("utf-8"))
+            self.assertTrue(obj["success"])
+            self.assertEqual(len(obj["results"]), 1)
+            self.assertEqual(obj["results"][0]["param_badge"], "32B")
+            self.assertEqual(
+                captured_headers.get("Authorization"),
+                "Bearer test-bearer-placeholder",
+            )
 
 
 if __name__ == "__main__":

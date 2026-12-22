@@ -187,6 +187,17 @@ EXCLUDED_PATTERNS: Tuple[str, ...] = (
 )
 
 EXEMPT_LABEL = "threat-model-exempt"
+DEPENDABOT_ACTOR_LOGINS = frozenset({"dependabot[bot]", "app/dependabot"})
+DEPENDABOT_LOCKFILE_BASENAMES = frozenset(
+    {
+        "Cargo.lock",
+        "Cargo.toml",
+        "package-lock.json",
+        "package.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+    }
+)
 EXEMPT_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s+)?Threat-Model-Exempt\s*:(.*)$",
     re.IGNORECASE | re.MULTILINE,
@@ -256,10 +267,22 @@ def find_triggered_files(changed_files: Iterable[str]) -> Dict[str, List[str]]:
     return triggered
 
 
+def is_dependabot_lockfile_path(path: str) -> bool:
+    """Return True if path is strictly a package manifest or lockfile."""
+    norm = normalize_path(path)
+    if not norm or norm.endswith("/"):
+        return False
+    basename = norm.rsplit("/", 1)[-1]
+    return basename in DEPENDABOT_LOCKFILE_BASENAMES
+
+
 def parse_exemption(
     pr_body: Optional[str] = None,
     pr_labels: Optional[Sequence[str]] = None,
     explicit_reason: Optional[str] = None,
+    *,
+    pr_author: Optional[str] = None,
+    changed_files: Optional[Sequence[str]] = None,
 ) -> ExemptionResult:
     """Parse exemption declarations from PR body, PR labels, or explicit CLI flag.
 
@@ -297,6 +320,25 @@ def parse_exemption(
     source_str = " + ".join(sources)
 
     if not reason:
+        author_lower = (pr_author or "").strip().lower()
+        normalized_changed = [
+            normalize_path(f) for f in (changed_files or []) if normalize_path(f)
+        ]
+        if (
+            has_label
+            and author_lower in DEPENDABOT_ACTOR_LOGINS
+            and bool(normalized_changed)
+            and all(is_dependabot_lockfile_path(f) for f in normalized_changed)
+        ):
+            return ExemptionResult(
+                requested=True,
+                valid=True,
+                reason=(
+                    "Dependabot lockfile/manifest bump "
+                    "(PR label threat-model-exempt retained across rebase body rewrite)"
+                ),
+                source=source_str,
+            )
         return ExemptionResult(
             requested=True,
             valid=False,
@@ -342,6 +384,14 @@ def load_github_event_metadata(event_path: Path) -> Tuple[str, List[str]]:
         elif isinstance(item, str) and item.strip():
             labels.append(item.strip())
     return body, labels
+
+
+def load_github_event_author(event_path: Path) -> str:
+    """Read pull_request.user.login from a GitHub Actions event JSON."""
+    data = json.loads(event_path.read_text(encoding="utf-8"))
+    pr = data.get("pull_request") or {}
+    user = pr.get("user") or {}
+    return str(user.get("login") or "").strip()
 
 
 def run_git(repo_root: Path, args: Sequence[str]) -> str:
@@ -424,6 +474,7 @@ def evaluate_gate(
     check_git_content: bool = False,
     pr_body: Optional[str] = None,
     pr_labels: Optional[Sequence[str]] = None,
+    pr_author: Optional[str] = None,
     explicit_reason: Optional[str] = None,
 ) -> GateResult:
     """Evaluate the threat-model sync gate against changed files and optional git diffs."""
@@ -446,6 +497,8 @@ def evaluate_gate(
         pr_body=pr_body,
         pr_labels=pr_labels,
         explicit_reason=explicit_reason,
+        pr_author=pr_author,
+        changed_files=normalized_files,
     )
     if exemption.requested:
         if exemption.valid:
@@ -688,6 +741,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Comma-separated list of pull request labels (overrides GITHUB_EVENT_PATH labels).",
     )
     parser.add_argument(
+        "--pr-author",
+        default=None,
+        help="Pull request author login (overrides GITHUB_EVENT_PATH pull_request.user.login).",
+    )
+    parser.add_argument(
         "--exempt-reason",
         default=None,
         help="Explicit exemption reason (fails closed if empty).",
@@ -717,6 +775,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     pr_body: Optional[str] = None
     pr_labels: List[str] = []
+    pr_author: Optional[str] = None
 
     event_path_str = args.github_event_path or os.environ.get("GITHUB_EVENT_PATH")
     if event_path_str:
@@ -727,6 +786,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if event_path.is_file():
             try:
                 pr_body, pr_labels = load_github_event_metadata(event_path)
+                pr_author = load_github_event_author(event_path)
             except Exception as exc:
                 print(
                     f"ERROR: Failed to parse GitHub event JSON {event_path}: {exc}",
@@ -757,6 +817,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             lbl.strip() for lbl in os.environ["PR_LABELS"].split(",") if lbl.strip()
         ]
 
+    if args.pr_author is not None:
+        pr_author = args.pr_author.strip()
+    elif not pr_author and os.environ.get("PR_AUTHOR"):
+        pr_author = os.environ["PR_AUTHOR"].strip()
+
     summary_path_str = args.summary_file or os.environ.get("GITHUB_STEP_SUMMARY")
     summary_path = Path(summary_path_str) if summary_path_str else None
 
@@ -776,6 +841,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             check_git_content=check_git_content,
             pr_body=pr_body,
             pr_labels=pr_labels,
+            pr_author=pr_author,
             explicit_reason=args.exempt_reason,
         )
     except Exception as exc:
