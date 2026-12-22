@@ -359,22 +359,34 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
         self.assertTrue(state_closed["collapsed"])
         self.assertEqual(self._audit_aria_hidden_focus(), [])
 
-        # Negative control: removing inert while aria-hidden="true" must trigger a violation
+        # Negative control: removing inert (and visibility:hidden defense-in-depth)
+        # while aria-hidden="true" must trigger an aria-hidden-focus violation
         neg_violations = self.page.evaluate(
             """() => {
                 const p = document.getElementById('chat-params-inspector');
                 p.removeAttribute('inert');
                 p.inert = false;
+                p.style.visibility = 'visible';
                 return true;
             }"""
         )
         self.assertTrue(neg_violations)
-        detected = self._audit_aria_hidden_focus()
-        self.assertGreater(
-            len(detected),
-            0,
-            "Negative control failed: removing inert from aria-hidden drawer should expose focusable descendants",
-        )
+        try:
+            detected = self._audit_aria_hidden_focus()
+            self.assertGreater(
+                len(detected),
+                0,
+                "Negative control failed: removing inert from aria-hidden drawer should expose focusable descendants",
+            )
+        finally:
+            self.page.evaluate(
+                """() => {
+                    const p = document.getElementById('chat-params-inspector');
+                    p.style.visibility = '';
+                    p.setAttribute('inert', '');
+                    p.inert = true;
+                }"""
+            )
 
     def test_disclosure_open_escape_and_focus_restoration_for_surfaces(self):
         # 1. #chat-params-inspector

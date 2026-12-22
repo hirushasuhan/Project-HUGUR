@@ -8330,7 +8330,7 @@ def import_local_gguf_models(
             "message": f"Registered {len(registered)} model(s) in Ollama: {names_str}",
         }
 
-    # Zero-copy llama.cpp external folder root persistence in ~/.pai/desktop_config.json (shared with PR #103)
+    # Zero-copy llama.cpp watch folder persistence in ~/.pai/gguf_index.json (LocalGGUFIndexer)
     p_target = Path(target_path.strip()).expanduser()
     if p_target.is_file():
         ok_p, _, err_p = _validate_gguf_path_safety(str(p_target.parent))
@@ -8370,8 +8370,10 @@ def import_local_gguf_models(
     return {
         "success": True,
         "runtime": "llama.cpp",
+        "persistence": "gguf_index.watch_folders",
         "root": str(target_root),
         "roots": list_external_gguf_roots_info(),
+        "watch_folders": _gguf_indexer.list_watch_folders(),
         "registered": registered,
         "imported": registered,
         "rejected": rejected,
@@ -9238,41 +9240,122 @@ def _validate_external_gguf_path(raw_path: str) -> Tuple[bool, str, Optional[Pat
     return True, "", p_raw
 
 
-def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
-    """Returns persisted external GGUF directories from ~/.pai/desktop_config.json."""
-    roots: List[str] = []
-    d = cfg
-    if d is None:
-        p = get_pai_config_path()
-        if p.is_file():
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                _log.debug(
-                    "get_external_gguf_roots suppressed exception", exc_info=True
-                )
-                return roots
-    if isinstance(d, dict):
+def migrate_external_gguf_roots_to_indexer(
+    indexer: Optional[Any] = None,
+    cfg_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Idempotently migrates legacy external_gguf_roots from ~/.pai/desktop_config.json into LocalGGUFIndexer."""
+    target_indexer = indexer if indexer is not None else _gguf_indexer
+    p_cfg = cfg_path if cfg_path is not None else get_pai_config_path()
+    result: Dict[str, Any] = {
+        "migrated": [],
+        "skipped_existing": [],
+        "rejected": [],
+        "errors": [],
+        "cleaned_config": False,
+    }
+    if not p_cfg.is_file():
+        return result
+
+    with _DESKTOP_CONFIG_LOCK:
         try:
-            seen_norm: Set[str] = set()
-            for r in d.get("external_gguf_roots") or []:
-                r_s = str(r or "").strip()
-                if not r_s:
-                    continue
-                ok, _, p_raw = _validate_external_gguf_path(r_s)
-                if not ok or p_raw is None or not p_raw.is_dir():
-                    continue
-                norm = os.path.normcase(str(p_raw.resolve()))
-                if norm not in seen_norm:
-                    seen_norm.add(norm)
-                    roots.append(str(p_raw.resolve()))
+            data = json.loads(p_cfg.read_text(encoding="utf-8"))
         except Exception:
-            _log.debug("get_external_gguf_roots suppressed exception", exc_info=True)
+            _log.debug(
+                "migrate_external_gguf_roots_to_indexer: failed to read %s",
+                p_cfg,
+                exc_info=True,
+            )
+            return result
+        if not isinstance(data, dict) or "external_gguf_roots" not in data:
+            return result
+        raw_roots = data.get("external_gguf_roots")
+        if not isinstance(raw_roots, list):
+            return result
+
+        existing_norm: Set[str] = {
+            os.path.normcase(str(wf.get("path") or ""))
+            for wf in target_indexer.list_watch_folders()
+        }
+        failed_roots: List[str] = []
+        for entry in raw_roots:
+            r_s = str(entry or "").strip()
+            if not r_s:
+                continue
+            ok, err, p_raw = _validate_external_gguf_path(r_s)
+            if not ok or p_raw is None or not p_raw.is_dir():
+                result["rejected"].append(
+                    {"path": r_s, "error": err or "Invalid directory"}
+                )
+                continue
+            resolved_str = str(p_raw.resolve())
+            norm = os.path.normcase(resolved_str)
+            if norm in existing_norm:
+                result["skipped_existing"].append(resolved_str)
+                continue
+            try:
+                add_res = target_indexer.add_watch_folder(resolved_str, scan_now=True)
+                if add_res.get("success"):
+                    existing_norm.add(norm)
+                    result["migrated"].append(resolved_str)
+                else:
+                    err_msg = str(add_res.get("error") or "add_watch_folder failed")
+                    if "limit" in err_msg.lower():
+                        failed_roots.append(r_s)
+                        result["errors"].append({"path": r_s, "error": err_msg})
+                    else:
+                        result["rejected"].append({"path": r_s, "error": err_msg})
+            except OSError as exc:
+                failed_roots.append(r_s)
+                result["errors"].append({"path": r_s, "error": str(exc)})
+
+        if not failed_roots:
+            data.pop("external_gguf_roots", None)
+            try:
+                _atomic_io_mod.atomic_write_json(
+                    p_cfg, data, indent=2, ensure_ascii=False
+                )
+                result["cleaned_config"] = True
+            except OSError as exc:
+                result["errors"].append({"path": str(p_cfg), "error": str(exc)})
+        else:
+            data["external_gguf_roots"] = failed_roots
+            try:
+                _atomic_io_mod.atomic_write_json(
+                    p_cfg, data, indent=2, ensure_ascii=False
+                )
+            except OSError as exc:
+                result["errors"].append({"path": str(p_cfg), "error": str(exc)})
+
+    if result["migrated"]:
+        invalidate_local_models_cache()
+    return result
+
+
+def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Returns persisted external GGUF watch folder directories from LocalGGUFIndexer (~/.pai/gguf_index.json)."""
+    roots: List[str] = []
+    seen_norm: Set[str] = set()
+    try:
+        for wf in _gguf_indexer.list_watch_folders():
+            r_s = str(wf.get("path") or "").strip()
+            if not r_s:
+                continue
+            ok, _, p_raw = _validate_external_gguf_path(r_s)
+            if not ok or p_raw is None or not p_raw.is_dir():
+                continue
+            resolved_str = str(p_raw.resolve())
+            norm = os.path.normcase(resolved_str)
+            if norm not in seen_norm:
+                seen_norm.add(norm)
+                roots.append(resolved_str)
+    except Exception:
+        _log.debug("get_external_gguf_roots suppressed exception", exc_info=True)
     return roots
 
 
 def save_external_gguf_roots(roots: List[str]) -> bool:
-    """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json."""
+    """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json (legacy helper)."""
     cfg_path = get_pai_config_path()
     with _DESKTOP_CONFIG_LOCK:
         try:
@@ -9292,12 +9375,27 @@ def save_external_gguf_roots(roots: List[str]) -> bool:
 
 
 def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
-    """Lists all persisted external GGUF roots with valid GGUF counts."""
+    """Lists all persisted watch folders from LocalGGUFIndexer with valid GGUF counts (backward-compatible schema)."""
     info: List[Dict[str, Any]] = []
-    for root_str in get_external_gguf_roots():
+    try:
+        watch_folders = _gguf_indexer.list_watch_folders()
+    except Exception:
+        _log.debug("list_external_gguf_roots_info suppressed exception", exc_info=True)
+        return info
+    for wf in watch_folders:
+        root_str = str(wf.get("path") or "").strip()
+        if not root_str:
+            continue
         root_p = Path(root_str)
-        valid_cnt = 0
-        if root_p.is_dir() and not ingest._is_symlink_or_reparse(str(root_p)):
+        ok, _, p_raw = _validate_external_gguf_path(root_str)
+        if not ok or p_raw is None or not p_raw.is_dir():
+            continue
+        valid_cnt = int(wf.get("model_count") or 0)
+        if (
+            valid_cnt == 0
+            and root_p.is_dir()
+            and not ingest._is_symlink_or_reparse(str(root_p))
+        ):
             for f in _iter_safe_gguf_files(root_p, max_depth=3):
                 meta = _model_resource_manager_mod.inspect_gguf_metadata(f)
                 if meta.get("valid"):
@@ -9305,25 +9403,29 @@ def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
         info.append(
             {
                 "path": root_str,
-                "name": root_p.name or root_str,
+                "name": wf.get("label") or root_p.name or root_str,
                 "gguf_count": valid_cnt,
-                "exists": root_p.is_dir(),
+                "exists": bool(wf.get("exists", root_p.is_dir())),
             }
         )
     return info
 
 
 def _persist_external_gguf_root(target_root: Path) -> Tuple[bool, str]:
-    """Persists target_root in external_gguf_roots if absent and invalidates the local models cache."""
-    existing_roots = get_external_gguf_roots()
-    norm_target = os.path.normcase(str(target_root))
-    if not any(os.path.normcase(r) == norm_target for r in existing_roots):
-        existing_roots.append(str(target_root))
-        if not save_external_gguf_roots(existing_roots):
-            return (
-                False,
-                "Failed to persist external GGUF folder in desktop_config.json.",
-            )
+    """Persists target_root in LocalGGUFIndexer (~/.pai/gguf_index.json) and invalidates the local models cache."""
+    try:
+        wf_res = _gguf_indexer.add_watch_folder(str(target_root), scan_now=True)
+    except OSError as exc:
+        return (
+            False,
+            f"Failed to persist external GGUF folder in gguf_index.json: {exc}",
+        )
+    if not wf_res.get("success"):
+        return (
+            False,
+            wf_res.get("error")
+            or "Failed to persist external GGUF folder in gguf_index.json.",
+        )
     invalidate_local_models_cache()
     return True, ""
 
@@ -9445,22 +9547,23 @@ def import_external_gguf_path(
         "success": True,
         "action": "link_root",
         "runtime": "llamacpp",
-        "persistence": "desktop_config.external_gguf_roots",
+        "persistence": "gguf_index.watch_folders",
         "root": str(target_root),
         "imported": imported,
         "registered": imported,
         "rejected": rejected,
         "roots": list_external_gguf_roots_info(),
+        "watch_folders": _gguf_indexer.list_watch_folders(),
     }
 
 
 def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
-    """Unlinks an external GGUF folder from desktop_config.json without deleting any files on disk."""
+    """Unlinks a watch folder from LocalGGUFIndexer (~/.pai/gguf_index.json) without deleting any files on disk."""
     clean = (raw_path or "").strip()
     if not clean:
         return 400, {"success": False, "error": "Folder path is required to unlink."}
 
-    existing = get_external_gguf_roots()
+    existing = [str(wf.get("path") or "") for wf in _gguf_indexer.list_watch_folders()]
     target_variants: Set[str] = {
         os.path.normcase(os.path.abspath(os.path.expanduser(clean)))
     }
@@ -9473,8 +9576,7 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             exc_info=True,
         )
 
-    remaining: List[str] = []
-    removed: Optional[str] = None
+    matched_root: Optional[str] = None
     for r in existing:
         r_variants: Set[str] = {os.path.normcase(os.path.abspath(r))}
         try:
@@ -9486,20 +9588,29 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
                 exc_info=True,
             )
         if r_variants & target_variants:
-            removed = r
-        else:
-            remaining.append(r)
+            matched_root = r
+            break
 
-    if removed is None:
+    if matched_root is None:
         return 404, {
             "success": False,
             "error": f"Linked GGUF folder not found: {clean}",
         }
 
-    if not save_external_gguf_roots(remaining):
+    try:
+        rm_res = _gguf_indexer.remove_watch_folder(matched_root)
+    except OSError as exc:
         return 500, {
             "success": False,
-            "error": "Failed to persist updated external GGUF folders in desktop_config.json.",
+            "error": f"Failed to persist updated watch folders in gguf_index.json: {exc}",
+            "roots": list_external_gguf_roots_info(),
+        }
+
+    if not rm_res.get("success") or not rm_res.get("removed"):
+        return 500, {
+            "success": False,
+            "error": rm_res.get("error")
+            or "Failed to persist updated watch folders in gguf_index.json.",
             "roots": list_external_gguf_roots_info(),
         }
 
@@ -9510,18 +9621,20 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             _sidecar_mgr, "_active_gguf_path", None
         )
         if active_gguf is not None and Path(active_gguf).resolve().is_relative_to(
-            Path(removed).resolve()
+            Path(matched_root).resolve()
         ):
             _sidecar_mgr.stop_llama_server()
     except Exception as exc:
         append_log(
-            f"[GGUFImport] Failed to stop active llama-server after unlinking {removed}: {exc}"
+            f"[GGUFImport] Failed to stop active llama-server after unlinking {matched_root}: {exc}"
         )
 
     return 200, {
         "success": True,
-        "removed": removed,
+        "removed": matched_root,
         "roots": list_external_gguf_roots_info(),
+        "watch_folders": rm_res.get("watch_folders")
+        or _gguf_indexer.list_watch_folders(),
     }
 
 
@@ -16439,6 +16552,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             cap = query_params.get("capability", ["all"])[0].strip().lower()
             fits_raw = query_params.get("fits_hardware", ["0"])[0].strip().lower()
             fits_hw = fits_raw in ("1", "true", "yes", "on")
+            refresh_raw = query_params.get("refresh", ["0"])[0].strip().lower()
+            force_refresh = refresh_raw in ("1", "true", "yes", "on")
             try:
                 lim = int(query_params.get("limit", ["24"])[0])
             except ValueError:
@@ -16450,6 +16565,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 fits_hardware=fits_hw,
                 limit=lim,
                 internet_enabled_fn=is_internet_enabled,
+                force_refresh=force_refresh,
             )
             self._send_json(res)
         elif path == "/api/hub/model_detail":
@@ -30045,6 +30161,12 @@ def run_bridge_server():
 
     # Fail-closed local-first defaults (respects explicit PAI_INTERNET_ENABLED env override or saved desktop_config.json)
     init_desktop_privacy_state()
+
+    # Idempotently migrate legacy external_gguf_roots from desktop_config.json into LocalGGUFIndexer
+    try:
+        migrate_external_gguf_roots_to_indexer()
+    except Exception:
+        _log.debug("Startup GGUF root migration failed", exc_info=True)
 
     try:
         server = ThreadingHTTPServer((HOST, PORT), PAIBridgeHandler)

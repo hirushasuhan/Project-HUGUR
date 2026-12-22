@@ -1283,6 +1283,176 @@ class TestBridgeHubEndpoints(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_curated_search_filter_and_force_refresh(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pai_home = Path(td)
+            fake_snap = {
+                "gpu_vram_gb": 12.0,
+                "system_ram_gb": 32.0,
+                "available_ram_gb": 24.0,
+            }
+            with patch.object(model_hub, "_get_pai_home", return_value=pai_home):
+                res = model_hub.search_models(
+                    "",
+                    registry="curated",
+                    capability="coding",
+                    hw_snapshot=fake_snap,
+                    internet_enabled_fn=lambda: False,
+                )
+                self.assertTrue(res["success"])
+                self.assertEqual(res["registry"], "curated")
+                self.assertIn("curated_catalog", res["sources"])
+                self.assertGreater(res["count"], 0)
+                for m in res["models"]:
+                    self.assertTrue(m.get("curated"))
+                    self.assertIn("coding", m.get("capabilities", []))
+                    self.assertIn("fit", m)
+                    self.assertIn("fit_badge", m["fit"])
+
+                # force_refresh bypasses fresh HF cache when online
+                live_calls = {"n": 0}
+
+                def _fake_hf_remote(q, limit=24, **kwargs):
+                    live_calls["n"] += 1
+                    return [
+                        {
+                            "id": f"org/model-{live_calls['n']}",
+                            "name": f"model-{live_calls['n']}",
+                            "registry": "huggingface",
+                            "downloads": 5000,
+                            "size_gb": 4.2,
+                            "capabilities": ["coding"],
+                        }
+                    ]
+
+                with patch.object(
+                    model_hub, "_search_huggingface_remote", side_effect=_fake_hf_remote
+                ):
+                    r1 = model_hub.search_models(
+                        "qwen",
+                        registry="huggingface",
+                        hw_snapshot=fake_snap,
+                        internet_enabled_fn=lambda: True,
+                    )
+                    r2 = model_hub.search_models(
+                        "qwen",
+                        registry="huggingface",
+                        hw_snapshot=fake_snap,
+                        internet_enabled_fn=lambda: True,
+                    )
+                    r3 = model_hub.search_models(
+                        "qwen",
+                        registry="huggingface",
+                        hw_snapshot=fake_snap,
+                        internet_enabled_fn=lambda: True,
+                        force_refresh=True,
+                    )
+                    self.assertEqual(live_calls["n"], 2)
+                    self.assertIn("hf_live", r1["sources"])
+                    self.assertIn("hf_cache", r2["sources"])
+                    self.assertIn("hf_live", r3["sources"])
+
+                    # Offline negative control: force_refresh=True offline must make zero outbound calls
+                    r_offline = model_hub.search_models(
+                        "qwen",
+                        registry="huggingface",
+                        hw_snapshot=fake_snap,
+                        internet_enabled_fn=lambda: False,
+                        force_refresh=True,
+                    )
+                    self.assertEqual(live_calls["n"], 2)
+                    self.assertTrue(r_offline["offline"])
+                    self.assertNotIn("hf_live", r_offline["sources"])
+
+    def test_migrate_external_gguf_roots_to_indexer_is_idempotent_and_rejects_symlinks(
+        self,
+    ) -> None:
+        desktop_dir = str(Path(__file__).resolve().parents[2] / "desktop")
+        if desktop_dir not in sys.path:
+            sys.path.insert(0, desktop_dir)
+        import bridge_server
+
+        with tempfile.TemporaryDirectory() as td:
+            root_base = Path(td)
+            pai_home = root_base / ".pai"
+            pai_home.mkdir()
+            cfg_file = pai_home / "desktop_config.json"
+            index_file = pai_home / "gguf_index.json"
+            indexer = model_hub.LocalGGUFIndexer(index_path=index_file)
+
+            folder_a = root_base / "lmstudio_models"
+            folder_a.mkdir()
+            (folder_a / "qwen2.5-coder-7b-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes()
+            )
+
+            folder_b = root_base / "extra_gguf"
+            folder_b.mkdir()
+            (folder_b / "llama-3.2-3b-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(arch="llama", name="Llama-3.2-3B")
+            )
+
+            symlink_dir = root_base / "symlink_models"
+            has_symlink = False
+            try:
+                os.symlink(folder_b, symlink_dir, target_is_directory=True)
+                has_symlink = True
+            except (OSError, NotImplementedError):
+                has_symlink = False
+
+            legacy_roots = [
+                str(folder_a),
+                str(folder_a),
+                str(folder_b),
+                r"\\evil-host\share\models",
+                f"{folder_a}\ninjected",
+            ]
+            if has_symlink:
+                legacy_roots.append(str(symlink_dir))
+
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "theme": "dark",
+                        "models_path": str(root_base / "managed"),
+                        "external_gguf_roots": legacy_roots,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+            with (
+                patch.object(bridge_server, "_gguf_indexer", indexer),
+                patch.object(
+                    bridge_server, "get_pai_config_path", return_value=cfg_file
+                ),
+            ):
+                first = bridge_server.migrate_external_gguf_roots_to_indexer(
+                    indexer=indexer, cfg_path=cfg_file
+                )
+                self.assertTrue(first["cleaned_config"])
+                self.assertEqual(len(first["migrated"]), 2)
+                expected_rejected = 3 if has_symlink else 2
+                self.assertEqual(len(first["rejected"]), expected_rejected)
+
+                # Unrelated desktop_config.json settings preserved, external_gguf_roots removed
+                cfg_after = json.loads(cfg_file.read_text(encoding="utf-8"))
+                self.assertEqual(cfg_after.get("theme"), "dark")
+                self.assertNotIn("external_gguf_roots", cfg_after)
+
+                # Watch folders deduplicated and models indexed
+                wfs = indexer.list_watch_folders()
+                self.assertEqual(len(wfs), 2)
+                self.assertEqual(len(indexer.list_indexed_models()), 2)
+
+                # Second pass is a strict no-op (idempotent)
+                second = bridge_server.migrate_external_gguf_roots_to_indexer(
+                    indexer=indexer, cfg_path=cfg_file
+                )
+                self.assertEqual(second["migrated"], [])
+                self.assertEqual(len(indexer.list_watch_folders()), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
