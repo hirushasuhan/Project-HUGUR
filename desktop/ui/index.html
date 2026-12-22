@@ -373,6 +373,13 @@
                       <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"></path>
                     </svg>
                   </button>
+                  <button type="button" class="btn-new-folder" id="btn-new-folder" title="New Folder (Ctrl+Shift+N)" aria-label="New Folder">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                      <line x1="12" y1="11" x2="12" y2="17"></line>
+                      <line x1="9" y1="14" x2="15" y2="14"></line>
+                    </svg>
+                  </button>
                   <button type="button" class="btn-close-history-drawer" id="btn-close-history-drawer" title="Close History Drawer" aria-label="Close History Drawer">&times;</button>
                 </div>
                 <div class="chat-history-search-wrap">
@@ -985,6 +992,81 @@
                         </p>
                       </div>
                     </section>
+                  </div>
+                </aside>
+
+                <!-- Collapsible Right-Side Folder Settings Drawer -->
+                <aside id="folder-settings-drawer" class="folder-settings-drawer collapsed" role="region" aria-label="Folder Settings" aria-hidden="true" inert>
+                  <div class="folder-settings-header">
+                    <h2 id="folder-settings-title" class="folder-settings-title">Folder Settings</h2>
+                    <button type="button" id="btn-close-folder-settings" class="btn-params-close" title="Close Folder Settings" aria-label="Close Folder Settings">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </button>
+                  </div>
+                  <div class="folder-settings-body">
+                    <div class="params-field">
+                      <label class="params-label" for="folder-settings-name">Folder Name</label>
+                      <input type="text" id="folder-settings-name" class="folder-settings-input" maxlength="80" autocomplete="off" placeholder="Folder name" aria-label="Folder Name" />
+                    </div>
+
+                    <div class="params-field">
+                      <label class="params-label" for="folder-settings-system-prompt">Default System Prompt</label>
+                      <textarea id="folder-settings-system-prompt" class="params-textarea font-mono-target" rows="4" maxlength="8000" placeholder="Optional default system prompt inherited by new chats in this folder..."></textarea>
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-label-row">
+                        <label class="params-label" for="folder-settings-temperature">Default Temperature</label>
+                        <span class="params-value" id="folder-settings-temperature-val">0.30</span>
+                      </div>
+                      <input type="range" id="folder-settings-temperature" class="params-slider" min="0" max="2" step="0.05" value="0.30" />
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-label-row">
+                        <label class="params-label" for="folder-settings-top-p">Default Top-P</label>
+                        <span class="params-value" id="folder-settings-top-p-val">0.90</span>
+                      </div>
+                      <input type="range" id="folder-settings-top-p" class="params-slider" min="0.05" max="1" step="0.05" value="0.90" />
+                    </div>
+
+                    <div class="params-field params-field-inline">
+                      <label class="params-label" for="folder-settings-max-tokens">Default Max Tokens</label>
+                      <div class="params-inline-controls">
+                        <input type="number" id="folder-settings-max-tokens" class="params-number-input" min="1" max="131072" step="64" placeholder="Auto" />
+                        <button type="button" id="btn-folder-settings-max-tokens-auto" class="btn-params-auto active" title="Use adaptive Auto max tokens">Auto</button>
+                      </div>
+                    </div>
+
+                    <div class="params-field">
+                      <div class="params-field-inline">
+                        <label class="params-label" for="folder-settings-num-ctx">Default Context Length</label>
+                        <select id="folder-settings-num-ctx" class="params-select">
+                          <option value="" selected>Auto (Adaptive)</option>
+                          <option value="2048">2,048 tokens</option>
+                          <option value="4096">4,096 tokens</option>
+                          <option value="8192">8,192 tokens</option>
+                          <option value="16384">16,384 tokens</option>
+                          <option value="32768">32,768 tokens</option>
+                          <option value="65536">65,536 tokens</option>
+                        </select>
+                      </div>
+                      <div class="folder-settings-reset-row">
+                        <span class="params-helper-text">Per-chat Params always override folder defaults</span>
+                        <button type="button" id="btn-reset-folder-defaults" class="btn-params-reset" title="Reset folder inference defaults to Auto">Reset</button>
+                      </div>
+                    </div>
+
+                    <div class="params-field">
+                      <span class="params-label">Default RAG Collections</span>
+                      <div id="folder-settings-rag-list" class="folder-settings-rag-list" role="group" aria-label="Default RAG Collections">
+                        <div class="folder-settings-rag-empty">No saved RAG collections available.</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="folder-settings-footer">
+                    <button type="button" id="btn-cancel-folder-settings" class="btn btn-secondary btn-sm">Cancel</button>
+                    <button type="button" id="btn-save-folder-settings" class="btn btn-primary btn-sm">Save Defaults</button>
                   </div>
                 </aside>
               </div><!-- /.chat-body-split -->
