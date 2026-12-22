@@ -194,7 +194,11 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
                 time.sleep(0.05)
             srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
             port = srv.server_address[1]
-            print(f"Ready on http://127.0.0.1:{port}", flush=True)
+            bound_url = f"http://127.0.0.1:{port}"
+            tmp_url_file = Path("bound_url.txt.tmp")
+            tmp_url_file.write_text(bound_url, encoding="utf-8")
+            tmp_url_file.replace(Path("bound_url.txt"))
+            print(f"Ready on {bound_url}", flush=True)
             for i in range(40):
                 print(f"post-ready log {i}", flush=True)
             srv.serve_forever()
@@ -219,10 +223,22 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
                 break
             time.sleep(0.15)
 
+        bound_url_path = td_path / "bound_url.txt"
+        expected_url = (
+            bound_url_path.read_text(encoding="utf-8").strip()
+            if bound_url_path.exists()
+            else ""
+        )
         self.assertTrue(
             found_url.startswith("http://127.0.0.1:"),
             f"Expected late URL to be captured by live reader thread, got: {found_url!r}",
         )
+        if expected_url:
+            self.assertEqual(
+                found_url,
+                expected_url,
+                f"Expected discovered URL to match fixture bound URL {expected_url!r}, got {found_url!r}",
+            )
         listed = terminal_executor.list_dev_servers()
         matching = [s for s in listed if s.get("server_id") == sid]
         self.assertEqual(len(matching), 1)
@@ -349,6 +365,96 @@ class TestDevServerPipeDrainAndUrlCapture(unittest.TestCase):
             all(0.0 <= timeout <= 2.0 for _, timeout in probe_calls),
             f"Expected all probe timeouts to be bounded within [0.0, 2.0], got: {probe_calls}",
         )
+
+    def test_win32_descendant_probe_filters_by_creation_date(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        captured_cmds: list[str] = []
+
+        def fake_run(argv, **kwargs):
+            captured_cmds.append(str(argv[-1]))
+            return SimpleNamespace(returncode=0, stdout="54321\n")
+
+        with (
+            patch.object(terminal_executor.sys, "platform", "win32"),
+            patch.object(terminal_executor.subprocess, "run", side_effect=fake_run),
+            patch.object(terminal_executor, "_probe_tcp_open", return_value=True),
+        ):
+            url = terminal_executor._detect_descendant_listening_url(
+                root_pid=4242,
+                raw_out="booting...",
+                work_dir=Path("."),
+                probe_timeout=1.5,
+            )
+
+        self.assertEqual(url, "http://127.0.0.1:54321")
+        self.assertEqual(len(captured_cmds), 1)
+        ps_cmd = captured_cmds[0]
+        self.assertIn("CreationDate", ps_cmd)
+        self.assertIn("$p.CreationDate -ge $created[$ppid]", ps_cmd)
+        self.assertIn("LocalAddress", ps_cmd)
+
+    def test_get_dev_server_status_prefers_stdout_url_over_concurrent_probe(
+        self,
+    ) -> None:
+        import threading
+        from unittest.mock import patch
+
+        class _FakeProc:
+            pid = 99999
+
+            def poll(self):
+                return None
+
+        sid = "srv_race_test"
+        server_lock = threading.Lock()
+        url_state = {"url": ""}
+
+        def racing_probe(root_pid, raw_out, work_dir, probe_timeout=2.0):
+            # Simulate stdout reader capturing canonical port while probe runs
+            with server_lock:
+                url_state["url"] = "http://127.0.0.1:62836"
+            return "http://127.0.0.1:49683"
+
+        with terminal_executor._DEV_SERVER_LOCK:
+            terminal_executor._ACTIVE_DEV_SERVERS[sid] = {
+                "server_id": sid,
+                "pid": 99999,
+                "proc": _FakeProc(),
+                "command": "python late_url_server.py",
+                "cwd": ".",
+                "url": "",
+                "url_state": url_state,
+                "lock": server_lock,
+                "lines": ["booting..."],
+                "reader_thread": None,
+                "started_at": time.time(),
+            }
+        try:
+            with (
+                patch.object(
+                    terminal_executor,
+                    "_detect_descendant_listening_url",
+                    side_effect=racing_probe,
+                ),
+                patch.object(
+                    terminal_executor,
+                    "inspect_loopback_web_preview",
+                    return_value={"ok": True, "status_code": 200, "title": "Late URL"},
+                ),
+            ):
+                st = terminal_executor.get_dev_server_status(sid)
+                listed = terminal_executor.list_dev_servers()
+
+            self.assertTrue(st.get("success"), st)
+            self.assertEqual(st.get("url"), "http://127.0.0.1:62836")
+            matching = [s for s in listed if s.get("server_id") == sid]
+            self.assertEqual(len(matching), 1)
+            self.assertEqual(matching[0].get("url"), "http://127.0.0.1:62836")
+        finally:
+            with terminal_executor._DEV_SERVER_LOCK:
+                terminal_executor._ACTIVE_DEV_SERVERS.pop(sid, None)
 
 
 if __name__ == "__main__":

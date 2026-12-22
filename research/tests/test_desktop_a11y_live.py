@@ -12,6 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_a11y_live_js.js"
+VIRTUAL_OFFICE_NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_virtual_office_a11y_js.js"
 
 
 class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
@@ -154,7 +155,8 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         self.assertIn('"aria-live": "polite"', self.openui_js)
         self.assertIn('"aria-busy": !!isStreaming', self.openui_js)
         self.assertIn(
-            'class="hugur-openui-source-pre a11y-scroll-region"', self.openui_js
+            'pre.className = "hugur-openui-source-pre a11y-scroll-region"',
+            self.openui_js,
         )
         self.assertIn("announceAlert(", self.openui_js)
         self.assertIn(
@@ -163,6 +165,49 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
             else "global.HugurA11y",
             self.openui_js,
         )
+
+    def test_virtual_office_status_regions_and_progress_tracks(self):
+        for status_id in (
+            "office-overall-status",
+            "office-budget-status",
+            "office-insp-status",
+        ):
+            match = re.search(
+                rf'<[^>]+id="{re.escape(status_id)}"[^>]*>', self.index_html
+            )
+            self.assertIsNotNone(match, f"Missing Virtual Office status #{status_id}")
+            tag = match.group(0)
+            self.assertIn('role="status"', tag)
+            self.assertIn('aria-live="polite"', tag)
+            self.assertIn('aria-atomic="true"', tag)
+
+        # #office-baton-label must NOT carry inline aria-live to prevent double-speaking
+        # when HugurA11y.announceStatus announces handoffs.
+        baton_match = re.search(r'<[^>]+id="office-baton-label"[^>]*>', self.index_html)
+        self.assertIsNotNone(baton_match, "Missing #office-baton-label")
+        self.assertNotIn("aria-live", baton_match.group(0))
+
+        for track_cls in ("office-progress-track", "office-budget-track"):
+            match = re.search(
+                rf'<[^>]+class="[^"]*\b{re.escape(track_cls)}\b[^"]*"[^>]*>',
+                self.index_html,
+            )
+            self.assertIsNotNone(match, f"Missing Virtual Office track .{track_cls}")
+            tag = match.group(0)
+            self.assertIn('role="progressbar"', tag)
+            self.assertIn('aria-valuemin="0"', tag)
+            self.assertIn('aria-valuemax="100"', tag)
+            self.assertIn('aria-valuenow="0"', tag)
+            self.assertIn("aria-label=", tag)
+
+        self.assertIn(
+            '<div class="office-desk-bar" role="progressbar"',
+            self.app_js,
+        )
+        self.assertIn("patchOfficeTicketRow(rowEl, tk)", self.app_js)
+        self.assertIn("patchOfficeRoutineRow(rowEl, rt)", self.app_js)
+        self.assertIn("patchAgencyDirectoryCard(card, ag)", self.app_js)
+        self.assertNotIn("rowEl.replaceWith(nextEl)", self.app_js)
 
 
 class TestDesktopA11yLiveBehavioral(unittest.TestCase):
@@ -214,6 +259,58 @@ class TestDesktopA11yLiveBehavioral(unittest.TestCase):
 
     def test_negative_control_injection_failure(self):
         self._run_node_case("negative_control_injection_failure")
+
+
+class TestVirtualOfficeAndAgencyA11yBehavioral(unittest.TestCase):
+    """Behavioral Node.js tests for Virtual Office and Agency Directory focus & ARIA."""
+
+    def _run_office_node_case(self, case_name: str) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(
+            node_bin,
+            "Node.js is required to execute behavioral Virtual Office a11y tests",
+        )
+        self.assertTrue(
+            VIRTUAL_OFFICE_NODE_TEST_SCRIPT.is_file(),
+            f"Missing Node behavioral test script: {VIRTUAL_OFFICE_NODE_TEST_SCRIPT}",
+        )
+        proc = subprocess.run(
+            [node_bin, str(VIRTUAL_OFFICE_NODE_TEST_SCRIPT), "--case", case_name],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node behavioral case '{case_name}' failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn(f"PASS {case_name}", proc.stdout)
+
+    def test_ticket_rows_patch_in_place_and_focus_fallback(self):
+        self._run_office_node_case("ticket_rows_patch_in_place_and_focus_fallback")
+
+    def test_routine_rows_reconcile_in_place_and_focus_fallback(self):
+        self._run_office_node_case("routine_rows_reconcile_in_place_and_focus_fallback")
+
+    def test_agency_directory_reconciles_and_moves_focus_on_hire(self):
+        self._run_office_node_case(
+            "agency_directory_reconciles_and_moves_focus_on_hire"
+        )
+
+    def test_virtual_office_aria_progressbars_and_live_announcements(self):
+        self._run_office_node_case(
+            "virtual_office_aria_progressbars_and_live_announcements"
+        )
+
+    def test_negative_control_destructive_dom_breaks_focus_and_hostile_text_safe(self):
+        self._run_office_node_case(
+            "negative_control_destructive_dom_breaks_focus_and_hostile_text_safe"
+        )
 
 
 if __name__ == "__main__":
