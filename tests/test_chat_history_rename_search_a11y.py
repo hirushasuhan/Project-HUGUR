@@ -353,6 +353,47 @@ class TestChatTitleRenameSearchBehavior(unittest.TestCase):
             [sessions, active_id],
         )
 
+    def test_temporary_chat_stays_out_of_saved_sidebar_drafts_and_indexeddb(
+        self,
+    ) -> None:
+        """An explicit save attempt must not persist an ephemeral session."""
+        self._seed_sessions()
+        result = self.page.evaluate(
+            """async () => {
+                createNewChatSession(true, { ephemeral: true });
+                const tempId = activeSessionId;
+                const temp = chatSessions.find((session) => session.id === tempId);
+                setChatDraft(tempId, 'temporary negative-control text');
+                await saveChatSessions(tempId, { immediate: true });
+                await chatHistoryStore.flushDirty();
+                const db = await chatHistoryStore.openDb();
+                const stored = await new Promise((resolve, reject) => {
+                    const tx = db.transaction(['session_meta', 'session_messages'], 'readonly');
+                    const meta = tx.objectStore('session_meta').get(tempId);
+                    const messages = tx.objectStore('session_messages').get(tempId);
+                    tx.oncomplete = () => resolve({ meta: meta.result, messages: messages.result });
+                    tx.onerror = () => reject(tx.error);
+                });
+                renderChatHistorySidebar();
+                return {
+                    ephemeral: Boolean(temp && temp.ephemeral),
+                    bannerVisible: !document.getElementById('temporary-chat-banner').classList.contains('hidden'),
+                    sidebarHasTemp: Boolean(document.querySelector('.chat-history-item[data-id="' + tempId + '"]')),
+                    draftHasTemp: Object.prototype.hasOwnProperty.call(chatDrafts, tempId),
+                    localStorageHasTemp: Object.values(localStorage).some((value) => String(value).includes(tempId)),
+                    metaStored: Boolean(stored.meta),
+                    messagesStored: Boolean(stored.messages),
+                };
+            }"""
+        )
+        self.assertTrue(result["ephemeral"])
+        self.assertTrue(result["bannerVisible"])
+        self.assertFalse(result["sidebarHasTemp"])
+        self.assertFalse(result["draftHasTemp"])
+        self.assertFalse(result["localStorageHasTemp"])
+        self.assertFalse(result["metaStored"])
+        self.assertFalse(result["messagesStored"])
+
     def test_current_chat_title_accessible_name_matches_visible_text(self) -> None:
         self._seed_sessions()
         info = self.page.evaluate(

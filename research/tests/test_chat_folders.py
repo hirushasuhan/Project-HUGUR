@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -50,7 +51,7 @@ function extractBlock(startMarker, endMarker) {
 }
 
 const inferenceBlock = extractBlock(
-  "const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({",
+  "const STRUCTURED_OUTPUT_TEMPLATES = Object.freeze({",
   "function syncParamsInspectorFromSession(session) {"
 );
 const storageAndInitBlock = extractBlock(
@@ -554,6 +555,20 @@ def _start_bridge(tmp_home: Path, token: str):
         stderr_out = proc.stderr.read() if proc.stderr else ""
         proc.terminate()
         raise RuntimeError(f"bridge_server did not emit PAI_BRIDGE_READY: {stderr_out}")
+
+    # The bridge logs each browser request. Drain both pipes so a full pipe
+    # cannot block its request threads during the persistence reload check.
+    def drain_pipe(stream):
+        for _ in stream:
+            pass
+
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            threading.Thread(
+                target=drain_pipe,
+                args=(stream,),
+                daemon=True,
+            ).start()
     return proc, port
 
 
@@ -1095,6 +1110,10 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     proc.kill()
+                    proc.wait(timeout=5)
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        stream.close()
 
 
 if __name__ == "__main__":

@@ -35,6 +35,7 @@ import secrets
 import select
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -1774,6 +1775,9 @@ PAI_BRIDGE_TOKEN: str = (
 )
 HUGUR_BRIDGE_TOKEN: str = PAI_BRIDGE_TOKEN
 _MAX_REQUEST_BODY = 16 * 1024 * 1024  # 16 MiB (FINDING-12)
+_MAX_SESSION_IMPORT_BODY = (
+    32 * 1024 * 1024
+)  # 32 MiB JSON body for /api/sessions/import (chat backup / archive import)
 _MAX_PARSE_FILE_BODY = (
     72 * 1024 * 1024
 )  # 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded)
@@ -1929,6 +1933,360 @@ _cowork_orchestrator = _LazySingletonProxy(lambda: CoworkOrchestrator())
 _connected_folders_mgr = _LazySingletonProxy(lambda: ConnectedFoldersManager())
 _auto_memory_mgr = _LazySingletonProxy(lambda: AutoMemoryManager())
 _local_rag_store = _LazySingletonProxy(lambda: LocalRAGStore())
+
+
+_PRESET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
+
+
+def _parse_preset_id_from_path(path: str) -> Optional[str]:
+    """Safely extract and validate `<id>` from `/api/presets/<id>`."""
+    raw = (path or "").strip()
+    if not raw.startswith("/api/presets/"):
+        return None
+    tail = raw[len("/api/presets/") :]
+    if not tail or "/" in tail:
+        return None
+    decoded = urllib.parse.unquote(tail).strip()
+    if (
+        not decoded
+        or ".." in decoded
+        or "/" in decoded
+        or "\\" in decoded
+        or "\x00" in decoded
+        or not _PRESET_ID_RE.match(decoded)
+    ):
+        return None
+    return decoded
+
+
+class AssistantPresetStore:
+    """Thread-safe SQLite store for user-defined Custom Assistant Presets."""
+
+    MAX_NAME_LEN = 80
+    MAX_DESC_LEN = 500
+    MAX_MODEL_LEN = 160
+    MAX_PROMPT_LEN = 8000
+    MAX_AGENCY_ID_LEN = 120
+    MAX_LIST_ITEMS = 64
+    MAX_ITEM_LEN = 120
+
+    def __init__(self, db_path: Optional[Path] = None) -> None:
+        if db_path is not None:
+            self.db_path = Path(db_path)
+        else:
+            env_path = os.environ.get("HUGUR_PRESETS_DB_PATH", "").strip()
+            self.db_path = (
+                Path(env_path)
+                if env_path
+                else (Path.home() / ".pai" / "assistant_presets.db")
+            )
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS assistant_presets (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        base_model TEXT NOT NULL DEFAULT 'auto',
+                        system_prompt TEXT NOT NULL DEFAULT '',
+                        temperature REAL NOT NULL DEFAULT 0.3,
+                        top_p REAL NOT NULL DEFAULT 0.9,
+                        max_tokens INTEGER,
+                        collection_ids TEXT NOT NULL DEFAULT '[]',
+                        mcp_server_names TEXT NOT NULL DEFAULT '[]',
+                        source_agency_id TEXT NOT NULL DEFAULT '',
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_assistant_presets_updated
+                        ON assistant_presets(updated_at DESC);
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    @classmethod
+    def _clean_str_list(cls, raw: Any) -> List[str]:
+        if not isinstance(raw, (list, tuple)):
+            return []
+        out: List[str] = []
+        seen: Set[str] = set()
+        for item in raw:
+            val = str(item or "").strip()[: cls.MAX_ITEM_LEN]
+            if val and val not in seen:
+                seen.add(val)
+                out.append(val)
+            if len(out) >= cls.MAX_LIST_ITEMS:
+                break
+        return out
+
+    @classmethod
+    def _row_to_dict(cls, row: sqlite3.Row) -> Dict[str, Any]:
+        try:
+            col_ids = json.loads(row["collection_ids"] or "[]")
+            if not isinstance(col_ids, list):
+                col_ids = []
+        except Exception:
+            col_ids = []
+        try:
+            mcp_names = json.loads(row["mcp_server_names"] or "[]")
+            if not isinstance(mcp_names, list):
+                mcp_names = []
+        except Exception:
+            mcp_names = []
+        return {
+            "id": str(row["id"]),
+            "name": str(row["name"]),
+            "description": str(row["description"] or ""),
+            "base_model": str(row["base_model"] or "auto"),
+            "system_prompt": str(row["system_prompt"] or ""),
+            "temperature": float(row["temperature"])
+            if row["temperature"] is not None
+            else 0.3,
+            "top_p": float(row["top_p"]) if row["top_p"] is not None else 0.9,
+            "max_tokens": int(row["max_tokens"])
+            if row["max_tokens"] is not None
+            else None,
+            "collection_ids": [str(x) for x in col_ids if str(x).strip()],
+            "mcp_server_names": [str(x) for x in mcp_names if str(x).strip()],
+            "source_agency_id": str(row["source_agency_id"] or ""),
+            "created_at": float(row["created_at"]),
+            "updated_at": float(row["updated_at"]),
+        }
+
+    @classmethod
+    def _normalize_fields(
+        cls,
+        payload: Dict[str, Any],
+        *,
+        existing: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Preset payload must be a JSON object.")
+        base = existing or {}
+        raw_name = payload.get("name") if "name" in payload else base.get("name", "")
+        name = str(raw_name or "").strip()[: cls.MAX_NAME_LEN]
+        if not name:
+            raise ValueError("Preset name is required.")
+
+        raw_desc = (
+            payload.get("description")
+            if "description" in payload
+            else base.get("description", "")
+        )
+        description = str(raw_desc or "").strip()[: cls.MAX_DESC_LEN]
+
+        raw_model = (
+            payload.get("base_model")
+            if "base_model" in payload
+            else base.get("base_model", "auto")
+        )
+        base_model = str(raw_model or "").strip()[: cls.MAX_MODEL_LEN] or "auto"
+
+        raw_prompt = (
+            payload.get("system_prompt")
+            if "system_prompt" in payload
+            else base.get("system_prompt", "")
+        )
+        system_prompt = str(raw_prompt or "").strip()[: cls.MAX_PROMPT_LEN]
+
+        raw_temp = (
+            payload.get("temperature")
+            if "temperature" in payload
+            else base.get("temperature", 0.3)
+        )
+        temperature = _sanitize_temperature(raw_temp, default=0.3)
+
+        raw_top_p = (
+            payload.get("top_p") if "top_p" in payload else base.get("top_p", 0.9)
+        )
+        top_p = _sanitize_top_p(raw_top_p, default=0.9)
+        if top_p is None:
+            top_p = 0.9
+
+        raw_max_tokens = (
+            payload.get("max_tokens")
+            if "max_tokens" in payload
+            else base.get("max_tokens", None)
+        )
+        max_tokens = _sanitize_bounded_int(raw_max_tokens, cap=131072, default=None)
+
+        raw_cols = (
+            payload.get("collection_ids")
+            if "collection_ids" in payload
+            else base.get("collection_ids", [])
+        )
+        collection_ids = cls._clean_str_list(raw_cols)
+
+        raw_mcps = (
+            payload.get("mcp_server_names")
+            if "mcp_server_names" in payload
+            else base.get("mcp_server_names", [])
+        )
+        mcp_server_names = cls._clean_str_list(raw_mcps)
+
+        raw_agency = (
+            payload.get("source_agency_id")
+            if "source_agency_id" in payload
+            else base.get("source_agency_id", "")
+        )
+        source_agency_id = str(raw_agency or "").strip()[: cls.MAX_AGENCY_ID_LEN]
+
+        return {
+            "name": name,
+            "description": description,
+            "base_model": base_model,
+            "system_prompt": system_prompt,
+            "temperature": temperature,
+            "top_p": top_p,
+            "max_tokens": max_tokens,
+            "collection_ids": collection_ids,
+            "mcp_server_names": mcp_server_names,
+            "source_agency_id": source_agency_id,
+        }
+
+    def list_presets(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM assistant_presets ORDER BY updated_at DESC, name ASC"
+                ).fetchall()
+                return [self._row_to_dict(r) for r in rows]
+            finally:
+                conn.close()
+
+    def get_preset(self, preset_id: str) -> Optional[Dict[str, Any]]:
+        pid = str(preset_id or "").strip()
+        if not pid or not _PRESET_ID_RE.match(pid):
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM assistant_presets WHERE id = ?", (pid,)
+                ).fetchone()
+                return self._row_to_dict(row) if row is not None else None
+            finally:
+                conn.close()
+
+    def create_preset(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        fields = self._normalize_fields(payload)
+        now = time.time()
+        preset_id = f"preset_{uuid.uuid4().hex[:12]}"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO assistant_presets (
+                        id, name, description, base_model, system_prompt,
+                        temperature, top_p, max_tokens, collection_ids,
+                        mcp_server_names, source_agency_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        preset_id,
+                        fields["name"],
+                        fields["description"],
+                        fields["base_model"],
+                        fields["system_prompt"],
+                        fields["temperature"],
+                        fields["top_p"],
+                        fields["max_tokens"],
+                        json.dumps(fields["collection_ids"]),
+                        json.dumps(fields["mcp_server_names"]),
+                        fields["source_agency_id"],
+                        now,
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "id": preset_id,
+            **fields,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    def update_preset(
+        self, preset_id: str, payload: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        pid = str(preset_id or "").strip()
+        if not pid or not _PRESET_ID_RE.match(pid):
+            raise ValueError("Invalid preset id.")
+        with self._lock:
+            existing = self.get_preset(pid)
+            if existing is None:
+                return None
+            fields = self._normalize_fields(payload, existing=existing)
+            now = time.time()
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE assistant_presets
+                    SET name = ?, description = ?, base_model = ?, system_prompt = ?,
+                        temperature = ?, top_p = ?, max_tokens = ?, collection_ids = ?,
+                        mcp_server_names = ?, source_agency_id = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        fields["name"],
+                        fields["description"],
+                        fields["base_model"],
+                        fields["system_prompt"],
+                        fields["temperature"],
+                        fields["top_p"],
+                        fields["max_tokens"],
+                        json.dumps(fields["collection_ids"]),
+                        json.dumps(fields["mcp_server_names"]),
+                        fields["source_agency_id"],
+                        now,
+                        pid,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            return {
+                "id": pid,
+                **fields,
+                "created_at": existing["created_at"],
+                "updated_at": now,
+            }
+
+    def delete_preset(self, preset_id: str) -> bool:
+        pid = str(preset_id or "").strip()
+        if not pid or not _PRESET_ID_RE.match(pid):
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM assistant_presets WHERE id = ?", (pid,))
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+
+_assistant_preset_store = _LazySingletonProxy(lambda: AssistantPresetStore())
 _stylometry_analyzer = _LazySingletonProxy(lambda: StylometryAnalyzer())
 _council_runner = _LazySingletonProxy(lambda: ModelCouncilRunner())
 _mcp_vault = _LazySingletonProxy(lambda: MCPVaultManager())
@@ -2757,8 +3115,10 @@ class ChatJobManager:
         prompt: str,
         model: str,
         user_record: Optional[Dict[str, Any]] = None,
+        *,
         compare_group_id: str = "",
         shared_user_turn_id: str = "",
+        ephemeral: bool = False,
     ) -> Dict[str, Any]:
         with self.lock:
             self._abort_events[task_id] = threading.Event()
@@ -2769,6 +3129,7 @@ class ChatJobManager:
                 "model": model,
                 "compare_group_id": str(compare_group_id or "").strip(),
                 "shared_user_turn_id": str(shared_user_turn_id or "").strip(),
+                "ephemeral": bool(ephemeral),
                 "status": "running",
                 "phase": "Grounding and reasoning in background...",
                 "created_at": time.time(),
@@ -2946,8 +3307,10 @@ class ChatJobManager:
                     "partial_text": partial_text,
                     "partial_thinking": partial_thinking,
                 }
-            if job.get("session_id") and (
-                partial_text.strip() or partial_thinking.strip()
+            if (
+                not job.get("ephemeral")
+                and job.get("session_id")
+                and (partial_text.strip() or partial_thinking.strip())
             ):
                 user_rec = dict(
                     job.get("user_record")
@@ -3208,17 +3571,27 @@ class ChatJobManager:
 
         data["messages"] = merged_messages
         if isinstance(meta_overrides, dict):
-            if meta_overrides.get("title") and data.get("title") in (
-                None,
-                "",
-                "Conversation",
-                "New Conversation",
+            if meta_overrides.get("title") and (
+                meta_overrides.get("force_title")
+                or data.get("title")
+                in (
+                    None,
+                    "",
+                    "Conversation",
+                    "New Conversation",
+                )
             ):
                 data["title"] = str(meta_overrides["title"])
+            if meta_overrides.get("createdAt"):
+                data["createdAt"] = str(meta_overrides["createdAt"])
             if meta_overrides.get("updatedAt"):
                 data["updatedAt"] = str(meta_overrides["updatedAt"])
             else:
                 data["updatedAt"] = ts_iso
+            if "pinned" in meta_overrides:
+                data["pinned"] = bool(meta_overrides["pinned"])
+            if "titleEdited" in meta_overrides:
+                data["titleEdited"] = bool(meta_overrides["titleEdited"])
         else:
             data["updatedAt"] = ts_iso
 
@@ -3242,6 +3615,8 @@ class ChatJobManager:
         dag: ConversationDAG,
         turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
         *,
+        meta_overrides: Optional[Dict[str, Any]] = None,
+        replace_existing_flat: bool = False,
         raise_on_error: bool = False,
     ) -> None:
         """Mirrors the DAG's active path to `{session_id}.json` while preserving rich message metadata."""
@@ -3254,7 +3629,7 @@ class ChatJobManager:
                 if not sess_file.is_relative_to(base):
                     return
                 existing_data: Optional[Dict[str, Any]] = None
-                if sess_file.is_file():
+                if not replace_existing_flat and sess_file.is_file():
                     try:
                         parsed = json.loads(sess_file.read_text(encoding="utf-8"))
                         if isinstance(parsed, dict):
@@ -3270,6 +3645,7 @@ class ChatJobManager:
                     dag,
                     existing_data=existing_data,
                     turn_records=turn_records,
+                    meta_overrides=meta_overrides,
                 )
                 self._atomic_write_json(sess_file, data)
         except Exception as e:
@@ -3283,6 +3659,8 @@ class ChatJobManager:
         dag: Optional[ConversationDAG] = None,
         *,
         turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        meta_overrides: Optional[Dict[str, Any]] = None,
+        replace_existing_flat: bool = False,
     ) -> bool:
         """Atomically compacts `{sid}_dag.json` and `{sid}.json`, removing WAL only after both succeed."""
         clean_sid = self._validate_session_id(session_id)
@@ -3302,7 +3680,9 @@ class ChatJobManager:
                     cached = self._get_cached_entry_locked(clean_sid)
 
             merged_records: Dict[str, Dict[str, Any]] = (
-                dict(cached.flat_records) if cached is not None else {}
+                {}
+                if replace_existing_flat
+                else (dict(cached.flat_records) if cached is not None else {})
             )
             if turn_records:
                 for tid, rec in turn_records.items():
@@ -3316,6 +3696,8 @@ class ChatJobManager:
                 session_id,
                 dag,
                 turn_records=merged_records if merged_records else None,
+                meta_overrides=meta_overrides,
+                replace_existing_flat=replace_existing_flat,
                 raise_on_error=True,
             )
             # 3. Remove WAL only after both atomic snapshot replacements succeeded
@@ -3329,12 +3711,17 @@ class ChatJobManager:
                             raise
                         time.sleep(0.02 * (attempt + 1))
 
+            flat_meta = (
+                dict(meta_overrides)
+                if replace_existing_flat and isinstance(meta_overrides, dict)
+                else (dict(cached.flat_meta) if cached is not None else {})
+            )
             entry = _CachedSessionEntry(
                 dag,
                 dag_stat=self._stat_sig(dag_path),
                 wal_stat=self._stat_sig(wal_path),
                 flat_stat=self._stat_sig(flat_path),
-                flat_meta=dict(cached.flat_meta) if cached is not None else {},
+                flat_meta=flat_meta,
                 flat_records=merged_records,
                 wal_entry_count=0,
                 wal_byte_size=0,
@@ -3349,6 +3736,8 @@ class ChatJobManager:
         *,
         turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
         force_compact: bool = False,
+        meta_overrides: Optional[Dict[str, Any]] = None,
+        replace_existing_flat: bool = False,
     ) -> bool:
         """Persists a DAG mutation via O(1) WAL append, compacting when thresholds are reached.
 
@@ -3365,7 +3754,11 @@ class ChatJobManager:
             is_initial = (not dag_path.is_file()) and (not wal_path.is_file())
             if force_compact or is_initial:
                 return self.compact_session(
-                    session_id, dag=dag, turn_records=turn_records
+                    session_id,
+                    dag=dag,
+                    turn_records=turn_records,
+                    meta_overrides=meta_overrides,
+                    replace_existing_flat=replace_existing_flat,
                 )
 
             cached = self._get_cached_entry_locked(clean_sid)
@@ -3429,6 +3822,523 @@ class ChatJobManager:
             ) or cached.wal_byte_size >= max(1, int(self._wal_max_bytes)):
                 return self.compact_session(session_id, dag=dag)
             return False
+
+    def _session_exists_on_disk(self, clean_sid: str) -> bool:
+        base = self.sessions_dir.resolve()
+        dag_path = (base / f"{clean_sid}_dag.json").resolve()
+        flat_path = (base / f"{clean_sid}.json").resolve()
+        wal_path = ConversationDAG.wal_path(base, clean_sid)
+        return (
+            (dag_path.is_relative_to(base) and dag_path.is_file())
+            or (flat_path.is_relative_to(base) and flat_path.is_file())
+            or (wal_path.is_relative_to(base) and wal_path.is_file())
+        )
+
+    def _allocate_unique_session_id(self, base_sid: str) -> str:
+        clean_base = self._validate_session_id(base_sid)
+        for idx in range(1, 1000):
+            candidate = f"{clean_base}_copy_{idx}"
+            if not self._session_exists_on_disk(candidate):
+                return candidate
+        return f"{clean_base}_{uuid.uuid4().hex[:8]}"
+
+    @staticmethod
+    def _normalize_import_iso_ts(raw_val: Any, fallback_iso: str) -> str:
+        if isinstance(raw_val, str) and raw_val.strip():
+            return raw_val.strip()
+        if isinstance(raw_val, (int, float)) and raw_val > 0:
+            ts = float(raw_val)
+            if ts > 1e12:
+                ts = ts / 1000.0
+            try:
+                return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+            except (OverflowError, OSError, ValueError):
+                return fallback_iso
+        return fallback_iso
+
+    @staticmethod
+    def _extract_chatgpt_node_message(
+        node_obj: Any,
+    ) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+        """Extracts (role, text, extra_record) from a ChatGPT mapping node, or None if skipped."""
+        if not isinstance(node_obj, dict):
+            return None
+        msg = node_obj.get("message")
+        if not isinstance(msg, dict):
+            return None
+        metadata = msg.get("metadata")
+        if isinstance(metadata, dict) and metadata.get(
+            "is_visually_hidden_from_conversation"
+        ):
+            return None
+        author = msg.get("author")
+        raw_role = (
+            str(author.get("role") or "").strip().lower()
+            if isinstance(author, dict)
+            else str(msg.get("role") or "").strip().lower()
+        )
+        content = msg.get("content")
+        text = ""
+        if isinstance(content, dict):
+            parts = content.get("parts")
+            if isinstance(parts, list):
+                collected: List[str] = []
+                for part in parts:
+                    if isinstance(part, str) and part.strip():
+                        collected.append(part)
+                    elif isinstance(part, dict):
+                        p_text = part.get("text")
+                        if isinstance(p_text, str) and p_text.strip():
+                            collected.append(p_text)
+                text = "\n".join(collected).strip()
+            elif isinstance(content.get("text"), str):
+                text = content["text"].strip()
+            elif isinstance(content.get("result"), str):
+                text = content["result"].strip()
+        elif isinstance(content, str):
+            text = content.strip()
+        if not text:
+            return None
+        if raw_role in ("system", "tool") and not text:
+            return None
+        if raw_role == "system":
+            # Skip ChatGPT system placeholder nodes from conversation turns
+            return None
+        role_norm = "user" if raw_role == "user" else "assistant"
+        extra: Dict[str, Any] = {}
+        if msg.get("create_time") is not None:
+            extra["timestamp"] = ChatJobManager._normalize_import_iso_ts(
+                msg.get("create_time"), time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            )
+        return role_norm, text, extra
+
+    @staticmethod
+    def _build_dag_from_tree_map(
+        session_id: str,
+        title: str,
+        raw_nodes: Dict[str, Dict[str, Any]],
+        current_node_id: Optional[str],
+        *,
+        mode: str,
+    ) -> Tuple[ConversationDAG, Dict[str, Dict[str, Any]]]:
+        """Builds a ConversationDAG preserving parent-child branches from ChatGPT or Open WebUI trees."""
+        valid_msgs: Dict[str, Tuple[str, str, Dict[str, Any]]] = {}
+        raw_parent: Dict[str, Optional[str]] = {}
+        raw_children: Dict[str, List[str]] = {}
+
+        for nid, node in raw_nodes.items():
+            if not isinstance(node, dict):
+                continue
+            sid_key = str(nid)
+            if mode == "chatgpt":
+                parent_id = node.get("parent")
+                ch = node.get("children")
+                extracted = ChatJobManager._extract_chatgpt_node_message(node)
+            else:
+                parent_id = node.get("parentId")
+                ch = node.get("childrenIds")
+                raw_role = str(node.get("role") or "").strip().lower()
+                raw_content = node.get("content")
+                text = (
+                    raw_content.strip()
+                    if isinstance(raw_content, str)
+                    else str(raw_content or "").strip()
+                )
+                if not text or raw_role == "system":
+                    extracted = None
+                else:
+                    role_norm = "user" if raw_role == "user" else "assistant"
+                    extra: Dict[str, Any] = {}
+                    if node.get("timestamp") is not None:
+                        extra["timestamp"] = ChatJobManager._normalize_import_iso_ts(
+                            node.get("timestamp"), time.strftime("%Y-%m-%dT%H:%M:%SZ")
+                        )
+                    extracted = (role_norm, text, extra)
+            raw_parent[sid_key] = str(parent_id) if parent_id is not None else None
+            raw_children[sid_key] = (
+                [str(c) for c in ch if c is not None] if isinstance(ch, list) else []
+            )
+            if extracted is not None:
+                valid_msgs[sid_key] = extracted
+
+        # Re-stitch valid nodes by skipping null/system placeholder ancestors
+        def nearest_valid_ancestor(nid: str) -> Optional[str]:
+            seen_anc: Set[str] = {nid}
+            cur = raw_parent.get(nid)
+            while cur and cur not in seen_anc:
+                seen_anc.add(cur)
+                if cur in valid_msgs:
+                    return cur
+                cur = raw_parent.get(cur)
+            return None
+
+        valid_parent: Dict[str, Optional[str]] = {}
+        valid_children: Dict[str, List[str]] = {nid: [] for nid in valid_msgs}
+        roots: List[str] = []
+
+        # Preserve order from raw_children traversal starting at raw roots
+        ordered_raw: List[str] = []
+        raw_roots = [
+            nid
+            for nid in raw_parent
+            if not raw_parent.get(nid) or raw_parent.get(nid) not in raw_parent
+        ]
+        seen_order: Set[str] = set()
+        queue: deque = deque(raw_roots)
+        while queue:
+            cur = queue.popleft()
+            if cur in seen_order:
+                continue
+            seen_order.add(cur)
+            ordered_raw.append(cur)
+            for child in raw_children.get(cur, ()):
+                if child not in seen_order and child in raw_parent:
+                    queue.append(child)
+        for nid in raw_parent:
+            if nid not in seen_order:
+                ordered_raw.append(nid)
+
+        for nid in ordered_raw:
+            if nid not in valid_msgs:
+                continue
+            anc = nearest_valid_ancestor(nid)
+            valid_parent[nid] = anc
+            if anc is None:
+                roots.append(nid)
+            else:
+                valid_children.setdefault(anc, []).append(nid)
+
+        dag = ConversationDAG(session_id)
+        turn_records: Dict[str, Dict[str, Any]] = {}
+        if not valid_msgs:
+            return dag, turn_records
+
+        # Determine active leaf node
+        active_leaf: Optional[str] = None
+        if current_node_id and str(current_node_id) in raw_parent:
+            cur = str(current_node_id)
+            seen_leaf: Set[str] = set()
+            while cur and cur not in seen_leaf:
+                seen_leaf.add(cur)
+                if cur in valid_msgs:
+                    active_leaf = cur
+                    break
+                cur = raw_parent.get(cur)
+        if active_leaf is None:
+            # Pick deepest leaf from first root
+            best_depth = -1
+            stack: List[Tuple[str, int]] = [(r, 0) for r in roots]
+            visited_depth: Set[str] = set()
+            while stack:
+                nid, depth = stack.pop()
+                if nid in visited_depth:
+                    continue
+                visited_depth.add(nid)
+                ch_list = valid_children.get(nid, [])
+                if not ch_list and depth >= best_depth:
+                    best_depth = depth
+                    active_leaf = nid
+                for child in ch_list:
+                    stack.append((child, depth + 1))
+            if active_leaf is None:
+                active_leaf = next(iter(valid_msgs.keys()))
+
+        # Build active path [root, ..., active_leaf]
+        active_path: List[str] = []
+        seen_ap: Set[str] = set()
+        cur_ap: Optional[str] = active_leaf
+        while cur_ap and cur_ap not in seen_ap and cur_ap in valid_msgs:
+            seen_ap.add(cur_ap)
+            active_path.append(cur_ap)
+            cur_ap = valid_parent.get(cur_ap)
+        active_path.reverse()
+        active_path_set = set(active_path)
+
+        main_label = (title or "Imported Chat").strip()[:120] or "Imported Chat"
+        main_branch = dag.spawn_branch(label=main_label, activate=True)
+        node_to_turn_id: Dict[str, str] = {}
+
+        prev_turn_id: Optional[str] = None
+        for nid in active_path:
+            role, text, extra = valid_msgs[nid]
+            turn = dag.append_turn(
+                main_branch.topic_id,
+                role,
+                text,
+                parent_turn_id=prev_turn_id,
+            )
+            node_to_turn_id[nid] = turn.turn_id
+            if extra:
+                turn_records[turn.turn_id] = dict(extra)
+            prev_turn_id = turn.turn_id
+
+        # Recursively add alternate branches as forked TopicBranches
+        branch_counter = 1
+
+        def populate_alt_subtree(
+            start_nid: str,
+            parent_dag_turn_id: Optional[str],
+            visited_nodes: Set[str],
+        ) -> None:
+            nonlocal branch_counter
+            if start_nid in visited_nodes or start_nid not in valid_msgs:
+                return
+            branch_counter += 1
+            first_role, first_text, _ = valid_msgs[start_nid]
+            snippet = re.sub(r"\s+", " ", first_text).strip()[:36]
+            alt_label = (
+                f"Branch {branch_counter}: {snippet}"
+                if snippet
+                else f"Branch {branch_counter}"
+            )
+            if parent_dag_turn_id and parent_dag_turn_id in dag.turns:
+                alt_branch = dag.fork_from_turn(
+                    parent_dag_turn_id, label=alt_label, activate=False
+                )
+            else:
+                alt_branch = dag.spawn_branch(label=alt_label, activate=False)
+
+            cur_id: Optional[str] = start_nid
+            cur_parent_turn = parent_dag_turn_id
+            while cur_id and cur_id not in visited_nodes and cur_id in valid_msgs:
+                visited_nodes.add(cur_id)
+                role, text, extra = valid_msgs[cur_id]
+                t_node = dag.append_turn(
+                    alt_branch.topic_id,
+                    role,
+                    text,
+                    parent_turn_id=cur_parent_turn,
+                )
+                node_to_turn_id[cur_id] = t_node.turn_id
+                if extra:
+                    turn_records[t_node.turn_id] = dict(extra)
+                cur_parent_turn = t_node.turn_id
+
+                next_children = [
+                    c for c in valid_children.get(cur_id, []) if c not in visited_nodes
+                ]
+                if not next_children:
+                    break
+                primary_next = next_children[0]
+                for sibling_next in next_children[1:]:
+                    populate_alt_subtree(sibling_next, cur_parent_turn, visited_nodes)
+                cur_id = primary_next
+
+        visited_all: Set[str] = set(active_path_set)
+        for nid in active_path:
+            p_turn_id = node_to_turn_id.get(nid)
+            for child_nid in valid_children.get(nid, []):
+                if child_nid not in visited_all:
+                    populate_alt_subtree(child_nid, p_turn_id, visited_all)
+
+        for alt_root in roots:
+            if alt_root not in visited_all:
+                populate_alt_subtree(alt_root, None, visited_all)
+
+        dag.switch_active_branch(main_branch.topic_id)
+        return dag, turn_records
+
+    def build_dag_from_import_item(
+        self, session_id: str, item: Dict[str, Any]
+    ) -> Tuple[ConversationDAG, Dict[str, Dict[str, Any]], Dict[str, Any]]:
+        """Converts an imported HUGUR, Open WebUI, or ChatGPT session payload into a ConversationDAG."""
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        nested_chat = item.get("chat") if isinstance(item.get("chat"), dict) else {}
+        raw_title = (
+            item.get("title") or nested_chat.get("title") or "Imported Conversation"
+        )
+        title = str(raw_title).strip() or "Imported Conversation"
+        created_at = self._normalize_import_iso_ts(
+            item.get("createdAt")
+            or item.get("created_at")
+            or item.get("create_time")
+            or nested_chat.get("timestamp"),
+            now_iso,
+        )
+        updated_at = self._normalize_import_iso_ts(
+            item.get("updatedAt")
+            or item.get("updated_at")
+            or item.get("update_time")
+            or created_at,
+            created_at,
+        )
+        meta_overrides: Dict[str, Any] = {
+            "title": title,
+            "force_title": True,
+            "createdAt": created_at,
+            "updatedAt": updated_at,
+            "pinned": bool(item.get("pinned", False)),
+            "titleEdited": bool(item.get("titleEdited", True)),
+        }
+
+        # 1. ChatGPT mapping tree
+        mapping = item.get("mapping")
+        if isinstance(mapping, dict) and mapping:
+            dag, turn_records = self._build_dag_from_tree_map(
+                session_id,
+                title,
+                mapping,
+                item.get("current_node"),
+                mode="chatgpt",
+            )
+            return dag, turn_records, meta_overrides
+
+        # 2. Open WebUI history.messages tree
+        history_obj = (
+            nested_chat.get("history")
+            if isinstance(nested_chat.get("history"), dict)
+            else (
+                item.get("history") if isinstance(item.get("history"), dict) else None
+            )
+        )
+        if (
+            isinstance(history_obj, dict)
+            and isinstance(history_obj.get("messages"), dict)
+            and history_obj["messages"]
+        ):
+            dag, turn_records = self._build_dag_from_tree_map(
+                session_id,
+                title,
+                history_obj["messages"],
+                history_obj.get("currentId"),
+                mode="open_webui",
+            )
+            return dag, turn_records, meta_overrides
+
+        # 3. Flat messages list (HUGUR native single/backup or Open WebUI flat messages)
+        raw_messages = item.get("messages")
+        if not isinstance(raw_messages, list) and isinstance(
+            nested_chat.get("messages"), list
+        ):
+            raw_messages = nested_chat.get("messages")
+        if not isinstance(raw_messages, list):
+            raw_messages = []
+
+        dag = ConversationDAG(session_id)
+        turn_records: Dict[str, Dict[str, Any]] = {}
+        main_branch = dag.spawn_branch(
+            label=title[:120] or "Imported Chat", activate=True
+        )
+        prev_tid: Optional[str] = None
+        for msg in raw_messages:
+            if not isinstance(msg, dict):
+                continue
+            raw_role = (
+                str(msg.get("role") or ("user" if msg.get("is_user") else "assistant"))
+                .strip()
+                .lower()
+            )
+            if raw_role == "system":
+                continue
+            role_norm = "user" if raw_role == "user" else "assistant"
+            raw_text = (
+                msg.get("text")
+                if msg.get("text") is not None
+                else (msg.get("content") or "")
+            )
+            text = str(raw_text).strip()
+            if not text:
+                continue
+            turn = dag.append_turn(
+                main_branch.topic_id,
+                role_norm,
+                text,
+                parent_turn_id=prev_tid,
+            )
+            extra_rec: Dict[str, Any] = {}
+            for keep_key in ("timestamp", "thinking", "model", "sources"):
+                if msg.get(keep_key) is not None:
+                    extra_rec[keep_key] = msg[keep_key]
+            if extra_rec:
+                turn_records[turn.turn_id] = extra_rec
+            prev_tid = turn.turn_id
+
+        return dag, turn_records, meta_overrides
+
+    def import_sessions_batch(
+        self,
+        sessions: List[Dict[str, Any]],
+        *,
+        conflict_mode: str = "skip",
+    ) -> Dict[str, Any]:
+        """Validates, converts, and persists imported sessions under `self.sessions_dir`."""
+        mode = str(conflict_mode or "skip").strip().lower()
+        if mode not in ("skip", "keep_both", "overwrite"):
+            raise ValueError(
+                "Invalid conflict_mode. Expected 'skip', 'keep_both', or 'overwrite'."
+            )
+        if not isinstance(sessions, list) or len(sessions) == 0:
+            raise ValueError("At least one session is required for import.")
+        if len(sessions) > 500:
+            raise ValueError(
+                "Import batch exceeds maximum of 500 sessions per request."
+            )
+
+        # Pre-validate all session IDs fail-closed before writing anything to disk
+        validated_items: List[Tuple[str, Dict[str, Any]]] = []
+        for idx, item in enumerate(sessions):
+            if not isinstance(item, dict):
+                raise ValueError(f"Session entry at index {idx} must be an object.")
+            if str(item.get("type") or "").strip().lower() == "folder":
+                continue
+            raw_id = item.get("id") or item.get("conversation_id")
+            if raw_id is None or not str(raw_id).strip():
+                raw_id = f"import_{uuid.uuid4().hex[:10]}"
+            clean_sid = self._validate_session_id(str(raw_id))
+            validated_items.append((clean_sid, item))
+
+        imported_results: List[Dict[str, Any]] = []
+        skipped_results: List[Dict[str, Any]] = []
+        errors: List[Dict[str, Any]] = []
+
+        for clean_sid, item in validated_items:
+            exists = self._session_exists_on_disk(clean_sid)
+            target_sid = clean_sid
+            if exists:
+                if mode == "skip":
+                    skipped_results.append(
+                        {"id": clean_sid, "reason": "duplicate_skipped"}
+                    )
+                    continue
+                if mode == "keep_both":
+                    target_sid = self._allocate_unique_session_id(clean_sid)
+                elif mode == "overwrite":
+                    self.invalidate_session_cache(clean_sid)
+
+            try:
+                dag, turn_records, meta_overrides = self.build_dag_from_import_item(
+                    target_sid, item
+                )
+                self.persist_session_mutation(
+                    target_sid,
+                    dag,
+                    turn_records=turn_records if turn_records else None,
+                    force_compact=True,
+                    meta_overrides=meta_overrides,
+                    replace_existing_flat=True,
+                )
+                imported_results.append(
+                    {
+                        "original_id": clean_sid,
+                        "id": target_sid,
+                        "title": meta_overrides.get("title") or "Imported Conversation",
+                        "message_count": len(dag.get_active_path()),
+                        "branch_count": max(1, len(dag.branches)),
+                    }
+                )
+            except ValueError as exc:
+                errors.append({"id": clean_sid, "error": str(exc)})
+
+        return {
+            "success": len(errors) == 0 or len(imported_results) > 0,
+            "conflict_mode": mode,
+            "imported": imported_results,
+            "skipped": skipped_results,
+            "errors": errors,
+            "imported_count": len(imported_results),
+            "skipped_count": len(skipped_results),
+            "error_count": len(errors),
+        }
 
     def compact_all_sessions(self) -> int:
         """Compacts all sessions with uncompacted WAL entries in `self.sessions_dir`."""
@@ -3854,6 +4764,166 @@ class ChatJobManager:
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
         return dag_meta
+
+    def promote_ephemeral_session(
+        self,
+        session_id: str,
+        messages: List[Dict[str, Any]],
+        *,
+        title: str = "",
+        created_at: str = "",
+        updated_at: str = "",
+    ) -> Dict[str, Any]:
+        """Atomically promotes an in-memory temporary chat session to disk storage.
+
+        Writes `{session_id}_dag.json`, `{session_id}_dag.wal.jsonl`, and
+        `{session_id}.json`, preserving turn order, timestamps, and model
+        metadata without duplicating user messages.
+        """
+        clean_sid = self._validate_session_id(session_id)
+        if not isinstance(messages, list):
+            raise ValueError("messages must be a list")
+        if len(messages) > 2000:
+            raise ValueError("messages exceeds maximum supported length (2000)")
+
+        with self.get_session_lock(clean_sid):
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            base = self.sessions_dir.resolve()
+            dag_path = (base / f"{clean_sid}_dag.json").resolve()
+            flat_path = (base / f"{clean_sid}.json").resolve()
+            wal_path = ConversationDAG.wal_path(base, clean_sid)
+            if (
+                not dag_path.is_relative_to(base)
+                or not flat_path.is_relative_to(base)
+                or not wal_path.is_relative_to(base)
+            ):
+                raise ValueError("Session path escapes sessions directory")
+
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            resolved_created = str(created_at or "").strip() or now_iso
+            resolved_updated = str(updated_at or "").strip() or now_iso
+
+            dag = ConversationDAG(session_id=clean_sid)
+            branch = dag.spawn_branch(
+                label=str(title or "Main").strip() or "Main", activate=True
+            )
+            tid = branch.topic_id
+
+            turn_records: Dict[str, Dict[str, Any]] = {}
+            normalized_messages: List[Dict[str, Any]] = []
+            parent_id: Any = None
+
+            for raw_msg in messages:
+                if not isinstance(raw_msg, dict):
+                    continue
+                role = str(raw_msg.get("role") or "").strip().lower()
+                if role not in ("user", "assistant"):
+                    continue
+                text = str(raw_msg.get("text") or raw_msg.get("content") or "")
+                rec: Dict[str, Any] = dict(raw_msg)
+                rec["role"] = role
+                rec["text"] = text
+                if not rec.get("timestamp"):
+                    rec["timestamp"] = time.strftime("%I:%M %p")
+
+                if text.strip():
+                    distilled = (
+                        extract_distilled_conclusion(text)
+                        if role == "assistant"
+                        else ""
+                    )
+                    turn = dag.append_turn(
+                        tid,
+                        role,
+                        text,
+                        distilled_conclusion=distilled,
+                        uses_workspace=bool(rec.get("workspace_attached")),
+                        parent_turn_id=parent_id,
+                    )
+                    parent_id = turn.turn_id
+                    rec["dagTurnId"] = turn.turn_id
+                    rec["topic_id"] = tid
+                    turn_records[turn.turn_id] = dict(rec)
+                normalized_messages.append(rec)
+
+            resolved_title = str(title or "").strip()
+            if resolved_title in (
+                "",
+                "Temporary Chat",
+                "New Conversation",
+                "Conversation",
+            ):
+                first_user_txt = next(
+                    (
+                        str(m.get("text") or "").strip()
+                        for m in normalized_messages
+                        if m.get("role") == "user" and str(m.get("text") or "").strip()
+                    ),
+                    "",
+                )
+                if first_user_txt:
+                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user_txt).strip()
+                    resolved_title = (
+                        (clean_t[:28] + "...")
+                        if len(clean_t) > 28
+                        else (clean_t or "Conversation")
+                    )
+                else:
+                    resolved_title = "New Conversation"
+
+            # 1. Atomically write `{sid}_dag.json`
+            dag.save(self.sessions_dir, remove_wal=False)
+
+            # 2. Atomically write `{sid}.json` preserving exact message order & metadata
+            flat_payload: Dict[str, Any] = {
+                "id": clean_sid,
+                "title": resolved_title,
+                "createdAt": resolved_created,
+                "updatedAt": resolved_updated,
+                "ephemeral": False,
+                "messages": normalized_messages,
+            }
+            self._atomic_write_json(flat_path, flat_payload)
+
+            # 3. Write WAL journal entry (`{sid}_dag.wal.jsonl`) so WAL persistence is initialized
+            wal_file, written_bytes = dag.append_wal_delta(
+                self.sessions_dir,
+                flat_records=turn_records,
+                title=resolved_title,
+                updated_at=resolved_updated,
+            )
+
+            new_wal_stat = self._stat_sig(wal_file)
+            entry = _CachedSessionEntry(
+                dag,
+                dag_stat=self._stat_sig(dag_path),
+                wal_stat=new_wal_stat,
+                flat_stat=self._stat_sig(flat_path),
+                flat_meta={
+                    "title": resolved_title,
+                    "createdAt": resolved_created,
+                    "updatedAt": resolved_updated,
+                },
+                flat_records=turn_records,
+                wal_entry_count=1,
+                wal_byte_size=(
+                    new_wal_stat[1] if new_wal_stat is not None else written_bytes
+                ),
+            )
+            self._store_cached_entry_locked(clean_sid, entry)
+
+            tree_snap = dag.serialize_tree_response(include_turns=False)
+            return {
+                "success": True,
+                "session_id": clean_sid,
+                "title": resolved_title,
+                "ephemeral": False,
+                "promoted_messages": len(normalized_messages),
+                "promoted_turns": len(dag.turns),
+                "topic_id": tid,
+                "branches": tree_snap.get("branches", []),
+                "active_path": tree_snap.get("active_path", []),
+            }
 
     def load_session_history(
         self, session_id: str, max_messages: int = 20
@@ -4477,6 +5547,483 @@ def _resolve_hw_resource_profile(
     return _get_saved_hw_resource_profile() if fallback_to_saved else "auto_balanced"
 
 
+_ALLOWED_LOAD_CONFIG_KV_DTYPES = ("f16", "q8_0", "q4_0")
+_MAX_LOAD_CONFIG_IDLE_TTL_MINUTES = 10080
+
+
+def _resolve_gguf_model_metadata(model_name: str) -> Tuple[Optional[Path], float]:
+    """Resolves a local GGUF model name to (gguf_path, size_gb) across installed and indexed libraries."""
+    clean = str(model_name or "").strip()
+    if not clean:
+        return None, 4.0
+    try:
+        mgr = _get_active_sidecar_manager()
+        for entry in mgr.list_installed_gguf_models():
+            if _model_names_match(str(entry.get("name") or ""), clean):
+                p = Path(str(entry.get("path") or ""))
+                sz = float(entry.get("size_gb") or entry.get("file_size_gb") or 0.0)
+                if sz <= 0.0 and p.is_file():
+                    sz = max(0.1, round(p.stat().st_size / (1024**3), 2))
+                return (p if p.is_file() else None), (sz if sz > 0.0 else 4.0)
+    except Exception:
+        _log.debug(
+            "_resolve_gguf_model_metadata installed lookup suppressed", exc_info=True
+        )
+    try:
+        for entry in _gguf_indexer.list_indexed_models():
+            if _model_names_match(str(entry.get("name") or ""), clean):
+                p = Path(str(entry.get("path") or ""))
+                sz = float(entry.get("size_gb") or 0.0)
+                if sz <= 0.0 and p.is_file():
+                    sz = max(0.1, round(p.stat().st_size / (1024**3), 2))
+                return (p if p.is_file() else None), (sz if sz > 0.0 else 4.0)
+    except Exception:
+        _log.debug(
+            "_resolve_gguf_model_metadata indexed lookup suppressed", exc_info=True
+        )
+    try:
+        local_models, _ = get_all_installed_local_models()
+        for entry in local_models:
+            if _model_names_match(str(entry.get("name") or ""), clean):
+                p_raw = entry.get("path")
+                p = Path(str(p_raw)) if p_raw else None
+                sz = float(entry.get("size_gb") or entry.get("file_size_gb") or 0.0)
+                if sz <= 0.0 and p is not None and p.is_file():
+                    sz = max(0.1, round(p.stat().st_size / (1024**3), 2))
+                return (p if (p is not None and p.is_file()) else None), (
+                    sz if sz > 0.0 else 4.0
+                )
+    except Exception:
+        _log.debug(
+            "_resolve_gguf_model_metadata local lookup suppressed", exc_info=True
+        )
+    return None, 4.0
+
+
+def _lookup_saved_model_load_override(
+    cfg_d: Dict[str, Any], model_name: str
+) -> Tuple[str, Dict[str, Any]]:
+    """Returns (matched_key, override_dict) for model_name in cfg_d['model_load_configs']."""
+    mlc = cfg_d.get("model_load_configs")
+    if not isinstance(mlc, dict):
+        return model_name, {}
+    if model_name in mlc and isinstance(mlc[model_name], dict):
+        return model_name, dict(mlc[model_name])
+    clean_low = model_name.strip().lower()
+    stem_low = clean_low[:-5] if clean_low.endswith(".gguf") else clean_low
+    for k, v in mlc.items():
+        if not isinstance(v, dict):
+            continue
+        k_low = str(k).strip().lower()
+        k_stem = k_low[:-5] if k_low.endswith(".gguf") else k_low
+        if k_low == clean_low or k_stem == stem_low:
+            return str(k), dict(v)
+    return model_name, {}
+
+
+def _build_effective_load_config_response(
+    model_name: str,
+    cfg_d: Dict[str, Any],
+    saved_override: Dict[str, Any],
+    solved: Dict[str, Any],
+    prof: str,
+    *,
+    preview_overrides: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    defaults_ttl = cfg_d.get("default_idle_ttl_minutes")
+    default_ttl_min = (
+        int(defaults_ttl)
+        if isinstance(defaults_ttl, int) and not isinstance(defaults_ttl, bool)
+        else 5
+    )
+    defaults_evict = cfg_d.get("default_auto_evict")
+    default_auto_evict = (
+        bool(defaults_evict) if isinstance(defaults_evict, bool) else True
+    )
+    active_ovr = preview_overrides if preview_overrides is not None else saved_override
+    eff_ttl = (
+        int(active_ovr["idle_ttl_minutes"])
+        if "idle_ttl_minutes" in active_ovr
+        and active_ovr["idle_ttl_minutes"] is not None
+        else default_ttl_min
+    )
+    eff_auto_evict = (
+        bool(active_ovr["auto_evict"])
+        if "auto_evict" in active_ovr and active_ovr["auto_evict"] is not None
+        else default_auto_evict
+    )
+    arch_d = solved.get("arch") if isinstance(solved.get("arch"), dict) else {}
+    total_layers = int(arch_d.get("num_layers") or 32)
+    native_ctx = int(arch_d.get("native_ctx") or 32768)
+    eff_ngl = int(
+        solved.get("offload_layers_actual")
+        if solved.get("offload_layers_actual") is not None
+        else min(total_layers, int(solved.get("n_gpu_layers") or 0))
+    )
+    eff_kv_k = str(solved.get("kv_cache_k") or solved.get("kv_dtype") or "q8_0")
+    eff_kv_v = str(solved.get("kv_cache_v") or solved.get("kv_dtype") or "q8_0")
+    return {
+        "success": True,
+        "model": model_name,
+        "hw_resource_profile": prof,
+        "has_custom_override": bool(saved_override),
+        "saved_override": dict(saved_override),
+        "defaults": {
+            "idle_ttl_minutes": default_ttl_min,
+            "auto_evict": default_auto_evict,
+        },
+        "effective": {
+            "ctx_size": int(solved.get("recommended_ctx_size") or 4096),
+            "native_ctx": native_ctx,
+            "n_gpu_layers": eff_ngl,
+            "total_layers": total_layers,
+            "kv_cache_k": eff_kv_k,
+            "kv_cache_v": eff_kv_v,
+            "flash_attention": bool(solved.get("flash_attention", True)),
+            "offload_kv_cache_to_gpu": bool(solved.get("kv_on_gpu", True)),
+            "idle_ttl_minutes": eff_ttl,
+            "auto_evict": eff_auto_evict,
+        },
+        "fit": solved,
+    }
+
+
+def _handle_get_model_load_config(
+    query_params: Dict[str, List[str]],
+) -> Tuple[int, Dict[str, Any]]:
+    """Handles GET /api/models/load_config with optional live VRAM fit preview params."""
+    try:
+        cfg_d = load_user_config(get_user_config_path())
+    except Exception:
+        _log.debug(
+            "_handle_get_model_load_config load_user_config suppressed", exc_info=True
+        )
+        cfg_d = {}
+
+    prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
+    model_name = str((query_params.get("model") or [""])[0] or "").strip()
+    if not model_name:
+        defaults_ttl = cfg_d.get("default_idle_ttl_minutes")
+        default_ttl_min = (
+            int(defaults_ttl)
+            if isinstance(defaults_ttl, int) and not isinstance(defaults_ttl, bool)
+            else 5
+        )
+        defaults_evict = cfg_d.get("default_auto_evict")
+        default_auto_evict = (
+            bool(defaults_evict) if isinstance(defaults_evict, bool) else True
+        )
+        return 200, {
+            "success": True,
+            "hw_resource_profile": prof,
+            "defaults": {
+                "idle_ttl_minutes": default_ttl_min,
+                "auto_evict": default_auto_evict,
+            },
+            "model_load_configs": dict(cfg_d.get("model_load_configs") or {}),
+        }
+
+    ok_m, err_m = _validate_model_name_param(model_name)
+    if not ok_m:
+        return 400, {"success": False, "error": err_m}
+
+    _, saved_override = _lookup_saved_model_load_override(cfg_d, model_name)
+    preview_ovr: Dict[str, Any] = dict(saved_override)
+
+    def _qp(key: str) -> Optional[str]:
+        vals = query_params.get(key)
+        if not vals:
+            return None
+        raw = str(vals[0] or "").strip()
+        return raw if raw != "" else None
+
+    raw_ctx = _qp("ctx_size")
+    if raw_ctx is not None:
+        try:
+            preview_ovr["ctx_size"] = int(raw_ctx)
+        except ValueError:
+            return 400, {"success": False, "error": "'ctx_size' must be an integer"}
+    raw_ngl = _qp("n_gpu_layers")
+    if raw_ngl is not None:
+        try:
+            preview_ovr["n_gpu_layers"] = int(raw_ngl)
+        except ValueError:
+            return 400, {"success": False, "error": "'n_gpu_layers' must be an integer"}
+    for kv_key in ("kv_cache_k", "kv_cache_v"):
+        raw_kv = _qp(kv_key)
+        if raw_kv is not None:
+            kv_low = raw_kv.lower()
+            if kv_low not in _ALLOWED_LOAD_CONFIG_KV_DTYPES:
+                return 400, {
+                    "success": False,
+                    "error": f"Unsupported {kv_key} '{kv_low}'; must be one of {_ALLOWED_LOAD_CONFIG_KV_DTYPES}",
+                }
+            preview_ovr[kv_key] = kv_low
+    for bool_key in ("flash_attention", "offload_kv_cache_to_gpu"):
+        raw_b = _qp(bool_key)
+        if raw_b is not None:
+            low_b = raw_b.lower()
+            if low_b in ("1", "true", "yes", "on"):
+                preview_ovr[bool_key] = True
+            elif low_b in ("0", "false", "no", "off"):
+                preview_ovr[bool_key] = False
+            else:
+                return 400, {
+                    "success": False,
+                    "error": f"'{bool_key}' must be a boolean",
+                }
+
+    gguf_path, size_gb = _resolve_gguf_model_metadata(model_name)
+    snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
+    try:
+        solved = model_resource_manager.solve_optimal_runtime_profile(
+            model_name=model_name,
+            weight_gb=size_gb,
+            hw_snapshot=snap,
+            gguf_path=gguf_path,
+            profile=prof,
+            overrides=preview_ovr or None,
+        )
+    except ValueError as exc:
+        return 400, {"success": False, "error": str(exc)}
+
+    return 200, _build_effective_load_config_response(
+        model_name,
+        cfg_d,
+        saved_override,
+        solved,
+        prof,
+        preview_overrides=preview_ovr,
+    )
+
+
+def _handle_post_model_load_config(
+    body: Dict[str, Any],
+) -> Tuple[int, Dict[str, Any]]:
+    """Handles POST /api/models/load_config to validate, clamp, persist, and optionally reload."""
+    if not isinstance(body, dict):
+        return 400, {"success": False, "error": "Request body must be a JSON object"}
+
+    cfg_p = get_user_config_path()
+    try:
+        cfg_d = load_user_config(cfg_p)
+    except Exception:
+        _log.debug(
+            "_handle_post_model_load_config load_user_config suppressed", exc_info=True
+        )
+        cfg_d = {
+            "schema_version": 1,
+            "allowed_models": [],
+            "preferred_models": {},
+            "privacy_mode": "local-only",
+        }
+
+    # Optional global defaults update
+    defaults_in = body.get("defaults")
+    if isinstance(defaults_in, dict):
+        if (
+            "idle_ttl_minutes" in defaults_in
+            and defaults_in["idle_ttl_minutes"] is not None
+        ):
+            v = defaults_in["idle_ttl_minutes"]
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, int)
+                or v < 0
+                or v > _MAX_LOAD_CONFIG_IDLE_TTL_MINUTES
+            ):
+                return 400, {
+                    "success": False,
+                    "error": f"defaults.idle_ttl_minutes must be an integer between 0 and {_MAX_LOAD_CONFIG_IDLE_TTL_MINUTES}",
+                }
+            cfg_d["default_idle_ttl_minutes"] = v
+        if "auto_evict" in defaults_in and defaults_in["auto_evict"] is not None:
+            if not isinstance(defaults_in["auto_evict"], bool):
+                return 400, {
+                    "success": False,
+                    "error": "defaults.auto_evict must be a boolean",
+                }
+            cfg_d["default_auto_evict"] = defaults_in["auto_evict"]
+
+    model_name = str(body.get("model") or "").strip()
+    reset_flag = bool(body.get("reset", False))
+    load_now = bool(body.get("load_now", False) or body.get("reload", False))
+    prof = _get_saved_hw_resource_profile()
+
+    if not model_name:
+        try:
+            save_user_config(cfg_d, cfg_p)
+        except Exception as exc:
+            _log.warning("Failed to save global load config defaults: %s", exc)
+            return 500, {"success": False, "error": f"Failed to persist config: {exc}"}
+        return 200, {
+            "success": True,
+            "hw_resource_profile": prof,
+            "defaults": {
+                "idle_ttl_minutes": int(cfg_d.get("default_idle_ttl_minutes", 5)),
+                "auto_evict": bool(cfg_d.get("default_auto_evict", True)),
+            },
+        }
+
+    ok_m, err_m = _validate_model_name_param(model_name)
+    if not ok_m:
+        return 400, {"success": False, "error": err_m}
+
+    gguf_path, size_gb = _resolve_gguf_model_metadata(model_name)
+    try:
+        arch = model_resource_manager.resolve_model_arch(
+            model_name, gguf_path=gguf_path, weight_gb=size_gb, strict_gguf=False
+        )
+    except Exception:
+        _log.debug(
+            "_handle_post_model_load_config resolve_model_arch fallback", exc_info=True
+        )
+        arch = None
+    native_ctx = int(arch.native_ctx) if arch is not None else 32768
+    total_layers = int(arch.num_layers) if arch is not None else 32
+
+    mlc = dict(cfg_d.get("model_load_configs") or {})
+    matched_key, _ = _lookup_saved_model_load_override(cfg_d, model_name)
+
+    if reset_flag:
+        mlc.pop(matched_key, None)
+        mlc.pop(model_name, None)
+        saved_override: Dict[str, Any] = {}
+    else:
+        raw_cfg = body.get("config")
+        if raw_cfg is None:
+            raw_cfg = body.get("overrides")
+        if raw_cfg is None:
+            raw_cfg = {
+                k: body[k]
+                for k in (
+                    "ctx_size",
+                    "n_gpu_layers",
+                    "kv_cache_k",
+                    "kv_cache_v",
+                    "flash_attention",
+                    "offload_kv_cache_to_gpu",
+                    "idle_ttl_minutes",
+                    "auto_evict",
+                )
+                if k in body
+            }
+        if not isinstance(raw_cfg, dict):
+            return 400, {"success": False, "error": "'config' must be a JSON object"}
+
+        cleaned: Dict[str, Any] = {}
+        allowed_keys = {
+            "ctx_size",
+            "n_gpu_layers",
+            "kv_cache_k",
+            "kv_cache_v",
+            "flash_attention",
+            "offload_kv_cache_to_gpu",
+            "idle_ttl_minutes",
+            "auto_evict",
+        }
+        unknown_keys = set(raw_cfg.keys()) - allowed_keys
+        if unknown_keys:
+            return 400, {
+                "success": False,
+                "error": f"Unknown load config keys rejected: {sorted(list(unknown_keys))}",
+            }
+
+        if "ctx_size" in raw_cfg and raw_cfg["ctx_size"] is not None:
+            v = raw_cfg["ctx_size"]
+            if isinstance(v, bool) or not isinstance(v, int):
+                return 400, {"success": False, "error": "'ctx_size' must be an integer"}
+            cleaned["ctx_size"] = max(512, min(native_ctx, int(v)))
+
+        if "n_gpu_layers" in raw_cfg and raw_cfg["n_gpu_layers"] is not None:
+            v = raw_cfg["n_gpu_layers"]
+            if isinstance(v, bool) or not isinstance(v, int):
+                return 400, {
+                    "success": False,
+                    "error": "'n_gpu_layers' must be an integer",
+                }
+            cleaned["n_gpu_layers"] = max(0, min(total_layers, int(v)))
+
+        for kv_field in ("kv_cache_k", "kv_cache_v"):
+            if kv_field in raw_cfg and raw_cfg[kv_field] is not None:
+                v = raw_cfg[kv_field]
+                if (
+                    not isinstance(v, str)
+                    or v.strip().lower() not in _ALLOWED_LOAD_CONFIG_KV_DTYPES
+                ):
+                    return 400, {
+                        "success": False,
+                        "error": f"Unsupported {kv_field} '{v}'; must be one of {_ALLOWED_LOAD_CONFIG_KV_DTYPES}",
+                    }
+                cleaned[kv_field] = v.strip().lower()
+
+        for bool_field in ("flash_attention", "offload_kv_cache_to_gpu", "auto_evict"):
+            if bool_field in raw_cfg and raw_cfg[bool_field] is not None:
+                if not isinstance(raw_cfg[bool_field], bool):
+                    return 400, {
+                        "success": False,
+                        "error": f"'{bool_field}' must be a boolean",
+                    }
+                cleaned[bool_field] = raw_cfg[bool_field]
+
+        if "idle_ttl_minutes" in raw_cfg and raw_cfg["idle_ttl_minutes"] is not None:
+            v = raw_cfg["idle_ttl_minutes"]
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, int)
+                or v < 0
+                or v > _MAX_LOAD_CONFIG_IDLE_TTL_MINUTES
+            ):
+                return 400, {
+                    "success": False,
+                    "error": f"'idle_ttl_minutes' must be an integer between 0 and {_MAX_LOAD_CONFIG_IDLE_TTL_MINUTES}",
+                }
+            cleaned["idle_ttl_minutes"] = int(v)
+
+        if matched_key != model_name:
+            mlc.pop(matched_key, None)
+        if cleaned:
+            mlc[model_name] = cleaned
+        else:
+            mlc.pop(model_name, None)
+        saved_override = dict(cleaned)
+
+    cfg_d["model_load_configs"] = mlc
+    try:
+        save_user_config(cfg_d, cfg_p)
+    except Exception as exc:
+        _log.warning(
+            "Failed to save per-model load config for '%s': %s", model_name, exc
+        )
+        return 500, {"success": False, "error": f"Failed to persist config: {exc}"}
+
+    snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
+    solved = model_resource_manager.solve_optimal_runtime_profile(
+        model_name=model_name,
+        weight_gb=size_gb,
+        hw_snapshot=snap,
+        gguf_path=gguf_path,
+        profile=prof,
+        overrides=saved_override or None,
+    )
+    resp = _build_effective_load_config_response(
+        model_name, cfg_d, saved_override, solved, prof
+    )
+    reloading = False
+    if load_now:
+        set_current_model(model_name)
+        reloading = _start_async_model_preload(model_name, force_restart=True)
+        if reloading:
+            _runtime_lifecycle_mgr.begin_load(
+                model_name,
+                engine="llama.cpp",
+                progress_pct=15,
+                message=f"Loading {model_name} with updated settings...",
+            )
+    resp["reloading"] = reloading
+    return 200, resp
+
+
 def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
     fresh = bool((_args or {}).get("fresh"))
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
@@ -4660,6 +6207,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/system/runtime_stream"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/storage"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/models/preflight_fit"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/models/load_config"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/system/preflight"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/utils/select_folder"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/cowork/tasks"): _WORKSPACE_FREE_POLICY,
@@ -4677,6 +6225,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/local-server/logs"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/presets"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/search"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/model_detail"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/watch_folders"): _WORKSPACE_FREE_POLICY,
@@ -4780,6 +6329,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/chat/abort"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/compare/merge"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/sessions/promote"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/transcriptions"): _WORKSPACE_FREE_POLICY,
@@ -4789,6 +6339,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/models/import_gguf"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/switch"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/eject"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/models/load_config"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/save_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/delete_model"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cloud/add_key"): _WORKSPACE_FREE_POLICY,
@@ -4884,6 +6435,8 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/prompts/import"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("project_path",)
     ),
+    ("POST", "/api/sessions/import"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/presets"): _WORKSPACE_FREE_POLICY,
 }
 
 BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
@@ -4892,6 +6445,9 @@ BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
     ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
     ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
     ("GET", "/api/chat/attachments/", _WORKSPACE_FREE_POLICY),
+    ("GET", "/api/presets/", _WORKSPACE_FREE_POLICY),
+    ("PUT", "/api/presets/", _WORKSPACE_FREE_POLICY),
+    ("DELETE", "/api/presets/", _WORKSPACE_FREE_POLICY),
 )
 
 
@@ -5684,13 +7240,26 @@ def _resolve_local_model_runtime(
 
 
 def _preload_local_model_worker(
-    model_name: str, runtime: str, gguf_path: Optional[Path]
+    model_name: str,
+    runtime: str,
+    gguf_path: Optional[Path],
+    force_restart: bool = False,
 ) -> None:
     """Background worker that warms local model weights into VRAM/RAM."""
     try:
         if runtime == "llama.cpp":
             mgr = _get_active_sidecar_manager()
-            mgr.ensure_llama_server(model_path=gguf_path, timeout=90.0)
+            if force_restart:
+                mgr.ensure_llama_server(
+                    model_path=gguf_path,
+                    timeout=90.0,
+                    force_restart=True,
+                )
+            else:
+                mgr.ensure_llama_server(
+                    model_path=gguf_path,
+                    timeout=90.0,
+                )
         elif runtime == "ollama":
             payload = json.dumps(
                 {"model": model_name, "prompt": "", "stream": False}
@@ -5723,13 +7292,18 @@ def _preload_coordinator_loop() -> None:
                     _PRELOAD_WORKER_ACTIVE = False
                     _PRELOAD_WORKER_THREAD = None
                     return
-                gen, model_name, runtime, gguf_path = req
+                gen, model_name, runtime, gguf_path, force_restart = req
             _publish_memory_status_event()
             _wake_runtime_lifecycle_waiters()
             preload_failed = False
             preload_err = ""
             try:
-                _preload_local_model_worker(model_name, runtime, gguf_path)
+                if force_restart:
+                    _preload_local_model_worker(
+                        model_name, runtime, gguf_path, force_restart=True
+                    )
+                else:
+                    _preload_local_model_worker(model_name, runtime, gguf_path)
             except Exception as exc:
                 preload_failed = True
                 preload_err = _sanitize_preload_error_message(exc, runtime=runtime)
@@ -5753,7 +7327,7 @@ def _preload_coordinator_loop() -> None:
             _PRELOAD_WORKER_THREAD = None
 
 
-def _start_async_model_preload(model_name: str) -> bool:
+def _start_async_model_preload(model_name: str, force_restart: bool = False) -> bool:
     """Starts bounded single-flight async weight warming for a local Ollama or llama.cpp model."""
     global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
     global _LOADING_MODEL_GENERATION, _PRELOAD_ERROR_STATE
@@ -5765,7 +7339,8 @@ def _start_async_model_preload(model_name: str) -> bool:
     with _MODEL_PRELOAD_LOCK:
         _PRELOAD_ERROR_STATE = None
         if (
-            _PRELOAD_WORKER_ACTIVE
+            not force_restart
+            and _PRELOAD_WORKER_ACTIVE
             and _LOADING_MODEL_NAME
             and _model_names_match(_LOADING_MODEL_NAME, model_name)
             and _PENDING_PRELOAD_REQUEST is None
@@ -5777,7 +7352,13 @@ def _start_async_model_preload(model_name: str) -> bool:
         _LOADING_MODEL_NAME = model_name
         _LOADING_MODEL_RUNTIME = runtime
         _LOADING_MODEL_STARTED_AT = time.time()
-        _PENDING_PRELOAD_REQUEST = (gen, model_name, runtime, gguf_path)
+        _PENDING_PRELOAD_REQUEST = (
+            gen,
+            model_name,
+            runtime,
+            gguf_path,
+            bool(force_restart),
+        )
         if not _PRELOAD_WORKER_ACTIVE:
             _PRELOAD_WORKER_ACTIVE = True
             spawn_thread = threading.Thread(
@@ -8330,7 +9911,7 @@ def import_local_gguf_models(
             "message": f"Registered {len(registered)} model(s) in Ollama: {names_str}",
         }
 
-    # Zero-copy llama.cpp external folder root persistence in ~/.pai/desktop_config.json (shared with PR #103)
+    # Zero-copy llama.cpp watch folder persistence in ~/.pai/gguf_index.json (LocalGGUFIndexer)
     p_target = Path(target_path.strip()).expanduser()
     if p_target.is_file():
         ok_p, _, err_p = _validate_gguf_path_safety(str(p_target.parent))
@@ -8370,8 +9951,10 @@ def import_local_gguf_models(
     return {
         "success": True,
         "runtime": "llama.cpp",
+        "persistence": "gguf_index.watch_folders",
         "root": str(target_root),
         "roots": list_external_gguf_roots_info(),
+        "watch_folders": _gguf_indexer.list_watch_folders(),
         "registered": registered,
         "imported": registered,
         "rejected": rejected,
@@ -9238,41 +10821,122 @@ def _validate_external_gguf_path(raw_path: str) -> Tuple[bool, str, Optional[Pat
     return True, "", p_raw
 
 
-def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
-    """Returns persisted external GGUF directories from ~/.pai/desktop_config.json."""
-    roots: List[str] = []
-    d = cfg
-    if d is None:
-        p = get_pai_config_path()
-        if p.is_file():
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                _log.debug(
-                    "get_external_gguf_roots suppressed exception", exc_info=True
-                )
-                return roots
-    if isinstance(d, dict):
+def migrate_external_gguf_roots_to_indexer(
+    indexer: Optional[Any] = None,
+    cfg_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Idempotently migrates legacy external_gguf_roots from ~/.pai/desktop_config.json into LocalGGUFIndexer."""
+    target_indexer = indexer if indexer is not None else _gguf_indexer
+    p_cfg = cfg_path if cfg_path is not None else get_pai_config_path()
+    result: Dict[str, Any] = {
+        "migrated": [],
+        "skipped_existing": [],
+        "rejected": [],
+        "errors": [],
+        "cleaned_config": False,
+    }
+    if not p_cfg.is_file():
+        return result
+
+    with _DESKTOP_CONFIG_LOCK:
         try:
-            seen_norm: Set[str] = set()
-            for r in d.get("external_gguf_roots") or []:
-                r_s = str(r or "").strip()
-                if not r_s:
-                    continue
-                ok, _, p_raw = _validate_external_gguf_path(r_s)
-                if not ok or p_raw is None or not p_raw.is_dir():
-                    continue
-                norm = os.path.normcase(str(p_raw.resolve()))
-                if norm not in seen_norm:
-                    seen_norm.add(norm)
-                    roots.append(str(p_raw.resolve()))
+            data = json.loads(p_cfg.read_text(encoding="utf-8"))
         except Exception:
-            _log.debug("get_external_gguf_roots suppressed exception", exc_info=True)
+            _log.debug(
+                "migrate_external_gguf_roots_to_indexer: failed to read %s",
+                p_cfg,
+                exc_info=True,
+            )
+            return result
+        if not isinstance(data, dict) or "external_gguf_roots" not in data:
+            return result
+        raw_roots = data.get("external_gguf_roots")
+        if not isinstance(raw_roots, list):
+            return result
+
+        existing_norm: Set[str] = {
+            os.path.normcase(str(wf.get("path") or ""))
+            for wf in target_indexer.list_watch_folders()
+        }
+        failed_roots: List[str] = []
+        for entry in raw_roots:
+            r_s = str(entry or "").strip()
+            if not r_s:
+                continue
+            ok, err, p_raw = _validate_external_gguf_path(r_s)
+            if not ok or p_raw is None or not p_raw.is_dir():
+                result["rejected"].append(
+                    {"path": r_s, "error": err or "Invalid directory"}
+                )
+                continue
+            resolved_str = str(p_raw.resolve())
+            norm = os.path.normcase(resolved_str)
+            if norm in existing_norm:
+                result["skipped_existing"].append(resolved_str)
+                continue
+            try:
+                add_res = target_indexer.add_watch_folder(resolved_str, scan_now=True)
+                if add_res.get("success"):
+                    existing_norm.add(norm)
+                    result["migrated"].append(resolved_str)
+                else:
+                    err_msg = str(add_res.get("error") or "add_watch_folder failed")
+                    if "limit" in err_msg.lower():
+                        failed_roots.append(r_s)
+                        result["errors"].append({"path": r_s, "error": err_msg})
+                    else:
+                        result["rejected"].append({"path": r_s, "error": err_msg})
+            except OSError as exc:
+                failed_roots.append(r_s)
+                result["errors"].append({"path": r_s, "error": str(exc)})
+
+        if not failed_roots:
+            data.pop("external_gguf_roots", None)
+            try:
+                _atomic_io_mod.atomic_write_json(
+                    p_cfg, data, indent=2, ensure_ascii=False
+                )
+                result["cleaned_config"] = True
+            except OSError as exc:
+                result["errors"].append({"path": str(p_cfg), "error": str(exc)})
+        else:
+            data["external_gguf_roots"] = failed_roots
+            try:
+                _atomic_io_mod.atomic_write_json(
+                    p_cfg, data, indent=2, ensure_ascii=False
+                )
+            except OSError as exc:
+                result["errors"].append({"path": str(p_cfg), "error": str(exc)})
+
+    if result["migrated"]:
+        invalidate_local_models_cache()
+    return result
+
+
+def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Returns persisted external GGUF watch folder directories from LocalGGUFIndexer (~/.pai/gguf_index.json)."""
+    roots: List[str] = []
+    seen_norm: Set[str] = set()
+    try:
+        for wf in _gguf_indexer.list_watch_folders():
+            r_s = str(wf.get("path") or "").strip()
+            if not r_s:
+                continue
+            ok, _, p_raw = _validate_external_gguf_path(r_s)
+            if not ok or p_raw is None or not p_raw.is_dir():
+                continue
+            resolved_str = str(p_raw.resolve())
+            norm = os.path.normcase(resolved_str)
+            if norm not in seen_norm:
+                seen_norm.add(norm)
+                roots.append(resolved_str)
+    except Exception:
+        _log.debug("get_external_gguf_roots suppressed exception", exc_info=True)
     return roots
 
 
 def save_external_gguf_roots(roots: List[str]) -> bool:
-    """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json."""
+    """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json (legacy helper)."""
     cfg_path = get_pai_config_path()
     with _DESKTOP_CONFIG_LOCK:
         try:
@@ -9292,12 +10956,27 @@ def save_external_gguf_roots(roots: List[str]) -> bool:
 
 
 def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
-    """Lists all persisted external GGUF roots with valid GGUF counts."""
+    """Lists all persisted watch folders from LocalGGUFIndexer with valid GGUF counts (backward-compatible schema)."""
     info: List[Dict[str, Any]] = []
-    for root_str in get_external_gguf_roots():
+    try:
+        watch_folders = _gguf_indexer.list_watch_folders()
+    except Exception:
+        _log.debug("list_external_gguf_roots_info suppressed exception", exc_info=True)
+        return info
+    for wf in watch_folders:
+        root_str = str(wf.get("path") or "").strip()
+        if not root_str:
+            continue
         root_p = Path(root_str)
-        valid_cnt = 0
-        if root_p.is_dir() and not ingest._is_symlink_or_reparse(str(root_p)):
+        ok, _, p_raw = _validate_external_gguf_path(root_str)
+        if not ok or p_raw is None or not p_raw.is_dir():
+            continue
+        valid_cnt = int(wf.get("model_count") or 0)
+        if (
+            valid_cnt == 0
+            and root_p.is_dir()
+            and not ingest._is_symlink_or_reparse(str(root_p))
+        ):
             for f in _iter_safe_gguf_files(root_p, max_depth=3):
                 meta = _model_resource_manager_mod.inspect_gguf_metadata(f)
                 if meta.get("valid"):
@@ -9305,25 +10984,29 @@ def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
         info.append(
             {
                 "path": root_str,
-                "name": root_p.name or root_str,
+                "name": wf.get("label") or root_p.name or root_str,
                 "gguf_count": valid_cnt,
-                "exists": root_p.is_dir(),
+                "exists": bool(wf.get("exists", root_p.is_dir())),
             }
         )
     return info
 
 
 def _persist_external_gguf_root(target_root: Path) -> Tuple[bool, str]:
-    """Persists target_root in external_gguf_roots if absent and invalidates the local models cache."""
-    existing_roots = get_external_gguf_roots()
-    norm_target = os.path.normcase(str(target_root))
-    if not any(os.path.normcase(r) == norm_target for r in existing_roots):
-        existing_roots.append(str(target_root))
-        if not save_external_gguf_roots(existing_roots):
-            return (
-                False,
-                "Failed to persist external GGUF folder in desktop_config.json.",
-            )
+    """Persists target_root in LocalGGUFIndexer (~/.pai/gguf_index.json) and invalidates the local models cache."""
+    try:
+        wf_res = _gguf_indexer.add_watch_folder(str(target_root), scan_now=True)
+    except OSError as exc:
+        return (
+            False,
+            f"Failed to persist external GGUF folder in gguf_index.json: {exc}",
+        )
+    if not wf_res.get("success"):
+        return (
+            False,
+            wf_res.get("error")
+            or "Failed to persist external GGUF folder in gguf_index.json.",
+        )
     invalidate_local_models_cache()
     return True, ""
 
@@ -9445,22 +11128,23 @@ def import_external_gguf_path(
         "success": True,
         "action": "link_root",
         "runtime": "llamacpp",
-        "persistence": "desktop_config.external_gguf_roots",
+        "persistence": "gguf_index.watch_folders",
         "root": str(target_root),
         "imported": imported,
         "registered": imported,
         "rejected": rejected,
         "roots": list_external_gguf_roots_info(),
+        "watch_folders": _gguf_indexer.list_watch_folders(),
     }
 
 
 def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
-    """Unlinks an external GGUF folder from desktop_config.json without deleting any files on disk."""
+    """Unlinks a watch folder from LocalGGUFIndexer (~/.pai/gguf_index.json) without deleting any files on disk."""
     clean = (raw_path or "").strip()
     if not clean:
         return 400, {"success": False, "error": "Folder path is required to unlink."}
 
-    existing = get_external_gguf_roots()
+    existing = [str(wf.get("path") or "") for wf in _gguf_indexer.list_watch_folders()]
     target_variants: Set[str] = {
         os.path.normcase(os.path.abspath(os.path.expanduser(clean)))
     }
@@ -9473,8 +11157,7 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             exc_info=True,
         )
 
-    remaining: List[str] = []
-    removed: Optional[str] = None
+    matched_root: Optional[str] = None
     for r in existing:
         r_variants: Set[str] = {os.path.normcase(os.path.abspath(r))}
         try:
@@ -9486,20 +11169,29 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
                 exc_info=True,
             )
         if r_variants & target_variants:
-            removed = r
-        else:
-            remaining.append(r)
+            matched_root = r
+            break
 
-    if removed is None:
+    if matched_root is None:
         return 404, {
             "success": False,
             "error": f"Linked GGUF folder not found: {clean}",
         }
 
-    if not save_external_gguf_roots(remaining):
+    try:
+        rm_res = _gguf_indexer.remove_watch_folder(matched_root)
+    except OSError as exc:
         return 500, {
             "success": False,
-            "error": "Failed to persist updated external GGUF folders in desktop_config.json.",
+            "error": f"Failed to persist updated watch folders in gguf_index.json: {exc}",
+            "roots": list_external_gguf_roots_info(),
+        }
+
+    if not rm_res.get("success") or not rm_res.get("removed"):
+        return 500, {
+            "success": False,
+            "error": rm_res.get("error")
+            or "Failed to persist updated watch folders in gguf_index.json.",
             "roots": list_external_gguf_roots_info(),
         }
 
@@ -9510,18 +11202,20 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             _sidecar_mgr, "_active_gguf_path", None
         )
         if active_gguf is not None and Path(active_gguf).resolve().is_relative_to(
-            Path(removed).resolve()
+            Path(matched_root).resolve()
         ):
             _sidecar_mgr.stop_llama_server()
     except Exception as exc:
         append_log(
-            f"[GGUFImport] Failed to stop active llama-server after unlinking {removed}: {exc}"
+            f"[GGUFImport] Failed to stop active llama-server after unlinking {matched_root}: {exc}"
         )
 
     return 200, {
         "success": True,
-        "removed": removed,
+        "removed": matched_root,
         "roots": list_external_gguf_roots_info(),
+        "watch_folders": rm_res.get("watch_folders")
+        or _gguf_indexer.list_watch_folders(),
     }
 
 
@@ -15372,7 +17066,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             # Same-origin request — no ACAO header needed
             pass
         self.send_header(
-            "Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS"
+            "Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS"
         )
         self.send_header(
             "Access-Control-Allow-Headers",
@@ -16313,11 +18007,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(payload)
         elif path == "/api/hardware/model_fit_matrix":
             fresh = _is_truthy_query_flag(query_params, "fresh")
-            prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=False)
+            prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
             snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
             local_models, _ = get_all_installed_local_models()
+            saved_mlc: Dict[str, Dict[str, Any]] = {}
+            try:
+                raw_mlc = load_user_config(get_user_config_path()).get(
+                    "model_load_configs"
+                )
+                if isinstance(raw_mlc, dict):
+                    saved_mlc = raw_mlc
+            except Exception:
+                _log.debug(
+                    "/api/hardware/model_fit_matrix load_user_config suppressed",
+                    exc_info=True,
+                )
             matrix = model_resource_manager.build_model_fit_matrix(
-                local_models, hw_snapshot=snap, profile=prof
+                local_models,
+                hw_snapshot=snap,
+                profile=prof,
+                per_model_overrides=saved_mlc,
             )
             self._send_json({"success": True, "profile": prof, "matrix": matrix})
         elif path == "/api/traces/recent":
@@ -16418,6 +18127,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             readiness = assess_install_and_run_readiness(m_tag, target_path=target_p)
             self._send_json({"success": True, **readiness})
+        elif path == "/api/models/load_config":
+            status_code, payload = _handle_get_model_load_config(query_params)
+            self._send_json(payload, status=status_code)
         elif path == "/api/models/search":
             q = (query_params.get("q", [""])[0] or "").strip()
             try:
@@ -16439,6 +18151,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             cap = query_params.get("capability", ["all"])[0].strip().lower()
             fits_raw = query_params.get("fits_hardware", ["0"])[0].strip().lower()
             fits_hw = fits_raw in ("1", "true", "yes", "on")
+            refresh_raw = query_params.get("refresh", ["0"])[0].strip().lower()
+            force_refresh = refresh_raw in ("1", "true", "yes", "on")
             try:
                 lim = int(query_params.get("limit", ["24"])[0])
             except ValueError:
@@ -16450,6 +18164,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 fits_hardware=fits_hw,
                 limit=lim,
                 internet_enabled_fn=is_internet_enabled,
+                force_refresh=force_refresh,
             )
             self._send_json(res)
         elif path == "/api/hub/model_detail":
@@ -16782,6 +18497,65 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "workspace_path": proj_q,
                     }
                 )
+        elif path == "/api/presets":
+            self._send_json(
+                {
+                    "success": True,
+                    "presets": _assistant_preset_store.list_presets(),
+                }
+            )
+        elif path.startswith("/api/presets/"):
+            preset_id = _parse_preset_id_from_path(path)
+            if not preset_id:
+                self._send_json(
+                    {"success": False, "error": "Invalid preset id."}, status=400
+                )
+            else:
+                preset = _assistant_preset_store.get_preset(preset_id)
+                if preset is None:
+                    self._send_json(
+                        {"success": False, "error": f"Preset not found: {preset_id}"},
+                        status=404,
+                    )
+                else:
+                    self._send_json({"success": True, "preset": preset})
+        else:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+
+    def do_PUT(self) -> None:
+        if not self._validate_request():
+            return
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
+            if not self._validate_api_token():
+                return
+        body = self._read_json_body()
+        if body is None:
+            return
+        if path.startswith("/api/"):
+            if not self._enforce_workspace_boundary("PUT", path, body=body):
+                return
+        if path.startswith("/api/presets/"):
+            preset_id = _parse_preset_id_from_path(path)
+            if not preset_id:
+                self._send_json(
+                    {"success": False, "error": "Invalid preset id."}, status=400
+                )
+                return
+            try:
+                updated = _assistant_preset_store.update_preset(preset_id, body)
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+            if updated is None:
+                self._send_json(
+                    {"success": False, "error": f"Preset not found: {preset_id}"},
+                    status=404,
+                )
+            else:
+                self._send_json({"success": True, "preset": updated})
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -16840,6 +18614,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     },
                     status=200 if ok_del else 404,
                 )
+        elif path.startswith("/api/presets/"):
+            preset_id = _parse_preset_id_from_path(path)
+            if not preset_id:
+                self._send_json(
+                    {"success": False, "error": "Invalid preset id."}, status=400
+                )
+            else:
+                ok_del = _assistant_preset_store.delete_preset(preset_id)
+                self._send_json(
+                    {
+                        "success": ok_del,
+                        "error": None if ok_del else f"Preset not found: {preset_id}",
+                    },
+                    status=200 if ok_del else 404,
+                )
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -16880,6 +18669,44 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return None, None, None
             return session_id, "turns", turn_id
         return None, None, None
+
+    def _handle_session_import(self, body: Dict[str, Any]) -> None:
+        if not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Import payload must be a JSON object."},
+                status=400,
+            )
+            return
+        sessions = body.get("sessions")
+        if not isinstance(sessions, list) or len(sessions) == 0:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Field 'sessions' must be a non-empty array.",
+                },
+                status=400,
+            )
+            return
+        conflict_mode = str(body.get("conflict_mode") or "skip").strip().lower()
+        try:
+            result = _chat_job_manager.import_sessions_batch(
+                sessions, conflict_mode=conflict_mode
+            )
+            status_code = (
+                400
+                if result.get("error_count", 0) > 0
+                and result.get("imported_count", 0) == 0
+                else 200
+            )
+            self._send_json(result, status=status_code)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            _log.exception("Failed to import chat sessions")
+            self._send_json(
+                {"success": False, "error": f"Failed to import sessions: {exc}"},
+                status=500,
+            )
 
     def _handle_session_dag_get(
         self, path: str, query_params: Optional[Dict[str, List[str]]] = None
@@ -17081,12 +18908,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if not self._validate_api_token():
                 return
         # Allow up to 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded),
+        # up to 32 MiB JSON body for /api/sessions/import (chat backups / ChatGPT archives),
         # while keeping _MAX_REQUEST_BODY (16 MiB) for all other endpoints (FINDING-12).
-        body_limit = (
-            _MAX_PARSE_FILE_BODY
-            if path == "/api/chat/parse_file"
-            else _MAX_REQUEST_BODY
-        )
+        if path == "/api/chat/parse_file":
+            body_limit = _MAX_PARSE_FILE_BODY
+        elif path == "/api/sessions/import":
+            body_limit = _MAX_SESSION_IMPORT_BODY
+        else:
+            body_limit = _MAX_REQUEST_BODY
         body = self._read_json_body(max_bytes=body_limit)
         if body is None:
             return
@@ -17101,6 +18930,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_chat_submit(body)
         elif path == "/api/chat/compare/merge":
             self._handle_chat_compare_merge(body)
+        elif path == "/api/chat/sessions/promote":
+            self._handle_promote_chat_session(body)
         elif path in ("/api/chat/abort", "/api/chat/stop"):
             task_id = (
                 str(body.get("task_id") or "").strip() if isinstance(body, dict) else ""
@@ -17557,6 +19388,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "created": False,
                     }
                 )
+        # 3c. Per-Model Load Settings Config (Save / Reset / Live Fit / Reload)
+        elif path == "/api/models/load_config":
+            status_code, payload = _handle_post_model_load_config(body)
+            self._send_json(payload, status=status_code)
         # 3. Model Switch (with optional async local preload)
         elif path == "/api/models/switch":
             m = str(body.get("model") or "").strip()
@@ -20765,6 +22600,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_tools_plagiarism(body)
         elif path == "/api/tools/extract_file":
             self._handle_tools_extract_file(body)
+        elif path == "/api/sessions/import":
+            self._handle_session_import(body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/switch"):
             self._handle_session_branch_switch(path, body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/fork"):
@@ -20795,6 +22632,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/local-server/logs/clear":
             self._send_json(_openai_local_server.clear_logs())
         # 19. Local SQLite RAG Collections & Document Indexing
+        elif path == "/api/presets":
+            try:
+                created = _assistant_preset_store.create_preset(body)
+                self._send_json({"success": True, "preset": created}, status=201)
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
         elif path == "/api/rag/collections":
             col_name = str(body.get("name") or "").strip()
             col_desc = str(body.get("description") or "").strip()
@@ -24400,6 +26243,51 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if str(cid).strip()
         ]
 
+        # Resolve optional Custom Assistant Preset (Requirement 3)
+        req_preset_id = str(body.get("preset_id") or "").strip()
+        active_preset: Optional[Dict[str, Any]] = None
+        preset_warnings: List[str] = []
+        preset_mcp_allowlist: Optional[Set[str]] = None
+        if req_preset_id:
+            active_preset = _assistant_preset_store.get_preset(req_preset_id)
+            if active_preset is None:
+                preset_warnings.append(
+                    f"Assistant preset '{req_preset_id}' was not found; using standard routing."
+                )
+            else:
+                if active_preset.get("base_model"):
+                    model = str(active_preset["base_model"]).strip() or model
+                preset_col_ids = active_preset.get("collection_ids") or []
+                if preset_col_ids:
+                    existing_col_ids: Optional[Set[str]] = None
+                    try:
+                        existing_col_ids = {
+                            str(c.get("id") or "").strip()
+                            for c in _local_rag_store.list_collections()
+                            if isinstance(c, dict)
+                        }
+                    except Exception:
+                        existing_col_ids = None
+                    for cid in preset_col_ids:
+                        if existing_col_ids is not None and cid not in existing_col_ids:
+                            preset_warnings.append(
+                                f"Bound RAG collection '{cid}' is missing and was skipped."
+                            )
+                        elif cid not in active_collection_ids:
+                            active_collection_ids.append(cid)
+                preset_mcp_names = active_preset.get("mcp_server_names") or []
+                if preset_mcp_names:
+                    # Guardrail: MCP allowlists may only restrict already-enabled servers
+                    # in ~/.pai/mcp_servers.json and never bypass global lockdown/HITL.
+                    enabled_mcp_names = {
+                        str(s.get("name") or "").strip()
+                        for s in load_mcp_servers()
+                        if isinstance(s, dict) and bool(s.get("enabled"))
+                    }
+                    preset_mcp_allowlist = {
+                        name for name in preset_mcp_names if name in enabled_mcp_names
+                    }
+
         if not raw_prompt and not body.get("attachments") and not active_collection_ids:
             return {"success": False, "error": "Prompt or attachment required"}
         if not raw_prompt:
@@ -25195,38 +27083,41 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             append_log(f"[Diagnostics] Error running PC diagnostic: {diag_exc}")
 
         # Check auto-memory intent: explicit directives ("remember that...", "don't use...") + implicit workflow preferences
-        mem_intent = detect_memory_intent(raw_prompt)
+        # Guard: ephemeral/temporary chat sessions must never write to _auto_memory_mgr
+        is_ephemeral = _is_ephemeral_request(body)
         auto_saved_memory = None
-        if mem_intent:
-            m_type, m_key, m_content = mem_intent
-            saved_entry = _auto_memory_mgr.save(
-                mem_type=m_type, key=m_key, content=m_content
-            )
-            auto_saved_memory = asdict(saved_entry)
-        else:
-            try:
-                imp_prefs = detect_implicit_preferences(raw_prompt)
-                if imp_prefs:
-                    first_t, first_k, first_c = imp_prefs[0]
-                    saved_imp = _auto_memory_mgr.save(
-                        mem_type=first_t,
-                        key=first_k,
-                        content=first_c,
-                        source="inferred",
-                    )
-                    auto_saved_memory = asdict(saved_imp)
-                    for m_type, m_key, m_content in imp_prefs[1:]:
-                        _auto_memory_mgr.save(
-                            mem_type=m_type,
-                            key=m_key,
-                            content=m_content,
+        if not is_ephemeral:
+            mem_intent = detect_memory_intent(raw_prompt)
+            if mem_intent:
+                m_type, m_key, m_content = mem_intent
+                saved_entry = _auto_memory_mgr.save(
+                    mem_type=m_type, key=m_key, content=m_content
+                )
+                auto_saved_memory = asdict(saved_entry)
+            else:
+                try:
+                    imp_prefs = detect_implicit_preferences(raw_prompt)
+                    if imp_prefs:
+                        first_t, first_k, first_c = imp_prefs[0]
+                        saved_imp = _auto_memory_mgr.save(
+                            mem_type=first_t,
+                            key=first_k,
+                            content=first_c,
                             source="inferred",
                         )
-            except Exception:
-                _log.debug(
-                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 8522) suppressed exception",
-                    exc_info=True,
-                )
+                        auto_saved_memory = asdict(saved_imp)
+                        for m_type, m_key, m_content in imp_prefs[1:]:
+                            _auto_memory_mgr.save(
+                                mem_type=m_type,
+                                key=m_key,
+                                content=m_content,
+                                source="inferred",
+                            )
+                except Exception:
+                    _log.debug(
+                        "PAIBridgeHandler._execute_chat_pipeline_sync (line 8522) suppressed exception",
+                        exc_info=True,
+                    )
 
         # Dual-layer Session Memory Hydration & Topic-Branch Isolation (Plan 03 / Phase 1)
         session_id_val = str(body.get("session_id") or "").strip()
@@ -25250,8 +27141,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             else None
         )
         session_dag = None
-        if session_id_val and (
-            topic_isolation_enabled or has_explicit_parent or explicit_topic_id
+        if (
+            session_id_val
+            and not is_ephemeral
+            and (topic_isolation_enabled or has_explicit_parent or explicit_topic_id)
         ):
             try:
                 session_dag = _chat_job_manager.load_or_migrate_session_dag(
@@ -25280,7 +27173,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 history = session_dag.get_branch_history(
                     explicit_topic_id, max_turns=20
                 )
-        elif (not history or not isinstance(history, list)) and session_id_val:
+        elif (
+            (not history or not isinstance(history, list))
+            and session_id_val
+            and not is_ephemeral
+        ):
             if session_dag is not None and session_dag.branches:
                 history = session_dag.get_branch_history(max_turns=20)
             else:
@@ -25603,6 +27500,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 },
             )
         tool_idx_ctx = _mcp_hub.tool_index.compact_index_prompt()
+        if preset_mcp_allowlist is not None:
+            effective_live_mcp_for_idx = {
+                k: v
+                for k, v in _mcp_hub.get_live_clients().items()
+                if k in preset_mcp_allowlist
+            }
+            if not effective_live_mcp_for_idx:
+                tool_idx_ctx = ""
+            else:
+                allowed_list_str = ", ".join(sorted(effective_live_mcp_for_idx.keys()))
+                tool_idx_ctx = (
+                    f"[Preset MCP Allowlist: only tools from {allowed_list_str} are permitted]\n"
+                    f"{tool_idx_ctx}"
+                )
 
         def _is_job_aborted() -> bool:
             if task_id:
@@ -25628,6 +27539,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         is_virtual = req_model_lower in ("auto", "auto:fast", "auto:smart", "fusion")
         has_keys = has_usable_cloud_keys()
         can_use_cloud = _can_route_model_via_cloud(model)
+        if (
+            active_preset is not None
+            and not is_virtual
+            and not is_direct_local
+            and not can_use_cloud
+        ):
+            preset_warnings.append(
+                f"Bound model '{model}' is not installed or available; fell back to Auto routing."
+            )
+            model = "auto"
+            req_model_lower = "auto"
+            is_virtual = True
+            can_use_cloud = _can_route_model_via_cloud(model)
         actual_model_used = model
         if is_direct_local:
             station_active_model_label = (
@@ -25645,7 +27569,36 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         else:
             station_active_model_label = f"{model} (HUGUR Multi-Model Router)"
 
-        inf_params = _parse_inference_params(body)
+        effective_inf_body = dict(body) if isinstance(body, dict) else {}
+        if active_preset is not None:
+            if (
+                "temperature" not in effective_inf_body
+                or effective_inf_body.get("temperature") is None
+            ):
+                effective_inf_body["temperature"] = active_preset.get(
+                    "temperature", 0.3
+                )
+            if (
+                "top_p" not in effective_inf_body
+                or effective_inf_body.get("top_p") is None
+            ):
+                effective_inf_body["top_p"] = active_preset.get("top_p", 0.9)
+            if (
+                "max_tokens" not in effective_inf_body
+                or effective_inf_body.get("max_tokens") is None
+            ):
+                effective_inf_body["max_tokens"] = active_preset.get("max_tokens")
+            preset_sys = str(active_preset.get("system_prompt") or "").strip()
+            req_sys = str(effective_inf_body.get("custom_system_prompt") or "").strip()
+            if preset_sys:
+                if req_sys and req_sys != preset_sys:
+                    effective_inf_body["custom_system_prompt"] = (
+                        f"{preset_sys}\n\n{req_sys}"
+                    )
+                else:
+                    effective_inf_body["custom_system_prompt"] = preset_sys
+
+        inf_params = _parse_inference_params(effective_inf_body)
         temp_val = inf_params["temperature"]
         top_p_val = inf_params["top_p"]
         max_tokens_override = inf_params["max_tokens"]
@@ -26214,16 +28167,25 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     reply_text = loop_fb_txt
                 else:
                     error_msg = "Failed to execute multi-agent panel."
-        elif _mcp_hub.get_live_clients() and (
-            is_direct_local or installed_names or can_use_cloud
-        ):
+        elif (
+            {
+                k: v
+                for k, v in _mcp_hub.get_live_clients().items()
+                if k in preset_mcp_allowlist
+            }
+            if preset_mcp_allowlist is not None
+            else _mcp_hub.get_live_clients()
+        ) and (is_direct_local or installed_names or can_use_cloud):
             loop_turns = (
                 8
                 if ctx_budget.tier == "HIGH"
                 else (5 if ctx_budget.tier == "BALANCED" else 3)
             )
             loop = AgentToolLoop(
-                hub=_mcp_hub, llm_fn=_invoke_active_llm, max_turns=loop_turns
+                hub=_mcp_hub,
+                llm_fn=_invoke_active_llm,
+                max_turns=loop_turns,
+                allowed_servers=preset_mcp_allowlist,
             )
             loop_sys = (
                 f"{cognitive_system_prompt}\n\n{openui_guidance}".strip()
@@ -27058,6 +29020,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "visual_data": visual_data_out,
             "pending_question": pending_question,
             "model": actual_model_used,
+            "preset_id": active_preset["id"]
+            if active_preset is not None
+            else (req_preset_id or None),
+            "preset_name": active_preset["name"] if active_preset is not None else None,
+            "preset_warnings": preset_warnings,
             "openui_profile": openui_decision.profile,
             "project_path": project_path,
             "grounding": grounding_citations,
@@ -27109,7 +29076,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         """Execute chat completion synchronously."""
         res = self._execute_chat_pipeline_sync(body)
         session_id = str(body.get("session_id") or "").strip()
-        if res.get("success") and session_id:
+        is_ephemeral = _is_ephemeral_request(body)
+        if res.get("success") and session_id and not is_ephemeral:
             prompt = str(body.get("prompt") or "").strip()
             user_rec = {
                 "role": "user",
@@ -27362,6 +29330,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
         compare_group_id = str(body.get("compare_group_id") or "").strip()
+        is_ephemeral = _is_ephemeral_request(body)
 
         user_rec = {
             "role": "user",
@@ -27375,6 +29344,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             model,
             user_rec,
             compare_group_id=compare_group_id,
+            ephemeral=is_ephemeral,
         )
 
         handler_self = self
@@ -27401,13 +29371,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         res["compare_telemetry"] = _extract_compare_telemetry(
                             res, elapsed_ms
                         )
-                    _persist_chat_turn_and_enrich(
-                        session_id,
-                        body,
-                        res,
-                        user_rec,
-                        fallback_model=model,
-                    )
+                    if not is_ephemeral:
+                        _persist_chat_turn_and_enrich(
+                            session_id,
+                            body,
+                            res,
+                            user_rec,
+                            fallback_model=model,
+                        )
                     _chat_job_manager.update_job(
                         task_id, status="completed", phase="Done", result=res
                     )
@@ -27431,6 +29402,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "success": True,
                 "task_id": task_id,
                 "session_id": session_id,
+                "ephemeral": is_ephemeral,
                 "status": "running",
             }
         )
@@ -27840,6 +29812,50 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             }
         )
 
+    def _handle_promote_chat_session(self, body: Dict[str, Any]) -> None:
+        """Promote an in-memory temporary chat session to persistent disk storage."""
+        if not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Invalid JSON body"}, status=400
+            )
+            return
+        session_id = str(body.get("session_id") or "").strip()
+        if not session_id:
+            self._send_json(
+                {"success": False, "error": "session_id is required"}, status=400
+            )
+            return
+        messages = body.get("messages", [])
+        if not isinstance(messages, list):
+            self._send_json(
+                {"success": False, "error": "messages must be a list"}, status=400
+            )
+            return
+        title = str(body.get("title") or "").strip()
+        created_at = str(body.get("created_at") or body.get("createdAt") or "").strip()
+        updated_at = str(body.get("updated_at") or body.get("updatedAt") or "").strip()
+        try:
+            result = _chat_job_manager.promote_ephemeral_session(
+                session_id,
+                messages,
+                title=title,
+                created_at=created_at,
+                updated_at=updated_at,
+            )
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            append_log(
+                f"[SessionPromote] Failed to promote session {session_id}: {exc}"
+            )
+            self._send_json(
+                {"success": False, "error": "Failed to promote temporary chat session"},
+                status=500,
+            )
+            return
+        self._send_json(result, status=200)
+
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
         task_prompt = str(body.get("task") or "").strip()
@@ -28005,6 +30021,11 @@ def _should_queue_local_compare_models(
         sum(_estimate_local_model_vram_gb(m, sizes_map) for m in local_models) + 1.5
     )
     return free_gb < total_required_gb
+
+
+def _is_ephemeral_request(body: Any) -> bool:
+    """Return True only when a chat request explicitly opts into ephemeral mode."""
+    return isinstance(body, dict) and body.get("ephemeral") is True
 
 
 def _persist_chat_turn_and_enrich(
@@ -30045,6 +32066,12 @@ def run_bridge_server():
 
     # Fail-closed local-first defaults (respects explicit PAI_INTERNET_ENABLED env override or saved desktop_config.json)
     init_desktop_privacy_state()
+
+    # Idempotently migrate legacy external_gguf_roots from desktop_config.json into LocalGGUFIndexer
+    try:
+        migrate_external_gguf_roots_to_indexer()
+    except Exception:
+        _log.debug("Startup GGUF root migration failed", exc_info=True)
 
     try:
         server = ThreadingHTTPServer((HOST, PORT), PAIBridgeHandler)

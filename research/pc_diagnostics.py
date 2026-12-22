@@ -681,6 +681,80 @@ def get_system_doctor_report(
     }
 
 
+_NETSH_WLAN_SHOW_SUBCMDS = frozenset({"interfaces", "networks", "drivers", "profiles"})
+_NETSH_PROFILE_PARAM_RE = re.compile(
+    r"^(name|interface)=([A-Za-z0-9._-]{1,64})$", re.IGNORECASE
+)
+
+
+def _validate_netsh_readonly_args(
+    args: List[str],
+) -> Tuple[Optional[List[str]], Optional[str]]:
+    """Validates `netsh wlan show ...` arguments against a strict read-only allowlist."""
+    if len(args) < 3 or args[0].lower() != "wlan" or args[1].lower() != "show":
+        return (
+            None,
+            "Only read-only `netsh wlan show` subcommands "
+            "(`interfaces`, `networks`, `drivers`, `profiles`) are allowlisted.",
+        )
+
+    subcmd = args[2].lower()
+    if subcmd not in _NETSH_WLAN_SHOW_SUBCMDS:
+        return (
+            None,
+            f"Subcommand `netsh wlan show {args[2]}` is not allowlisted.",
+        )
+
+    extra = args[3:]
+    if subcmd in ("interfaces", "drivers"):
+        if extra:
+            return (
+                None,
+                f"`netsh wlan show {subcmd}` does not accept extra arguments.",
+            )
+        return ["wlan", "show", subcmd], None
+
+    if subcmd == "networks":
+        if not extra:
+            return ["wlan", "show", "networks"], None
+        if len(extra) == 1 and extra[0].lower() == "mode=bssid":
+            return ["wlan", "show", "networks", "mode=bssid"], None
+        return (
+            None,
+            "Only `mode=bssid` is allowlisted as an optional argument for `netsh wlan show networks`.",
+        )
+
+    # subcmd == "profiles"
+    if not extra:
+        return ["wlan", "show", "profiles"], None
+    if len(extra) > 1:
+        return (
+            None,
+            "`netsh wlan show profiles` accepts at most one allowlisted filter "
+            "(`name=<ssid>` or `interface=<iface>`).",
+        )
+
+    token = extra[0]
+    if "=" in token:
+        key_part = token.split("=", 1)[0].strip().strip("\"'").lower()
+        if key_part.startswith("k"):
+            return (
+                None,
+                "Credential extraction parameters are blocked for `netsh wlan show profiles`.",
+            )
+
+    match = _NETSH_PROFILE_PARAM_RE.fullmatch(token)
+    if not match:
+        return (
+            None,
+            f"Argument `{token}` is not allowlisted for `netsh wlan show profiles`.",
+        )
+
+    param_key = match.group(1).lower()
+    param_val = match.group(2)
+    return ["wlan", "show", "profiles", f"{param_key}={param_val}"], None
+
+
 def run_safe_readonly_cmd(cmd_str: str) -> Dict[str, Any]:
     """Executes only strictly read-only Windows info commands without shell=True."""
     raw = (cmd_str or "").strip()
@@ -692,35 +766,33 @@ def run_safe_readonly_cmd(cmd_str: str) -> Dict[str, Any]:
         }
 
     # Block any metacharacters or chaining
-    if (
-        any(ch in raw for ch in ("&", "|", ";", ">", "<", "`", "$("))
-        or "key=clear" in raw.lower()
-    ):
+    if any(ch in raw for ch in ("&", "|", ";", ">", "<", "`", "$(")):
         return {
             "success": False,
             "needs_confirmation": True,
-            "error": "Shell chaining, redirection, or credential extraction flags are blocked.",
+            "error": "Shell chaining or redirection metacharacters are blocked.",
         }
 
     parts = raw.split()
     exe = parts[0].lower()
     args = parts[1:]
 
-    # Special safe handling for `netsh wlan show ...` (excluding key=clear)
-    if (
-        exe == "netsh"
-        and len(args) >= 3
-        and args[0].lower() == "wlan"
-        and args[1].lower() == "show"
-    ):
-        if args[2].lower() in ("interfaces", "networks", "drivers", "profiles"):
-            ok, out = _run_argv(["netsh"] + args, timeout=8.0)
+    # Strict positive allowlist for `netsh wlan show ...`
+    if exe == "netsh":
+        validated_args, netsh_err = _validate_netsh_readonly_args(args)
+        if netsh_err is not None or validated_args is None:
             return {
-                "success": ok,
-                "kind": "cmd",
-                "command": raw,
-                "markdown": f"### Command Output (`{raw}`)\n\n```text\n{_safe_str(out)[:4500]}\n```",
+                "success": False,
+                "needs_confirmation": True,
+                "error": netsh_err or "Disallowed `netsh` arguments.",
             }
+        ok, out = _run_argv(["netsh"] + validated_args, timeout=8.0)
+        return {
+            "success": ok,
+            "kind": "cmd",
+            "command": raw,
+            "markdown": f"### Command Output (`{raw}`)\n\n```text\n{_safe_str(out)[:4500]}\n```",
+        }
 
     rule = _SAFE_READONLY_CMDS.get(exe)
     if rule is None:
