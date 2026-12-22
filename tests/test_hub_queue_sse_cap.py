@@ -301,6 +301,12 @@ class TestHubQueueSSESubscriberCap(unittest.TestCase):
                     self.assertEqual(accept_ctx.exception.code, 429)
 
                     self.assertEqual(mgr.active_subscriber_count(), 3)
+                    deadline = time.monotonic() + 2.0
+                    while time.monotonic() < deadline:
+                        with bridge_server._HUB_QUEUE_SSE_LOCK:
+                            if bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS == 0:
+                                break
+                        time.sleep(0.01)
                     with bridge_server._HUB_QUEUE_SSE_LOCK:
                         self.assertEqual(bridge_server._ACTIVE_HUB_QUEUE_SSE_CLIENTS, 0)
 
