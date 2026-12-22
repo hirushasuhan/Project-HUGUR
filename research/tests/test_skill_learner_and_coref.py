@@ -743,14 +743,96 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         # Negative controls on /cmd safety guard
         bad_chain = pc_diagnostics.run_safe_readonly_cmd("ipconfig && whoami")
         self.assertFalse(bad_chain["success"])
+        self.assertTrue(bad_chain.get("needs_confirmation"))
         bad_key = pc_diagnostics.run_safe_readonly_cmd(
             "netsh wlan show profiles MyNet key=clear"
         )
         self.assertFalse(bad_key["success"])
+        self.assertTrue(bad_key.get("needs_confirmation"))
         bad_exe = pc_diagnostics.run_safe_readonly_cmd(
             "powershell -Command Remove-Item C:\\x"
         )
         self.assertFalse(bad_exe["success"])
+        self.assertTrue(bad_exe.get("needs_confirmation"))
+
+        # Strict netsh wlan show allowlist regression controls:
+        # Abbreviated/quoted credential flags and unexpected extra args must fail closed
+        # with needs_confirmation=True without invoking _run_argv.
+        disallowed_netsh_cmds = [
+            "netsh wlan show profiles name=TestSSID key=clear",
+            "netsh wlan show profiles name=TestSSID k=clear",
+            "netsh wlan show profiles name=TestSSID ke=clear",
+            "netsh wlan show profiles name=TestSSID key=cl",
+            "netsh wlan show profiles name=TestSSID key=c",
+            'netsh wlan show profiles name=TestSSID key="clear"',
+            "netsh wlan show profiles k=clear",
+            "netsh wlan show profiles ke=clear",
+            "netsh wlan show profiles key=cl",
+            "netsh wlan show profiles key=c",
+            'netsh wlan show profiles key="clear"',
+            'netsh wlan show profiles "key"=clear',
+            "netsh wlan show profiles k=c",
+            "netsh wlan show profiles name=TestSSID extra",
+            'netsh wlan show profiles name="TestSSID"',
+            "netsh wlan show profiles MyNet",
+            "netsh wlan show interfaces extra",
+            "netsh wlan show drivers extra",
+            "netsh wlan show networks mode=bssid extra",
+            "netsh wlan show networks foo=bar",
+            "netsh wlan show all",
+            "netsh wlan export profile",
+        ]
+        with patch.object(pc_diagnostics, "_run_argv") as mock_run_argv:
+            for bad_cmd in disallowed_netsh_cmds:
+                res = pc_diagnostics.run_safe_readonly_cmd(bad_cmd)
+                self.assertFalse(
+                    res["success"], msg=f"Expected rejection for: {bad_cmd}"
+                )
+                self.assertTrue(
+                    res.get("needs_confirmation"),
+                    msg=f"Expected needs_confirmation=True for: {bad_cmd}",
+                )
+            mock_run_argv.assert_not_called()
+
+        # Allowed read-only netsh wlan show invocations must continue to work
+        allowed_netsh_cases = [
+            (
+                "netsh wlan show interfaces",
+                ["netsh", "wlan", "show", "interfaces"],
+            ),
+            (
+                "netsh wlan show networks",
+                ["netsh", "wlan", "show", "networks"],
+            ),
+            (
+                "netsh wlan show networks mode=bssid",
+                ["netsh", "wlan", "show", "networks", "mode=bssid"],
+            ),
+            (
+                "netsh wlan show drivers",
+                ["netsh", "wlan", "show", "drivers"],
+            ),
+            (
+                "netsh wlan show profiles",
+                ["netsh", "wlan", "show", "profiles"],
+            ),
+            (
+                "netsh wlan show profiles name=TestSSID",
+                ["netsh", "wlan", "show", "profiles", "name=TestSSID"],
+            ),
+            (
+                "netsh wlan show profiles interface=Wi-Fi",
+                ["netsh", "wlan", "show", "profiles", "interface=Wi-Fi"],
+            ),
+        ]
+        with patch.object(
+            pc_diagnostics, "_run_argv", return_value=(True, "ok")
+        ) as mock_run_argv:
+            for ok_cmd, expected_argv in allowed_netsh_cases:
+                mock_run_argv.reset_mock()
+                res = pc_diagnostics.run_safe_readonly_cmd(ok_cmd)
+                self.assertTrue(res["success"], msg=f"Expected success for: {ok_cmd}")
+                mock_run_argv.assert_called_once_with(expected_argv, timeout=8.0)
 
     def test_github_tools_and_terminal_executor_governance(self):
         import os

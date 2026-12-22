@@ -690,6 +690,7 @@ class TestOpenUIBridgeAuthAndSSEStreaming(unittest.TestCase):
         if not node:
             self.skipTest("node executable not available for JS runtime harness")
 
+        core_js_path = (REPO_ROOT / "desktop" / "ui" / "markdown_core.js").as_posix()
         host_js_path = (REPO_ROOT / "desktop" / "ui" / "openui_host.js").as_posix()
         harness = f"""
 const fs = require("fs");
@@ -735,55 +736,106 @@ function createMockEnv(mode) {{
   headChildren.push(styleLink);
 
   const created = [];
+  function makeMockEl(tag) {{
+    const listeners = {{}};
+    const classes = new Set();
+    const el = {{
+      tagName: String(tag || "DIV").toUpperCase(),
+      attrs: {{}},
+      children: [],
+      className: "",
+      textContent: "",
+      href: "",
+      src: "",
+      async: false,
+      sheet: null,
+      parentNode: null,
+      classList: {{
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        contains: (c) => classes.has(c),
+        has: (c) => classes.has(c),
+      }},
+      setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+      getAttribute(k) {{ return k in this.attrs ? this.attrs[k] : null; }},
+      removeAttribute(k) {{ delete this.attrs[k]; }},
+      addEventListener(ev, fn) {{ (listeners[ev] ||= []).push(fn); }},
+      dispatchEvent(ev) {{
+        (listeners[ev && ev.type] || []).forEach((fn) => fn(ev));
+        return true;
+      }},
+      appendChild(child) {{
+        if (child) {{
+          child.parentNode = this;
+          this.children.push(child);
+        }}
+        return child;
+      }},
+      replaceChildren(...nodes) {{
+        this.children.length = 0;
+        nodes.forEach((n) => this.appendChild(n));
+      }},
+      querySelector(sel) {{
+        const match = (node) => {{
+          if (!node) return false;
+          if (sel.startsWith(".")) {{
+            const cls = sel.slice(1);
+            return (node.className || "").split(/\\s+/).includes(cls) || node.classList.contains(cls);
+          }}
+          return node.tagName === sel.toUpperCase();
+        }};
+        const walk = (nodes) => {{
+          for (const c of nodes) {{
+            if (match(c)) return c;
+            const nested = walk(c.children || []);
+            if (nested) return nested;
+          }}
+          return null;
+        }};
+        return walk(this.children);
+      }},
+      querySelectorAll() {{ return []; }},
+      remove() {{
+        const i = headChildren.indexOf(this);
+        if (i !== -1) headChildren.splice(i, 1);
+        this.parentNode = null;
+      }},
+      _trigger() {{
+        if (this.tagName === "LINK") {{
+          if (mode.failCss) {{
+            (listeners.error || []).forEach((fn) => fn(new Error("css error")));
+          }} else {{
+            this.sheet = {{}};
+            (listeners.load || []).forEach((fn) => fn());
+          }}
+        }} else if (this.tagName === "SCRIPT") {{
+          if (mode.failJs) {{
+            (listeners.error || []).forEach((fn) => fn(new Error("js error")));
+          }} else {{
+            sandbox.window.__HugurOpenUI = {{
+              React: {{ createElement: (...a) => ({{ args: a }}) }},
+              Renderer: function Renderer() {{}},
+              ThemeProvider: function ThemeProvider() {{}},
+              hugurFullLibrary: {{}},
+              sanitizeHref: (u) => u,
+              createRoot: (container) => ({{
+                render(elTree) {{ container._rendered.push(elTree); }},
+                unmount() {{ container._unmounted = true; }},
+              }}),
+            }};
+            (listeners.load || []).forEach((fn) => fn());
+          }}
+        }}
+      }},
+    }};
+    return el;
+  }}
+
   const doc = {{
     head,
     body: {{ classList: {{ contains: () => false }} }},
     createElement(tag) {{
-      const listeners = {{}};
-      const el = {{
-        tagName: tag.toUpperCase(),
-        attrs: {{}},
-        href: "",
-        src: "",
-        async: false,
-        sheet: null,
-        parentNode: null,
-        setAttribute(k, v) {{ this.attrs[k] = String(v); }},
-        getAttribute(k) {{ return this.attrs[k] || null; }},
-        addEventListener(ev, fn) {{ (listeners[ev] ||= []).push(fn); }},
-        remove() {{
-          const i = headChildren.indexOf(this);
-          if (i !== -1) headChildren.splice(i, 1);
-          this.parentNode = null;
-        }},
-        _trigger() {{
-          if (this.tagName === "LINK") {{
-            if (mode.failCss) {{
-              (listeners.error || []).forEach((fn) => fn(new Error("css error")));
-            }} else {{
-              this.sheet = {{}};
-              (listeners.load || []).forEach((fn) => fn());
-            }}
-          }} else if (this.tagName === "SCRIPT") {{
-            if (mode.failJs) {{
-              (listeners.error || []).forEach((fn) => fn(new Error("js error")));
-            }} else {{
-              sandbox.window.__HugurOpenUI = {{
-                React: {{ createElement: (...a) => ({{ args: a }}) }},
-                Renderer: function Renderer() {{}},
-                ThemeProvider: function ThemeProvider() {{}},
-                hugurFullLibrary: {{}},
-                sanitizeHref: (u) => u,
-                createRoot: (container) => ({{
-                  render(elTree) {{ container._rendered.push(elTree); }},
-                  unmount() {{ container._unmounted = true; }},
-                }}),
-              }};
-              (listeners.load || []).forEach((fn) => fn());
-            }}
-          }}
-        }},
-      }};
+      const el = makeMockEl(tag);
       if (el.tagName === "LINK") {{
         const origInsert = head.insertBefore.bind(head);
         head.insertBefore = (node, ref) => {{
@@ -807,6 +859,11 @@ function createMockEnv(mode) {{
   const sandbox = {{
     window: {{}},
     document: doc,
+    CustomEvent: function CustomEvent(type, init) {{
+      this.type = type;
+      this.bubbles = !!(init && init.bubbles);
+      this.detail = init && init.detail;
+    }},
     setImmediate,
     Promise,
     Map,
@@ -820,27 +877,68 @@ function createMockEnv(mode) {{
   }};
   sandbox.window = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync({json.dumps(core_js_path)}, "utf8"), sandbox);
   vm.runInContext(fs.readFileSync({json.dumps(host_js_path)}, "utf8"), sandbox);
   return {{ sandbox, headChildren, created }};
 }}
 
 function makeSlot(connected = true) {{
   const classes = new Set();
+  const attrs = {{}};
+  const children = [];
   const slot = {{
     isConnected: connected,
     _rendered: [],
     _unmounted: false,
-    _pre: {{ textContent: "" }},
+    children,
     innerHTML: "",
-    classList: {{ add: (c) => classes.add(c), has: (c) => classes.has(c) }},
-    querySelector: (sel) => (sel === "pre" ? slot._pre : null),
+    classList: {{
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+      has: (c) => classes.has(c),
+    }},
+    setAttribute: (k, v) => {{ attrs[k] = String(v); }},
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    removeAttribute: (k) => {{ delete attrs[k]; }},
+    dispatchEvent: () => true,
+    appendChild: (child) => {{
+      if (child) {{
+        child.parentNode = slot;
+        children.push(child);
+      }}
+      return child;
+    }},
+    replaceChildren: (...nodes) => {{
+      children.length = 0;
+      nodes.forEach((n) => slot.appendChild(n));
+    }},
+    querySelector: (sel) => {{
+      const match = (node) => {{
+        if (!node) return false;
+        if (sel.startsWith(".")) {{
+          const cls = sel.slice(1);
+          return (node.className || "").split(/\\s+/).includes(cls) || (node.classList && node.classList.contains(cls));
+        }}
+        return node.tagName === sel.toUpperCase();
+      }};
+      const walk = (nodes) => {{
+        for (const c of nodes) {{
+          if (match(c)) return c;
+          const nested = walk(c.children || []);
+          if (nested) return nested;
+        }}
+        return null;
+      }};
+      return walk(children);
+    }},
     querySelectorAll: () => [],
   }};
   return slot;
 }}
 
 (async () => {{
-  // 1. Negative control: bundle fails to load -> renders <pre class="hugur-openui-source-pre"> with scripts stripped, then retries cleanly
+  // 1. Negative control: bundle fails to load -> renders error-recovery card with collapsed <pre class="hugur-openui-source-pre"> and scripts stripped, then retries cleanly
   const failMode = {{ failCss: false, failJs: true }};
   const env1 = createMockEnv(failMode);
   const host1 = env1.sandbox.HugurOpenUIHost;
@@ -850,16 +948,21 @@ function makeSlot(connected = true) {{
     isStreaming: false,
   }});
   if (ret1 !== false) throw new Error("Expected false while lazy loading");
+  if (slot1.getAttribute("data-openui-state") !== "loading") throw new Error("Expected loading state while lazy loading");
   await new Promise((r) => setTimeout(r, 30));
-  if (!slot1.innerHTML.includes("hugur-openui-source-pre")) throw new Error("Expected pre fallback HTML");
-  if (!slot1._pre.textContent.includes("root = Card([])") || slot1._pre.textContent.includes("openui:scripts")) {{
-    throw new Error("Unexpected fallback pre text: " + slot1._pre.textContent);
+  if (slot1.getAttribute("data-openui-state") !== "error") throw new Error("Expected error state on bundle failure");
+  const fallbackCard = slot1.querySelector(".hugur-openui-error-fallback");
+  const fallbackPre = slot1.querySelector(".hugur-openui-source-pre");
+  if (!fallbackCard || !fallbackPre) throw new Error("Expected error fallback card with source pre");
+  if (!fallbackPre.textContent.includes("root = Card([])") || fallbackPre.textContent.includes("openui:scripts")) {{
+    throw new Error("Unexpected fallback pre text: " + fallbackPre.textContent);
   }}
   // Retry after failure clears cached promise and mounts cleanly
   failMode.failJs = false;
   host1.mountOrUpdate(slot1, {{ response: 'root = Card([])', isStreaming: false }});
   await new Promise((r) => setTimeout(r, 30));
   if (slot1._rendered.length !== 1) throw new Error("Expected retry to mount once, got " + slot1._rendered.length);
+  if (slot1.getAttribute("data-openui-state") !== "ready") throw new Error("Expected ready state after retry");
 
   // 2. Singleflight + CSS before style.css + latest streaming opts + unmount cancellation
   const okMode = {{ failCss: false, failJs: false }};
@@ -1078,6 +1181,7 @@ const vm = require("node:vm");
 
 const repoRoot = process.argv[1];
 const appSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "app.js"), "utf8");
+const coreSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "markdown_core.js"), "utf8");
 const hostSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "openui_host.js"), "utf8");
 
 function extractFunction(src, name) {
@@ -1319,6 +1423,7 @@ sandbox.__HugurOpenUI = {
 };
 
 vm.createContext(sandbox);
+vm.runInContext(coreSource, sandbox);
 vm.runInContext(hostSource, sandbox);
 vm.runInContext(extractFunction(appSource, "resetStreamingContainerState"), sandbox);
 vm.runInContext(extractFunction(appSource, "_advanceMarkdownStreamBoundary"), sandbox);

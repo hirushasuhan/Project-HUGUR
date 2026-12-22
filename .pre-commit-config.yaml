@@ -25,12 +25,40 @@ repos:
         name: Rust format check (core/)
         entry: cargo fmt --manifest-path core/Cargo.toml --all --check
         language: system
-        files: ^core/(src/.*\.rs|Cargo\.(toml|lock))$
+        files: ^core/.*(\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
 
       - id: cargo-clippy
         name: Rust clippy lint (core/)
-        entry: cargo clippy --manifest-path core/Cargo.toml --all-targets -- -D warnings -A clippy::needless_bool
+        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings -A clippy::needless_bool
         language: system
-        files: ^core/(src/.*\.rs|Cargo\.(toml|lock))$
+        files: ^core/.*(\.rs|Cargo\.(toml|lock))$
+        pass_filenames: false
+
+      - id: cargo-fmt-desktop
+        name: Rust format check (desktop/src-tauri/)
+        entry: cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --all --check
+        language: system
+        files: ^desktop/src-tauri/.*(\.rs|Cargo\.(toml|lock))$
+        pass_filenames: false
+
+      - id: cargo-clippy-desktop
+        name: Rust clippy lint (desktop/src-tauri/)
+        entry: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+        language: system
+        files: ^desktop/src-tauri/.*(\.rs|Cargo\.(toml|lock))$
+        pass_filenames: false
+
+      - id: validate-tauri-config
+        name: Tauri config validation (desktop/scripts/validate_tauri_config.py)
+        entry: python desktop/scripts/validate_tauri_config.py
+        language: system
+        files: ^desktop/(src-tauri/(tauri\.conf\.json|Cargo\.toml|gen/schemas/capabilities\.json)|scripts/validate_tauri_config\.py)$
+        pass_filenames: false
+
+      - id: check-unsafe-isolation
+        name: Rust unsafe isolation check (tools/check_unsafe_isolation.py)
+        entry: python tools/check_unsafe_isolation.py
+        language: system
+        files: ^(core/(src/.*\.rs|build\.rs)|tools/check_unsafe_isolation\.py)$
         pass_filenames: false

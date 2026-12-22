@@ -220,7 +220,7 @@ def _open_windows_folder_dialog(
             )
             if proc.returncode == 0:
                 if os.path.isfile(out_txt):
-                    with open(out_txt, encoding="utf-8") as f:
+                    with open(out_txt, encoding="utf-8-sig") as f:
                         selected_path = f.read().strip()
                     try:
                         os.remove(out_txt)
@@ -263,7 +263,7 @@ if ($initPath -and [System.IO.Directory]::Exists($initPath)) {
 $res = $f.ShowDialog($top)
 $top.Dispose()
 if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
-    [System.IO.File]::WriteAllText($targetOut, $f.SelectedPath, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($targetOut, $f.SelectedPath, (New-Object System.Text.UTF8Encoding($false)))
     exit 0
 } else {
     exit 2
@@ -300,7 +300,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
             pass
 
         if ps_proc.returncode == 0 and os.path.isfile(out_txt):
-            with open(out_txt, encoding="utf-8") as f:
+            with open(out_txt, encoding="utf-8-sig") as f:
                 selected_path = f.read().strip()
             try:
                 os.remove(out_txt)
