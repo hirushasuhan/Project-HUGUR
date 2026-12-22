@@ -41,6 +41,12 @@ for _p in (str(REPO_ROOT), str(RESEARCH_DIR)):
 
 import updater as pai_updater  # noqa: E402
 
+from tools.check_codeowners_parity import (  # noqa: E402
+    normalize_repo_path,
+    parse_codeowners,
+    resolve_owners,
+)
+
 DEFAULT_TRUST_JSON = REPO_ROOT / "research" / "trust.json"
 DEFAULT_CONSTITUTION = REPO_ROOT / "docs" / "CONSTITUTION.md"
 
@@ -79,13 +85,6 @@ def sha256_file(path: Path) -> str:
                 break
             h.update(chunk)
     return h.hexdigest().lower()
-
-
-def _normalize_repo_path(raw_path: str) -> str:
-    norm = raw_path.strip().replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm
 
 
 def verify_trust_root(
@@ -206,7 +205,7 @@ def get_pr_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> list[str
         )
     changed = []
     for line in proc.stdout.splitlines():
-        norm = _normalize_repo_path(line)
+        norm = normalize_repo_path(line)
         if norm:
             changed.append(norm)
     return changed
@@ -220,7 +219,7 @@ def file_exists_in_git_ref(
     """Returns True if repo_rel_path exists in git_ref (fails closed on git error)."""
     if not git_ref or not git_ref.strip():
         raise RuntimeError("Git reference must be non-empty.")
-    norm_path = _normalize_repo_path(repo_rel_path)
+    norm_path = normalize_repo_path(repo_rel_path)
     cmd = ["git", "ls-tree", "--name-only", git_ref, "--", norm_path]
     proc = subprocess.run(
         cmd,
@@ -248,19 +247,17 @@ def verify_codeowners_rules(
     if not path.is_file():
         return False, [f"CODEOWNERS file not found at {path}"]
 
-    entries: dict[str, list[str]] = {}
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split()
-        if len(parts) >= 2:
-            entries[_normalize_repo_path(parts[0].lstrip("/"))] = parts[1:]
+    rules = parse_codeowners(path.read_text(encoding="utf-8"))
 
     for req in required_paths:
-        norm_req = _normalize_repo_path(req.lstrip("/"))
-        owners = entries.get(norm_req)
-        if not owners or required_owner not in owners:
+        norm_req = normalize_repo_path(req)
+        probe_path = (
+            f"{norm_req.rstrip('/')}/__codeowners_probe__"
+            if norm_req.endswith("/")
+            else norm_req
+        )
+        owners = resolve_owners(rules, probe_path)
+        if required_owner not in owners:
             errors.append(
                 f"Missing CODEOWNERS rule assigning {required_owner} to {norm_req}"
             )
@@ -315,13 +312,13 @@ def check_pr_diff_guard(
     Files in bootstrap_allowed_files (e.g. initial creation of a verified .github/CODEOWNERS
     that did not exist in the PR base ref) are exempt from the label requirement.
     """
-    protected_set = {_normalize_repo_path(p) for p in protected_files}
-    bootstrap_set = {_normalize_repo_path(p) for p in bootstrap_allowed_files}
+    protected_set = {normalize_repo_path(p) for p in protected_files}
+    bootstrap_set = {normalize_repo_path(p) for p in bootstrap_allowed_files}
     all_protected_touched = sorted(
         {
-            _normalize_repo_path(path)
+            normalize_repo_path(path)
             for path in changed_files
-            if _normalize_repo_path(path) in protected_set
+            if normalize_repo_path(path) in protected_set
         }
     )
     bootstrapped = [p for p in all_protected_touched if p in bootstrap_set]

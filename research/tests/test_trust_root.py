@@ -68,29 +68,9 @@ class TestLiveTrustRootParity(unittest.TestCase):
     def test_codeowners_covers_required_trust_root_and_ci_paths(self):
         codeowners_path = REPO_ROOT / ".github" / "CODEOWNERS"
         self.assertTrue(codeowners_path.is_file(), ".github/CODEOWNERS must exist")
-        text = codeowners_path.read_text(encoding="utf-8")
-        entries = {}
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = line.split()
-            entries[parts[0].lstrip("/")] = parts[1:]
-
-        required_paths = (
-            "docs/CONSTITUTION.md",
-            "research/trust.json",
-            ".github/CODEOWNERS",
-            ".github/workflows/",
-            ".github/rulesets/",
-            ".github/rulesets/master-ci-gate.json",
-            "tools/check_trust_root.py",
-            "tools/check_threat_model_sync.py",
-            "tools/check_codeowners_parity.py",
-        )
-        for path in required_paths:
-            self.assertIn(path, entries, f"Missing CODEOWNERS rule for {path}")
-            self.assertIn("@hirushasuhan", entries[path])
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertTrue(passed, "\n".join(errors))
+        self.assertEqual(errors, [])
 
 
 class TestTrustRootNegativeControls(unittest.TestCase):
@@ -381,6 +361,97 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             self.assertEqual(rc, 1, buf.getvalue())
             self.assertIn("docs/CONSTITUTION.md", buf.getvalue())
             self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
+
+    def _write_codeowners(self, lines: list[str]) -> Path:
+        codeowners_path = self.tmp / "CODEOWNERS"
+        codeowners_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return codeowners_path
+
+    def _base_required_codeowners_lines(self) -> list[str]:
+        return [
+            f"/{path} {check_trust_root.REQUIRED_CODEOWNER}"
+            for path in check_trust_root.REQUIRED_CODEOWNERS_PATHS
+        ]
+
+    def test_verify_codeowners_rules_rejects_unowned_override(self):
+        codeowners_path = self._write_codeowners(
+            [
+                *self._base_required_codeowners_lines(),
+                "/docs/CONSTITUTION.md",
+            ]
+        )
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertFalse(passed, "Later unowned override must fail closed")
+        self.assertTrue(
+            any("docs/CONSTITUTION.md" in err for err in errors),
+            errors,
+        )
+
+    def test_verify_codeowners_rules_rejects_commented_out_owner(self):
+        lines = [
+            (
+                "/docs/CONSTITUTION.md # @hirushasuhan"
+                if line.startswith("/docs/CONSTITUTION.md ")
+                else line
+            )
+            for line in self._base_required_codeowners_lines()
+        ]
+        codeowners_path = self._write_codeowners(lines)
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertFalse(
+            passed,
+            "Inline # comment hiding required owner must fail closed",
+        )
+        self.assertTrue(
+            any("docs/CONSTITUTION.md" in err for err in errors),
+            errors,
+        )
+
+    def test_verify_codeowners_rules_accepts_directory_glob_rule(self):
+        lines = [
+            (
+                "/docs/ @hirushasuhan"
+                if line.startswith("/docs/CONSTITUTION.md ")
+                else line
+            )
+            for line in self._base_required_codeowners_lines()
+        ]
+        codeowners_path = self._write_codeowners(lines)
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertTrue(
+            passed,
+            f"Directory rule covering required file should pass: {errors}",
+        )
+        self.assertEqual(errors, [])
+
+    def test_verify_codeowners_rules_rejects_later_directory_override(self):
+        codeowners_path = self._write_codeowners(
+            [
+                *self._base_required_codeowners_lines(),
+                "/docs/ @otheruser",
+                "/.github/workflows/ @otheruser",
+            ]
+        )
+        passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
+        self.assertFalse(
+            passed,
+            "Later directory override to another owner must fail closed",
+        )
+        self.assertTrue(
+            any("docs/CONSTITUTION.md" in err for err in errors),
+            errors,
+        )
+        self.assertTrue(
+            any(".github/workflows/" in err for err in errors),
+            errors,
+        )
+
+    def test_verify_codeowners_rules_missing_file_fails_closed(self):
+        missing_path = self.tmp / "MISSING_CODEOWNERS"
+        passed, errors = check_trust_root.verify_codeowners_rules(missing_path)
+        self.assertFalse(passed)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("not found", errors[0])
 
 
 if __name__ == "__main__":
