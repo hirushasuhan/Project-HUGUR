@@ -1006,11 +1006,11 @@ html, body {
       const btn = document.getElementById("btn-toggle-preview-drawer");
       if (!drawer) return;
 
-      if (typeof global.toggleBranchesDrawer === "function") {
-        global.toggleBranchesDrawer(false);
-      }
-      if (typeof global.setDocumentsDrawerOpen === "function") {
-        global.setDocumentsDrawerOpen(false);
+      if (global.RightDrawerCoordinator && typeof global.RightDrawerCoordinator.beforeOpen === "function") {
+        global.RightDrawerCoordinator.beforeOpen("artifact-preview");
+      } else {
+        if (typeof global.toggleBranchesDrawer === "function") global.toggleBranchesDrawer(false);
+        if (typeof global.setDocumentsDrawerOpen === "function") global.setDocumentsDrawerOpen(false);
       }
 
       this._isOpen = true;

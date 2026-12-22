@@ -128,6 +128,9 @@
             </div>
           </div>
           <div class="engine-popover-actions">
+            <button type="button" class="engine-popover-action" id="popover-open-diagnostics-btn">
+              <span>Open System Diagnostics</span>
+            </button>
             <button type="button" class="engine-popover-action" id="popover-view-logs-btn">
               <span>View Live Logs</span>
               <span class="engine-popover-kbd">Ctrl+Shift+L</span>
@@ -444,6 +447,10 @@
                   <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
                   <span>Preview (<span id="preview-count-badge">0</span>)</span>
                 </button>
+                <button type="button" id="btn-toggle-prompts-drawer" class="btn-toggle-branches btn-toggle-prompts" aria-expanded="false" aria-controls="prompts-drawer" title="Toggle Prompt Templates Drawer">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                  <span>Prompts (<span id="prompts-count-badge">0</span>)</span>
+                </button>
                 <div class="chat-header-actions flex-center-gap">
                   <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
                     <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
@@ -739,6 +746,14 @@
                 </div>
               </div>
 
+              <!-- Inline Local Audio Status / Error Notice (Mic Denied / Missing Runtime) -->
+              <div id="composer-audio-notice" class="composer-audio-notice hidden" role="status" aria-live="polite" aria-atomic="true">
+                <div class="composer-audio-notice-body">
+                  <span id="composer-audio-notice-text" class="composer-audio-notice-text"></span>
+                </div>
+                <button type="button" id="btn-dismiss-audio-notice" class="composer-audio-notice-dismiss" aria-label="Dismiss audio notice" title="Dismiss">&times;</button>
+              </div>
+
               <form id="chat-form" class="chat-form">
                 <button type="button" id="btn-attach-file" class="btn-attach-file" title="Attach images, documents, spreadsheets, PDFs, or code files (or paste with Ctrl+V)" aria-label="Attach files">
                   <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
@@ -756,6 +771,47 @@
                   placeholder="Ask anything, paste images (Ctrl+V), drop large files to auto-chunk, or type @ /..."
                   rows="1"
                 ></textarea>
+                <!-- Inline Local Dictation Recording Bar (shown while recording) -->
+                <div id="composer-recording-bar" class="composer-recording-bar hidden" role="region" aria-label="Local voice dictation controls">
+                  <div class="recording-status-group">
+                    <span class="recording-dot" aria-hidden="true"></span>
+                    <span id="recording-status-text" class="recording-status-text" aria-live="polite">Recording locally · 0:00</span>
+                  </div>
+                  <div id="recording-level-meter" class="recording-level-meter" role="meter" aria-label="Microphone audio input level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                    <span class="recording-level-bar"></span>
+                  </div>
+                  <div class="recording-actions-group">
+                    <button type="button" id="btn-recording-cancel" class="btn-recording-cancel" title="Cancel recording and discard audio">Cancel</button>
+                    <button type="button" id="btn-recording-confirm" class="btn-recording-confirm" title="Stop recording and transcribe locally">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                      <span>Transcribe</span>
+                    </button>
+                  </div>
+                </div>
+                <button type="button" id="btn-dictate" class="btn-dictate" title="Dictate message locally (offline microphone STT)" aria-label="Dictate message locally" aria-pressed="false">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="23"></line>
+                    <line x1="8" y1="23" x2="16" y2="23"></line>
+                  </svg>
+                </button>
                 <button type="submit" id="btn-send" class="btn-send" title="Send message" aria-label="Send message">
                   <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <line x1="12" y1="19" x2="12" y2="5"></line>
@@ -997,6 +1053,130 @@
             <div class="preview-drawer-footer">
               <span class="preview-footer-status">Sandboxed &middot; Local-only</span>
               <span class="preview-footer-dimensions" id="preview-footer-dimensions">&mdash;</span>
+            </div>
+          </aside>
+          <!-- Right-side Collapsible Prompt Templates Drawer -->
+          <aside class="prompts-drawer collapsed" id="prompts-drawer" aria-label="Prompt Templates" aria-hidden="true" inert>
+            <div class="prompts-drawer-header">
+              <div class="prompts-drawer-title-group">
+                <h2 class="prompts-drawer-title">Prompts</h2>
+              </div>
+              <div class="prompts-drawer-header-actions">
+                <button type="button" class="btn-prompt-icon-action" id="btn-import-prompts" title="Import JSON (Open WebUI compatible)" aria-label="Import prompt templates JSON">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                </button>
+                <button type="button" class="btn-prompt-icon-action" id="btn-export-prompts" title="Export JSON" aria-label="Export prompt templates JSON">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                </button>
+                <button type="button" class="btn btn-primary btn-xs btn-new-prompt" id="btn-new-prompt">+ New Prompt</button>
+                <button type="button" class="btn-close-prompts-drawer" id="btn-close-prompts-drawer" title="Collapse prompts drawer" aria-label="Collapse prompts drawer">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                </button>
+                <input type="file" id="prompts-import-file-input" class="hidden" accept=".json,application/json" aria-label="Select prompt templates JSON file to import" />
+              </div>
+            </div>
+            <div class="prompts-drawer-controls">
+              <div class="prompts-search-wrap">
+                <svg class="prompts-search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                <input type="text" id="prompts-search-input" class="prompts-search-input" placeholder="Search prompts or /commands..." aria-label="Search prompts or slash commands" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="prompts-filter-row">
+                <div class="prompts-scope-pills" id="prompts-scope-pills" role="group" aria-label="Prompt scope filter">
+                  <button type="button" class="prompt-scope-pill active" data-prompt-scope="all" aria-pressed="true">All</button>
+                  <button type="button" class="prompt-scope-pill" data-prompt-scope="global" aria-pressed="false">Global</button>
+                  <button type="button" class="prompt-scope-pill" data-prompt-scope="workspace" aria-pressed="false">Workspace</button>
+                </div>
+                <select id="prompts-category-filter" class="prompts-category-select" aria-label="Filter prompts by category">
+                  <option value="all">All Categories</option>
+                </select>
+              </div>
+            </div>
+            <div class="prompts-drawer-body">
+              <!-- Import Preview Panel -->
+              <div id="prompt-import-preview-panel" class="prompt-import-preview hidden" role="region" aria-label="Import prompt templates preview">
+                <div class="prompt-editor-header">
+                  <span class="prompt-editor-heading">Import Preview</span>
+                  <span class="prompt-import-summary" id="prompt-import-summary">0 templates</span>
+                </div>
+                <div class="prompt-import-list" id="prompt-import-list"></div>
+                <div class="prompt-editor-actions">
+                  <button type="button" class="btn btn-xs" id="btn-cancel-prompt-import">Cancel</button>
+                  <button type="button" class="btn btn-primary btn-xs" id="btn-confirm-prompt-import">Import Templates</button>
+                </div>
+              </div>
+
+              <!-- Create / Edit Prompt Form -->
+              <form id="prompt-editor-panel" class="prompt-editor-panel hidden" novalidate>
+                <div class="prompt-editor-header">
+                  <span class="prompt-editor-heading" id="prompt-editor-heading">New Prompt Template</span>
+                  <button type="button" class="btn-prompt-icon-action" id="btn-close-prompt-editor" title="Close editor" aria-label="Close prompt editor">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                  </button>
+                </div>
+                <input type="hidden" id="prompt-form-id" value="" />
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-command">Slash Trigger</label>
+                  <input type="text" id="prompt-form-command" class="form-input form-input-sm font-mono-target" placeholder="/review" maxlength="64" autocomplete="off" spellcheck="false" required />
+                  <div id="prompt-command-preview" class="prompt-form-hint">Normalized: /review</div>
+                  <div id="prompt-command-collision-warning" class="prompt-collision-warning hidden" role="alert"></div>
+                </div>
+                <div class="prompt-form-row">
+                  <div class="prompt-form-field">
+                    <label class="prompt-form-label" for="prompt-form-title">Title</label>
+                    <input type="text" id="prompt-form-title" class="form-input form-input-sm" placeholder="Code Review" maxlength="120" autocomplete="off" />
+                  </div>
+                  <div class="prompt-form-field">
+                    <label class="prompt-form-label" for="prompt-form-category">Category</label>
+                    <input type="text" id="prompt-form-category" class="form-input form-input-sm" placeholder="Engineering" maxlength="48" autocomplete="off" />
+                  </div>
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-scope">Scope</label>
+                  <select id="prompt-form-scope" class="form-input form-input-sm">
+                    <option value="global">Global (All Chats)</option>
+                    <option value="workspace">Workspace (Active Project)</option>
+                  </select>
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-description">Description</label>
+                  <input type="text" id="prompt-form-description" class="form-input form-input-sm" placeholder="Structured code review for correctness and edge cases" maxlength="400" autocomplete="off" />
+                </div>
+                <div class="prompt-form-field">
+                  <label class="prompt-form-label" for="prompt-form-content">Prompt Content</label>
+                  <textarea id="prompt-form-content" class="form-input form-input-sm prompt-form-textarea" rows="5" placeholder="Review this {{language | select:options=[&quot;Python&quot;,&quot;JavaScript&quot;,&quot;Rust&quot;]}} snippet ({{CURRENT_DATE}}):&#10;&#10;{{CLIPBOARD}}" required></textarea>
+                </div>
+                <div class="prompt-helper-chips-section">
+                  <span class="prompt-helper-label">Insert Variable</span>
+                  <div class="prompt-helper-chips" id="prompt-helper-chips">
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CLIPBOARD}}">{{CLIPBOARD}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CURRENT_DATE}}">{{CURRENT_DATE}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{CURRENT_DATETIME}}">{{CURRENT_DATETIME}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{USER_NAME}}">{{USER_NAME}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{WORKSPACE_PATH}}">{{WORKSPACE_PATH}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{topic | text:required}}">{{text:required}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{focus | textarea}}">{{textarea}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var='{{language | select:options=["Python","JavaScript","Rust"]}}'>{{select}}</button>
+                    <button type="button" class="prompt-helper-chip" data-insert-var="{{due_date | date}}">{{date}}</button>
+                  </div>
+                </div>
+                <div id="prompt-form-error" class="prompt-form-error hidden" role="alert"></div>
+                <div class="prompt-editor-actions">
+                  <button type="button" class="btn btn-xs btn-danger-outline hidden" id="btn-delete-prompt-editing">Delete</button>
+                  <div class="prompt-editor-actions-right">
+                    <button type="button" class="btn btn-xs" id="btn-cancel-prompt-editor">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-xs" id="btn-save-prompt">Save Prompt</button>
+                  </div>
+                </div>
+              </form>
+
+              <!-- Saved Prompt Cards -->
+              <div class="prompts-drawer-list" id="prompts-drawer-list" tabindex="0" role="region" aria-label="Saved prompt templates">
+                <div class="prompts-drawer-empty">No saved prompt templates yet. Click + New Prompt or Import JSON to build your library.</div>
+              </div>
+            </div>
+            <div class="prompts-drawer-footer">
+              <span class="prompts-footer-status" id="prompts-footer-status">Local Prompt Library · Offline</span>
+              <span class="rag-status-dot" aria-hidden="true"></span>
             </div>
           </aside>
         </div>
@@ -2250,6 +2430,73 @@
             </div>
           </div>
 
+          <!-- Audio & Voice (Local-Only STT & TTS) Settings Card -->
+          <div class="glass-card mb-4" id="audio-voice-settings-card">
+            <div class="flex-between mb-3">
+              <h3 class="card-title flex-center-gap">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                  <line x1="12" y1="19" x2="12" y2="23"></line>
+                  <line x1="8" y1="23" x2="16" y2="23"></line>
+                </svg>
+                <span>Audio &amp; Voice (Local-Only)</span>
+              </h3>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-refresh-audio-status" title="Re-check local STT and TTS runtimes">Refresh Runtimes</button>
+            </div>
+            <p class="field-hint mb-3">
+              All voice dictation and Read Aloud synthesis run strictly offline on 127.0.0.1 with zero cloud audio uploads.
+            </p>
+
+            <div class="grid-2-cols mb-3">
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-stt-model">Local STT Model Size</label>
+                <select id="setting-audio-stt-model" class="input-text">
+                  <option value="tiny">tiny (Fastest, lowest RAM)</option>
+                  <option value="base" selected>base (Balanced local dictation)</option>
+                  <option value="small">small (Higher accuracy)</option>
+                  <option value="medium">medium (Best accuracy, more RAM)</option>
+                </select>
+                <span class="field-hint">Used by local faster-whisper / whisper-cli when transcribing microphone audio.</span>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-tts-voice">Local TTS Voice</label>
+                <select id="setting-audio-tts-voice" class="input-text">
+                  <option value="system:default" selected>System Default (Offline)</option>
+                </select>
+                <span class="field-hint">Selects Piper, Kokoro, or OS-native offline speech synthesis voice.</span>
+              </div>
+            </div>
+
+            <div class="grid-2-cols mb-3">
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-tts-speed">Read Aloud Playback Speed</label>
+                <select id="setting-audio-tts-speed" class="input-text">
+                  <option value="0.75">0.75x (Slow)</option>
+                  <option value="1" selected>1.0x (Normal)</option>
+                  <option value="1.25">1.25x (Brisk)</option>
+                  <option value="1.5">1.5x (Fast)</option>
+                  <option value="2">2.0x (Very Fast)</option>
+                </select>
+                <span class="field-hint">Default speed for per-message Read Aloud audio playback.</span>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="setting-audio-auto-read">Auto-Read Replies</label>
+                <label class="audio-settings-toggle-row">
+                  <input type="checkbox" id="setting-audio-auto-read" />
+                  <span>Automatically read new assistant replies aloud</span>
+                </label>
+                <span class="field-hint">Plays synthesized audio when an assistant reply completes in the active chat.</span>
+              </div>
+            </div>
+
+            <div id="audio-runtime-status" class="audio-runtime-status" role="status" aria-live="polite">
+              Checking local STT &amp; TTS runtimes...
+            </div>
+          </div>
+
           <!-- Application Lifecycle & Background System Tray Settings Card -->
           <div class="glass-card mb-4">
             <h3 class="card-title flex-center-gap mb-3">
@@ -2511,32 +2758,63 @@
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
                 <span>System Health &amp; Hardware Diagnostics</span>
               </h3>
-              <div class="flex-center-gap settings-health-actions" style="flex-wrap: wrap;">
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-preflight-modal" title="Inspect Python, Ollama, local models, and cloud readiness">
-                  <span>System Preflight</span>
+              <div class="flex-center-gap settings-health-actions">
+                <div class="settings-health-menu-wrap">
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm settings-health-menu-trigger"
+                    id="btn-export-diagnostics-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="settings-export-diagnostics-menu"
+                    title="Export redacted diagnostics or report an issue"
+                  >
+                    <span>Export Diagnostics</span>
+                    <svg class="settings-health-menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="settings-health-dropdown hidden" id="settings-export-diagnostics-menu" role="menu" aria-label="Export Diagnostics Options">
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-export-diagnostics" title="Download redacted diagnostics ZIP bundle">
+                      <span>Download ZIP Bundle</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-export-diagnostics-json" title="Download a redacted JSON diagnostics snapshot">
+                      <span>Download JSON Snapshot</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-copy-diagnostics-summary" title="Copy a redacted plain-text diagnostic summary to clipboard">
+                      <span>Copy Summary</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-report-issue" title="Open HUGUR Studio issue tracker">
+                      <span>Report Issue</span>
+                    </button>
+                  </div>
+                </div>
+
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics" title="Refresh hardware telemetry, sidecars, and traces">
+                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                  <span>Refresh</span>
                 </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-export-diagnostics-json" title="Download a redacted JSON diagnostics snapshot">
-                  <span>Export Diagnostics JSON</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
-                  <span>Deep Hardware &amp; KV Inspector</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-diagnostics">
-                  <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-                  <span>Refresh Diagnostics</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" title="Open live runtime log drawer (Ctrl+Shift+L)">
-                  <span>View Live Logs</span>
-                </button>
-                <button type="button" class="btn btn-primary btn-sm" id="btn-export-diagnostics" title="Download redacted diagnostics ZIP bundle">
-                  <span>Export Diagnostics Bundle</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-diagnostics-summary" title="Copy a redacted plain-text diagnostic summary to clipboard">
-                  <span>Copy Summary</span>
-                </button>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-report-issue" title="Open HUGUR Studio issue tracker">
-                  <span>Report Issue</span>
-                </button>
+
+                <div class="settings-health-menu-wrap">
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm settings-health-menu-trigger"
+                    id="btn-health-tools-menu"
+                    aria-haspopup="menu"
+                    aria-expanded="false"
+                    aria-controls="settings-health-tools-menu"
+                    title="Open System Preflight or Deep Hardware &amp; KV Inspector"
+                  >
+                    <span>Tools</span>
+                    <svg class="settings-health-menu-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="settings-health-dropdown hidden" id="settings-health-tools-menu" role="menu" aria-label="System Health Tools">
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-open-preflight-modal" title="Inspect Python, Ollama, local models, and cloud readiness">
+                      <span>System Preflight</span>
+                    </button>
+                    <button type="button" class="settings-health-menu-item" role="menuitem" id="btn-open-hw-inspector" title="Open live CPU / Commit / VRAM / KV Cache MCP App">
+                      <span>Deep Hardware &amp; KV Inspector</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
             <div id="doctor-telemetry-box" class="telemetry-grid">
@@ -2607,19 +2885,18 @@
             </div>
           </div>
 
-          <!-- Runtime Logs, Sidecars & Traces Console Card -->
+          <!-- Runtime Sidecars & Traces Console Card -->
           <div class="glass-card runtime-diag-card" id="settings-runtime-diagnostics-card">
             <div class="runtime-diag-title-row">
-              <h3 class="card-title">Runtime Logs, Sidecars &amp; Traces</h3>
-              <span class="runtime-diag-meta" id="diag-log-file-path">~/.pai/logs/bridge.log</span>
+              <h3 class="card-title">Runtime Sidecars &amp; Traces</h3>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" aria-controls="developer-log-drawer" title="Open live runtime log drawer (Ctrl+Shift+L)">
+                <span>Open Live Log Drawer</span>
+              </button>
             </div>
 
             <div class="runtime-diag-header">
               <div class="runtime-diag-tabs" role="tablist" aria-label="Runtime Diagnostics Views">
-                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" aria-controls="diag-panel-logs" tabindex="0" data-diag-tab="logs" id="diag-tab-logs">
-                  Runtime Logs
-                </button>
-                <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" aria-controls="diag-panel-sidecars" tabindex="-1" data-diag-tab="sidecars" id="diag-tab-sidecars">
+                <button type="button" class="runtime-diag-tab active" role="tab" aria-selected="true" aria-controls="diag-panel-sidecars" tabindex="0" data-diag-tab="sidecars" id="diag-tab-sidecars">
                   Sidecars (0)
                 </button>
                 <button type="button" class="runtime-diag-tab" role="tab" aria-selected="false" aria-controls="diag-panel-traces" tabindex="-1" data-diag-tab="traces" id="diag-tab-traces">
@@ -2628,43 +2905,12 @@
               </div>
 
               <div class="runtime-diag-toolbar">
-                <select id="diag-log-level" class="select-field runtime-diag-select" aria-label="Filter log level">
-                  <option value="">All Levels</option>
-                  <option value="INFO">INFO</option>
-                  <option value="WARN">WARN</option>
-                  <option value="ERROR">ERROR</option>
-                  <option value="DEBUG">DEBUG</option>
-                </select>
-                <input type="search" id="diag-log-search" class="input-field runtime-diag-search" placeholder="Search logs..." aria-label="Search runtime logs" />
-                <label class="runtime-diag-autorefresh" title="Poll /api/logs every 5 seconds while Settings is active">
-                  <input type="checkbox" id="diag-auto-refresh" />
-                  <span>Auto-Refresh (5s)</span>
-                </label>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-diag-refresh">Refresh</button>
               </div>
             </div>
 
-            <!-- Sub-tab Panel: Runtime Logs -->
-            <div class="runtime-diag-panel" id="diag-panel-logs" role="tabpanel" aria-labelledby="diag-tab-logs">
-              <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Runtime logs table">
-                <table class="runtime-diag-table" aria-label="Runtime Logs">
-                  <thead>
-                    <tr>
-                      <th class="col-time">TIME</th>
-                      <th class="col-level">LEVEL</th>
-                      <th class="col-source">SOURCE</th>
-                      <th class="col-msg">MESSAGE</th>
-                    </tr>
-                  </thead>
-                  <tbody id="diag-logs-tbody">
-                    <tr><td colspan="4" class="runtime-diag-empty">Click Refresh or switch to Settings to load runtime logs.</td></tr>
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
             <!-- Sub-tab Panel: Sidecars -->
-            <div class="runtime-diag-panel hidden" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
+            <div class="runtime-diag-panel" id="diag-panel-sidecars" role="tabpanel" aria-labelledby="diag-tab-sidecars">
               <div class="runtime-diag-table-wrap" tabindex="0" role="region" aria-label="Local sidecars table">
                 <table class="runtime-diag-table" aria-label="Local Sidecars Status">
                   <thead>
@@ -4259,6 +4505,34 @@
           <span id="attachment-preview-note-text"></span>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Fill Prompt Variables Modal -->
+  <div id="prompt-variables-modal" class="prompt-variables-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prompt-vars-modal-title">
+    <div class="prompt-variables-modal-card">
+      <div class="prompt-vars-modal-header">
+        <h2 class="prompt-vars-modal-title" id="prompt-vars-modal-title">
+          Fill Prompt Variables — <span class="prompt-vars-modal-cmd font-mono-target" id="prompt-vars-modal-cmd">/prompt</span>
+        </h2>
+        <button type="button" class="btn-close-modal" id="btn-close-prompt-vars-modal" title="Close" aria-label="Close Fill Prompt Variables modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="prompt-vars-form" class="prompt-vars-form" novalidate>
+        <div class="prompt-vars-modal-body">
+          <div id="prompt-vars-auto-chip" class="prompt-vars-auto-chip hidden" role="status">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="2" width="6" height="4" rx="1" ry="1"></rect><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path></svg>
+            <span id="prompt-vars-auto-chip-text" class="font-mono-target"></span>
+          </div>
+          <div id="prompt-vars-fields" class="prompt-vars-fields"></div>
+          <div id="prompt-vars-error" class="prompt-form-error hidden" role="alert"></div>
+        </div>
+        <div class="prompt-vars-modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-prompt-vars">Cancel</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-insert-prompt-vars">Insert into Chat</button>
+        </div>
+      </form>
     </div>
   </div>
 

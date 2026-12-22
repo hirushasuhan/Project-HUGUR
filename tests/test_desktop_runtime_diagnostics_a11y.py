@@ -2,24 +2,28 @@
 
 Verifies:
 1. Static WAI-ARIA tablist/tab/tabpanel markup in `desktop/ui/index.html`
-   (`aria-controls`, roving `tabindex`, `.hidden` inactive panels) and focusable
-   labeled scroll regions (`tabindex="0"`, `role="region"`, `aria-label`) on
-   all three `.runtime-diag-table-wrap` containers.
+   (`aria-controls`, roving `tabindex`, `.hidden` inactive panels) for the
+   surviving Sidecars and Recent Traces tabs, focusable labeled scroll regions
+   (`tabindex="0"`, `role="region"`, `aria-label`) on both
+   `.runtime-diag-table-wrap` containers, and the accessible
+   `#btn-view-live-logs` entry point for `#developer-log-drawer`.
 2. CSS panel visibility (`.runtime-diag-panel` / `.runtime-diag-panel.hidden`)
    and `:focus-visible` outline rules for `.runtime-diag-tab` and
    `.runtime-diag-table-wrap` in `desktop/ui/styles/views.css`.
 3. `AriaTabController.createTablist` wiring and programmatic `.sync()` in
    `desktop/ui/app.js`.
-4. Live headless Chromium behavior with overflowing `/api/logs`,
-   `/api/system/sidecars`, and `/api/traces/recent` rows:
-   - Zero `scrollable-region-focusable` violations across all three panels in
+4. Live headless Chromium behavior with overflowing `/api/system/sidecars`
+   and `/api/traces/recent` rows:
+   - Zero `scrollable-region-focusable` violations across both panels in
      both dark and light themes (plus failing negative control).
    - `ArrowRight`, `ArrowLeft`, `Home`, and `End` tab switching with roving
-     `tabindex`, `aria-selected`, `aria-controls`, and panel visibility.
+     `tabindex`, `aria-selected`, `aria-controls`, and panel visibility
+     (plus failing keyboard/focus regression negative control).
    - Keyboard focus and scrolling (`PageDown`/`ArrowDown`) on each
      `.runtime-diag-table-wrap`.
-   - Programmatic tab switches from `#diag-log-level` and `#diag-log-search`
-     sync ARIA state and panel visibility without stealing input focus.
+   - Programmatic `switchRuntimeDiagSubTab()` calls sync ARIA state and panel
+     visibility via `_diagTabsController.sync()` without stealing focus.
+   - Accessible `#btn-view-live-logs` entry point opens `#developer-log-drawer`.
 """
 
 from __future__ import annotations
@@ -60,6 +64,7 @@ class _RuntimeDiagHtmlInspector(HTMLParser):
         self.tabs: list[dict[str, str]] = []
         self.panels: list[dict[str, str]] = []
         self.table_wraps: list[dict[str, str]] = []
+        self.live_logs_btn: dict[str, str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k: (v if v is not None else "") for k, v in attrs}
@@ -75,6 +80,8 @@ class _RuntimeDiagHtmlInspector(HTMLParser):
             self.tablist = attr_map
         elif tag == "button" and "runtime-diag-tab" in classes:
             self.tabs.append(attr_map)
+        elif tag == "button" and attr_map.get("id") == "btn-view-live-logs":
+            self.live_logs_btn = attr_map
         elif "runtime-diag-panel" in classes:
             self.panels.append(attr_map)
         elif "runtime-diag-table-wrap" in classes:
@@ -264,11 +271,10 @@ class TestRuntimeDiagnosticsAccessibilityStatic(unittest.TestCase):
         )
 
         expected_tabs = [
-            ("diag-tab-logs", "logs", "diag-panel-logs", "true", "0"),
-            ("diag-tab-sidecars", "sidecars", "diag-panel-sidecars", "false", "-1"),
+            ("diag-tab-sidecars", "sidecars", "diag-panel-sidecars", "true", "0"),
             ("diag-tab-traces", "traces", "diag-panel-traces", "false", "-1"),
         ]
-        self.assertEqual(len(self.inspector.tabs), 3)
+        self.assertEqual(len(self.inspector.tabs), 2)
         for tab, (tab_id, key, panel_id, selected, tabindex) in zip(
             self.inspector.tabs, expected_tabs, strict=True
         ):
@@ -280,11 +286,10 @@ class TestRuntimeDiagnosticsAccessibilityStatic(unittest.TestCase):
             self.assertEqual(tab.get("tabindex"), tabindex)
 
         expected_panels = [
-            ("diag-panel-logs", "diag-tab-logs", False),
-            ("diag-panel-sidecars", "diag-tab-sidecars", True),
+            ("diag-panel-sidecars", "diag-tab-sidecars", False),
             ("diag-panel-traces", "diag-tab-traces", True),
         ]
-        self.assertEqual(len(self.inspector.panels), 3)
+        self.assertEqual(len(self.inspector.panels), 2)
         for panel, (panel_id, labelledby, should_be_hidden) in zip(
             self.inspector.panels, expected_panels, strict=True
         ):
@@ -298,13 +303,22 @@ class TestRuntimeDiagnosticsAccessibilityStatic(unittest.TestCase):
             else:
                 self.assertNotIn("hidden", classes)
 
-    def test_all_three_table_wraps_are_focusable_labeled_regions(self) -> None:
+        # Single clear accessible runtime logs entry point in card header
+        self.assertIsNotNone(self.inspector.live_logs_btn)
+        assert self.inspector.live_logs_btn is not None
+        self.assertEqual(self.inspector.live_logs_btn.get("type"), "button")
+        self.assertEqual(
+            self.inspector.live_logs_btn.get("aria-controls"), "developer-log-drawer"
+        )
+        self.assertNotIn('id="diag-tab-logs"', self.html_text)
+        self.assertNotIn('id="diag-panel-logs"', self.html_text)
+
+    def test_surviving_table_wraps_are_focusable_labeled_regions(self) -> None:
         expected_labels = [
-            "Runtime logs table",
             "Local sidecars table",
             "Recent execution traces table",
         ]
-        self.assertEqual(len(self.inspector.table_wraps), 3)
+        self.assertEqual(len(self.inspector.table_wraps), 2)
         for wrap, label in zip(
             self.inspector.table_wraps, expected_labels, strict=True
         ):
@@ -389,7 +403,7 @@ class TestRuntimeDiagnosticsAccessibilityBrowser(unittest.TestCase):
             }"""
         )
         cls.page.wait_for_function(
-            "() => Boolean(document.querySelector('.runtime-diag-tabs')?._ariaTablistBound) && document.querySelectorAll('#diag-logs-tbody tr').length >= 50 && document.querySelectorAll('#diag-sidecars-tbody tr').length >= 30 && document.querySelectorAll('#diag-traces-tbody tr').length >= 40",
+            "() => Boolean(document.querySelector('.runtime-diag-tabs')?._ariaTablistBound) && document.querySelectorAll('#diag-sidecars-tbody tr').length >= 30 && document.querySelectorAll('#diag-traces-tbody tr').length >= 40",
             timeout=15000,
         )
 
@@ -406,8 +420,10 @@ class TestRuntimeDiagnosticsAccessibilityBrowser(unittest.TestCase):
         self.page.evaluate(
             """() => {
                 document.documentElement.setAttribute('data-theme', 'dark');
+                const drawer = document.getElementById('developer-log-drawer');
+                if (drawer) drawer.classList.add('hidden');
                 if (typeof switchRuntimeDiagSubTab === 'function') {
-                    switchRuntimeDiagSubTab('logs');
+                    switchRuntimeDiagSubTab('sidecars');
                 }
             }"""
         )
@@ -423,7 +439,7 @@ class TestRuntimeDiagnosticsAccessibilityBrowser(unittest.TestCase):
                     tabindex: t.getAttribute('tabindex'),
                     active: t.classList.contains('active'),
                 }));
-                const panels = ['logs', 'sidecars', 'traces'].map((k) => {
+                const panels = ['sidecars', 'traces'].map((k) => {
                     const p = document.getElementById(`diag-panel-${k}`);
                     return {
                         id: p.id,
@@ -439,57 +455,76 @@ class TestRuntimeDiagnosticsAccessibilityBrowser(unittest.TestCase):
             }"""
         )
 
-    def test_arrow_home_end_keyboard_navigation_and_roving_tabindex(self) -> None:
-        self.page.locator("#diag-tab-logs").focus()
-
-        # ArrowRight -> sidecars
-        self.page.keyboard.press("ArrowRight")
-        st = self._get_tab_state()
-        self.assertEqual(st["activeId"], "diag-tab-sidecars")
-        self.assertEqual(
-            [t["selected"] for t in st["tabs"]], ["false", "true", "false"]
-        )
-        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["-1", "0", "-1"])
-        self.assertEqual([p["hidden"] for p in st["panels"]], [True, False, True])
-        self.assertEqual(
-            [p["display"] for p in st["panels"]], ["none", "block", "none"]
-        )
-
-        # ArrowRight -> traces
+    def _assert_arrow_right_from_sidecars_to_traces(self) -> None:
+        self.page.locator("#diag-tab-sidecars").focus()
         self.page.keyboard.press("ArrowRight")
         st = self._get_tab_state()
         self.assertEqual(st["activeId"], "diag-tab-traces")
-        self.assertEqual(
-            [t["selected"] for t in st["tabs"]], ["false", "false", "true"]
-        )
-        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["-1", "-1", "0"])
-        self.assertEqual([p["hidden"] for p in st["panels"]], [True, True, False])
+        self.assertEqual([t["selected"] for t in st["tabs"]], ["false", "true"])
+        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["-1", "0"])
+        self.assertEqual([p["hidden"] for p in st["panels"]], [True, False])
+        self.assertEqual([p["display"] for p in st["panels"]], ["none", "block"])
 
-        # ArrowRight wraps -> logs
+    def test_arrow_home_end_keyboard_navigation_and_roving_tabindex(self) -> None:
+        # ArrowRight -> traces
+        self._assert_arrow_right_from_sidecars_to_traces()
+
+        # ArrowRight wraps -> sidecars
         self.page.keyboard.press("ArrowRight")
         st = self._get_tab_state()
-        self.assertEqual(st["activeId"], "diag-tab-logs")
-        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["0", "-1", "-1"])
+        self.assertEqual(st["activeId"], "diag-tab-sidecars")
+        self.assertEqual([t["selected"] for t in st["tabs"]], ["true", "false"])
+        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["0", "-1"])
+        self.assertEqual([p["hidden"] for p in st["panels"]], [False, True])
+        self.assertEqual([p["display"] for p in st["panels"]], ["block", "none"])
 
         # End -> traces
         self.page.keyboard.press("End")
         st = self._get_tab_state()
         self.assertEqual(st["activeId"], "diag-tab-traces")
-        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["-1", "-1", "0"])
+        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["-1", "0"])
 
-        # Home -> logs
+        # Home -> sidecars
         self.page.keyboard.press("Home")
         st = self._get_tab_state()
-        self.assertEqual(st["activeId"], "diag-tab-logs")
-        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["0", "-1", "-1"])
+        self.assertEqual(st["activeId"], "diag-tab-sidecars")
+        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["0", "-1"])
 
         # ArrowLeft wraps -> traces
         self.page.keyboard.press("ArrowLeft")
         st = self._get_tab_state()
         self.assertEqual(st["activeId"], "diag-tab-traces")
-        self.assertEqual(
-            [p["display"] for p in st["panels"]], ["none", "none", "block"]
+        self.assertEqual([p["display"] for p in st["panels"]], ["none", "block"])
+
+    def test_keyboard_focus_regression_negative_control(self) -> None:
+        """Negative control: breaking AriaTabController keydown/focus handling must fail."""
+        self.page.evaluate(
+            """() => {
+                const tablist = document.querySelector('.runtime-diag-tabs');
+                window.__diagKeyboardRegressionBlocker = (ev) => {
+                    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft' || ev.key === 'Home' || ev.key === 'End') {
+                        ev.stopImmediatePropagation();
+                    }
+                };
+                tablist.addEventListener('keydown', window.__diagKeyboardRegressionBlocker, true);
+            }"""
         )
+        try:
+            with self.assertRaises(AssertionError):
+                self._assert_arrow_right_from_sidecars_to_traces()
+        finally:
+            self.page.evaluate(
+                """() => {
+                    const tablist = document.querySelector('.runtime-diag-tabs');
+                    if (tablist && window.__diagKeyboardRegressionBlocker) {
+                        tablist.removeEventListener('keydown', window.__diagKeyboardRegressionBlocker, true);
+                        delete window.__diagKeyboardRegressionBlocker;
+                    }
+                }"""
+            )
+
+        # Confirm healthy behavior immediately after restoring listener
+        self._assert_arrow_right_from_sidecars_to_traces()
 
     def test_scrollable_regions_focusable_in_dark_and_light_themes_and_keyboard_scroll(
         self,
@@ -508,7 +543,6 @@ class TestRuntimeDiagnosticsAccessibilityBrowser(unittest.TestCase):
                 "(t) => document.documentElement.setAttribute('data-theme', t)", theme
             )
             for tab_id, panel_id, expected_label in (
-                ("diag-tab-logs", "diag-panel-logs", "Runtime logs table"),
                 ("diag-tab-sidecars", "diag-panel-sidecars", "Local sidecars table"),
                 (
                     "diag-tab-traces",
@@ -589,10 +623,10 @@ class TestRuntimeDiagnosticsAccessibilityBrowser(unittest.TestCase):
     def test_scrollable_region_audit_negative_control_fails_without_tabindex(
         self,
     ) -> None:
-        self.page.locator("#diag-tab-logs").click()
+        self.page.locator("#diag-tab-sidecars").click()
         try:
             self.page.evaluate(
-                "() => document.querySelector('#diag-panel-logs .runtime-diag-table-wrap').removeAttribute('tabindex')"
+                "() => document.querySelector('#diag-panel-sidecars .runtime-diag-table-wrap').removeAttribute('tabindex')"
             )
             violations = _audit_scrollable_regions_in_page(
                 self.page, "#settings-runtime-diagnostics-card"
@@ -603,41 +637,32 @@ class TestRuntimeDiagnosticsAccessibilityBrowser(unittest.TestCase):
             )
         finally:
             self.page.evaluate(
-                "() => document.querySelector('#diag-panel-logs .runtime-diag-table-wrap').setAttribute('tabindex', '0')"
+                "() => document.querySelector('#diag-panel-sidecars .runtime-diag-table-wrap').setAttribute('tabindex', '0')"
             )
 
-    def test_programmatic_switch_from_filters_preserves_input_focus(self) -> None:
-        # Switch to sidecars, then change #diag-log-level -> switches to logs without stealing focus
-        self.page.locator("#diag-tab-sidecars").click()
-        level_sel = self.page.locator("#diag-log-level")
-        level_sel.focus()
-        level_sel.select_option("ERROR")
+    def test_programmatic_sync_preserves_focus_and_live_logs_entry_point_opens_drawer(
+        self,
+    ) -> None:
+        # Programmatic switchRuntimeDiagSubTab('traces') syncs ARIA state without stealing focus
+        refresh_btn = self.page.locator("#btn-diag-refresh")
+        refresh_btn.focus()
+        self.page.evaluate("() => switchRuntimeDiagSubTab('traces')")
 
         st = self._get_tab_state()
-        self.assertEqual(st["activeId"], "diag-log-level")
-        self.assertEqual(
-            [t["selected"] for t in st["tabs"]], ["true", "false", "false"]
-        )
-        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["0", "-1", "-1"])
-        self.assertEqual([p["hidden"] for p in st["panels"]], [False, True, True])
+        self.assertEqual(st["activeId"], "btn-diag-refresh")
+        self.assertEqual([t["selected"] for t in st["tabs"]], ["false", "true"])
+        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["-1", "0"])
+        self.assertEqual([p["hidden"] for p in st["panels"]], [True, False])
 
-        # Switch to traces, then type in #diag-log-search -> switches to logs without stealing focus
-        self.page.locator("#diag-tab-traces").click()
-        search_el = self.page.locator("#diag-log-search")
-        search_el.focus()
-        search_el.fill("overflow")
-        self.page.wait_for_function(
-            "() => document.getElementById('diag-tab-logs').getAttribute('aria-selected') === 'true'",
-            timeout=5000,
+        # Accessible runtime logs entry point opens #developer-log-drawer via keyboard Enter
+        live_logs_btn = self.page.locator("#btn-view-live-logs")
+        live_logs_btn.focus()
+        self.page.keyboard.press("Enter")
+        self.assertFalse(
+            self.page.locator("#developer-log-drawer").evaluate(
+                "el => el.classList.contains('hidden')"
+            )
         )
-
-        st = self._get_tab_state()
-        self.assertEqual(st["activeId"], "diag-log-search")
-        self.assertEqual(
-            [t["selected"] for t in st["tabs"]], ["true", "false", "false"]
-        )
-        self.assertEqual([t["tabindex"] for t in st["tabs"]], ["0", "-1", "-1"])
-        self.assertEqual([p["hidden"] for p in st["panels"]], [False, True, True])
 
 
 if __name__ == "__main__":

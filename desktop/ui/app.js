@@ -3133,10 +3133,7 @@ function switchTab(tab) {
     if (typeof initRuntimeDiagnosticsConsole === "function") {
       initRuntimeDiagnosticsConsole();
       refreshRuntimeDiagnostics({ includeCounts: true });
-      syncRuntimeDiagnosticsPolling();
     }
-  } else if (typeof stopRuntimeDiagnosticsPolling === "function") {
-    stopRuntimeDiagnosticsPolling();
   }
   if (tab === "developer") {
     if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
@@ -3465,30 +3462,33 @@ function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) {
   for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) {
     if (SLASH_COMMANDS[i]._dynamic) SLASH_COMMANDS.splice(i, 1);
   }
-  const existingSet = new Set(SLASH_COMMANDS.map((c) => c.cmd));
+  const existingSet = new Set(SLASH_COMMANDS.map((c) => c.cmd.toLowerCase()));
   (pluginCommands || []).forEach((pc) => {
-    if (pc && pc.cmd && !existingSet.has(pc.cmd)) {
+    if (pc && pc.cmd && !existingSet.has(String(pc.cmd).toLowerCase())) {
       SLASH_COMMANDS.push({
         cmd: pc.cmd,
         desc: pc.desc || "Workflow Skill",
         cat: pc.cat || "Workflow Skill",
         _dynamic: true,
       });
-      existingSet.add(pc.cmd);
+      existingSet.add(String(pc.cmd).toLowerCase());
     }
   });
   (mcpPrompts || []).forEach((p) => {
     const cmdStr = `/mcp:${p.server_name}:${p.name}`;
-    if (!existingSet.has(cmdStr)) {
+    if (!existingSet.has(cmdStr.toLowerCase())) {
       SLASH_COMMANDS.push({
         cmd: cmdStr,
         desc: p.description || "MCP Server Prompt",
         cat: "MCP Prompt",
         _dynamic: true,
       });
-      existingSet.add(cmdStr);
+      existingSet.add(cmdStr.toLowerCase());
     }
   });
+  if (typeof mergeUserPromptTemplatesIntoSlashCommands === "function") {
+    mergeUserPromptTemplatesIntoSlashCommands();
+  }
 }
 
 function setupPcControlBar() {
@@ -3888,7 +3888,18 @@ function setupSlashCommands() {
   }
 
   function applySlashCommand(cmd) {
-    const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(cmd || "").toLowerCase());
+    const lowerCmd = String(cmd || "").trim().toLowerCase();
+    const matchedEntry = SLASH_COMMANDS.find(
+      (c) => String(c.cmd || "").toLowerCase() === lowerCmd
+    );
+    if (matchedEntry && matchedEntry._isPromptTemplate && matchedEntry._template) {
+      chatAutocompleteController.close("slash", { restoreFocus: false });
+      if (typeof invokePromptTemplate === "function") {
+        invokePromptTemplate(matchedEntry._template, { fromSlash: true });
+        return;
+      }
+    }
+    const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(lowerCmd);
     chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
     chatAutocompleteController.close("slash", { restoreFocus: true });
     resizeChatInput();
@@ -6106,6 +6117,26 @@ RightDrawerCoordinator.register("mcp-app", {
   },
 });
 
+RightDrawerCoordinator.register("artifact-preview", {
+  isOpen: () => {
+    const el = document.getElementById("artifact-preview-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
+      window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("prompts", {
+  isOpen: () => {
+    const el = document.getElementById("prompts-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => setPromptsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false }),
+});
+
 // ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
@@ -6122,6 +6153,9 @@ function setDocumentsDrawerOpen(isOpen, options = {}) {
     }
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
+    }
+    if (typeof setPromptsDrawerOpen === "function") {
+      setPromptsDrawerOpen(false);
     }
     drawer.classList.remove("collapsed");
     drawer.removeAttribute("inert");
@@ -7942,6 +7976,9 @@ function toggleBranchesDrawer(forceOpen, options = {}) {
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
+    if (typeof setPromptsDrawerOpen === "function") {
+      setPromptsDrawerOpen(false);
+    }
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
@@ -9184,6 +9221,9 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  if (typeof stopActiveReadAloud === "function") {
+    stopActiveReadAloud();
+  }
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
@@ -10625,10 +10665,699 @@ function renderChatHistorySidebar(options = {}) {
   }
 }
 
+// ==============================================================================
+// Local-First Offline Audio: Composer STT Dictation & Per-Message TTS Read Aloud
+// ==============================================================================
+
+const AUDIO_SETTINGS_STORAGE_KEY = "pai_audio_settings";
+const DEFAULT_AUDIO_SETTINGS = Object.freeze({
+  sttModel: "base",
+  ttsVoice: "system:default",
+  ttsSpeed: 1.0,
+  autoRead: false,
+});
+
+let _audioCapabilitiesCache = null;
+let _activeReadAloud = null; // { msgEl, btnEl, speedSelectEl, audio, objectUrl, abortController, text }
+let _dictationState = null;  // { stream, recorder, chunks, audioCtx, analyser, rafId, timerId, startMs, cancelled }
+
+function getAudioSettings() {
+  try {
+    const raw = localStorage.getItem(AUDIO_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_AUDIO_SETTINGS };
+    const parsed = JSON.parse(raw);
+    const validModels = ["tiny", "base", "small", "medium"];
+    const validSpeeds = [0.75, 1, 1.25, 1.5, 2];
+    const sttModel = validModels.includes(parsed.sttModel) ? parsed.sttModel : DEFAULT_AUDIO_SETTINGS.sttModel;
+    const ttsVoice = typeof parsed.ttsVoice === "string" && parsed.ttsVoice.trim()
+      ? parsed.ttsVoice.trim()
+      : DEFAULT_AUDIO_SETTINGS.ttsVoice;
+    const parsedSpeed = Number(parsed.ttsSpeed);
+    const ttsSpeed = validSpeeds.includes(parsedSpeed) ? parsedSpeed : DEFAULT_AUDIO_SETTINGS.ttsSpeed;
+    const autoRead = Boolean(parsed.autoRead);
+    return { sttModel, ttsVoice, ttsSpeed, autoRead };
+  } catch (_) {
+    return { ...DEFAULT_AUDIO_SETTINGS };
+  }
+}
+
+function saveAudioSettings(nextPartial) {
+  const merged = { ...getAudioSettings(), ...(nextPartial || {}) };
+  try {
+    localStorage.setItem(AUDIO_SETTINGS_STORAGE_KEY, JSON.stringify(merged));
+  } catch (_) {}
+  syncAudioSettingsControls(merged);
+  return merged;
+}
+
+function syncAudioSettingsControls(cfg) {
+  const settings = cfg || getAudioSettings();
+  const sttEl = document.getElementById("setting-audio-stt-model");
+  const voiceEl = document.getElementById("setting-audio-tts-voice");
+  const speedEl = document.getElementById("setting-audio-tts-speed");
+  const autoEl = document.getElementById("setting-audio-auto-read");
+  if (sttEl && sttEl.value !== settings.sttModel) sttEl.value = settings.sttModel;
+  if (voiceEl) {
+    const hasOption = Array.from(voiceEl.options).some((opt) => opt.value === settings.ttsVoice);
+    if (hasOption) voiceEl.value = settings.ttsVoice;
+  }
+  if (speedEl) speedEl.value = String(settings.ttsSpeed);
+  if (autoEl) autoEl.checked = Boolean(settings.autoRead);
+}
+
+function formatAudioSpeedLabel(speed) {
+  const num = Number(speed);
+  if (!Number.isFinite(num)) return "1.0x";
+  return Number.isInteger(num) ? `${num.toFixed(1)}x` : `${num}x`;
+}
+
+function stripMarkdownForSpeech(text) {
+  if (!text) return "";
+  let cleaned = String(text);
+  cleaned = cleaned.replace(/<think>[\s\S]*?<\/think>/gi, " ");
+  cleaned = cleaned.replace(/```[\s\S]*?```/g, " code block omitted. ");
+  cleaned = cleaned.replace(/~~~[\s\S]*?~~~/g, " code block omitted. ");
+  cleaned = cleaned.replace(/<[^>]+>/g, " ");
+  cleaned = cleaned.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+  cleaned = cleaned.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  cleaned = cleaned.replace(/https?:\/\/\S+/g, "");
+  cleaned = cleaned.replace(/`([^`]+)`/g, "$1");
+  cleaned = cleaned.replace(/^\s*\|?[\s:-]+\|[\s|:-]*$/gm, " ");
+  cleaned = cleaned.replace(/\|/g, ", ");
+  cleaned = cleaned.replace(/^\s{0,3}#{1,6}\s+/gm, "");
+  cleaned = cleaned.replace(/^\s*>\s?/gm, "");
+  cleaned = cleaned.replace(/^\s*([-*_]){3,}\s*$/gm, " ");
+  cleaned = cleaned.replace(/^\s*[-*+]\s+/gm, "");
+  cleaned = cleaned.replace(/^\s*\d+\.\s+/gm, "");
+  cleaned = cleaned.replace(/(\*\*|__|~~)/g, "");
+  cleaned = cleaned.replace(/(^|[^\w])[_*]+|[_*]+(?=$|[^\w])/g, "$1");
+  cleaned = cleaned.replace(/\*/g, "");
+  cleaned = cleaned.replace(/\s+/g, " ").trim();
+  return cleaned;
+}
+
+function showComposerAudioNotice(message, tone = "warn") {
+  const box = document.getElementById("composer-audio-notice");
+  const textEl = document.getElementById("composer-audio-notice-text");
+  if (!box || !textEl) return;
+  textEl.textContent = String(message || "");
+  box.classList.toggle("is-info", tone === "info");
+  box.classList.remove("hidden");
+}
+
+function hideComposerAudioNotice() {
+  const box = document.getElementById("composer-audio-notice");
+  if (box) box.classList.add("hidden");
+}
+
+function _setReadAloudButtonIdle(btnEl, speedSelectEl) {
+  if (btnEl) {
+    btnEl.classList.remove("is-playing", "is-loading");
+    btnEl.setAttribute("aria-pressed", "false");
+    btnEl.setAttribute("title", "Read this assistant reply aloud locally");
+    const labelSpan = btnEl.querySelector(".read-aloud-label");
+    if (labelSpan) labelSpan.textContent = "Read Aloud";
+  }
+  if (speedSelectEl) {
+    speedSelectEl.classList.add("hidden");
+  }
+}
+
+function stopActiveReadAloud() {
+  if (!_activeReadAloud) return;
+  const cur = _activeReadAloud;
+  _activeReadAloud = null;
+  try {
+    if (cur.abortController) cur.abortController.abort();
+  } catch (_) {}
+  try {
+    if (cur.audio) {
+      cur.audio.pause();
+      cur.audio.src = "";
+    }
+  } catch (_) {}
+  try {
+    if (cur.objectUrl) URL.revokeObjectURL(cur.objectUrl);
+  } catch (_) {}
+  _setReadAloudButtonIdle(cur.btnEl, cur.speedSelectEl);
+}
+
+async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
+  if (!btnEl) return;
+  if (_activeReadAloud && _activeReadAloud.btnEl === btnEl) {
+    stopActiveReadAloud();
+    return;
+  }
+
+  stopActiveReadAloud();
+
+  const spokenText = stripMarkdownForSpeech(rawText);
+  if (!spokenText) {
+    showComposerAudioNotice("This reply has no speakable text after removing code blocks.", "info");
+    return;
+  }
+
+  const settings = getAudioSettings();
+  const activeSpeed = speedSelectEl ? Number(speedSelectEl.value || settings.ttsSpeed || 1) : settings.ttsSpeed;
+  const abortController = new AbortController();
+  const state = {
+    msgEl,
+    btnEl,
+    speedSelectEl,
+    audio: null,
+    objectUrl: null,
+    abortController,
+    text: spokenText,
+  };
+  _activeReadAloud = state;
+
+  btnEl.classList.add("is-loading");
+  btnEl.setAttribute("aria-pressed", "true");
+  const labelSpan = btnEl.querySelector(".read-aloud-label");
+  if (labelSpan) labelSpan.textContent = "Synthesizing...";
+
+  try {
+    const res = await fetch(`${API_BASE}/api/audio/speech`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: abortController.signal,
+      body: JSON.stringify({
+        text: spokenText,
+        voice: settings.ttsVoice,
+        speed: activeSpeed,
+      }),
+    });
+
+    if (_activeReadAloud !== state) return;
+
+    if (!res.ok) {
+      let errMsg = `Local Read Aloud failed (HTTP ${res.status}).`;
+      try {
+        const errData = await res.json();
+        const detail = errData.setup_instructions
+          ? `${errData.error || errMsg} ${errData.setup_instructions}`
+          : (errData.error || errMsg);
+        errMsg = detail;
+      } catch (_) {}
+      stopActiveReadAloud();
+      showComposerAudioNotice(errMsg, "warn");
+      showToast(errMsg, "error", "Read Aloud Unavailable");
+      return;
+    }
+
+    const wavBlob = await res.blob();
+    if (_activeReadAloud !== state) return;
+
+    const objectUrl = URL.createObjectURL(wavBlob);
+    const audio = new Audio(objectUrl);
+    audio.playbackRate = Number.isFinite(activeSpeed) ? activeSpeed : 1.0;
+    state.audio = audio;
+    state.objectUrl = objectUrl;
+
+    btnEl.classList.remove("is-loading");
+    btnEl.classList.add("is-playing");
+    btnEl.setAttribute("aria-pressed", "true");
+    btnEl.setAttribute("title", "Stop Read Aloud playback");
+    if (labelSpan) labelSpan.textContent = `Stop (${formatAudioSpeedLabel(audio.playbackRate)})`;
+    if (speedSelectEl) {
+      speedSelectEl.value = String(audio.playbackRate);
+      speedSelectEl.classList.remove("hidden");
+    }
+    hideComposerAudioNotice();
+
+    audio.addEventListener("ended", () => {
+      if (_activeReadAloud === state) stopActiveReadAloud();
+    });
+    audio.addEventListener("error", () => {
+      if (_activeReadAloud === state) {
+        stopActiveReadAloud();
+        showComposerAudioNotice("Audio playback failed in the local WebView.", "warn");
+      }
+    });
+
+    await audio.play();
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    if (_activeReadAloud === state) {
+      stopActiveReadAloud();
+      const msg = `Local Read Aloud error: ${err && err.message ? err.message : String(err)}`;
+      showComposerAudioNotice(msg, "warn");
+    }
+  }
+}
+
+function maybeAutoReadAssistantMessage(botMsgId, rawText) {
+  const settings = getAudioSettings();
+  if (!settings.autoRead || !rawText) return;
+  const msgEl = document.getElementById(botMsgId);
+  if (!msgEl) return;
+  const btnRead = msgEl.querySelector(".btn-read-aloud-msg");
+  const speedSelect = msgEl.querySelector(".read-aloud-speed-select");
+  if (btnRead) {
+    toggleReadAloudForMessage(msgEl, rawText, btnRead, speedSelect);
+  }
+}
+
+function _formatElapsedSeconds(totalSeconds) {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = Math.floor(totalSeconds % 60);
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function _resetDictationUi() {
+  const form = document.getElementById("chat-form");
+  const recBar = document.getElementById("composer-recording-bar");
+  const btnDictate = document.getElementById("btn-dictate");
+  const btnConfirm = document.getElementById("btn-recording-confirm");
+  const btnSendEl = document.getElementById("btn-send");
+  const statusEl = document.getElementById("recording-status-text");
+  const meterEl = document.getElementById("recording-level-meter");
+
+  if (form) form.classList.remove("is-recording");
+  if (recBar) recBar.classList.add("hidden");
+  if (btnDictate) btnDictate.setAttribute("aria-pressed", "false");
+  if (btnConfirm) {
+    btnConfirm.disabled = false;
+    const span = btnConfirm.querySelector("span");
+    if (span) span.textContent = "Transcribe";
+  }
+  if (btnSendEl) btnSendEl.disabled = false;
+  if (statusEl) statusEl.textContent = "Recording locally · 0:00";
+  if (meterEl) {
+    meterEl.setAttribute("aria-valuenow", "0");
+    meterEl.querySelectorAll(".recording-level-bar").forEach((bar) => {
+      bar.style.height = "6px";
+      bar.classList.remove("is-active");
+    });
+  }
+}
+
+function _cleanupDictationResources(state) {
+  if (!state) return;
+  if (state.rafId) cancelAnimationFrame(state.rafId);
+  if (state.timerId) {
+    clearTimeout(state.timerId);
+    state.timerId = null;
+  }
+  try {
+    if (state.stream) {
+      state.stream.getTracks().forEach((track) => track.stop());
+    }
+  } catch (_) {}
+  try {
+    if (state.audioCtx && state.audioCtx.state !== "closed") {
+      state.audioCtx.close();
+    }
+  } catch (_) {}
+}
+
+function cancelLocalDictation() {
+  const state = _dictationState;
+  _dictationState = null;
+  if (state) {
+    state.cancelled = true;
+    try {
+      if (state.recorder && state.recorder.state !== "inactive") {
+        state.recorder.stop();
+      }
+    } catch (_) {}
+    _cleanupDictationResources(state);
+  }
+  _resetDictationUi();
+  if (chatInput) chatInput.focus();
+}
+
+function _blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error || new Error("Failed to read recorded audio."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function confirmLocalDictation() {
+  const state = _dictationState;
+  if (!state || state.confirming) return;
+  state.confirming = true;
+
+  const btnConfirm = document.getElementById("btn-recording-confirm");
+  const statusEl = document.getElementById("recording-status-text");
+  if (btnConfirm) {
+    btnConfirm.disabled = true;
+    const span = btnConfirm.querySelector("span");
+    if (span) span.textContent = "Transcribing...";
+  }
+  if (statusEl) statusEl.textContent = "Transcribing locally...";
+
+  try {
+    const audioBlob = await new Promise((resolve) => {
+      if (!state.recorder || state.recorder.state === "inactive") {
+        resolve(new Blob(state.chunks, { type: state.mimeType || "audio/webm" }));
+        return;
+      }
+      state.recorder.addEventListener(
+        "stop",
+        () => {
+          resolve(new Blob(state.chunks, { type: state.recorder.mimeType || state.mimeType || "audio/webm" }));
+        },
+        { once: true }
+      );
+      state.recorder.stop();
+    });
+
+    _cleanupDictationResources(state);
+    _dictationState = null;
+
+    if (state.cancelled) {
+      _resetDictationUi();
+      return;
+    }
+
+    const base64Audio = await _blobToBase64(audioBlob);
+    const settings = getAudioSettings();
+    const res = await fetch(`${API_BASE}/api/audio/transcriptions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        audio_base64: base64Audio,
+        mime_type: audioBlob.type || state.mimeType || "audio/webm",
+        model: settings.sttModel,
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    _resetDictationUi();
+
+    if (!res.ok || !data.success) {
+      const errMsg = data.setup_instructions
+        ? `${data.error || "Local transcription failed."} ${data.setup_instructions}`
+        : (data.error || `Local transcription failed (HTTP ${res.status}).`);
+      showComposerAudioNotice(errMsg, "warn");
+      showToast(errMsg, "error", "Local Dictation");
+      return;
+    }
+
+    const transcript = String(data.text || "").trim();
+    if (!transcript) {
+      showComposerAudioNotice("No speech was detected in the recording. Try speaking closer to the microphone.", "info");
+      return;
+    }
+
+    hideComposerAudioNotice();
+    if (chatInput) {
+      const existing = chatInput.value || "";
+      const separator = existing && !/\s$/.test(existing) ? " " : "";
+      chatInput.value = `${existing}${separator}${transcript}`;
+      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    }
+  } catch (err) {
+    _cleanupDictationResources(state);
+    _dictationState = null;
+    _resetDictationUi();
+    showComposerAudioNotice(`Local dictation failed: ${err && err.message ? err.message : String(err)}`, "warn");
+  }
+}
+
+async function startLocalDictation() {
+  if (_dictationState) {
+    cancelLocalDictation();
+    return;
+  }
+
+  hideComposerAudioNotice();
+
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    showComposerAudioNotice(
+      "Microphone capture is unavailable in this environment. Ensure microphone permissions are enabled in OS Privacy Settings.",
+      "warn"
+    );
+    return;
+  }
+  if (typeof MediaRecorder === "undefined") {
+    showComposerAudioNotice(
+      "MediaRecorder is not supported in this WebView runtime.",
+      "warn"
+    );
+    return;
+  }
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    const name = err && err.name ? err.name : "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      showComposerAudioNotice(
+        "Microphone permission was denied. Allow microphone access for HUGUR Studio in your OS Privacy Settings and try again.",
+        "warn"
+      );
+    } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      showComposerAudioNotice(
+        "No microphone input device was found. Connect a microphone and try again.",
+        "warn"
+      );
+    } else {
+      showComposerAudioNotice(
+        `Could not start microphone capture: ${err && err.message ? err.message : String(err)}`,
+        "warn"
+      );
+    }
+    return;
+  }
+
+  const candidateMimes = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/mp4",
+  ];
+  let chosenMime = "";
+  if (typeof MediaRecorder.isTypeSupported === "function") {
+    chosenMime = candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+  }
+
+  let recorder;
+  try {
+    recorder = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    showComposerAudioNotice(`Could not initialize local audio recorder: ${err.message}`, "warn");
+    return;
+  }
+
+  const state = {
+    stream,
+    recorder,
+    mimeType: chosenMime || recorder.mimeType || "audio/webm",
+    chunks: [],
+    audioCtx: null,
+    analyser: null,
+    rafId: null,
+    timerId: null,
+    startMs: Date.now(),
+    cancelled: false,
+    confirming: false,
+  };
+  _dictationState = state;
+
+  recorder.addEventListener("dataavailable", (evt) => {
+    if (evt.data && evt.data.size > 0) {
+      state.chunks.push(evt.data);
+    }
+  });
+
+  // Setup live Web Audio RMS/frequency meter
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      const audioCtx = new AudioCtx();
+      const source = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 64;
+      source.connect(analyser);
+      state.audioCtx = audioCtx;
+      state.analyser = analyser;
+
+      const meterEl = document.getElementById("recording-level-meter");
+      const bars = meterEl ? Array.from(meterEl.querySelectorAll(".recording-level-bar")) : [];
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+
+      const updateMeter = () => {
+        if (_dictationState !== state || state.cancelled || state.confirming) return;
+        analyser.getByteFrequencyData(freqData);
+        let sum = 0;
+        for (let i = 0; i < freqData.length; i++) sum += freqData[i];
+        const avgPct = Math.min(100, Math.round((sum / Math.max(1, freqData.length) / 255) * 140));
+        if (meterEl) meterEl.setAttribute("aria-valuenow", String(avgPct));
+        for (let i = 0; i < bars.length; i++) {
+          const binIdx = Math.min(freqData.length - 1, Math.floor((i / Math.max(1, bars.length)) * freqData.length));
+          const val = freqData[binIdx] || 0;
+          const heightPx = Math.max(4, Math.min(24, Math.round(4 + (val / 255) * 20)));
+          bars[i].style.height = `${heightPx}px`;
+          bars[i].classList.toggle("is-active", val > 40);
+        }
+        state.rafId = requestAnimationFrame(updateMeter);
+      };
+      state.rafId = requestAnimationFrame(updateMeter);
+    }
+  } catch (_) {
+    // Web Audio meter is optional; recording continues cleanly without it
+  }
+
+  // Elapsed timer (uses chained setTimeout rather than raw setInterval per lifecycle policy)
+  const statusEl = document.getElementById("recording-status-text");
+  const scheduleElapsedTick = () => {
+    if (_dictationState !== state || state.cancelled || state.confirming) {
+      state.timerId = null;
+      return;
+    }
+    state.timerId = setTimeout(() => {
+      state.timerId = null;
+      if (_dictationState !== state || state.cancelled || state.confirming) return;
+      const elapsedSec = Math.floor((Date.now() - state.startMs) / 1000);
+      if (statusEl) statusEl.textContent = `Recording locally · ${_formatElapsedSeconds(elapsedSec)}`;
+      scheduleElapsedTick();
+    }, 500);
+  };
+  scheduleElapsedTick();
+
+  // Switch composer into inline recording mode
+  const form = document.getElementById("chat-form");
+  const recBar = document.getElementById("composer-recording-bar");
+  const btnDictate = document.getElementById("btn-dictate");
+  const btnSendEl = document.getElementById("btn-send");
+  if (form) form.classList.add("is-recording");
+  if (recBar) recBar.classList.remove("hidden");
+  if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
+  if (btnSendEl) btnSendEl.disabled = true;
+  if (statusEl) statusEl.textContent = "Recording locally · 0:00";
+
+  recorder.start(250);
+}
+
+function initLocalVoiceDictation() {
+  const btnDictate = document.getElementById("btn-dictate");
+  const btnCancel = document.getElementById("btn-recording-cancel");
+  const btnConfirm = document.getElementById("btn-recording-confirm");
+  const btnDismissNotice = document.getElementById("btn-dismiss-audio-notice");
+
+  if (btnDictate && !btnDictate.dataset.boundAudio) {
+    btnDictate.dataset.boundAudio = "1";
+    btnDictate.addEventListener("click", () => startLocalDictation());
+  }
+  if (btnCancel && !btnCancel.dataset.boundAudio) {
+    btnCancel.dataset.boundAudio = "1";
+    btnCancel.addEventListener("click", () => cancelLocalDictation());
+  }
+  if (btnConfirm && !btnConfirm.dataset.boundAudio) {
+    btnConfirm.dataset.boundAudio = "1";
+    btnConfirm.addEventListener("click", () => confirmLocalDictation());
+  }
+  if (btnDismissNotice && !btnDismissNotice.dataset.boundAudio) {
+    btnDismissNotice.dataset.boundAudio = "1";
+    btnDismissNotice.addEventListener("click", () => hideComposerAudioNotice());
+  }
+}
+
+async function loadAudioRuntimeStatus() {
+  const statusEl = document.getElementById("audio-runtime-status");
+  const voiceSelect = document.getElementById("setting-audio-tts-voice");
+  try {
+    const res = await fetch(`${API_BASE}/api/audio/status`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    _audioCapabilitiesCache = data;
+
+    if (voiceSelect && data.tts && Array.isArray(data.tts.voices) && data.tts.voices.length > 0) {
+      const currentSettings = getAudioSettings();
+      voiceSelect.innerHTML = "";
+      data.tts.voices.forEach((v) => {
+        const opt = document.createElement("option");
+        opt.value = String(v.id || "system:default");
+        opt.textContent = String(v.label || v.id || "System Default");
+        voiceSelect.appendChild(opt);
+      });
+      const validIds = data.tts.voices.map((v) => v.id);
+      voiceSelect.value = validIds.includes(currentSettings.ttsVoice)
+        ? currentSettings.ttsVoice
+        : (data.tts.default_voice || validIds[0]);
+    }
+
+    if (statusEl) {
+      const sttText = data.stt && data.stt.available
+        ? `STT Ready (${data.stt.engine})`
+        : `STT Missing — ${data.stt?.setup_instructions || "Install faster-whisper"}`;
+      const ttsText = data.tts && data.tts.available
+        ? `TTS Ready (${data.tts.engine})`
+        : `TTS Missing — ${data.tts?.setup_instructions || "Install piper-tts or espeak-ng"}`;
+      statusEl.textContent = `Local-Only Audio · ${sttText} | ${ttsText}`;
+    }
+  } catch (_) {
+    if (statusEl) {
+      statusEl.textContent = "Local-Only Audio · Bridge status unavailable (will retry when connected).";
+    }
+  }
+}
+
+function initAudioSettings() {
+  syncAudioSettingsControls(getAudioSettings());
+
+  const sttEl = document.getElementById("setting-audio-stt-model");
+  const voiceEl = document.getElementById("setting-audio-tts-voice");
+  const speedEl = document.getElementById("setting-audio-tts-speed");
+  const autoEl = document.getElementById("setting-audio-auto-read");
+  const btnRefresh = document.getElementById("btn-refresh-audio-status");
+
+  if (sttEl && !sttEl.dataset.boundAudio) {
+    sttEl.dataset.boundAudio = "1";
+    sttEl.addEventListener("change", () => saveAudioSettings({ sttModel: sttEl.value }));
+  }
+  if (voiceEl && !voiceEl.dataset.boundAudio) {
+    voiceEl.dataset.boundAudio = "1";
+    voiceEl.addEventListener("change", () => saveAudioSettings({ ttsVoice: voiceEl.value }));
+  }
+  if (speedEl && !speedEl.dataset.boundAudio) {
+    speedEl.dataset.boundAudio = "1";
+    speedEl.addEventListener("change", () => {
+      const nextSpeed = Number(speedEl.value || 1);
+      saveAudioSettings({ ttsSpeed: nextSpeed });
+      if (_activeReadAloud && _activeReadAloud.audio) {
+        _activeReadAloud.audio.playbackRate = nextSpeed;
+        const lbl = _activeReadAloud.btnEl?.querySelector(".read-aloud-label");
+        if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
+        if (_activeReadAloud.speedSelectEl) _activeReadAloud.speedSelectEl.value = String(nextSpeed);
+      }
+    });
+  }
+  if (autoEl && !autoEl.dataset.boundAudio) {
+    autoEl.dataset.boundAudio = "1";
+    autoEl.addEventListener("change", () => saveAudioSettings({ autoRead: autoEl.checked }));
+  }
+  if (btnRefresh && !btnRefresh.dataset.boundAudio) {
+    btnRefresh.dataset.boundAudio = "1";
+    btnRefresh.addEventListener("click", () => {
+      loadAudioRuntimeStatus();
+      showToast("Refreshed local STT & TTS runtime status.", "info");
+    });
+  }
+
+  loadAudioRuntimeStatus();
+}
+
 function setupChat() {
   initChatHistory();
   initChatParamsInspector();
+  initLocalVoiceDictation();
+  initAudioSettings();
   setupSlashCommands();
+  setupPromptsDrawer();
   setupMentionAutocomplete();
   setupPcControlBar();
   initSkillDistillModal();
@@ -11619,6 +12348,9 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
           preserveScroll: isRegenerate,
           turnMeta: assistantTurnMeta,
         });
+        if (!data.is_image && typeof maybeAutoReadAssistantMessage === "function") {
+          maybeAutoReadAssistantMessage(botMsgId, storedRecord?.content || data.response || "");
+        }
         if (data.is_team && activeProjectPath) {
           loadProjectFiles(activeProjectPath);
         }
@@ -14711,6 +15443,17 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
             <span>Save Skill</span>
           </button>
         ` : ""}
+        <button type="button" class="btn-msg-action btn-read-aloud-msg" aria-pressed="false" title="Read this assistant reply aloud locally">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+          <span class="read-aloud-label">Read Aloud</span>
+        </button>
+        <select class="read-aloud-speed-select hidden" aria-label="Read aloud playback speed" title="Playback speed">
+          <option value="0.75">0.75x</option>
+          <option value="1" selected>1.0x</option>
+          <option value="1.25">1.25x</option>
+          <option value="1.5">1.5x</option>
+          <option value="2">2.0x</option>
+        </select>
       </div>
       ${telemetryHtml}
     </div>
@@ -14921,6 +15664,26 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     });
   }
 
+  const btnReadAloud = body.querySelector(".btn-read-aloud-msg");
+  const readAloudSpeedSelect = body.querySelector(".read-aloud-speed-select");
+  if (readAloudSpeedSelect) {
+    readAloudSpeedSelect.value = String(getAudioSettings().ttsSpeed);
+    readAloudSpeedSelect.addEventListener("change", () => {
+      const nextSpeed = Number(readAloudSpeedSelect.value || 1);
+      saveAudioSettings({ ttsSpeed: nextSpeed });
+      if (_activeReadAloud && _activeReadAloud.btnEl === btnReadAloud && _activeReadAloud.audio) {
+        _activeReadAloud.audio.playbackRate = nextSpeed;
+        const lbl = btnReadAloud?.querySelector(".read-aloud-label");
+        if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
+      }
+    });
+  }
+  if (btnReadAloud) {
+    btnReadAloud.addEventListener("click", () => {
+      toggleReadAloudForMessage(msg, text, btnReadAloud, readAloudSpeedSelect);
+    });
+  }
+
   if (!(extra && (extra.preserveScroll || extra.skipScroll)) && messagesList) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
@@ -14967,22 +15730,35 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
       ${filesHtml ? `<div class="mt-2"><strong>Saved Code Files (Click to inspect):</strong>${filesHtml}</div>` : ""}
       <div class="msg-footer-actions">
         ${versionSwitcherHtml}
-        <button type="button" class="btn-msg-action btn-copy-msg" title="Copy team summary">
-          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
-          <span>Copy</span>
-        </button>
-        ${promptForRetry ? `
-          <button type="button" class="btn-msg-action btn-regenerate-msg" title="Re-run collaborative team workflow">
-            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
-            <span>Regenerate</span>
+        <div class="msg-footer-right msg-footer-btn-group">
+          <button type="button" class="btn-msg-action btn-copy-msg" title="Copy team summary">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+            <span>Copy</span>
           </button>
-        ` : ""}
-        ${showTeamSaveSkill ? `
-          <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill team workflow into a reusable Skill">
-            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
-            <span>Save Skill</span>
+          ${promptForRetry ? `
+            <button type="button" class="btn-msg-action btn-regenerate-msg" title="Re-run collaborative team workflow">
+              <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+              <span>Regenerate</span>
+            </button>
+          ` : ""}
+          ${showTeamSaveSkill ? `
+            <button type="button" class="btn-msg-action btn-save-chat-skill" title="Distill team workflow into a reusable Skill">
+              <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+              <span>Save Skill</span>
+            </button>
+          ` : ""}
+          <button type="button" class="btn-msg-action btn-read-aloud-msg" aria-pressed="false" title="Read this team summary aloud locally">
+            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+            <span class="read-aloud-label">Read Aloud</span>
           </button>
-        ` : ""}
+          <select class="read-aloud-speed-select hidden" aria-label="Read aloud playback speed" title="Playback speed">
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+        </div>
       </div>
     </div>
   `;
@@ -15023,6 +15799,26 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
         project_path: activeProjectPath || "",
         sourceBtn: btnSaveSkill,
       });
+    });
+  }
+
+  const btnTeamReadAloud = body.querySelector(".btn-read-aloud-msg");
+  const teamSpeedSelect = body.querySelector(".read-aloud-speed-select");
+  if (teamSpeedSelect) {
+    teamSpeedSelect.value = String(getAudioSettings().ttsSpeed);
+    teamSpeedSelect.addEventListener("change", () => {
+      const nextSpeed = Number(teamSpeedSelect.value || 1);
+      saveAudioSettings({ ttsSpeed: nextSpeed });
+      if (_activeReadAloud && _activeReadAloud.btnEl === btnTeamReadAloud && _activeReadAloud.audio) {
+        _activeReadAloud.audio.playbackRate = nextSpeed;
+        const lbl = btnTeamReadAloud?.querySelector(".read-aloud-label");
+        if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
+      }
+    });
+  }
+  if (btnTeamReadAloud) {
+    btnTeamReadAloud.addEventListener("click", () => {
+      toggleReadAloudForMessage(msg, data.response || "", btnTeamReadAloud, teamSpeedSelect);
     });
   }
 
@@ -15506,6 +16302,9 @@ async function loadProjects() {
 
     if (activeProjectPath) {
       loadProjectFiles(activeProjectPath);
+    }
+    if (typeof loadPromptTemplates === "function") {
+      loadPromptTemplates();
     }
     return;
   }
@@ -29487,6 +30286,8 @@ function setupSettings() {
     localStorage.removeItem("pai_settings");
     localStorage.removeItem("pai_color_mode");
     localStorage.removeItem("pai_reduced_motion");
+    localStorage.removeItem(AUDIO_SETTINGS_STORAGE_KEY);
+    syncAudioSettingsControls(DEFAULT_AUDIO_SETTINGS);
     showToast("Settings reset to defaults", "info");
   });
 
@@ -29497,10 +30298,15 @@ function setupSettings() {
     const motionMode = document.querySelector('input[name="setting-motion-mode"]:checked')?.value || currentMotionMode;
     const closeBehavior = document.querySelector('input[name="setting-close-behavior"]:checked')?.value || "tray";
     const notifyComplete = document.getElementById("setting-notify-complete") ? document.getElementById("setting-notify-complete").checked : true;
+    const sttModel = document.getElementById("setting-audio-stt-model")?.value || DEFAULT_AUDIO_SETTINGS.sttModel;
+    const ttsVoice = document.getElementById("setting-audio-tts-voice")?.value || DEFAULT_AUDIO_SETTINGS.ttsVoice;
+    const ttsSpeed = Number(document.getElementById("setting-audio-tts-speed")?.value || DEFAULT_AUDIO_SETTINGS.ttsSpeed);
+    const autoRead = Boolean(document.getElementById("setting-audio-auto-read")?.checked);
 
     setColorMode(colorMode);
     setMotionMode(motionMode);
     applySettings({ font, size });
+    saveAudioSettings({ sttModel, ttsVoice, ttsSpeed, autoRead });
     localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
     localStorage.setItem("pai_close_behavior", closeBehavior);
     localStorage.setItem("pai_notify_complete", notifyComplete ? "true" : "false");
@@ -29524,6 +30330,7 @@ function setupSettings() {
 
   document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", () => {
     loadDoctorTelemetry({ fresh: true });
+    refreshRuntimeDiagnostics({ includeCounts: true });
     showToast("System diagnostics refreshed!", "info");
   });
 
@@ -29662,37 +30469,10 @@ function applyStoredSettings() {
 const HUGUR_REPORT_ISSUE_URL = "https://github.com/hirushasuhan/Project-HUGUR/issues/new/choose";
 
 let _diagConsoleInitialized = false;
-let _diagActiveSubTab = "logs";
+let _diagActiveSubTab = "sidecars";
 let _diagTabsController = null;
-let _diagSearchDebounce = null;
 let _diagRequestInFlight = false;
-
-const _diagPoller = createSingleFlightPoller(async () => {
-  const autoChk = document.getElementById("diag-auto-refresh");
-  if (!isSettingsTabActive() || !autoChk || !autoChk.checked) {
-    _diagPoller.stop();
-    return;
-  }
-  await refreshRuntimeDiagnostics({ includeCounts: false });
-}, 5000);
-
-function isSettingsTabActive() {
-  const settingsView = document.getElementById("view-settings");
-  return Boolean(settingsView && settingsView.classList.contains("active"));
-}
-
-function stopRuntimeDiagnosticsPolling() {
-  _diagPoller.stop();
-}
-
-function syncRuntimeDiagnosticsPolling() {
-  const autoChk = document.getElementById("diag-auto-refresh");
-  if (!autoChk || !autoChk.checked || !isSettingsTabActive()) {
-    stopRuntimeDiagnosticsPolling();
-    return;
-  }
-  _diagPoller.start(false);
-}
+let _settingsHealthMenusInitialized = false;
 
 function _diagCreateCell(text, className) {
   const td = document.createElement("td");
@@ -29701,37 +30481,21 @@ function _diagCreateCell(text, className) {
   return td;
 }
 
-function renderRuntimeLogsTable(logs) {
-  const tbody = document.getElementById("diag-logs-tbody");
+function renderDiagnosticsTableError(tbodyId, colSpan, subject, err, onRetry, panelKey) {
+  const tbody = document.getElementById(tbodyId);
   if (!tbody) return;
   tbody.replaceChildren();
-  const rows = Array.isArray(logs) ? logs : [];
-  if (rows.length === 0) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 4;
-    td.className = "runtime-diag-empty";
-    td.textContent = "No runtime log entries match the current filters.";
-    tr.appendChild(td);
-    tbody.appendChild(tr);
-    return;
-  }
-  rows.forEach((entry) => {
-    const tr = document.createElement("tr");
-    const lvl = String(entry.level || "INFO").toUpperCase();
-    const lvlClass =
-      lvl === "ERROR"
-        ? "col-level diag-level-error"
-        : lvl === "WARN"
-        ? "col-level diag-level-warn"
-        : lvl === "DEBUG"
-        ? "col-level diag-level-debug"
-        : "col-level diag-level-info";
-    tr.appendChild(_diagCreateCell(entry.time || entry.ts || "--:--:--", "col-time"));
-    tr.appendChild(_diagCreateCell(lvl, lvlClass));
-    tr.appendChild(_diagCreateCell(entry.source || "bridge", "col-source"));
-    tr.appendChild(_diagCreateCell(entry.message || "", "col-msg"));
-    tbody.appendChild(tr);
+  const tr = document.createElement("tr");
+  const td = document.createElement("td");
+  td.colSpan = colSpan;
+  td.className = "runtime-diag-error-cell";
+  tr.appendChild(td);
+  tbody.appendChild(tr);
+  const errDetail = err && typeof err === "object" && err.message ? err.message : String(err || "");
+  renderPanelErrorState(td, {
+    message: formatPanelErrorMessage(subject, errDetail),
+    onRetry,
+    panelKey,
   });
 }
 
@@ -29835,21 +30599,6 @@ function renderRecentTracesTable(spans) {
   });
 }
 
-async function fetchRuntimeLogs() {
-  const levelSel = document.getElementById("diag-log-level");
-  const searchEl = document.getElementById("diag-log-search");
-  const params = new URLSearchParams();
-  if (levelSel && levelSel.value) params.set("level", levelSel.value);
-  if (searchEl && searchEl.value.trim()) params.set("q", searchEl.value.trim());
-  params.set("limit", "200");
-  const res = await fetch(`${API_BASE}/api/logs?${params.toString()}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = await res.json();
-  const pathEl = document.getElementById("diag-log-file-path");
-  if (pathEl && data.log_file) pathEl.textContent = data.log_file;
-  renderRuntimeLogsTable(data.logs || []);
-}
-
 async function fetchRuntimeSidecars() {
   const res = await fetch(`${API_BASE}/api/system/sidecars`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -29864,29 +30613,100 @@ async function fetchRuntimeTraces() {
   renderRecentTracesTable(data.spans || []);
 }
 
+async function retryRuntimeDiagnosticsPanel(panel) {
+  if (panel === "traces") {
+    try {
+      await fetchRuntimeTraces();
+    } catch (err) {
+      renderDiagnosticsTableError(
+        "diag-traces-tbody",
+        5,
+        "recent execution traces",
+        err,
+        () => retryRuntimeDiagnosticsPanel("traces"),
+        "runtime-diag-traces"
+      );
+    }
+    return;
+  }
+  try {
+    await fetchRuntimeSidecars();
+  } catch (err) {
+    renderDiagnosticsTableError(
+      "diag-sidecars-tbody",
+      3,
+      "local sidecars status",
+      err,
+      () => retryRuntimeDiagnosticsPanel("sidecars"),
+      "runtime-diag-sidecars"
+    );
+  }
+}
+
 async function refreshRuntimeDiagnostics(options = {}) {
   if (_diagRequestInFlight) return;
   _diagRequestInFlight = true;
   try {
     const includeCounts = Boolean(options.includeCounts);
     if (includeCounts) {
-      await Promise.allSettled([fetchRuntimeLogs(), fetchRuntimeSidecars(), fetchRuntimeTraces()]);
-    } else if (_diagActiveSubTab === "sidecars") {
-      await fetchRuntimeSidecars();
+      const [sidecarResult, traceResult] = await Promise.allSettled([
+        fetchRuntimeSidecars(),
+        fetchRuntimeTraces(),
+      ]);
+      if (sidecarResult.status === "rejected") {
+        renderDiagnosticsTableError(
+          "diag-sidecars-tbody",
+          3,
+          "local sidecars status",
+          sidecarResult.reason,
+          () => retryRuntimeDiagnosticsPanel("sidecars"),
+          "runtime-diag-sidecars"
+        );
+      }
+      if (traceResult.status === "rejected") {
+        renderDiagnosticsTableError(
+          "diag-traces-tbody",
+          5,
+          "recent execution traces",
+          traceResult.reason,
+          () => retryRuntimeDiagnosticsPanel("traces"),
+          "runtime-diag-traces"
+        );
+      }
     } else if (_diagActiveSubTab === "traces") {
-      await fetchRuntimeTraces();
+      try {
+        await fetchRuntimeTraces();
+      } catch (err) {
+        renderDiagnosticsTableError(
+          "diag-traces-tbody",
+          5,
+          "recent execution traces",
+          err,
+          () => retryRuntimeDiagnosticsPanel("traces"),
+          "runtime-diag-traces"
+        );
+      }
     } else {
-      await fetchRuntimeLogs();
+      try {
+        await fetchRuntimeSidecars();
+      } catch (err) {
+        renderDiagnosticsTableError(
+          "diag-sidecars-tbody",
+          3,
+          "local sidecars status",
+          err,
+          () => retryRuntimeDiagnosticsPanel("sidecars"),
+          "runtime-diag-sidecars"
+        );
+      }
     }
-  } catch (err) {
-    console.warn("Runtime diagnostics refresh failed:", err);
   } finally {
     _diagRequestInFlight = false;
   }
 }
 
 function switchRuntimeDiagSubTab(subTab) {
-  _diagActiveSubTab = subTab || "logs";
+  _diagActiveSubTab = subTab === "traces" ? "traces" : "sidecars";
   if (_diagTabsController) {
     _diagTabsController.sync(_diagActiveSubTab);
   } else {
@@ -29896,7 +30716,7 @@ function switchRuntimeDiagSubTab(subTab) {
       btn.setAttribute("aria-selected", active ? "true" : "false");
       btn.setAttribute("tabindex", active ? "0" : "-1");
     });
-    ["logs", "sidecars", "traces"].forEach((key) => {
+    ["sidecars", "traces"].forEach((key) => {
       const panel = document.getElementById(`diag-panel-${key}`);
       if (panel) panel.classList.toggle("hidden", key !== _diagActiveSubTab);
     });
@@ -29904,9 +30724,116 @@ function switchRuntimeDiagSubTab(subTab) {
   refreshRuntimeDiagnostics({ includeCounts: false });
 }
 
+function setupSettingsHealthMenus() {
+  if (_settingsHealthMenusInitialized) return;
+  const menuSpecs = [
+    {
+      trigger: document.getElementById("btn-export-diagnostics-menu"),
+      menu: document.getElementById("settings-export-diagnostics-menu"),
+    },
+    {
+      trigger: document.getElementById("btn-health-tools-menu"),
+      menu: document.getElementById("settings-health-tools-menu"),
+    },
+  ].filter((spec) => spec.trigger && spec.menu);
+
+  if (menuSpecs.length === 0) return;
+  _settingsHealthMenusInitialized = true;
+
+  const closeAllMenus = ({ exceptMenu = null, restoreFocusTrigger = null } = {}) => {
+    menuSpecs.forEach(({ trigger, menu }) => {
+      if (menu === exceptMenu) return;
+      menu.classList.add("hidden");
+      trigger.setAttribute("aria-expanded", "false");
+    });
+    if (restoreFocusTrigger && typeof restoreFocusTrigger.focus === "function") {
+      restoreFocusTrigger.focus();
+    }
+  };
+
+  menuSpecs.forEach(({ trigger, menu }) => {
+    const isMenuOpen = () => !menu.classList.contains("hidden");
+    let controller = null;
+
+    const openMenu = ({ focusMode = "first" } = {}) => {
+      closeAllMenus({ exceptMenu: menu });
+      menu.classList.remove("hidden");
+      trigger.setAttribute("aria-expanded", "true");
+      if (controller) {
+        controller.syncRovingTabindex();
+        if (focusMode === "last") {
+          controller.focusLastItem();
+        } else if (focusMode === "first") {
+          controller.focusFirstItem();
+        }
+      }
+    };
+
+    const closeMenu = ({ restoreFocus = false } = {}) => {
+      menu.classList.add("hidden");
+      trigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus && typeof trigger.focus === "function") {
+        trigger.focus();
+      }
+    };
+
+    if (
+      window.HugurKeyboardMenu &&
+      typeof window.HugurKeyboardMenu.createCompositeMenuController === "function"
+    ) {
+      controller = window.HugurKeyboardMenu.createCompositeMenuController({
+        trigger,
+        menu,
+        itemSelector: '[role="menuitem"]',
+        isOpen: isMenuOpen,
+        closeOnTab: true,
+        onOpenMenu: ({ focusMode } = {}) => {
+          openMenu({ focusMode: focusMode || "first" });
+        },
+        onCloseMenu: ({ restoreFocus = false } = {}) => {
+          closeMenu({ restoreFocus });
+        },
+        onActivateItem: (itemEl) => {
+          closeMenu({ restoreFocus: false });
+          itemEl.click();
+        },
+      });
+    }
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isMenuOpen()) {
+        closeMenu({ restoreFocus: false });
+      } else {
+        openMenu({ focusMode: "none" });
+      }
+    });
+
+    menu.addEventListener("click", (e) => {
+      const item = e.target && typeof e.target.closest === "function"
+        ? e.target.closest('[role="menuitem"]')
+        : null;
+      if (item) {
+        closeMenu({ restoreFocus: false });
+      }
+    });
+  });
+
+  document.addEventListener("click", (e) => {
+    const insideAny = menuSpecs.some(
+      ({ trigger, menu }) => menu.contains(e.target) || trigger.contains(e.target)
+    );
+    if (!insideAny) {
+      closeAllMenus();
+    }
+  });
+}
+
 function initRuntimeDiagnosticsConsole() {
   if (_diagConsoleInitialized) return;
   _diagConsoleInitialized = true;
+
+  setupSettingsHealthMenus();
 
   if (typeof AriaTabController !== "undefined" && AriaTabController && typeof AriaTabController.createTablist === "function") {
     _diagTabsController = AriaTabController.createTablist({
@@ -29917,50 +30844,15 @@ function initRuntimeDiagnosticsConsole() {
       getKey: (btn) => btn.getAttribute("data-diag-tab"),
       getPanel: (key) => document.getElementById(`diag-panel-${key}`),
       onSelect: (key) => {
-        _diagActiveSubTab = key || "logs";
+        _diagActiveSubTab = key === "traces" ? "traces" : "sidecars";
         refreshRuntimeDiagnostics({ includeCounts: false });
       },
     });
   } else {
     document.querySelectorAll(".runtime-diag-tab").forEach((btn) => {
       btn.addEventListener("click", () => {
-        switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "logs");
+        switchRuntimeDiagSubTab(btn.getAttribute("data-diag-tab") || "sidecars");
       });
-    });
-  }
-
-  const levelSel = document.getElementById("diag-log-level");
-  if (levelSel) {
-    levelSel.addEventListener("change", () => {
-      if (_diagActiveSubTab !== "logs") {
-        switchRuntimeDiagSubTab("logs");
-      } else {
-        refreshRuntimeDiagnostics({ includeCounts: false });
-      }
-    });
-  }
-
-  const searchEl = document.getElementById("diag-log-search");
-  if (searchEl) {
-    searchEl.addEventListener("input", () => {
-      if (_diagSearchDebounce) clearTimeout(_diagSearchDebounce);
-      _diagSearchDebounce = setTimeout(() => {
-        if (_diagActiveSubTab !== "logs") {
-          switchRuntimeDiagSubTab("logs");
-        } else {
-          refreshRuntimeDiagnostics({ includeCounts: false });
-        }
-      }, 220);
-    });
-  }
-
-  const autoChk = document.getElementById("diag-auto-refresh");
-  if (autoChk) {
-    autoChk.addEventListener("change", () => {
-      syncRuntimeDiagnosticsPolling();
-      if (autoChk.checked && isSettingsTabActive()) {
-        refreshRuntimeDiagnostics({ includeCounts: false });
-      }
     });
   }
 
@@ -29976,7 +30868,7 @@ function initRuntimeDiagnosticsConsole() {
     btnExportJson.addEventListener("click", async () => {
       btnExportJson.disabled = true;
       try {
-        const res = await fetch(`${API_BASE}/api/diagnostics/export`);
+        const res = await fetch(`${API_BASE}/api/diagnostics/bundle?format=json`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const payload = await res.json();
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -29989,7 +30881,7 @@ function initRuntimeDiagnosticsConsole() {
         a.click();
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        showToast("Redacted diagnostics JSON downloaded.", "success", "Diagnostics Exported");
+        showToast("Redacted diagnostics JSON snapshot downloaded.", "success", "Diagnostics Exported");
       } catch (err) {
         showToast(`Diagnostics export failed: ${err.message}`, "error");
       } finally {
@@ -29997,32 +30889,17 @@ function initRuntimeDiagnosticsConsole() {
       }
     });
   }
-
-  const btnReportIssue = document.getElementById("btn-report-diagnostics-issue");
-  if (btnReportIssue) {
-    btnReportIssue.addEventListener("click", () => {
-      hugurOpenExternalUrl(HUGUR_REPORT_ISSUE_URL);
-    });
-  }
 }
 
 function navigateToSettingsDiagnostics() {
   switchTab("settings");
-  const card = document.getElementById("settings-runtime-diagnostics-card");
+  const card = document.getElementById("settings-system-health-card");
   if (card && typeof card.scrollIntoView === "function") {
     requestAnimationFrame(() => {
       card.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
 }
-
-(function bindStatusIndicatorNavigation() {
-  const indicator = document.querySelector(".status-indicator");
-  if (indicator && !indicator._boundDiagNav) {
-    indicator._boundDiagNav = true;
-    indicator.addEventListener("click", navigateToSettingsDiagnostics);
-  }
-})();
 
 // Server Health Heartbeat
 function applyHealthStatusPayload(data) {
@@ -30206,7 +31083,7 @@ async function exportDiagnosticsBundle() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = prevText || "Export Diagnostics Bundle";
+      btn.textContent = prevText || "Download ZIP Bundle";
     }
   }
 }
@@ -30223,11 +31100,11 @@ function buildDiagnosticsPlainTextSummary(exportData) {
   const recentErrors = logs
     .filter((l) => String(l.level || "").toUpperCase() === "ERROR")
     .slice(-3)
-    .map((l) => `  - [${l.ts || l.ts_iso || ""}] (${l.source || "bridge-server"}) ${l.message || ""}`);
+    .map((l) => `  - [${l.ts || l.ts_iso || l.time || ""}] (${l.source || "bridge-server"}) ${l.message || ""}`);
 
   const lines = [
     "HUGUR Studio Diagnostics Summary (Redacted)",
-    `Generated: ${(exportData && exportData.generated_at) || new Date().toISOString()}`,
+    `Generated: ${(exportData && (exportData.generated_at || exportData.exported_at)) || new Date().toISOString()}`,
     `Version: ${(exportData && exportData.app_version) || "unknown"}`,
     `OS: ${hw.os || doc.platform || "unknown"} | Python: ${doc.python_version || "unknown"}`,
     `CPU: ${hw.cpu || "unknown"}`,
@@ -30551,7 +31428,20 @@ function setupDeveloperLogsAndHealth() {
         closePopover();
       }
     });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !popover.classList.contains("hidden")) {
+        e.preventDefault();
+        closePopover();
+        if (typeof engineBtn.focus === "function") engineBtn.focus();
+      }
+    });
   }
+
+  document.getElementById("popover-open-diagnostics-btn")?.addEventListener("click", () => {
+    closePopover();
+    navigateToSettingsDiagnostics();
+  });
 
   document.getElementById("popover-view-logs-btn")?.addEventListener("click", () => {
     closePopover();
@@ -37584,7 +38474,7 @@ function setupDeveloperLocalServer() {
   _devRenderQuickConnectSnippet();
 }
 
-// =============================================================================
+// ======================================================================
 // INLINE MULTI-MODEL COMPARE (ConversationDAG Sibling Columns + Council Merge)
 // =============================================================================
 
@@ -38523,4 +39413,1121 @@ async function mergeCompareWithCouncil(cardEl) {
     state.merging = false;
     _updateCompareCardFooterState(cardEl);
   }
+}
+
+// Prompt Templates Drawer, Slash Expansion & Fill Prompt Variables Modal
+const PROMPT_SYSTEM_VARIABLES = new Set([
+  "CLIPBOARD",
+  "CURRENT_DATE",
+  "CURRENT_DATETIME",
+  "USER_NAME",
+  "WORKSPACE_PATH",
+]);
+
+let userPromptTemplates = [];
+let promptTemplateUserName = "User";
+const _promptDrawerState = {
+  search: "",
+  scope: "all",
+  category: "all",
+  editingId: "",
+  pendingImportItems: null,
+  wired: false,
+};
+let _promptVarsModalSession = null;
+
+function normalizePromptSlug(raw) {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/^\/+/, "")
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[-_]+|[-_]+$/g, "");
+  if (!cleaned) return "";
+  return `/${cleaned.slice(0, 63)}`;
+}
+
+function isBuiltInSlashCommand(normalizedCmd) {
+  if (!normalizedCmd) return false;
+  const low = normalizedCmd.toLowerCase();
+  return SLASH_COMMANDS.some(
+    (entry) => !entry._dynamic && !entry._isPromptTemplate && String(entry.cmd || "").toLowerCase() === low
+  );
+}
+
+function parsePromptVariableOptions(rawSpec) {
+  const optMatch = rawSpec.match(/options\s*=\s*(\[[^\]]*\])/i);
+  if (!optMatch) return [];
+  const bracketStr = optMatch[1];
+  try {
+    const parsed = JSON.parse(bracketStr);
+    if (Array.isArray(parsed)) {
+      return parsed.map((v) => String(v)).filter((v) => v.length > 0);
+    }
+  } catch (_) {
+    // Fallback for single-quoted or unquoted comma-separated options
+    const inner = bracketStr.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner
+      .split(",")
+      .map((s) => s.trim().replace(/^['"]|['"]$/g, ""))
+      .filter((v) => v.length > 0);
+  }
+  return [];
+}
+
+function parsePromptVariableQuotedAttr(rawSpec, attrName) {
+  const re = new RegExp(`${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^:\\s]+))`, "i");
+  const m = rawSpec.match(re);
+  if (!m) return "";
+  return m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : (m[3] || "");
+}
+
+function parsePromptTemplateVariables(content) {
+  const text = String(content || "");
+  const tokenRe = /\{\{\s*([^{}]+?)\s*\}\}/g;
+  const systemVars = new Set();
+  const customMap = new Map();
+  const displayChips = [];
+  const seenChips = new Set();
+
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    const inner = String(match[1] || "").trim();
+    if (!inner) continue;
+    const pipeIdx = inner.indexOf("|");
+    const rawName = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+    const rawSpec = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : "";
+    if (!rawName) continue;
+
+    if (PROMPT_SYSTEM_VARIABLES.has(rawName)) {
+      systemVars.add(rawName);
+      const chip = `{{${rawName}}}`;
+      if (!seenChips.has(chip)) {
+        seenChips.add(chip);
+        displayChips.push(chip);
+      }
+      continue;
+    }
+
+    const chip = `{{${rawName}}}`;
+    if (!seenChips.has(chip)) {
+      seenChips.add(chip);
+      displayChips.push(chip);
+    }
+
+    let fieldType = "text";
+    let required = false;
+    let options = [];
+    let defaultVal = "";
+    let placeholder = "";
+
+    if (rawSpec) {
+      const lowerSpec = rawSpec.toLowerCase();
+      const headType = lowerSpec.split(":")[0].trim();
+      if (["text", "textarea", "select", "date"].includes(headType)) {
+        fieldType = headType;
+      }
+      if (/(^|:|\s)required($|:|\s)/i.test(rawSpec)) {
+        required = true;
+      }
+      options = parsePromptVariableOptions(rawSpec);
+      if (options.length > 0 && fieldType === "text") {
+        fieldType = "select";
+      }
+      defaultVal = parsePromptVariableQuotedAttr(rawSpec, "default");
+      placeholder = parsePromptVariableQuotedAttr(rawSpec, "placeholder");
+    }
+
+    const existing = customMap.get(rawName);
+    if (!existing) {
+      customMap.set(rawName, {
+        name: rawName,
+        label: rawName.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+        type: fieldType,
+        required,
+        options,
+        defaultValue: defaultVal,
+        placeholder,
+      });
+    } else {
+      if (required) existing.required = true;
+      if (existing.type === "text" && fieldType !== "text") existing.type = fieldType;
+      if (options.length > 0 && existing.options.length === 0) existing.options = options;
+      if (defaultVal && !existing.defaultValue) existing.defaultValue = defaultVal;
+      if (placeholder && !existing.placeholder) existing.placeholder = placeholder;
+    }
+  }
+
+  return {
+    systemVars,
+    customVars: Array.from(customMap.values()),
+    displayChips,
+  };
+}
+
+async function resolvePromptSystemVariables(systemVarsSet) {
+  const now = new Date();
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const dateStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const datetimeStr = `${dateStr} ${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+
+  const values = {
+    CURRENT_DATE: dateStr,
+    CURRENT_DATETIME: datetimeStr,
+    USER_NAME: promptTemplateUserName || "User",
+    WORKSPACE_PATH: activeProjectPath || "(no workspace attached)",
+    CLIPBOARD: "",
+  };
+  let clipboardStatus = "";
+
+  // Read clipboard strictly on explicit invocation of a template containing {{CLIPBOARD}}
+  if (systemVarsSet && systemVarsSet.has("CLIPBOARD")) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.readText === "function") {
+        const clipText = await navigator.clipboard.readText();
+        values.CLIPBOARD = typeof clipText === "string" ? clipText : "";
+        if (values.CLIPBOARD) {
+          const lineCount = values.CLIPBOARD.split(/\r?\n/).length;
+          clipboardStatus = `Clipboard: ${lineCount} ${lineCount === 1 ? "line" : "lines"} attached`;
+        } else {
+          clipboardStatus = "Clipboard: empty";
+        }
+      } else {
+        clipboardStatus = "Clipboard: unavailable";
+      }
+    } catch (_) {
+      values.CLIPBOARD = "";
+      clipboardStatus = "Clipboard: unavailable";
+    }
+  }
+
+  return { values, clipboardStatus };
+}
+
+function substitutePromptTemplate(content, systemValues, customValues) {
+  return String(content || "").replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (full, inner) => {
+    const trimmed = String(inner || "").trim();
+    const pipeIdx = trimmed.indexOf("|");
+    const name = (pipeIdx >= 0 ? trimmed.slice(0, pipeIdx) : trimmed).trim();
+    if (!name) return full;
+    if (Object.prototype.hasOwnProperty.call(systemValues, name)) {
+      return systemValues[name];
+    }
+    if (Object.prototype.hasOwnProperty.call(customValues, name)) {
+      return customValues[name];
+    }
+    return full;
+  });
+}
+
+function mergeUserPromptTemplatesIntoSlashCommands() {
+  for (let i = SLASH_COMMANDS.length - 1; i >= 0; i--) {
+    if (SLASH_COMMANDS[i]._isPromptTemplate) SLASH_COMMANDS.splice(i, 1);
+  }
+  const existingSet = new Set(SLASH_COMMANDS.map((c) => String(c.cmd || "").toLowerCase()));
+  (userPromptTemplates || []).forEach((tpl) => {
+    const cmd = String(tpl && tpl.command ? tpl.command : "").trim();
+    if (!cmd) return;
+    const low = cmd.toLowerCase();
+    // Never overwrite built-in commands or earlier colliding entries
+    if (existingSet.has(low)) return;
+    SLASH_COMMANDS.push({
+      cmd,
+      desc: tpl.description || tpl.title || "Saved Prompt Template",
+      cat: tpl.scope === "workspace" ? "Prompt · Workspace" : "Prompt",
+      _dynamic: true,
+      _isPromptTemplate: true,
+      _template: tpl,
+    });
+    existingSet.add(low);
+  });
+}
+
+function insertExpandedPromptIntoComposer(expandedText, options = {}) {
+  if (!chatInput) return;
+  const text = String(expandedText || "");
+  if (options.fromSlash || !chatInput.value.trim() || chatInput.value.trim().startsWith("/")) {
+    chatInput.value = text;
+  } else {
+    const sep = chatInput.value.endsWith("\n") ? "\n" : "\n\n";
+    chatInput.value = `${chatInput.value}${sep}${text}`;
+  }
+  resizeChatInput();
+  setChatDraft(activeSessionId, chatInput.value);
+  chatInput.focus();
+  chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+}
+
+async function invokePromptTemplate(template, options = {}) {
+  if (!template || typeof template.content !== "string") return;
+  const priorDraft = chatInput ? chatInput.value : "";
+  const parsed = parsePromptTemplateVariables(template.content);
+  const { values: sysValues, clipboardStatus } = await resolvePromptSystemVariables(
+    parsed.systemVars
+  );
+
+  if (parsed.customVars.length === 0) {
+    const expanded = substitutePromptTemplate(template.content, sysValues, {});
+    insertExpandedPromptIntoComposer(expanded, { fromSlash: Boolean(options.fromSlash) });
+    return;
+  }
+
+  openPromptVariablesModal({
+    template,
+    parsed,
+    sysValues,
+    clipboardStatus,
+    priorDraft,
+    fromSlash: Boolean(options.fromSlash),
+  });
+}
+
+function openPromptVariablesModal(session) {
+  const modal = document.getElementById("prompt-variables-modal");
+  const cmdEl = document.getElementById("prompt-vars-modal-cmd");
+  const autoChip = document.getElementById("prompt-vars-auto-chip");
+  const autoChipText = document.getElementById("prompt-vars-auto-chip-text");
+  const fieldsContainer = document.getElementById("prompt-vars-fields");
+  const errorEl = document.getElementById("prompt-vars-error");
+  if (!modal || !fieldsContainer) return;
+
+  _promptVarsModalSession = session;
+  if (cmdEl) cmdEl.textContent = session.template.command || "/prompt";
+  if (errorEl) {
+    errorEl.textContent = "";
+    errorEl.classList.add("hidden");
+  }
+
+  // Auto-resolved system variables preview chip
+  const summaryParts = [];
+  if (session.parsed.systemVars.has("CLIPBOARD") && session.clipboardStatus) {
+    summaryParts.push(session.clipboardStatus);
+  }
+  if (session.parsed.systemVars.has("CURRENT_DATE")) {
+    summaryParts.push(`Date: ${session.sysValues.CURRENT_DATE}`);
+  }
+  if (session.parsed.systemVars.has("CURRENT_DATETIME")) {
+    summaryParts.push(`Time: ${session.sysValues.CURRENT_DATETIME}`);
+  }
+  if (session.parsed.systemVars.has("USER_NAME")) {
+    summaryParts.push(`User: ${session.sysValues.USER_NAME}`);
+  }
+  if (session.parsed.systemVars.has("WORKSPACE_PATH")) {
+    summaryParts.push(`Workspace: ${session.sysValues.WORKSPACE_PATH}`);
+  }
+  if (autoChip && autoChipText) {
+    if (summaryParts.length > 0) {
+      autoChipText.textContent = summaryParts.join(" · ");
+      autoChip.classList.remove("hidden");
+    } else {
+      autoChip.classList.add("hidden");
+    }
+  }
+
+  // Render typed custom variable fields
+  fieldsContainer.innerHTML = "";
+  let firstControl = null;
+
+  session.parsed.customVars.forEach((v, idx) => {
+    const group = document.createElement("div");
+    group.className = "prompt-var-field-group";
+
+    const fieldId = `prompt-var-input-${idx}`;
+    const label = document.createElement("label");
+    label.className = "prompt-var-field-label";
+    label.setAttribute("for", fieldId);
+    label.textContent = v.label;
+    if (v.required) {
+      const reqMark = document.createElement("span");
+      reqMark.className = "prompt-var-required-mark";
+      reqMark.textContent = "*";
+      reqMark.setAttribute("aria-hidden", "true");
+      label.appendChild(reqMark);
+    }
+    group.appendChild(label);
+
+    let control;
+    if (v.type === "select" && v.options.length > 0) {
+      control = document.createElement("select");
+      control.className = "prompt-var-control";
+      v.options.forEach((optVal) => {
+        const opt = document.createElement("option");
+        opt.value = optVal;
+        opt.textContent = optVal;
+        if (v.defaultValue && optVal === v.defaultValue) {
+          opt.selected = true;
+        }
+        control.appendChild(opt);
+      });
+    } else if (v.type === "textarea") {
+      control = document.createElement("textarea");
+      control.className = "prompt-var-control prompt-var-control-textarea";
+      control.rows = 3;
+      control.value = v.defaultValue || "";
+      if (v.placeholder) control.placeholder = v.placeholder;
+    } else if (v.type === "date") {
+      control = document.createElement("input");
+      control.type = "date";
+      control.className = "prompt-var-control";
+      control.value = v.defaultValue || session.sysValues.CURRENT_DATE || "";
+    } else {
+      control = document.createElement("input");
+      control.type = "text";
+      control.className = "prompt-var-control";
+      control.value = v.defaultValue || "";
+      if (v.placeholder) control.placeholder = v.placeholder;
+    }
+
+    control.id = fieldId;
+    control.dataset.varName = v.name;
+    control.dataset.varRequired = v.required ? "true" : "false";
+    if (v.required) {
+      control.required = true;
+      control.setAttribute("aria-required", "true");
+    }
+
+    if (!firstControl) firstControl = control;
+    group.appendChild(control);
+    fieldsContainer.appendChild(group);
+  });
+
+  modal.classList.remove("hidden");
+  if (firstControl && typeof firstControl.focus === "function") {
+    firstControl.focus();
+  }
+}
+
+function closePromptVariablesModal(options = {}) {
+  const modal = document.getElementById("prompt-variables-modal");
+  const session = _promptVarsModalSession;
+  _promptVarsModalSession = null;
+  if (modal) modal.classList.add("hidden");
+
+  if (options.cancelled && session && chatInput) {
+    // Preserve prior draft text untouched and restore keyboard focus to #chat-input
+    chatInput.value = session.priorDraft;
+    resizeChatInput();
+    setChatDraft(activeSessionId, chatInput.value);
+    chatInput.focus();
+    chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+  }
+}
+
+function setPromptsDrawerOpen(isOpen, options = {}) {
+  const drawer = document.getElementById("prompts-drawer");
+  const btn = document.getElementById("btn-toggle-prompts-drawer");
+  if (!drawer) return;
+  const open = Boolean(isOpen);
+  if (open) {
+    RightDrawerCoordinator.beforeOpen("prompts");
+    drawer.classList.remove("collapsed");
+    drawer.removeAttribute("inert");
+    drawer.setAttribute("aria-hidden", "false");
+    if (btn) {
+      btn.classList.add("active");
+      btn.setAttribute("aria-expanded", "true");
+    }
+    loadPromptTemplates();
+  } else {
+    const hadFocusInside = drawer.contains(document.activeElement);
+    drawer.classList.add("collapsed");
+    drawer.setAttribute("inert", "");
+    drawer.setAttribute("aria-hidden", "true");
+    if (btn) {
+      btn.classList.remove("active");
+      btn.setAttribute("aria-expanded", "false");
+    }
+    if ((options.restoreFocus || hadFocusInside) && btn && typeof btn.focus === "function") {
+      btn.focus();
+    }
+  }
+}
+
+async function loadPromptTemplates() {
+  try {
+    const pq = encodeURIComponent(activeProjectPath || "");
+    const res = await fetch(`${API_BASE}/api/prompts?project_path=${pq}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || !data.success) return;
+    userPromptTemplates = Array.isArray(data.prompts) ? data.prompts : [];
+    if (data.user_name) promptTemplateUserName = String(data.user_name);
+    updatePromptsCountBadge();
+    renderPromptsCategoryFilter();
+    renderPromptsDrawerList();
+    mergeUserPromptTemplatesIntoSlashCommands();
+  } catch (_) {
+    // Non-fatal: bridge may still be starting up
+  }
+}
+
+function updatePromptsCountBadge() {
+  const badge = document.getElementById("prompts-count-badge");
+  if (badge) {
+    badge.textContent = String((userPromptTemplates || []).length);
+  }
+}
+
+function renderPromptsCategoryFilter() {
+  const selectEl = document.getElementById("prompts-category-filter");
+  if (!selectEl) return;
+  const prev = _promptDrawerState.category || "all";
+  const cats = Array.from(
+    new Set(
+      (userPromptTemplates || [])
+        .map((t) => String(t.category || "General").trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
+  selectEl.innerHTML = "";
+  const allOpt = document.createElement("option");
+  allOpt.value = "all";
+  allOpt.textContent = "All Categories";
+  selectEl.appendChild(allOpt);
+
+  cats.forEach((cat) => {
+    const opt = document.createElement("option");
+    opt.value = cat;
+    opt.textContent = cat;
+    selectEl.appendChild(opt);
+  });
+
+  if (prev !== "all" && cats.includes(prev)) {
+    selectEl.value = prev;
+  } else {
+    _promptDrawerState.category = "all";
+    selectEl.value = "all";
+  }
+}
+
+function renderPromptsDrawerList() {
+  const listEl = document.getElementById("prompts-drawer-list");
+  if (!listEl) return;
+
+  const q = String(_promptDrawerState.search || "").trim().toLowerCase();
+  const scopeFilter = _promptDrawerState.scope || "all";
+  const catFilter = _promptDrawerState.category || "all";
+
+  const filtered = (userPromptTemplates || []).filter((tpl) => {
+    if (scopeFilter !== "all" && tpl.scope !== scopeFilter) return false;
+    if (catFilter !== "all" && (tpl.category || "General") !== catFilter) return false;
+    if (!q) return true;
+    const hay = `${tpl.command || ""} ${tpl.title || ""} ${tpl.description || ""} ${tpl.category || ""} ${tpl.content || ""}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  listEl.innerHTML = "";
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "prompts-drawer-empty";
+    empty.textContent = (userPromptTemplates || []).length === 0
+      ? "No saved prompt templates yet. Click + New Prompt or Import JSON to build your library."
+      : "No prompt templates match your current search or filter.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  filtered.forEach((tpl) => {
+    const card = document.createElement("div");
+    card.className = "prompt-card";
+    card.dataset.promptId = tpl.id || "";
+    card.dataset.promptCommand = tpl.command || "";
+
+    const top = document.createElement("div");
+    top.className = "prompt-card-top";
+
+    const cmdGroup = document.createElement("div");
+    cmdGroup.className = "prompt-card-cmd-group";
+
+    const cmdPill = document.createElement("span");
+    cmdPill.className = "prompt-card-cmd";
+    cmdPill.textContent = tpl.command || "/prompt";
+    cmdGroup.appendChild(cmdPill);
+
+    if (tpl.scope === "workspace") {
+      const wsBadge = document.createElement("span");
+      wsBadge.className = "prompt-card-scope-badge";
+      wsBadge.textContent = "Workspace";
+      cmdGroup.appendChild(wsBadge);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "prompt-card-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "prompt-card-action-btn";
+    editBtn.title = `Edit ${tpl.command}`;
+    editBtn.setAttribute("aria-label", `Edit ${tpl.command}`);
+    editBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`;
+    editBtn.addEventListener("click", () => openPromptEditor(tpl));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "prompt-card-action-btn";
+    delBtn.title = `Delete ${tpl.command}`;
+    delBtn.setAttribute("aria-label", `Delete ${tpl.command}`);
+    delBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
+    delBtn.addEventListener("click", () => deletePromptTemplate(tpl));
+
+    const runBtn = document.createElement("button");
+    runBtn.type = "button";
+    runBtn.className = "prompt-card-action-btn run-prompt-btn";
+    runBtn.title = `Run ${tpl.command}`;
+    runBtn.setAttribute("aria-label", `Run ${tpl.command}`);
+    runBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
+    runBtn.addEventListener("click", () => invokePromptTemplate(tpl, { fromSlash: false }));
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+    actions.appendChild(runBtn);
+
+    top.appendChild(cmdGroup);
+    top.appendChild(actions);
+    card.appendChild(top);
+
+    const desc = document.createElement("p");
+    desc.className = "prompt-card-desc";
+    desc.textContent = tpl.description || tpl.title || "";
+    if (desc.textContent) card.appendChild(desc);
+
+    const parsed = parsePromptTemplateVariables(tpl.content || "");
+    if (parsed.displayChips.length > 0) {
+      const varsWrap = document.createElement("div");
+      varsWrap.className = "prompt-card-vars";
+      parsed.displayChips.slice(0, 6).forEach((chipText) => {
+        const chip = document.createElement("span");
+        chip.className = "prompt-var-chip";
+        chip.textContent = chipText;
+        varsWrap.appendChild(chip);
+      });
+      card.appendChild(varsWrap);
+    }
+
+    listEl.appendChild(card);
+  });
+}
+
+function updatePromptCommandFeedback() {
+  const cmdInput = document.getElementById("prompt-form-command");
+  const previewEl = document.getElementById("prompt-command-preview");
+  const warnEl = document.getElementById("prompt-command-collision-warning");
+  if (!cmdInput) return;
+  const slug = normalizePromptSlug(cmdInput.value);
+  if (previewEl) {
+    previewEl.textContent = slug
+      ? `Normalized trigger: ${slug}`
+      : "Enter a slash trigger (lowercase letters, digits, '-' or '_')";
+  }
+  if (warnEl) {
+    if (slug && isBuiltInSlashCommand(slug)) {
+      warnEl.textContent = `Warning: "${slug}" collides with a built-in HUGUR command. Built-in commands take precedence in slash autocomplete—choose a unique trigger.`;
+      warnEl.classList.remove("hidden");
+    } else {
+      warnEl.textContent = "";
+      warnEl.classList.add("hidden");
+    }
+  }
+}
+
+function openPromptEditor(template = null) {
+  const panel = document.getElementById("prompt-editor-panel");
+  const importPanel = document.getElementById("prompt-import-preview-panel");
+  const heading = document.getElementById("prompt-editor-heading");
+  const idInput = document.getElementById("prompt-form-id");
+  const cmdInput = document.getElementById("prompt-form-command");
+  const titleInput = document.getElementById("prompt-form-title");
+  const catInput = document.getElementById("prompt-form-category");
+  const scopeSelect = document.getElementById("prompt-form-scope");
+  const descInput = document.getElementById("prompt-form-description");
+  const contentInput = document.getElementById("prompt-form-content");
+  const errEl = document.getElementById("prompt-form-error");
+  const delBtn = document.getElementById("btn-delete-prompt-editing");
+  if (!panel) return;
+
+  if (importPanel) importPanel.classList.add("hidden");
+  _promptDrawerState.pendingImportItems = null;
+
+  if (errEl) {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+
+  const wsOpt = scopeSelect ? scopeSelect.querySelector('option[value="workspace"]') : null;
+  if (wsOpt) {
+    wsOpt.disabled = !activeProjectPath;
+    wsOpt.textContent = activeProjectPath
+      ? `Workspace (${activeProjectName || "Active Project"})`
+      : "Workspace (Attach a project first)";
+  }
+
+  if (template) {
+    _promptDrawerState.editingId = template.id || "";
+    if (heading) heading.textContent = `Edit ${template.command}`;
+    if (idInput) idInput.value = template.id || "";
+    if (cmdInput) cmdInput.value = template.command || "";
+    if (titleInput) titleInput.value = template.title || "";
+    if (catInput) catInput.value = template.category || "General";
+    if (scopeSelect) scopeSelect.value = template.scope === "workspace" && activeProjectPath ? "workspace" : "global";
+    if (descInput) descInput.value = template.description || "";
+    if (contentInput) contentInput.value = template.content || "";
+    if (delBtn) delBtn.classList.remove("hidden");
+  } else {
+    _promptDrawerState.editingId = "";
+    if (heading) heading.textContent = "New Prompt Template";
+    if (idInput) idInput.value = "";
+    if (cmdInput) cmdInput.value = "";
+    if (titleInput) titleInput.value = "";
+    if (catInput) catInput.value = "Engineering";
+    if (scopeSelect) scopeSelect.value = "global";
+    if (descInput) descInput.value = "";
+    if (contentInput) contentInput.value = "";
+    if (delBtn) delBtn.classList.add("hidden");
+  }
+
+  panel.classList.remove("hidden");
+  updatePromptCommandFeedback();
+  if (cmdInput) cmdInput.focus();
+}
+
+function closePromptEditor() {
+  const panel = document.getElementById("prompt-editor-panel");
+  if (panel) panel.classList.add("hidden");
+  _promptDrawerState.editingId = "";
+}
+
+async function deletePromptTemplate(template) {
+  if (!template) return;
+  try {
+    const res = await fetch(`${API_BASE}/api/prompts/delete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: template.id || "",
+        command: template.command || "",
+        scope: template.scope || "global",
+        project_path: template.scope === "workspace" ? activeProjectPath || "" : "",
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || "Failed to delete prompt template.", "error", "Prompts");
+      return;
+    }
+    if (_promptDrawerState.editingId && _promptDrawerState.editingId === template.id) {
+      closePromptEditor();
+    }
+    showToast(`Deleted ${template.command}`, "info", "Prompts");
+    await loadPromptTemplates();
+  } catch (_) {
+    showToast("Failed to delete prompt template.", "error", "Prompts");
+  }
+}
+
+function exportPromptTemplatesJson() {
+  const exportPayload = (userPromptTemplates || []).map((tpl) => ({
+    command: tpl.command,
+    title: tpl.title || tpl.command,
+    description: tpl.description || "",
+    content: tpl.content || "",
+    category: tpl.category || "General",
+    scope: tpl.scope || "global",
+    tags: Array.isArray(tpl.tags) ? tpl.tags : [],
+  }));
+  const blob = new Blob([JSON.stringify(exportPayload, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `hugur-prompts-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  showToast(`Exported ${exportPayload.length} prompt templates.`, "success", "Prompts");
+}
+
+function showPromptImportPreview(rawItems) {
+  const panel = document.getElementById("prompt-import-preview-panel");
+  const summaryEl = document.getElementById("prompt-import-summary");
+  const listEl = document.getElementById("prompt-import-list");
+  if (!panel || !listEl) return;
+  closePromptEditor();
+
+  const existingCmds = new Set(
+    (userPromptTemplates || [])
+      .filter((t) => t.scope === "global")
+      .map((t) => String(t.command || "").toLowerCase())
+  );
+
+  const normalizedPreview = [];
+  rawItems.forEach((entry) => {
+    if (!entry || typeof entry !== "object") return;
+    const cmd = normalizePromptSlug(entry.command || entry.trigger || "");
+    const content = String(entry.content || entry.prompt || "").trim();
+    if (!cmd || !content) return;
+    normalizedPreview.push({
+      command: cmd,
+      title: String(entry.title || entry.name || cmd).trim(),
+      description: String(entry.description || "").trim(),
+      content,
+      category: String(entry.category || "Imported").trim(),
+      tags: Array.isArray(entry.tags) ? entry.tags : [],
+      duplicate: existingCmds.has(cmd.toLowerCase()),
+    });
+  });
+
+  if (normalizedPreview.length === 0) {
+    showToast("No valid prompt templates found in the selected JSON file.", "warning", "Import Prompts");
+    return;
+  }
+
+  _promptDrawerState.pendingImportItems = normalizedPreview;
+  const newCount = normalizedPreview.filter((i) => !i.duplicate).length;
+  const dupCount = normalizedPreview.length - newCount;
+  if (summaryEl) {
+    summaryEl.textContent = `${newCount} new · ${dupCount} existing`;
+  }
+
+  listEl.innerHTML = "";
+  normalizedPreview.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "prompt-import-item";
+    const cmdSpan = document.createElement("span");
+    cmdSpan.className = "font-mono-target";
+    cmdSpan.textContent = item.command;
+    const statusSpan = document.createElement("span");
+    statusSpan.className = "prompt-import-item-status";
+    statusSpan.textContent = item.duplicate ? "Skip (exists)" : "Import";
+    row.appendChild(cmdSpan);
+    row.appendChild(statusSpan);
+    listEl.appendChild(row);
+  });
+
+  panel.classList.remove("hidden");
+}
+
+function setupPromptsDrawer() {
+  if (_promptDrawerState.wired) return;
+  _promptDrawerState.wired = true;
+
+  const btnToggle = document.getElementById("btn-toggle-prompts-drawer");
+  const btnClose = document.getElementById("btn-close-prompts-drawer");
+  const btnNew = document.getElementById("btn-new-prompt");
+  const btnImport = document.getElementById("btn-import-prompts");
+  const btnExport = document.getElementById("btn-export-prompts");
+  const fileInput = document.getElementById("prompts-import-file-input");
+  const searchInput = document.getElementById("prompts-search-input");
+  const catSelect = document.getElementById("prompts-category-filter");
+  const editorForm = document.getElementById("prompt-editor-panel");
+  const cmdInput = document.getElementById("prompt-form-command");
+  const contentInput = document.getElementById("prompt-form-content");
+  const btnCloseEditor = document.getElementById("btn-close-prompt-editor");
+  const btnCancelEditor = document.getElementById("btn-cancel-prompt-editor");
+  const btnDeleteEditing = document.getElementById("btn-delete-prompt-editing");
+  const btnCancelImport = document.getElementById("btn-cancel-prompt-import");
+  const btnConfirmImport = document.getElementById("btn-confirm-prompt-import");
+
+  if (btnToggle) {
+    btnToggle.addEventListener("click", () => {
+      const drawer = document.getElementById("prompts-drawer");
+      const isClosed = !drawer || drawer.classList.contains("collapsed");
+      setPromptsDrawerOpen(isClosed);
+    });
+  }
+  if (btnClose) {
+    btnClose.addEventListener("click", () => setPromptsDrawerOpen(false, { restoreFocus: true }));
+  }
+  if (btnNew) {
+    btnNew.addEventListener("click", () => openPromptEditor(null));
+  }
+  if (btnCloseEditor) btnCloseEditor.addEventListener("click", closePromptEditor);
+  if (btnCancelEditor) btnCancelEditor.addEventListener("click", closePromptEditor);
+
+  if (btnDeleteEditing) {
+    btnDeleteEditing.addEventListener("click", () => {
+      const tpl = (userPromptTemplates || []).find((t) => t.id === _promptDrawerState.editingId);
+      if (tpl) deletePromptTemplate(tpl);
+    });
+  }
+
+  if (cmdInput) {
+    cmdInput.addEventListener("input", updatePromptCommandFeedback);
+  }
+
+  // Variable helper chips insert placeholder at cursor position in #prompt-form-content
+  document.querySelectorAll("#prompt-helper-chips .prompt-helper-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      if (!contentInput) return;
+      const snippet = chip.getAttribute("data-insert-var") || "";
+      const start = contentInput.selectionStart ?? contentInput.value.length;
+      const end = contentInput.selectionEnd ?? contentInput.value.length;
+      contentInput.value =
+        contentInput.value.slice(0, start) + snippet + contentInput.value.slice(end);
+      const nextPos = start + snippet.length;
+      contentInput.focus();
+      contentInput.setSelectionRange(nextPos, nextPos);
+    });
+  });
+
+  if (editorForm) {
+    editorForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("prompt-form-error");
+      const setErr = (msg) => {
+        if (!errEl) return;
+        errEl.textContent = msg || "";
+        errEl.classList.toggle("hidden", !msg);
+      };
+      setErr("");
+
+      const rawCmd = (document.getElementById("prompt-form-command")?.value || "").trim();
+      const slug = normalizePromptSlug(rawCmd);
+      const content = document.getElementById("prompt-form-content")?.value || "";
+      const scope = document.getElementById("prompt-form-scope")?.value || "global";
+
+      if (!slug) {
+        setErr("Please enter a valid slash command trigger (e.g. /review).");
+        return;
+      }
+      if (!content.trim()) {
+        setErr("Prompt template content cannot be empty.");
+        return;
+      }
+      if (scope === "workspace" && !activeProjectPath) {
+        setErr("Attach an active project workspace before saving a workspace-scoped prompt.");
+        return;
+      }
+
+      const payload = {
+        id: document.getElementById("prompt-form-id")?.value || "",
+        command: slug,
+        title: (document.getElementById("prompt-form-title")?.value || "").trim(),
+        description: (document.getElementById("prompt-form-description")?.value || "").trim(),
+        category: (document.getElementById("prompt-form-category")?.value || "General").trim() || "General",
+        scope,
+        content,
+        project_path: scope === "workspace" ? activeProjectPath || "" : "",
+      };
+
+      try {
+        const res = await fetch(`${API_BASE}/api/prompts`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          setErr(data.error || "Failed to save prompt template.");
+          return;
+        }
+        closePromptEditor();
+        showToast(`Saved prompt ${data.prompt.command}`, "success", "Prompts");
+        await loadPromptTemplates();
+      } catch (_) {
+        setErr("Unable to reach bridge server to save prompt.");
+      }
+    });
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      _promptDrawerState.search = searchInput.value || "";
+      renderPromptsDrawerList();
+    });
+  }
+
+  document.querySelectorAll("#prompts-scope-pills .prompt-scope-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const nextScope = pill.getAttribute("data-prompt-scope") || "all";
+      _promptDrawerState.scope = nextScope;
+      document.querySelectorAll("#prompts-scope-pills .prompt-scope-pill").forEach((p) => {
+        const isActive = p === pill;
+        p.classList.toggle("active", isActive);
+        p.setAttribute("aria-pressed", isActive ? "true" : "false");
+      });
+      renderPromptsDrawerList();
+    });
+  });
+
+  if (catSelect) {
+    catSelect.addEventListener("change", () => {
+      _promptDrawerState.category = catSelect.value || "all";
+      renderPromptsDrawerList();
+    });
+  }
+
+  if (btnExport) {
+    btnExport.addEventListener("click", exportPromptTemplatesJson);
+  }
+
+  if (btnImport && fileInput) {
+    btnImport.addEventListener("click", () => {
+      fileInput.value = "";
+      fileInput.click();
+    });
+    fileInput.addEventListener("change", async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const list = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.prompts)
+            ? parsed.prompts
+            : Array.isArray(parsed?.templates)
+              ? parsed.templates
+              : Array.isArray(parsed?.data)
+                ? parsed.data
+                : null;
+        if (!list) {
+          showToast("Unsupported JSON format. Expected an array of prompt templates.", "error", "Import Prompts");
+          return;
+        }
+        showPromptImportPreview(list);
+      } catch (_) {
+        showToast("Invalid JSON file.", "error", "Import Prompts");
+      }
+    });
+  }
+
+  if (btnCancelImport) {
+    btnCancelImport.addEventListener("click", () => {
+      _promptDrawerState.pendingImportItems = null;
+      const panel = document.getElementById("prompt-import-preview-panel");
+      if (panel) panel.classList.add("hidden");
+    });
+  }
+
+  if (btnConfirmImport) {
+    btnConfirmImport.addEventListener("click", async () => {
+      const items = _promptDrawerState.pendingImportItems;
+      if (!Array.isArray(items) || items.length === 0) return;
+      try {
+        const res = await fetch(`${API_BASE}/api/prompts/import`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompts: items,
+            scope: "global",
+            mode: "skip",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          showToast(data.error || "Import failed.", "error", "Import Prompts");
+          return;
+        }
+        _promptDrawerState.pendingImportItems = null;
+        const panel = document.getElementById("prompt-import-preview-panel");
+        if (panel) panel.classList.add("hidden");
+        const importedCount = Number(data.imported || 0);
+        showToast(
+          `Imported ${importedCount} ${importedCount === 1 ? "prompt template" : "prompt templates"}${data.skipped ? ` (${data.skipped} existing skipped)` : ""}.`,
+          "success",
+          "Import Prompts"
+        );
+        await loadPromptTemplates();
+      } catch (_) {
+        showToast("Failed to import prompt templates.", "error", "Import Prompts");
+      }
+    });
+  }
+
+  // Fill Prompt Variables Modal wiring
+  const varsModal = document.getElementById("prompt-variables-modal");
+  const varsForm = document.getElementById("prompt-vars-form");
+  const btnCloseVars = document.getElementById("btn-close-prompt-vars-modal");
+  const btnCancelVars = document.getElementById("btn-cancel-prompt-vars");
+
+  if (btnCloseVars) {
+    btnCloseVars.addEventListener("click", () => closePromptVariablesModal({ cancelled: true }));
+  }
+  if (btnCancelVars) {
+    btnCancelVars.addEventListener("click", () => closePromptVariablesModal({ cancelled: true }));
+  }
+  if (varsModal) {
+    varsModal.addEventListener("click", (e) => {
+      if (e.target === varsModal) {
+        closePromptVariablesModal({ cancelled: true });
+      }
+    });
+    varsModal.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closePromptVariablesModal({ cancelled: true });
+        return;
+      }
+      if (e.key === "Tab") {
+        const focusables = Array.from(
+          varsModal.querySelectorAll(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    });
+  }
+
+  if (varsForm) {
+    varsForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!_promptVarsModalSession) return;
+      const errEl = document.getElementById("prompt-vars-error");
+      const controls = Array.from(varsForm.querySelectorAll("[data-var-name]"));
+      const customValues = {};
+      const missing = [];
+
+      controls.forEach((ctrl) => {
+        const name = ctrl.dataset.varName;
+        const req = ctrl.dataset.varRequired === "true";
+        const val = String(ctrl.value || "");
+        if (req && !val.trim()) {
+          missing.push(name);
+        }
+        customValues[name] = val;
+      });
+
+      if (missing.length > 0) {
+        if (errEl) {
+          errEl.textContent = `Please fill required field(s): ${missing.join(", ")}`;
+          errEl.classList.remove("hidden");
+        }
+        const firstMissing = controls.find(
+          (c) => c.dataset.varRequired === "true" && !String(c.value || "").trim()
+        );
+        if (firstMissing && typeof firstMissing.focus === "function") {
+          firstMissing.focus();
+        }
+        return;
+      }
+
+      const session = _promptVarsModalSession;
+      const expanded = substitutePromptTemplate(
+        session.template.content,
+        session.sysValues,
+        customValues
+      );
+      closePromptVariablesModal({ cancelled: false });
+      insertExpandedPromptIntoComposer(expanded, { fromSlash: session.fromSlash });
+    });
+  }
+
+  // Initial load so saved prompts appear in slash autocomplete immediately
+  loadPromptTemplates();
 }

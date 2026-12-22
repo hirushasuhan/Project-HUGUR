@@ -4585,6 +4585,9 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/mcp/prompts"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("project_path",)
     ),
+    ("GET", "/api/prompts"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
     ("GET", "/api/skills/learned"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("project_path",)
     ),
@@ -4605,6 +4608,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ),
     # --- GET routes: workspace-free ---
     ("GET", "/api/health"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/audio/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/security/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/events/stream"): _WORKSPACE_FREE_POLICY,
@@ -4778,6 +4782,8 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/chat/compare/merge"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/audio/transcriptions"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/audio/speech"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/recommended/refresh"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/import_gguf"): _WORKSPACE_FREE_POLICY,
@@ -4868,6 +4874,15 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/hub/reindex"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/queue"): WorkspaceRoutePolicy(
         mode="model_root", param_names=("target_dir",), require_existing_dir=False
+    ),
+    ("POST", "/api/prompts"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/prompts/delete"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
+    ),
+    ("POST", "/api/prompts/import"): WorkspaceRoutePolicy(
+        mode="workspace", param_names=("project_path",)
     ),
 }
 
@@ -8427,6 +8442,404 @@ def get_plugins_config_path() -> Path:
     p = Path.home() / ".pai" / "plugins.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     return p
+
+
+_PROMPT_TEMPLATE_CMD_RE = re.compile(r"^/[a-z0-9][a-z0-9_-]{0,62}$")
+_PROMPT_TEMPLATE_MAX_PER_SCOPE = 500
+_PROMPT_TEMPLATE_MAX_CONTENT_CHARS = 65536
+_PROMPT_TEMPLATE_MAX_IMPORT_ITEMS = 500
+
+
+def _get_local_prompt_user_name() -> str:
+    """Return a safe display user name for {{USER_NAME}} expansion."""
+    for env_key in ("HUGUR_USER_NAME", "USER", "USERNAME"):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            return val[:64]
+    try:
+        import getpass
+
+        val = (getpass.getuser() or "").strip()
+        if val:
+            return val[:64]
+    except Exception as exc:
+        _log.debug(
+            "_get_local_prompt_user_name fallback after getpass failure: %s", exc
+        )
+    return "User"
+
+
+def normalize_prompt_command(raw_command: Any) -> str:
+    """Normalize a slash prompt trigger to a lowercase slug without spaces (e.g. '/review')."""
+    text = str(raw_command or "").strip().lower()
+    if not text:
+        return ""
+    text = text.lstrip("/")
+    text = re.sub(r"[^a-z0-9_-]+", "-", text)
+    text = re.sub(r"-{2,}", "-", text).strip("-_")
+    if not text:
+        return ""
+    slug = f"/{text[:63]}"
+    if not _PROMPT_TEMPLATE_CMD_RE.match(slug):
+        return ""
+    return slug
+
+
+class PromptTemplateStore:
+    """Local JSON persistence for global and workspace-scoped plain-text prompt templates."""
+
+    def __init__(self, global_path: Optional[Path] = None) -> None:
+        self._global_path = global_path
+        self._lock = threading.RLock()
+
+    def _resolve_global_path(self) -> Path:
+        if self._global_path is not None:
+            return self._global_path
+        return _pai_state_dir() / "prompt_templates.json"
+
+    def _resolve_workspace_file(
+        self, project_path: str, create_dir: bool = False
+    ) -> Tuple[Optional[Path], Optional[str]]:
+        raw = str(project_path or "").strip()
+        if not raw:
+            return None, None
+        resolved_root, _status, ws_err = _resolve_registered_workspace(
+            raw, require_existing_dir=True
+        )
+        if resolved_root is None:
+            return None, ws_err or "Workspace path is not registered."
+        root_path = Path(resolved_root).resolve()
+        hugur_dir = root_path / ".hugur"
+        if hugur_dir.is_symlink():
+            return None, "Workspace .hugur directory symlink is not permitted."
+        target = hugur_dir / "prompt_templates.json"
+        if target.is_symlink():
+            return None, "Workspace prompt_templates.json symlink is not permitted."
+        try:
+            resolved_parent = hugur_dir.resolve() if hugur_dir.exists() else root_path
+            if not resolved_parent.is_relative_to(root_path):
+                return None, "Workspace prompt template path escapes workspace root."
+        except Exception:
+            return None, "Failed to validate workspace prompt template path."
+        if create_dir:
+            hugur_dir.mkdir(parents=True, exist_ok=True)
+        return target, None
+
+    @staticmethod
+    def _atomic_write_list(target: Path, items: List[Dict[str, Any]]) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+        payload = {
+            "version": 1,
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "prompts": items,
+        }
+        try:
+            tmp_path.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            os.replace(tmp_path, target)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _sanitize_record(
+        raw: Dict[str, Any], scope: str, existing: Optional[Dict[str, Any]] = None
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        if not isinstance(raw, dict):
+            return None, "Prompt template payload must be an object."
+        cmd = normalize_prompt_command(raw.get("command"))
+        if not cmd:
+            return (
+                None,
+                "Valid slash command trigger is required (lowercase letters, digits, '-' or '_').",
+            )
+        content = raw.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return None, "Prompt template content is required."
+        if len(content) > _PROMPT_TEMPLATE_MAX_CONTENT_CHARS:
+            return (
+                None,
+                f"Prompt template content exceeds {_PROMPT_TEMPLATE_MAX_CONTENT_CHARS} characters.",
+            )
+        title = str(raw.get("title") or "").strip()[:120]
+        if not title:
+            title = cmd.lstrip("/").replace("-", " ").replace("_", " ").title()
+        description = str(raw.get("description") or "").strip()[:400]
+        category = str(raw.get("category") or "General").strip()[:48] or "General"
+        raw_tags = raw.get("tags")
+        tags: List[str] = []
+        if isinstance(raw_tags, list):
+            for t in raw_tags[:16]:
+                if isinstance(t, str) and t.strip():
+                    tags.append(t.strip()[:32])
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        rec_id = str(
+            raw.get("id")
+            or (existing.get("id") if existing else "")
+            or uuid.uuid4().hex
+        ).strip()[:64]
+        created_at = (
+            str(existing.get("created_at") or now_iso)
+            if existing
+            else str(raw.get("created_at") or now_iso)
+        )
+        return (
+            {
+                "id": rec_id,
+                "command": cmd,
+                "title": title,
+                "description": description,
+                "content": content,
+                "category": category,
+                "scope": "workspace" if scope == "workspace" else "global",
+                "tags": tags,
+                "created_at": created_at,
+                "updated_at": now_iso,
+            },
+            None,
+        )
+
+    def _read_file(self, path: Path, scope: str) -> List[Dict[str, Any]]:
+        if not path.is_file() or path.is_symlink():
+            return []
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        raw_list = parsed.get("prompts") if isinstance(parsed, dict) else parsed
+        if not isinstance(raw_list, list):
+            return []
+        out: List[Dict[str, Any]] = []
+        seen_cmds: set[str] = set()
+        for item in raw_list[:_PROMPT_TEMPLATE_MAX_PER_SCOPE]:
+            rec, err = self._sanitize_record(item, scope=scope)
+            if rec and not err and rec["command"] not in seen_cmds:
+                seen_cmds.add(rec["command"])
+                out.append(rec)
+        return out
+
+    def list_templates(
+        self, project_path: str = ""
+    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        with self._lock:
+            global_items = self._read_file(self._resolve_global_path(), scope="global")
+            ws_items: List[Dict[str, Any]] = []
+            if str(project_path or "").strip():
+                ws_file, ws_err = self._resolve_workspace_file(
+                    project_path, create_dir=False
+                )
+                if ws_err:
+                    return [], ws_err
+                if ws_file is not None:
+                    ws_items = self._read_file(ws_file, scope="workspace")
+            merged = list(global_items) + list(ws_items)
+            merged.sort(
+                key=lambda r: (r.get("scope") != "workspace", r.get("command", ""))
+            )
+            return merged, None
+
+    def save_template(
+        self, payload: Dict[str, Any], project_path: str = ""
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+        scope = str(payload.get("scope") or "global").strip().lower()
+        if scope not in ("global", "workspace"):
+            return None, "Scope must be 'global' or 'workspace'.", 400
+        with self._lock:
+            if scope == "workspace":
+                if not str(project_path or "").strip():
+                    return (
+                        None,
+                        "An active project workspace is required for workspace-scoped prompts.",
+                        400,
+                    )
+                target, ws_err = self._resolve_workspace_file(
+                    project_path, create_dir=True
+                )
+                if ws_err or target is None:
+                    return None, ws_err or "Invalid workspace path.", 403
+            else:
+                target = self._resolve_global_path()
+
+            items = self._read_file(target, scope=scope)
+            req_id = str(payload.get("id") or "").strip()
+            existing_idx = next(
+                (i for i, it in enumerate(items) if req_id and it.get("id") == req_id),
+                None,
+            )
+            existing = items[existing_idx] if existing_idx is not None else None
+            record, err = self._sanitize_record(payload, scope=scope, existing=existing)
+            if err or record is None:
+                return None, err or "Invalid prompt template.", 400
+
+            for i, it in enumerate(items):
+                if i != existing_idx and it.get("command") == record["command"]:
+                    return (
+                        None,
+                        f"A {scope} prompt template with trigger '{record['command']}' already exists.",
+                        409,
+                    )
+
+            if existing_idx is not None:
+                items[existing_idx] = record
+            else:
+                if len(items) >= _PROMPT_TEMPLATE_MAX_PER_SCOPE:
+                    return (
+                        None,
+                        f"Maximum of {_PROMPT_TEMPLATE_MAX_PER_SCOPE} templates per scope reached.",
+                        400,
+                    )
+                items.append(record)
+
+            self._atomic_write_list(target, items)
+            return record, None, 200 if existing_idx is not None else 201
+
+    def delete_template(
+        self,
+        template_id: str = "",
+        command: str = "",
+        scope: str = "global",
+        project_path: str = "",
+    ) -> Tuple[bool, Optional[str], int]:
+        norm_scope = str(scope or "global").strip().lower()
+        if norm_scope not in ("global", "workspace"):
+            return False, "Scope must be 'global' or 'workspace'.", 400
+        tid = str(template_id or "").strip()
+        norm_cmd = normalize_prompt_command(command) if command else ""
+        if not tid and not norm_cmd:
+            return False, "Template id or command is required.", 400
+        with self._lock:
+            if norm_scope == "workspace":
+                target, ws_err = self._resolve_workspace_file(
+                    project_path, create_dir=False
+                )
+                if ws_err or target is None:
+                    return False, ws_err or "Invalid workspace path.", 403
+            else:
+                target = self._resolve_global_path()
+            items = self._read_file(target, scope=norm_scope)
+            kept = [
+                it
+                for it in items
+                if not (
+                    (tid and it.get("id") == tid)
+                    or (norm_cmd and it.get("command") == norm_cmd)
+                )
+            ]
+            if len(kept) == len(items):
+                return False, "Prompt template not found.", 404
+            self._atomic_write_list(target, kept)
+            return True, None, 200
+
+    def import_templates(
+        self,
+        raw_items: Any,
+        scope: str = "global",
+        project_path: str = "",
+        mode: str = "skip",
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+        norm_scope = str(scope or "global").strip().lower()
+        if norm_scope not in ("global", "workspace"):
+            return None, "Scope must be 'global' or 'workspace'.", 400
+        if isinstance(raw_items, dict):
+            raw_items = (
+                raw_items.get("prompts")
+                or raw_items.get("templates")
+                or raw_items.get("data")
+            )
+        if not isinstance(raw_items, list):
+            return None, "Import payload must contain a JSON array of prompts.", 400
+        if len(raw_items) > _PROMPT_TEMPLATE_MAX_IMPORT_ITEMS:
+            return (
+                None,
+                f"Import exceeds maximum of {_PROMPT_TEMPLATE_MAX_IMPORT_ITEMS} prompts.",
+                400,
+            )
+        overwrite = str(mode or "skip").strip().lower() == "overwrite"
+        with self._lock:
+            if norm_scope == "workspace":
+                if not str(project_path or "").strip():
+                    return (
+                        None,
+                        "An active project workspace is required for workspace import.",
+                        400,
+                    )
+                target, ws_err = self._resolve_workspace_file(
+                    project_path, create_dir=True
+                )
+                if ws_err or target is None:
+                    return None, ws_err or "Invalid workspace path.", 403
+            else:
+                target = self._resolve_global_path()
+
+            existing_items = self._read_file(target, scope=norm_scope)
+            by_cmd: Dict[str, int] = {
+                it["command"]: idx for idx, it in enumerate(existing_items)
+            }
+            imported: List[Dict[str, Any]] = []
+            skipped: List[str] = []
+            errors: List[str] = []
+
+            for idx, entry in enumerate(raw_items):
+                if not isinstance(entry, dict):
+                    errors.append(f"Item #{idx + 1}: expected JSON object.")
+                    continue
+                # Open WebUI compatibility: extract command/title/content/description
+                normalized_input = {
+                    "command": entry.get("command") or entry.get("trigger") or "",
+                    "title": entry.get("title") or entry.get("name") or "",
+                    "description": entry.get("description") or "",
+                    "content": entry.get("content") or entry.get("prompt") or "",
+                    "category": entry.get("category") or "Imported",
+                    "tags": entry.get("tags")
+                    if isinstance(entry.get("tags"), list)
+                    else [],
+                }
+                rec, err = self._sanitize_record(normalized_input, scope=norm_scope)
+                if err or rec is None:
+                    errors.append(f"Item #{idx + 1}: {err}")
+                    continue
+                cmd = rec["command"]
+                if cmd in by_cmd:
+                    if overwrite:
+                        old = existing_items[by_cmd[cmd]]
+                        rec["id"] = old["id"]
+                        rec["created_at"] = old.get("created_at", rec["created_at"])
+                        existing_items[by_cmd[cmd]] = rec
+                        imported.append(rec)
+                    else:
+                        skipped.append(cmd)
+                else:
+                    if len(existing_items) >= _PROMPT_TEMPLATE_MAX_PER_SCOPE:
+                        errors.append(
+                            f"Item #{idx + 1} ({cmd}): scope template limit reached."
+                        )
+                        continue
+                    by_cmd[cmd] = len(existing_items)
+                    existing_items.append(rec)
+                    imported.append(rec)
+
+            if imported:
+                self._atomic_write_list(target, existing_items)
+            return (
+                {
+                    "success": True,
+                    "imported": len(imported),
+                    "skipped": len(skipped),
+                    "skipped_commands": skipped,
+                    "errors": errors,
+                    "prompts": imported,
+                },
+                None,
+                200,
+            )
+
+
+_prompt_template_store = PromptTemplateStore()
 
 
 def load_plugins_list(
@@ -14438,6 +14851,483 @@ def _get_cached_gzip_bytes(
     return compressed
 
 
+# ==============================================================================
+# Local-First Offline Audio (STT Dictation & TTS Read Aloud)
+# ==============================================================================
+
+_MAX_AUDIO_DECODED_BYTES = 12 * 1024 * 1024  # 12 MiB decoded audio upload cap
+_MAX_TTS_TEXT_CHARS = 10000
+_VALID_STT_MODEL_SIZES = ("tiny", "base", "small", "medium")
+_AUDIO_MIME_TO_EXT = {
+    "audio/webm": ".webm",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/mpeg": ".mp3",
+    "audio/flac": ".flac",
+}
+_FASTER_WHISPER_MODELS: Dict[str, Any] = {}
+_FASTER_WHISPER_LOCK = threading.Lock()
+
+
+def _strip_markdown_for_speech(text: str) -> str:
+    """Strip Markdown syntax and fenced code blocks so TTS reads natural prose."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    # Remove <think>...</think> reasoning blocks if present
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", " ", cleaned, flags=re.IGNORECASE)
+    # Remove fenced code blocks (```...``` and ~~~...~~~)
+    cleaned = re.sub(r"```[\s\S]*?```", " code block omitted. ", cleaned)
+    cleaned = re.sub(r"~~~[\s\S]*?~~~", " code block omitted. ", cleaned)
+    # Remove HTML tags
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    # Convert Markdown images ![alt](url) -> alt
+    cleaned = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", cleaned)
+    # Convert Markdown links [label](url) -> label
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", cleaned)
+    # Remove bare URLs
+    cleaned = re.sub(r"https?://\S+", "", cleaned)
+    # Strip inline code backticks while keeping the identifier
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    # Strip Markdown table separator rows
+    cleaned = re.sub(r"(?m)^\s*\|?[\s:-]+\|[\s|:-]*$", " ", cleaned)
+    # Replace table pipes with commas for natural pauses
+    cleaned = cleaned.replace("|", ", ")
+    # Strip headings, blockquotes, list bullets, and horizontal rules
+    cleaned = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*>\s?", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*([-*_]){3,}\s*$", " ", cleaned)
+    cleaned = re.sub(r"(?m)^\s*[-*+]\s+", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*\d+\.\s+", "", cleaned)
+    # Strip emphasis / strikethrough markers without mangling snake_case identifiers
+    cleaned = re.sub(r"(\*\*|__|~~)", "", cleaned)
+    cleaned = re.sub(r"(?<!\w)[*_]+|[*_]+(?!\w)", "", cleaned)
+    cleaned = cleaned.replace("*", "")
+    # Collapse excessive whitespace
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _module_available(module_name: str) -> bool:
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec(module_name) is not None
+    except Exception:
+        return False
+
+
+def _detect_local_audio_capabilities() -> Dict[str, Any]:
+    """Probe local offline STT and TTS runtimes without making any network calls."""
+    stt_engines: List[str] = []
+    if _module_available("faster_whisper"):
+        stt_engines.append("faster-whisper")
+    for bin_name in ("whisper-cli", "whisper-cpp", "whisper"):
+        if shutil.which(bin_name):
+            stt_engines.append(bin_name)
+            break
+
+    tts_engines: List[str] = []
+    tts_voices: List[Dict[str, str]] = []
+    if _module_available("piper") or shutil.which("piper"):
+        tts_engines.append("piper")
+        tts_voices.append({"id": "piper:default", "label": "Piper (Local Neural)"})
+    if _module_available("kokoro_onnx"):
+        tts_engines.append("kokoro-onnx")
+        tts_voices.append({"id": "kokoro:af_heart", "label": "Kokoro (af_heart)"})
+        tts_voices.append({"id": "kokoro:am_michael", "label": "Kokoro (am_michael)"})
+
+    sys_name = platform.system().lower()
+    if sys_name == "windows":
+        if shutil.which("powershell") or shutil.which("powershell.exe"):
+            tts_engines.append("windows-sapi")
+            tts_voices.append(
+                {"id": "system:default", "label": "Windows System Speech (Offline)"}
+            )
+    elif sys_name == "linux":
+        if shutil.which("espeak-ng"):
+            tts_engines.append("espeak-ng")
+            tts_voices.append(
+                {"id": "system:default", "label": "espeak-ng (Offline System)"}
+            )
+        elif shutil.which("espeak"):
+            tts_engines.append("espeak")
+            tts_voices.append(
+                {"id": "system:default", "label": "espeak (Offline System)"}
+            )
+        elif shutil.which("pico2wave"):
+            tts_engines.append("pico2wave")
+            tts_voices.append(
+                {"id": "system:default", "label": "pico2wave (Offline System)"}
+            )
+    elif sys_name == "darwin":
+        if shutil.which("say"):
+            tts_engines.append("macos-say")
+            tts_voices.append(
+                {"id": "system:default", "label": "macOS Speech (Offline System)"}
+            )
+
+    if not tts_voices:
+        tts_voices.append(
+            {"id": "system:default", "label": "System Default (Not Installed)"}
+        )
+
+    stt_setup = (
+        "Install local offline STT with: pip install faster-whisper "
+        "(or place whisper-cli on PATH) and pre-cache a Whisper model locally."
+    )
+    tts_setup = (
+        "Install local neural TTS with: pip install piper-tts (or kokoro-onnx), "
+        "or install espeak-ng on Linux. Windows uses built-in System.Speech offline."
+    )
+
+    return {
+        "success": True,
+        "local_only": True,
+        "stt": {
+            "available": len(stt_engines) > 0,
+            "engine": stt_engines[0] if stt_engines else None,
+            "engines": stt_engines,
+            "models": list(_VALID_STT_MODEL_SIZES),
+            "default_model": "base",
+            "setup_instructions": "" if stt_engines else stt_setup,
+        },
+        "tts": {
+            "available": len(tts_engines) > 0,
+            "engine": tts_engines[0] if tts_engines else None,
+            "engines": tts_engines,
+            "voices": tts_voices,
+            "default_voice": tts_voices[0]["id"],
+            "speeds": [0.75, 1.0, 1.25, 1.5, 2.0],
+            "setup_instructions": "" if tts_engines else tts_setup,
+        },
+    }
+
+
+def _transcribe_local_audio(
+    audio_bytes: bytes,
+    mime_type: str = "audio/webm",
+    model_size: str = "base",
+    language: str = "",
+) -> Tuple[int, Dict[str, Any]]:
+    """Transcribe local audio bytes strictly offline using faster-whisper or whisper-cli."""
+    if not audio_bytes:
+        return 400, {"success": False, "error": "Audio payload is empty."}
+    if len(audio_bytes) > _MAX_AUDIO_DECODED_BYTES:
+        return 413, {
+            "success": False,
+            "error": f"Audio payload exceeds maximum allowed size ({_MAX_AUDIO_DECODED_BYTES // (1024 * 1024)} MiB).",
+        }
+
+    norm_model = str(model_size or "base").strip().lower()
+    if norm_model not in _VALID_STT_MODEL_SIZES:
+        norm_model = "base"
+
+    base_mime = str(mime_type or "audio/webm").split(";", 1)[0].strip().lower()
+    suffix = _AUDIO_MIME_TO_EXT.get(base_mime, ".webm")
+    norm_lang = re.sub(r"[^a-zA-Z-]", "", str(language or "").strip())[:16] or None
+
+    caps = _detect_local_audio_capabilities()
+    if not caps["stt"]["available"]:
+        return 503, {
+            "success": False,
+            "error": "No local speech-to-text runtime is installed.",
+            "setup_instructions": caps["stt"]["setup_instructions"],
+        }
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="hugur_stt_", suffix=suffix, delete=False
+        ) as tmp_file:
+            tmp_file.write(audio_bytes)
+            tmp_path = tmp_file.name
+
+        if "faster-whisper" in caps["stt"]["engines"]:
+            from faster_whisper import WhisperModel  # type: ignore
+
+            with _FASTER_WHISPER_LOCK:
+                model = _FASTER_WHISPER_MODELS.get(norm_model)
+                if model is None:
+                    # Strictly local_files_only=True so Local-Only air-gap mode
+                    # never issues outbound network calls during transcription.
+                    try:
+                        model = WhisperModel(
+                            norm_model,
+                            device="cpu",
+                            compute_type="int8",
+                            local_files_only=True,
+                        )
+                    except Exception as load_exc:
+                        return 503, {
+                            "success": False,
+                            "error": f"Local faster-whisper model '{norm_model}' is not cached offline: {load_exc}",
+                            "setup_instructions": (
+                                f"Pre-download the '{norm_model}' Whisper model into your local "
+                                "HuggingFace cache before running in Local-Only mode."
+                            ),
+                        }
+                    _FASTER_WHISPER_MODELS[norm_model] = model
+
+            segments, info = model.transcribe(
+                tmp_path,
+                language=norm_lang,
+                vad_filter=True,
+            )
+            transcript = " ".join(
+                str(seg.text or "").strip() for seg in segments
+            ).strip()
+            return 200, {
+                "success": True,
+                "text": transcript,
+                "engine": "faster-whisper",
+                "model": norm_model,
+                "language": getattr(info, "language", norm_lang or ""),
+            }
+
+        # Fallback to local whisper-cli / whisper-cpp binary if installed
+        cli_bin = next(
+            (b for b in ("whisper-cli", "whisper-cpp", "whisper") if shutil.which(b)),
+            None,
+        )
+        if cli_bin:
+            proc = subprocess.run(
+                [cli_bin, "-f", tmp_path, "--no-timestamps"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err_msg = (proc.stderr or proc.stdout or "Transcription failed").strip()
+                return 500, {
+                    "success": False,
+                    "error": f"Local STT binary failed: {err_msg[:300]}",
+                    "setup_instructions": caps["stt"]["setup_instructions"],
+                }
+            return 200, {
+                "success": True,
+                "text": (proc.stdout or "").strip(),
+                "engine": cli_bin,
+                "model": norm_model,
+            }
+
+        return 503, {
+            "success": False,
+            "error": "No local speech-to-text runtime is available.",
+            "setup_instructions": caps["stt"]["setup_instructions"],
+        }
+    except subprocess.TimeoutExpired:
+        return 504, {
+            "success": False,
+            "error": "Local audio transcription timed out.",
+        }
+    except Exception as exc:
+        return 500, {
+            "success": False,
+            "error": f"Local audio transcription error: {exc}",
+        }
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def _synthesize_local_speech(
+    text: str,
+    voice: str = "system:default",
+    speed: float = 1.0,
+) -> Tuple[int, Optional[bytes], Dict[str, Any]]:
+    """Synthesize speech WAV bytes strictly offline via piper, kokoro-onnx, or OS-native TTS."""
+    raw_text = str(text or "")
+    if len(raw_text) > _MAX_TTS_TEXT_CHARS:
+        return (
+            400,
+            None,
+            {
+                "success": False,
+                "error": f"Text exceeds maximum read-aloud length ({_MAX_TTS_TEXT_CHARS} characters).",
+            },
+        )
+
+    spoken_text = _strip_markdown_for_speech(raw_text)
+    if not spoken_text:
+        return (
+            400,
+            None,
+            {
+                "success": False,
+                "error": "No speakable text remained after stripping Markdown and code blocks.",
+            },
+        )
+
+    try:
+        norm_speed = float(speed)
+        if not math.isfinite(norm_speed):
+            norm_speed = 1.0
+    except (TypeError, ValueError):
+        norm_speed = 1.0
+    norm_speed = max(0.5, min(2.5, norm_speed))
+    norm_voice = str(voice or "system:default").strip()[:120]
+
+    caps = _detect_local_audio_capabilities()
+    if not caps["tts"]["available"]:
+        return (
+            503,
+            None,
+            {
+                "success": False,
+                "error": "No local text-to-speech runtime is installed.",
+                "setup_instructions": caps["tts"]["setup_instructions"],
+            },
+        )
+
+    tmp_wav = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="hugur_tts_", suffix=".wav", delete=False
+        ) as wf:
+            tmp_wav = wf.name
+
+        # 1. Piper CLI if installed and requested (or preferred when configured via HUGUR_PIPER_MODEL)
+        piper_bin = shutil.which("piper")
+        piper_model = os.environ.get("HUGUR_PIPER_MODEL", "").strip()
+        if (
+            piper_bin
+            and piper_model
+            and os.path.isfile(piper_model)
+            and (norm_voice.startswith("piper:") or norm_voice == "system:default")
+        ):
+            length_scale = f"{max(0.4, min(2.0, 1.0 / norm_speed)):.2f}"
+            proc = subprocess.run(
+                [
+                    piper_bin,
+                    "--model",
+                    piper_model,
+                    "--output_file",
+                    tmp_wav,
+                    "--length_scale",
+                    length_scale,
+                ],
+                input=spoken_text.encode("utf-8"),
+                capture_output=True,
+                timeout=45,
+                check=False,
+            )
+            if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                return 200, Path(tmp_wav).read_bytes(), {"engine": "piper"}
+
+        # 2. OS-native offline TTS fallback (Windows System.Speech / Linux espeak-ng/espeak/pico2wave / macOS say)
+        sys_name = platform.system().lower()
+        if sys_name == "windows":
+            ps_exe = shutil.which("powershell.exe") or shutil.which("powershell")
+            if ps_exe:
+                # Map speed (0.5..2.5) to SAPI Rate (-10..10, 0 = 1.0x)
+                sapi_rate = max(-10, min(10, int(round((norm_speed - 1.0) * 6))))
+                ps_script = (
+                    "Add-Type -AssemblyName System.Speech; "
+                    "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                    f"$synth.Rate = {sapi_rate}; "
+                    "$text = [Console]::In.ReadToEnd(); "
+                    "$synth.SetOutputToWaveFile($env:HUGUR_TTS_OUT_WAV); "
+                    "$synth.Speak($text); "
+                    "$synth.Dispose();"
+                )
+                env = os.environ.copy()
+                env["HUGUR_TTS_OUT_WAV"] = tmp_wav
+                proc = subprocess.run(
+                    [ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                    input=spoken_text.encode("utf-8"),
+                    capture_output=True,
+                    timeout=45,
+                    env=env,
+                    check=False,
+                )
+                if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                    return 200, Path(tmp_wav).read_bytes(), {"engine": "windows-sapi"}
+
+        elif sys_name == "linux":
+            espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+            if espeak_bin:
+                wpm = str(max(80, min(420, int(round(170 * norm_speed)))))
+                proc = subprocess.run(
+                    [espeak_bin, "-s", wpm, "-w", tmp_wav, "--stdin"],
+                    input=spoken_text.encode("utf-8"),
+                    capture_output=True,
+                    timeout=45,
+                    check=False,
+                )
+                if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                    return (
+                        200,
+                        Path(tmp_wav).read_bytes(),
+                        {"engine": os.path.basename(espeak_bin)},
+                    )
+            pico_bin = shutil.which("pico2wave")
+            if pico_bin:
+                proc = subprocess.run(
+                    [pico_bin, "-w", tmp_wav, "--", spoken_text],
+                    capture_output=True,
+                    timeout=45,
+                    check=False,
+                )
+                if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                    return 200, Path(tmp_wav).read_bytes(), {"engine": "pico2wave"}
+
+        elif sys_name == "darwin":
+            say_bin = shutil.which("say")
+            if say_bin:
+                rate_wpm = str(max(90, min(420, int(round(180 * norm_speed)))))
+                proc = subprocess.run(
+                    [
+                        say_bin,
+                        "-r",
+                        rate_wpm,
+                        "-o",
+                        tmp_wav,
+                        "--data-format=LEI16@22050",
+                    ],
+                    input=spoken_text.encode("utf-8"),
+                    capture_output=True,
+                    timeout=45,
+                    check=False,
+                )
+                if proc.returncode == 0 and os.path.getsize(tmp_wav) > 44:
+                    return 200, Path(tmp_wav).read_bytes(), {"engine": "macos-say"}
+
+        return (
+            503,
+            None,
+            {
+                "success": False,
+                "error": "Local text-to-speech synthesis failed to produce audio.",
+                "setup_instructions": caps["tts"]["setup_instructions"],
+            },
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            504,
+            None,
+            {"success": False, "error": "Local speech synthesis timed out."},
+        )
+    except Exception as exc:
+        return (
+            500,
+            None,
+            {"success": False, "error": f"Local speech synthesis error: {exc}"},
+        )
+    finally:
+        if tmp_wav:
+            try:
+                os.unlink(tmp_wav)
+            except OSError:
+                pass
+
+
 class PAIBridgeHandler(BaseHTTPRequestHandler):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
 
@@ -14448,6 +15338,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         "worker-src 'self'; "
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: http://127.0.0.1:*; "
+        "media-src 'self' blob: http://127.0.0.1:*; "
         "connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "
@@ -14625,6 +15516,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
+            self._send_cors_headers()
+            self.end_headers()
+            self.wfile.write(raw)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
+    def _send_bytes(
+        self,
+        raw: bytes,
+        content_type: str = "application/octet-stream",
+        status: int = 200,
+    ) -> None:
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
             self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
@@ -15016,6 +15925,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 1. Health & Status endpoints
         if path == "/api/health":
             self._send_json({"ok": True, "status": "ready"})
+        elif path == "/api/audio/status":
+            self._send_json(_detect_local_audio_capabilities())
         elif path == "/api/status":
             self._handle_status()
         elif path == "/api/events/stream":
@@ -15857,6 +16768,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "db_path": str(_local_rag_store.db_path),
                 }
             )
+        elif path == "/api/prompts":
+            proj_q = query_params.get("project_path", [""])[0].strip()
+            templates, err = _prompt_template_store.list_templates(project_path=proj_q)
+            if err:
+                self._send_json({"success": False, "error": err}, status=403)
+            else:
+                self._send_json(
+                    {
+                        "success": True,
+                        "prompts": templates,
+                        "user_name": _get_local_prompt_user_name(),
+                        "workspace_path": proj_q,
+                    }
+                )
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -16193,6 +17118,56 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 aborted = True
             self._send_json({"success": True, "aborted": aborted, "task_id": task_id})
+            return
+        # 1a. Local-First Offline Audio STT & TTS Endpoints
+        elif path == "/api/audio/transcriptions":
+            import base64
+
+            b64_audio = body.get("audio_base64") or body.get("audio") or ""
+            if not isinstance(b64_audio, str) or not b64_audio.strip():
+                self._send_json(
+                    {"success": False, "error": "Missing audio_base64 payload."},
+                    status=400,
+                )
+                return
+            if "," in b64_audio:
+                b64_audio = b64_audio.split(",", 1)[1]
+            try:
+                raw_audio = base64.b64decode(b64_audio, validate=True)
+            except Exception as exc:
+                self._send_json(
+                    {"success": False, "error": f"Invalid base64 audio payload: {exc}"},
+                    status=400,
+                )
+                return
+            mime_type = str(body.get("mime_type") or "audio/webm")
+            model_size = str(body.get("model") or "base")
+            language = str(body.get("language") or "")
+            status_code, payload = _transcribe_local_audio(
+                raw_audio,
+                mime_type=mime_type,
+                model_size=model_size,
+                language=language,
+            )
+            self._send_json(payload, status=status_code)
+            return
+        elif path == "/api/audio/speech":
+            text_val = body.get("text")
+            if not isinstance(text_val, str) or not text_val.strip():
+                self._send_json(
+                    {"success": False, "error": "Missing text to synthesize."},
+                    status=400,
+                )
+                return
+            voice_val = str(body.get("voice") or "system:default")
+            speed_val = body.get("speed", 1.0)
+            status_code, wav_bytes, meta = _synthesize_local_speech(
+                text_val, voice=voice_val, speed=speed_val
+            )
+            if status_code == 200 and wav_bytes:
+                self._send_bytes(wav_bytes, content_type="audio/wav", status=200)
+            else:
+                self._send_json(meta, status=status_code)
             return
         # 1b. Parse & Persist Uploaded Document/Image Attachment into Local Vault
         elif path == "/api/chat/parse_file":
@@ -19830,6 +20805,55 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json({"success": True, "collection": created}, status=201)
             except ValueError as exc:
                 self._send_json({"success": False, "error": str(exc)}, status=400)
+        # 20. Reusable Prompt Templates (Global + Workspace CRUD & Open WebUI JSON Import)
+        elif path == "/api/prompts":
+            proj_path = str(body.get("project_path") or "").strip()
+            saved, err, code = _prompt_template_store.save_template(
+                body, project_path=proj_path
+            )
+            if err or saved is None:
+                self._send_json(
+                    {"success": False, "error": err or "Failed to save prompt."},
+                    status=code,
+                )
+            else:
+                self._send_json({"success": True, "prompt": saved}, status=code)
+        elif path == "/api/prompts/delete":
+            proj_path = str(body.get("project_path") or "").strip()
+            ok_del, err, code = _prompt_template_store.delete_template(
+                template_id=str(body.get("id") or ""),
+                command=str(body.get("command") or ""),
+                scope=str(body.get("scope") or "global"),
+                project_path=proj_path,
+            )
+            if not ok_del:
+                self._send_json(
+                    {"success": False, "error": err or "Prompt template not found."},
+                    status=code,
+                )
+            else:
+                self._send_json({"success": True, "deleted": True}, status=200)
+        elif path == "/api/prompts/import":
+            proj_path = str(body.get("project_path") or "").strip()
+            raw_prompts = (
+                body.get("prompts")
+                if "prompts" in body
+                else body.get("templates")
+                if "templates" in body
+                else body.get("data")
+            )
+            res_payload, err, code = _prompt_template_store.import_templates(
+                raw_items=raw_prompts,
+                scope=str(body.get("scope") or "global"),
+                project_path=proj_path,
+                mode=str(body.get("mode") or "skip"),
+            )
+            if err or res_payload is None:
+                self._send_json(
+                    {"success": False, "error": err or "Import failed."}, status=code
+                )
+            else:
+                self._send_json(res_payload, status=code)
         elif path == "/api/rag/collections/delete":
             col_id = str(body.get("collection_id") or body.get("id") or "").strip()
             if not col_id:
