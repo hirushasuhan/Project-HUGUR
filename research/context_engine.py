@@ -21,7 +21,7 @@ import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 if __package__ == "research":
     from research import (
@@ -872,11 +872,17 @@ class AgentToolLoop:
         llm_fn: Callable[[str, str], Tuple[bool, str]],
         max_turns: int = 5,
         crash: Optional[crash_reasoning_mcp.CRASHTracker] = None,
+        allowed_servers: Optional[Iterable[str]] = None,
     ) -> None:
         self.hub = hub
         self.llm_fn = llm_fn
         self.max_turns = max(1, min(10, int(max_turns)))
         self.crash = crash
+        self.allowed_servers: Optional[Set[str]] = (
+            {str(s).strip() for s in allowed_servers if str(s).strip()}
+            if allowed_servers is not None
+            else None
+        )
 
     @staticmethod
     def parse_tool_call(raw_output: str) -> Optional[Dict[str, Any]]:
@@ -900,6 +906,12 @@ class AgentToolLoop:
     ) -> ToolLoopOutcome:
         """Runs bounded multi-turn discovery + tool execution when live MCP servers exist."""
         live_clients = self.hub.get_live_clients()
+        if self.allowed_servers is not None:
+            live_clients = {
+                name: client
+                for name, client in live_clients.items()
+                if name in self.allowed_servers
+            }
         if not live_clients:
             ok, reply = self.llm_fn(system_prompt, user_prompt)
             return ToolLoopOutcome(
@@ -945,10 +957,26 @@ class AgentToolLoop:
             t0 = time.perf_counter()
 
             if meta_name == "pai_search_tools":
-                res_list = self.hub.tool_index.search_tools(
-                    query=str(args.get("query", "")),
-                    server=args.get("server"),
-                )
+                req_srv = args.get("server")
+                if (
+                    self.allowed_servers is not None
+                    and req_srv
+                    and str(req_srv).strip() not in self.allowed_servers
+                ):
+                    res_list = []
+                else:
+                    res_list = self.hub.tool_index.search_tools(
+                        query=str(args.get("query", "")),
+                        server=req_srv,
+                    )
+                    if self.allowed_servers is not None:
+                        res_list = [
+                            item
+                            for item in res_list
+                            if isinstance(item, dict)
+                            and str(item.get("server", "")).strip()
+                            in self.allowed_servers
+                        ]
                 obs = json.dumps(res_list, ensure_ascii=False)[:1800]
                 trace.append(
                     {
@@ -963,12 +991,16 @@ class AgentToolLoop:
             elif meta_name == "pai_describe_tool":
                 srv = str(args.get("server", ""))
                 tname = str(args.get("tool_name") or args.get("tool") or "")
-                schema = self.hub.tool_index.describe_tool(srv, tname)
-                obs = (
-                    json.dumps(schema, ensure_ascii=False)[:2200]
-                    if schema
-                    else f"Tool '{srv}:{tname}' not found."
-                )
+                if self.allowed_servers is not None and srv not in self.allowed_servers:
+                    schema = None
+                    obs = f"Error: MCP server '{srv}' is not in the active preset allowlist."
+                else:
+                    schema = self.hub.tool_index.describe_tool(srv, tname)
+                    obs = (
+                        json.dumps(schema, ensure_ascii=False)[:2200]
+                        if schema
+                        else f"Tool '{srv}:{tname}' not found."
+                    )
                 trace.append(
                     {
                         "turn": turn_idx,
@@ -1028,6 +1060,22 @@ class AgentToolLoop:
                     if isinstance(args.get("arguments"), dict)
                     else {}
                 )
+                if self.allowed_servers is not None and srv not in self.allowed_servers:
+                    obs = f"Error: MCP server '{srv}' is not permitted by the active assistant preset allowlist."
+                    trace.append(
+                        {
+                            "turn": turn_idx,
+                            "tool": f"{srv}:{tname}",
+                            "args": targs,
+                            "ok": False,
+                            "error": obs,
+                            "ms": 0.0,
+                        }
+                    )
+                    scratch.append(
+                        f'<tool_result tool="{srv}:{tname}">{obs}</tool_result>'
+                    )
+                    continue
                 try:
                     t_res = self.hub.execute_tool(
                         server=srv,

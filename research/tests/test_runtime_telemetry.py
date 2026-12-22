@@ -278,6 +278,298 @@ class TestNvidiaVramMetrics(unittest.TestCase):
         self.assertEqual(res["gpus"][0]["vram_free_mb"], 6144.0)
         self.assertEqual(fake_lib.calls, ["count", "handle:0", "memory"])
 
+    def test_probe_nvidia_vram_metrics_nvml_unavailable_falls_back_to_nvidia_smi(self):
+        hdp = local_sidecars.hardware_deep_probe
+        smi_payload = {
+            "available": True,
+            "source": "nvidia-smi",
+            "gpus": [
+                {
+                    "vendor": "amd",
+                    "vram_total_mb": 24576.0,
+                    "vram_used_mb": 1000.0,
+                    "vram_free_mb": 23576.0,
+                },
+                {
+                    "vendor": "nvidia",
+                    "vram_total_mb": 8192.0,
+                    "vram_used_mb": 2048.0,
+                    "vram_free_mb": 6144.0,
+                },
+                {
+                    "vendor": "nvidia",
+                    "vram_total_mb": 16384.9,
+                    "vram_used_mb": 4096.2,
+                    "vram_free_mb": 12288.7,
+                },
+            ],
+        }
+        nvml_unavailable_cases = [
+            {"return_value": None},
+            {"side_effect": RuntimeError("nvml unavailable")},
+            {
+                "return_value": {
+                    "available": False,
+                    "source": "nvml",
+                    "gpus": [],
+                    "error": "no_nvidia_devices",
+                }
+            },
+        ]
+        for nvml_kwargs in nvml_unavailable_cases:
+            with (
+                patch.object(hdp.sys, "platform", "linux"),
+                patch.object(
+                    hdp, "_query_gpu_vram_via_nvml", **nvml_kwargs
+                ) as mock_nvml,
+                patch.object(
+                    hdp, "_query_gpus_via_nvidia_smi", return_value=smi_payload
+                ) as mock_smi,
+            ):
+                metrics = hdp.probe_nvidia_vram_metrics()
+            self.assertEqual(
+                metrics,
+                {
+                    "vram_total_mb": 16384,
+                    "vram_used_mb": 4096,
+                    "vram_free_mb": 12289,
+                    "vram_used_pct": 25.0,
+                },
+            )
+            self.assertEqual(mock_nvml.call_count, 1)
+            self.assertEqual(mock_smi.call_count, 1)
+
+        # Negative control: both NVML and nvidia-smi failing returns None cleanly
+        with (
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(
+                hdp, "_query_gpu_vram_via_nvml", side_effect=OSError("no nvml")
+            ),
+            patch.object(
+                hdp, "_query_gpus_via_nvidia_smi", side_effect=OSError("no smi")
+            ),
+        ):
+            self.assertIsNone(hdp.probe_nvidia_vram_metrics())
+
+        # Negative control: unsupported platform exits before invoking NVML or nvidia-smi
+        with (
+            patch.object(hdp.sys, "platform", "darwin"),
+            patch.object(hdp, "_query_gpu_vram_via_nvml") as mock_nvml_mac,
+            patch.object(hdp, "_query_gpus_via_nvidia_smi") as mock_smi_mac,
+        ):
+            self.assertIsNone(hdp.probe_nvidia_vram_metrics())
+            mock_nvml_mac.assert_not_called()
+            mock_smi_mac.assert_not_called()
+
+    def test_probe_nvidia_vram_metrics_rejects_malformed_metrics_and_falls_back(self):
+        hdp = local_sidecars.hardware_deep_probe
+        malformed_payloads = [
+            None,
+            "not-a-dict",
+            {"gpus": "not-a-list"},
+            {"gpus": ["not-a-dict"]},
+            {"gpus": [{"vendor": "amd", "vram_total_mb": 16384}]},
+            {"gpus": [{"vendor": "nvidia", "vram_total_mb": None}]},
+            {"gpus": [{"vendor": "nvidia", "vram_total_mb": True}]},
+            {"gpus": [{"vendor": "nvidia", "vram_total_mb": 0}]},
+            {"gpus": [{"vendor": "nvidia", "vram_total_mb": -8192}]},
+            {"gpus": [{"vendor": "nvidia", "vram_total_mb": float("nan")}]},
+            {"gpus": [{"vendor": "nvidia", "vram_total_mb": float("inf")}]},
+            {"gpus": [{"vendor": "nvidia", "vram_total_mb": "invalid"}]},
+        ]
+        for bad in malformed_payloads:
+            self.assertIsNone(hdp._extract_max_nvidia_vram_metrics(bad))
+
+        # Partial malformed used/free derives the missing half when one side is finite
+        derived_from_used = hdp._extract_max_nvidia_vram_metrics(
+            {
+                "gpus": [
+                    {
+                        "vendor": "nvidia",
+                        "vram_total_mb": 8192,
+                        "vram_used_mb": 2048,
+                        "vram_free_mb": float("nan"),
+                    }
+                ]
+            }
+        )
+        self.assertEqual(
+            derived_from_used,
+            {
+                "vram_total_mb": 8192,
+                "vram_used_mb": 2048,
+                "vram_free_mb": 6144,
+                "vram_used_pct": 25.0,
+            },
+        )
+        both_malformed = hdp._extract_max_nvidia_vram_metrics(
+            {
+                "gpus": [
+                    {
+                        "vendor": "nvidia",
+                        "vram_total_mb": 8192,
+                        "vram_used_mb": "bad",
+                        "vram_free_mb": -10,
+                    }
+                ]
+            }
+        )
+        self.assertEqual(
+            both_malformed,
+            {
+                "vram_total_mb": 8192,
+                "vram_used_mb": None,
+                "vram_free_mb": None,
+                "vram_used_pct": 0.0,
+            },
+        )
+
+        # Malformed NVML response triggers fallback to nvidia-smi
+        smi_fallback = {
+            "available": True,
+            "source": "nvidia-smi",
+            "gpus": [
+                {
+                    "vendor": "nvidia",
+                    "vram_total_mb": 12288,
+                    "vram_used_mb": 3072,
+                    "vram_free_mb": 9216,
+                }
+            ],
+        }
+        with (
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(
+                hdp,
+                "_query_gpu_vram_via_nvml",
+                return_value={
+                    "available": True,
+                    "gpus": [
+                        {"vendor": "nvidia", "vram_total_mb": float("nan")},
+                        {"vendor": "nvidia", "vram_total_mb": True},
+                    ],
+                },
+            ),
+            patch.object(
+                hdp, "_query_gpus_via_nvidia_smi", return_value=smi_fallback
+            ) as mock_smi,
+        ):
+            metrics = hdp.probe_nvidia_vram_metrics()
+        self.assertEqual(mock_smi.call_count, 1)
+        self.assertEqual(
+            metrics,
+            {
+                "vram_total_mb": 12288,
+                "vram_used_mb": 3072,
+                "vram_free_mb": 9216,
+                "vram_used_pct": 25.0,
+            },
+        )
+
+    def test_probe_nvidia_vram_metrics_nvidia_smi_fallback_subprocess_hardening(self):
+        hdp = local_sidecars.hardware_deep_probe
+        fake_smi = Path("/usr/bin/nvidia-smi")
+        csv_out = (
+            "0, NVIDIA GPU 0, 4096, 1024, 3072\n1, NVIDIA GPU 1, 8192, 4915, 3277\n"
+        )
+        fake_proc = MagicMock(returncode=0, stdout=csv_out, stderr="")
+        with (
+            patch.object(hdp.sys, "platform", "linux"),
+            patch.object(hdp, "_query_gpu_vram_via_nvml", return_value=None),
+            patch.object(hdp, "_SMI_CACHE", None),
+            patch.object(hdp, "_SMI_CACHE_TS", 0.0),
+            patch.object(hdp, "_resolve_trusted_linux_path", return_value=fake_smi),
+            patch.object(hdp.subprocess, "run", return_value=fake_proc) as mock_run,
+        ):
+            m1 = hdp.probe_nvidia_vram_metrics()
+            m2 = hdp.probe_nvidia_vram_metrics()
+
+        self.assertEqual(
+            m1,
+            {
+                "vram_total_mb": 8192,
+                "vram_used_mb": 4915,
+                "vram_free_mb": 3277,
+                "vram_used_pct": 60.0,
+            },
+        )
+        self.assertEqual(m2, m1)
+        self.assertEqual(mock_run.call_count, 1)
+        cmd = mock_run.call_args.args[0]
+        self.assertIn("memory.total,memory.used,memory.free", cmd[1])
+        self.assertIs(mock_run.call_args.kwargs.get("shell"), False)
+        self.assertEqual(mock_run.call_args.kwargs.get("stdin"), hdp.subprocess.DEVNULL)
+
+    def test_local_sidecars_adapters_parity_with_hardware_deep_probe_and_cache(self):
+        hdp = local_sidecars.hardware_deep_probe
+        mono = [3000.0]
+        smi_payload = {
+            "available": True,
+            "source": "nvidia-smi",
+            "gpus": [
+                {
+                    "vendor": "nvidia",
+                    "vram_total_mb": 8192.0,
+                    "vram_used_mb": 2048.0,
+                    "vram_free_mb": 6144.0,
+                }
+            ],
+        }
+        local_sidecars.reset_nvidia_vram_probe_cache()
+        with (
+            patch.object(local_sidecars.sys, "platform", "linux"),
+            patch.object(local_sidecars.time, "monotonic", side_effect=lambda: mono[0]),
+            patch.object(
+                hdp, "_query_gpu_vram_via_nvml", return_value=None
+            ) as mock_nvml,
+            patch.object(
+                hdp, "_query_gpus_via_nvidia_smi", return_value=smi_payload
+            ) as mock_smi,
+        ):
+            expected = hdp.probe_nvidia_vram_metrics()
+            self.assertEqual(mock_nvml.call_count, 1)
+            self.assertEqual(mock_smi.call_count, 1)
+
+            # All 3 local_sidecars adapters delegate to probe_nvidia_vram_metrics
+            # and share one cached probe slot within positive TTL
+            m = local_sidecars.detect_nvidia_vram_metrics()
+            s = local_sidecars._detect_nvidia_vram_stats()
+            mb = local_sidecars._detect_nvidia_vram_mb()
+
+            self.assertEqual(m, expected)
+            self.assertEqual(
+                s,
+                {
+                    "vram_used_mb": expected["vram_used_mb"],
+                    "vram_free_mb": expected["vram_free_mb"],
+                    "vram_total_mb": expected["vram_total_mb"],
+                },
+            )
+            self.assertEqual(mb, expected["vram_total_mb"])
+            self.assertEqual(mock_nvml.call_count, 2)
+            self.assertEqual(mock_smi.call_count, 2)
+
+        # Negative control: GPU-less host via memory_optimizer._probe_vram_metrics()
+        # probes NVML once and nvidia-smi once, then serves negative cache
+        local_sidecars.reset_nvidia_vram_probe_cache()
+        with (
+            patch.object(local_sidecars.sys, "platform", "linux"),
+            patch.object(local_sidecars.time, "monotonic", side_effect=lambda: mono[0]),
+            patch.object(
+                hdp, "_query_gpu_vram_via_nvml", return_value=None
+            ) as mock_nvml2,
+            patch.object(
+                hdp, "_query_gpus_via_nvidia_smi", return_value=None
+            ) as mock_smi2,
+        ):
+            empty1 = memory_optimizer._probe_vram_metrics()
+            empty2 = memory_optimizer._probe_vram_metrics()
+            self.assertIsNone(empty1["vram_total_mb"])
+            self.assertEqual(empty1["vram_used_pct"], 0.0)
+            self.assertEqual(empty2, empty1)
+            self.assertEqual(mock_nvml2.call_count, 1)
+            self.assertEqual(mock_smi2.call_count, 1)
+
 
 class TestRuntimeLifecycleManager(unittest.TestCase):
     def test_explicit_state_transitions_and_wakeup(self):
