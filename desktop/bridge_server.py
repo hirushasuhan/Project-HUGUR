@@ -25407,16 +25407,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         """Streams Model Hub download queue progress & SHA-256 verification events via SSE."""
         import queue as _queue
 
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "close")
-        self._send_cors_headers()
-        self.end_headers()
-        self.close_connection = True
-
         sub_q = _hub_download_mgr.subscribe()
+        if sub_q is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Too many concurrent hub queue stream clients",
+                },
+                status=429,
+            )
+            return
+
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self._send_cors_headers()
+            self.end_headers()
+            self.close_connection = True
+
             init_payload = {
                 "type": "snapshot",
                 "jobs": _hub_download_mgr.list_jobs(),

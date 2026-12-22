@@ -3,13 +3,16 @@
 
 Replaces static allowlists in `.github/workflows/desktop-ci.yml` by computing the
 set of desktop-relevant repository paths at CI runtime from:
-  1. Explicit shared dependency rules (desktop/**, core/**, desktop workflows,
-     VERSION, packaging/release_artifacts.json, docs/CONSTITUTION.md, release
-     packaging/verification scripts, desktop CI browser/UI tests, and this helper).
-  2. `RESEARCH_DATA_FILES` declared in `desktop/asset_manifest.py`.
-  3. `research_data_files` and `required_paths` declared in
+  1. Explicit shared dependency rules (desktop/**, core/**, tools/axe/**,
+     desktop workflows, VERSION, packaging/release_artifacts.json,
+     docs/CONSTITUTION.md, release packaging/verification scripts, desktop CI
+     helpers, and this script).
+  2. Dynamic Playwright browser test discovery via
+     `tools/ci_gate_runner.py:discover_browser_test_files()`.
+  3. `RESEARCH_DATA_FILES` declared in `desktop/asset_manifest.py`.
+  4. `research_data_files` and `required_paths` declared in
      `packaging/release_artifacts.json`.
-  4. Python AST imports (`research.<module>` and `_LazyModuleProxy(...)`) across
+  5. Python AST imports (`research.<module>` and `_LazyModuleProxy(...)`) across
      `desktop/**/*.py`, plus a bounded local AST walk for transitive `research/`
      imports (ignoring external third-party packages).
 
@@ -29,7 +32,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +44,7 @@ MAX_TRANSITIVE_DEPTH = 4
 EXPLICIT_PREFIX_RULES: tuple[tuple[str, str], ...] = (
     ("desktop/", "explicit:desktop/**"),
     ("core/", "explicit:core/**"),
+    ("tools/axe/", "explicit:tools/axe/**"),
 )
 
 # Explicit shared dependency glob patterns.
@@ -60,19 +64,7 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
         "tools/detect_desktop_ci_changes.py",
         "explicit:tools/detect_desktop_ci_changes.py",
     ),
-    # Desktop CI browser/UI test suites executed by desktop-frontend-and-config.
-    (
-        "research/tests/test_desktop_dag_reconciliation.py",
-        "explicit:desktop-frontend-test",
-    ),
-    ("tests/test_desktop_modal_a11y.py", "explicit:desktop-frontend-test"),
-    ("tests/test_desktop_context_menu_a11y.py", "explicit:desktop-frontend-test"),
-    ("tests/test_desktop_target_size_a11y.py", "explicit:desktop-frontend-test"),
-    ("tests/test_office_catalog_picker_a11y.py", "explicit:desktop-frontend-test"),
-    (
-        "tests/test_desktop_runtime_diagnostics_a11y.py",
-        "explicit:desktop-frontend-test",
-    ),
+    # Desktop CI browser/UI test runner, helper, and JS tests executed by desktop-frontend-and-config.
     ("tools/ci_gate_runner.py", "explicit:desktop-ci-gate"),
     ("tools/playwright_test_helper.py", "explicit:desktop-playwright-helper"),
     (
@@ -457,6 +449,15 @@ def collect_desktop_ast_research_dependencies(
     return exact_paths, prefixes
 
 
+def _load_discover_browser_test_files() -> Callable[[Path], list[Path]]:
+    """Import `discover_browser_test_files` from `tools/ci_gate_runner.py`."""
+    try:
+        from ci_gate_runner import discover_browser_test_files
+    except ModuleNotFoundError:
+        from tools.ci_gate_runner import discover_browser_test_files
+    return discover_browser_test_files
+
+
 def build_desktop_dependency_rules(
     repo_root: Path = REPO_ROOT,
     *,
@@ -473,6 +474,11 @@ def build_desktop_dependency_rules(
         _add_rule(globs, normalize_path(pattern), reason)
     for path, reason in EXPLICIT_EXACT_RULES:
         _add_rule(exact_paths, normalize_path(path), reason)
+
+    discover_browser_test_files = _load_discover_browser_test_files()
+    for test_file in discover_browser_test_files(repo_root):
+        rel_path = normalize_path(test_file.relative_to(repo_root).as_posix())
+        _add_rule(exact_paths, rel_path, "browser_suite:discover_browser_test_files")
 
     for path in load_asset_manifest_data_files(repo_root):
         _add_rule(exact_paths, path, "asset_manifest:RESEARCH_DATA_FILES")
@@ -516,6 +522,19 @@ def match_path(path: str, rules: DesktopDependencyRules) -> str | None:
     return None
 
 
+def _is_deleted_browser_test_candidate(path: str, repo_root: Path) -> bool:
+    """Return True if `path` is a deleted `test_*.py` under `tests/` or `research/tests/`."""
+    if not path.startswith(("tests/", "research/tests/")):
+        return False
+    rel_path = Path(path)
+    if ".." in rel_path.parts or "__pycache__" in rel_path.parts:
+        return False
+    filename = rel_path.name
+    if not (filename.startswith("test_") and filename.endswith(".py")):
+        return False
+    return not (repo_root / rel_path).exists()
+
+
 def evaluate_changed_files(
     changed_files: Iterable[str],
     *,
@@ -542,6 +561,10 @@ def evaluate_changed_files(
     matches: list[tuple[str, str]] = []
     for path in normalized_files:
         matched_reason = match_path(path, rules)
+        if matched_reason is None and _is_deleted_browser_test_candidate(
+            path, repo_root
+        ):
+            matched_reason = "deleted_test:potential_browser_suite"
         if matched_reason is not None:
             matches.append((path, matched_reason))
 
