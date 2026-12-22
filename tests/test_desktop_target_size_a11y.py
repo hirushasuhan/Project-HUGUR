@@ -433,8 +433,9 @@ class TestDesktopTargetSizeBrowser(unittest.TestCase):
         measure("composer-context-toggle")
 
         # 5. Runtime VRAM gauge button (.rt-vram-gauge-btn) + VRAM drawer (.vram-drawer-close, .vram-engine-unload-btn)
+        # Inject and measure atomically so background runtime pollers cannot clear #vram-drawer-engines-list
         measure("rt-vram-gauge-btn", "#rt-vram-gauge-btn")
-        self.page.evaluate(
+        vram_rects = self.page.evaluate(
             """() => {
                 const drawer = document.getElementById('vram-inspector-drawer');
                 if (drawer) drawer.classList.remove('hidden');
@@ -450,10 +451,32 @@ class TestDesktopTargetSizeBrowser(unittest.TestCase):
                         </div>
                     `;
                 }
+                const readRect = (el) => {
+                    if (!el) return null;
+                    const r = el.getBoundingClientRect();
+                    return {
+                        width: Number(r.width.toFixed(2)),
+                        height: Number(r.height.toFixed(2)),
+                    };
+                };
+                return {
+                    close: readRect(document.querySelector('#btn-vram-inspector-close')),
+                    unload: readRect(
+                        list ? list.querySelector('.vram-engine-unload-btn') : null
+                    ),
+                };
             }"""
         )
-        measure("vram-drawer-close", "#btn-vram-inspector-close")
-        measure("vram-engine-unload-btn")
+        self.assertIsNotNone(
+            vram_rects.get("close"),
+            "Could not find element for .vram-drawer-close (#btn-vram-inspector-close)",
+        )
+        self.assertIsNotNone(
+            vram_rects.get("unload"),
+            "Could not find element for .vram-engine-unload-btn (.vram-engine-unload-btn)",
+        )
+        measurements["vram-drawer-close"] = vram_rects["close"]
+        measurements["vram-engine-unload-btn"] = vram_rects["unload"]
         self._close_all_overlays()
 
         # 6. Memory popover (.mem-pop-eject-btn) — inject and measure atomically so background pollers cannot clear it
