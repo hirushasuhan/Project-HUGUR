@@ -69,7 +69,6 @@ APPROVED_URLLIB_OPEN_MODULES: Dict[str, str] = {
     "research/humanizer_engine.py": "Legacy local Ollama logprob probe (audited; out of scope for targeted migration).",
     "research/measure_cold_profile.py": "Standalone local Ollama cold-start benchmark helper.",
     "research/pai.py": "Legacy CLI local Ollama inference/health requests (audited; out of scope for targeted migration).",
-    "desktop/bridge_server.py": "Legacy local Ollama/sidecar bridge HTTP requests (audited; out of scope for targeted migration).",
     "desktop/desktop_launcher.py": "Localhost desktop bridge startup/health probes.",
 }
 
@@ -327,6 +326,9 @@ class TestNetworkGuardAstAllowlist(unittest.TestCase):
             "research/terminal_executor.py", APPROVED_UNGUARDED_OPENER_MODULES
         )
         self.assertNotIn("research/pai_setup.py", APPROVED_UNGUARDED_OPENER_MODULES)
+
+    def test_bridge_server_not_in_urllib_open_allowlist(self) -> None:
+        self.assertNotIn("desktop/bridge_server.py", APPROVED_URLLIB_OPEN_MODULES)
 
     def test_fixture_rejects_unapproved_urllib_urlopen(self) -> None:
         samples = [

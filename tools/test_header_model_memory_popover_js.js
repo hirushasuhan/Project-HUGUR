@@ -21,6 +21,8 @@ const vm = require("node:vm");
 const REPO_ROOT = path.resolve(__dirname, "..");
 const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
+const MARKDOWN_CORE_PATH = path.join(REPO_ROOT, "desktop", "ui", "markdown_core.js");
+const MARKDOWN_CORE_SRC = fs.readFileSync(MARKDOWN_CORE_PATH, "utf8");
 
 function extractSlice(src, startMarker, endMarker) {
   const startIdx = src.indexOf(startMarker);
@@ -513,7 +515,9 @@ function createHarness(fetchImpl) {
     }
   });
 
-  vm.runInNewContext(
+  vm.createContext(sandbox);
+  vm.runInContext(MARKDOWN_CORE_SRC, sandbox, { filename: MARKDOWN_CORE_PATH });
+  vm.runInContext(
     `${escapeHtmlSrc}\n${dropdownSrc}\n${memorySrc}\n` +
       `this.__exports = { setupCustomModelDropdown, setupMemoryOptimizer, populateModelSelectors, ` +
       `openCustomModelMenu, closeCustomModelMenu, updateTriggerLabel, applyMemoryStatusPayload, ` +
