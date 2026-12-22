@@ -881,6 +881,10 @@ def check_and_apply_pending() -> bool:
         _log_update(
             f"[REJECTED] Release slot v{clean_v} is already active; refusing in-place overwrite."
         )
+        try:
+            pending_file.unlink()
+        except Exception:
+            pass
         return False
 
     staging_dir = Path(

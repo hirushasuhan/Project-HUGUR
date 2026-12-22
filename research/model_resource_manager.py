@@ -16,6 +16,8 @@ from __future__ import annotations
 import os
 import re
 import struct
+import threading
+from collections import OrderedDict
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -39,6 +41,10 @@ MAX_GGUF_KV_COUNT = 16384
 MAX_GGUF_STRING_BYTES = 65536
 MAX_GGUF_SKIP_ARRAY_LEN = 262144
 MAX_GGUF_ARRAY_DEPTH = 8
+GGUF_METADATA_CACHE_MAX = 512
+
+_GGUF_METADATA_CACHE_LOCK = threading.Lock()
+_GGUF_METADATA_CACHE: OrderedDict[Tuple[str, int, int], Dict[str, Any]] = OrderedDict()
 
 KV_DTYPE_BYTES: Dict[str, float] = {
     "f16": 2.0,
@@ -373,13 +379,46 @@ def _extract_gguf_int(
     return (iv if iv > 0 else default), None
 
 
+def _clone_gguf_value(val: Any) -> Any:
+    if isinstance(val, list):
+        return [_clone_gguf_value(item) for item in val]
+    if isinstance(val, dict):
+        return {k: _clone_gguf_value(v) for k, v in val.items()}
+    return val
+
+
+def _clone_gguf_metadata(meta: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(meta)
+    raw_keys = meta.get("raw_keys")
+    if isinstance(raw_keys, dict):
+        out["raw_keys"] = {k: _clone_gguf_value(v) for k, v in raw_keys.items()}
+    return out
+
+
 def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
     """Bounded pure-Python GGUF binary header parser (T52 fail-closed)."""
     p = Path(gguf_path)
     if not p.is_file() or ingest._is_symlink_or_reparse(str(p)):
         return {"valid": False, "error": "Invalid or symlinked GGUF path"}
 
-    file_size = p.stat().st_size
+    try:
+        st = p.stat()
+        resolved_path = str(p.resolve())
+    except OSError as exc:
+        return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
+
+    file_size = st.st_size
+    mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+    cache_key = (resolved_path, mtime_ns, file_size)
+
+    with _GGUF_METADATA_CACHE_LOCK:
+        cached = _GGUF_METADATA_CACHE.get(cache_key)
+        if cached is not None:
+            _GGUF_METADATA_CACHE.move_to_end(cache_key)
+            cloned = _clone_gguf_metadata(cached)
+            cloned["path"] = str(p)
+            return cloned
+
     budget = [MAX_HEADER_SCAN_BYTES]
     kv: Dict[str, Any] = {}
     wanted_suffixes = (
@@ -455,7 +494,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
     except OSError as exc:
         return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
 
-    return {
+    result: Dict[str, Any] = {
         "valid": True,
         "path": str(p),
         "version": version,
@@ -471,6 +510,12 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
         "native_ctx": native_ctx,
         "raw_keys": kv,
     }
+    with _GGUF_METADATA_CACHE_LOCK:
+        _GGUF_METADATA_CACHE[cache_key] = _clone_gguf_metadata(result)
+        _GGUF_METADATA_CACHE.move_to_end(cache_key)
+        while len(_GGUF_METADATA_CACHE) > GGUF_METADATA_CACHE_MAX:
+            _GGUF_METADATA_CACHE.popitem(last=False)
+    return result
 
 
 def resolve_model_arch(
@@ -861,6 +906,14 @@ def solve_optimal_runtime_profile(
                     > vram_free_mb
                 )
             )
+            vram_overflow_mb = (
+                max(0.0, vram_needed_mb + dwm_reserve_mb - max(0.0, vram_free_mb))
+                if vram_spill_risk
+                else 0.0
+            )
+            ram_absorbs_spill = (effective_ram_mb - os_ram_reserve_mb) >= (
+                cpu_weight_mb + vram_overflow_mb
+            )
             if full_gpu and ram_fits and not vram_spill_risk:
                 fit_mode = "GPU_FULL"
                 ngl_out = ngl if ovr_ngl is not None else 999
@@ -870,7 +923,13 @@ def solve_optimal_runtime_profile(
             elif ngl == 0 and ram_fits and not vram_spill_risk:
                 fit_mode = "CPU_RAM_ONLY"
                 ngl_out = 0
-            elif ngl > 0 and ram_fits and vram_spill_risk:
+            elif (
+                ngl > 0
+                and ram_fits
+                and vram_spill_risk
+                and vram_free_mb > 0
+                and ram_absorbs_spill
+            ):
                 fit_mode = "HYBRID_GPU_RAM_OFFLOAD"
                 ngl_out = ngl
             else:

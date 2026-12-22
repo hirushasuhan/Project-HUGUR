@@ -47,9 +47,122 @@ class SandboxResult:
     output_files: Dict[str, str] = None
 
 
+_NPROC_HEADROOM_MARGIN = 4
+
+
 def is_bwrap_available() -> bool:
     """Checks if bwrap executable is present in PATH."""
     return shutil.which("bwrap") is not None
+
+
+def _count_host_uid_tasks(
+    uid: Optional[int] = None,
+    proc_root: str = "/proc",
+) -> Optional[int]:
+    """
+    Counts active host tasks (processes + threads) belonging to the given real UID
+    by scanning ``<proc_root>/<pid>/status`` and summing ``Threads:`` entries.
+
+    Returns ``None`` when ``proc_root`` cannot be read or no readable status files
+    are available so callers can avoid emitting an overly restrictive RLIMIT_NPROC.
+    """
+    if uid is None:
+        if not hasattr(os, "getuid"):
+            return None
+        uid = os.getuid()
+
+    try:
+        entries = list(os.scandir(proc_root))
+    except OSError:
+        return None
+
+    total_tasks = 0
+    readable_status_files = 0
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        status_path = os.path.join(entry.path, "status")
+        try:
+            with open(status_path, encoding="utf-8", errors="replace") as f:
+                readable_status_files += 1
+                real_uid: Optional[int] = None
+                threads: Optional[int] = None
+                for line in f:
+                    if line.startswith("Uid:"):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            real_uid = int(parts[1])
+                    elif line.startswith("Threads:"):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            threads = int(parts[1])
+                    if real_uid is not None and threads is not None:
+                        break
+        except (OSError, ValueError):
+            continue
+
+        if real_uid == uid:
+            total_tasks += max(1, threads) if threads is not None else 1
+
+    if readable_status_files == 0:
+        return None
+    if hasattr(os, "getuid") and uid == os.getuid() and total_tasks == 0:
+        return None
+    return total_tasks
+
+
+def _compute_rlimit_nproc(
+    max_processes: int,
+    uid_tasks: Optional[int] = None,
+    current_rlimit: Optional[Tuple[int, int]] = None,
+) -> Optional[int]:
+    """
+    Computes the POSIX RLIMIT_NPROC ceiling to apply inside the sandbox launcher.
+
+    - For single-process sandboxes (``max_processes <= 1``), keeps ``1`` so
+      in-sandbox forks are blocked immediately.
+    - For multi-process sandboxes (``max_processes > 1``), offsets ``max_processes``
+      by the host real-UID task count plus a small headroom margin and clamps to
+      the inherited ``RLIMIT_NPROC`` hard limit.
+    - If host task counting fails for ``max_processes > 1``, returns ``None`` so
+      the launcher skips lowering ``RLIMIT_NPROC`` rather than imposing an
+      absolute low cap.
+    """
+    if max_processes <= 1:
+        return 1
+
+    if uid_tasks is None:
+        uid_tasks = _count_host_uid_tasks()
+    if uid_tasks is None:
+        return None
+
+    target = int(uid_tasks) + int(max_processes) + _NPROC_HEADROOM_MARGIN
+
+    rlim_infinity = -1
+    if current_rlimit is None:
+        try:
+            import resource
+
+            rlim_infinity = resource.RLIM_INFINITY
+            current_rlimit = resource.getrlimit(resource.RLIMIT_NPROC)
+        except (ImportError, OSError, ValueError, AttributeError):
+            current_rlimit = None
+    else:
+        try:
+            import resource
+
+            rlim_infinity = resource.RLIM_INFINITY
+        except ImportError:
+            rlim_infinity = -1
+
+    if current_rlimit is not None:
+        _, hard_limit = current_rlimit
+        if hard_limit != rlim_infinity:
+            if hard_limit <= 0:
+                return None
+            target = min(target, int(hard_limit))
+
+    return target
 
 
 def _read_regular_file_nofollow(
@@ -207,6 +320,17 @@ class LinuxSandbox:
         mem_bytes = int(self.memory_mb * 1024 * 1024)
         cpu_sec = max(1, int(self.timeout_sec) + 2)
         fsize_bytes = 1048576  # 1 MB file write cap
+        nproc_limit = _compute_rlimit_nproc(self.max_processes)
+
+        if nproc_limit is not None:
+            nproc_block = f"""    try:
+        if os.getuid() != 0:
+            # Bound process proliferation inside sandbox (POSIX RLIMIT_NPROC applies per real UID)
+            resource.setrlimit(resource.RLIMIT_NPROC, ({nproc_limit}, {nproc_limit}))
+    except Exception:
+        pass"""
+        else:
+            nproc_block = "    # RLIMIT_NPROC skipped: host UID task count unavailable for multi-process sandbox"
 
         launcher_path = os.path.join(self.scratch_dir, "_pai_launcher.py")
         launcher_code = f"""import os, sys, json
@@ -237,12 +361,7 @@ try:
         resource.setrlimit(resource.RLIMIT_FSIZE, (fsize, fsize))
     except Exception:
         pass
-    try:
-        if os.getuid() != 0:
-            # Bound process proliferation inside sandbox (POSIX RLIMIT_NPROC applies per real UID)
-            resource.setrlimit(resource.RLIMIT_NPROC, ({self.max_processes}, {self.max_processes}))
-    except Exception:
-        pass
+{nproc_block}
 except ImportError:
     pass
 

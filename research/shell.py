@@ -86,11 +86,6 @@ HUGUR_ASCII_FALLBACK_LOGO = [
     r"|  |  |__|  |__]  |__|  |  \\",
 ]
 
-# Legacy constant aliases preserved for backwards compatibility
-PAI_ASCII_LOGO = HUGUR_ASCII_LOGO
-PAI_UNICODE_BLOCK_LOGO = HUGUR_UNICODE_BLOCK_LOGO
-PAI_ASCII_FALLBACK_LOGO = HUGUR_ASCII_FALLBACK_LOGO
-
 DEVELOPER_CREDIT = "Developed by Hirusha Suhan"
 
 SHELL_BANNER = (

@@ -25,7 +25,7 @@ Verifies:
 from __future__ import annotations
 
 import json
-import os
+import sys
 import threading
 import unittest
 from html.parser import HTMLParser
@@ -37,14 +37,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
 STYLE_CSS = UI_DIR / "style.css"
-REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-try:
-    from playwright.sync_api import sync_playwright
-
-    HAS_PLAYWRIGHT = True
-except Exception:
-    HAS_PLAYWRIGHT = False
+from tools.playwright_test_helper import (  # noqa: E402
+    start_playwright_chromium,
+    stop_playwright_chromium,
+)
 
 
 class _ContextMenuHtmlInspector(HTMLParser):
@@ -251,14 +250,10 @@ class TestDesktopContextMenuStatic(unittest.TestCase):
         self.assertIn(".ctx-item:focus-visible .ctx-shortcut", self.css_text)
 
 
-@unittest.skipUnless(
-    HAS_PLAYWRIGHT or REQUIRE_BROWSER_TESTS,
-    "playwright is required for live browser behavioral checks",
-)
 class TestDesktopContextMenuBehavior(unittest.TestCase):
     """Live headless Chromium keyboard tests and negative controls."""
 
-    server: ThreadingHTTPServer
+    server: ThreadingHTTPServer | None
     thread: threading.Thread
     port: int
     pw: Any
@@ -267,45 +262,51 @@ class TestDesktopContextMenuBehavior(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        if not HAS_PLAYWRIGHT:
-            raise AssertionError(
-                "HUGUR_REQUIRE_BROWSER_TESTS=1 is set, but playwright is not installed."
+        cls.pw = None
+        cls.browser = None
+        cls.server = None
+        cls.pw, cls.browser = start_playwright_chromium()
+        try:
+            cls.server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), _MockDesktopBridgeHandler
             )
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _MockDesktopBridgeHandler)
-        cls.port = cls.server.server_address[1]
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
-        cls.thread.start()
+            cls.port = cls.server.server_address[1]
+            cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+            cls.thread.start()
 
-        cls.pw = sync_playwright().start()
-        cls.browser = cls.pw.chromium.launch(headless=True)
-        cls.page = cls.browser.new_page(viewport={"width": 1280, "height": 860})
-        cls.page.add_init_script(
-            f"window.__HUGUR_API_BASE__ = 'http://127.0.0.1:{cls.port}';"
-        )
-        cls.page.goto(
-            f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
-        )
-        cls.page.wait_for_function(
-            "() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'",
-            timeout=15000,
-        )
-        cls.page.evaluate(
-            """() => {
-                const ov = document.getElementById('startup-resource-overlay');
-                if (ov) ov.style.display = 'none';
-                window.__HUGUR_API_BASE__ = window.location.origin;
-            }"""
-        )
+            cls.page = cls.browser.new_page(viewport={"width": 1280, "height": 860})
+            cls.page.add_init_script(
+                f"window.__HUGUR_API_BASE__ = 'http://127.0.0.1:{cls.port}';"
+            )
+            cls.page.goto(
+                f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
+            )
+            cls.page.wait_for_function(
+                "() => window._modalA11yInitialized === true || document.querySelector('#api-key-modal')?.getAttribute('tabindex') === '-1'",
+                timeout=15000,
+            )
+            cls.page.evaluate(
+                """() => {
+                    const ov = document.getElementById('startup-resource-overlay');
+                    if (ov) ov.style.display = 'none';
+                    window.__HUGUR_API_BASE__ = window.location.origin;
+                }"""
+            )
+        except BaseException:
+            cls.tearDownClass()
+            raise
 
     @classmethod
     def tearDownClass(cls) -> None:
-        if getattr(cls, "browser", None):
-            cls.browser.close()
-        if getattr(cls, "pw", None):
-            cls.pw.stop()
+        stop_playwright_chromium(
+            getattr(cls, "pw", None), getattr(cls, "browser", None)
+        )
+        cls.browser = None
+        cls.pw = None
         if getattr(cls, "server", None):
             cls.server.shutdown()
             cls.server.server_close()
+            cls.server = None
 
     def setUp(self) -> None:
         # Reset menu state and any test fixtures before each test
