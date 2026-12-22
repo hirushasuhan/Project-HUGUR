@@ -3347,6 +3347,8 @@ class ChatJobManager:
             for j in sorted(
                 self.jobs.values(), key=lambda x: x["created_at"], reverse=True
             ):
+                if j.get("ephemeral"):
+                    continue
                 d = dict(j)
                 events = d.pop("events", None) or []
                 d["event_count"] = len(events)
@@ -29481,6 +29483,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         session_id = body.get("session_id") or (
             "session_" + str(int(time.time() * 1000))
         )
+        is_ephemeral = _is_ephemeral_request(body)
         compare_group_id = f"cmp_{uuid.uuid4().hex[:10]}"
         user_rec = {
             "role": "user",
@@ -29493,21 +29496,25 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             body.get("parent_turn_id") if "parent_turn_id" in body else _DAG_UNSET
         )
         req_topic_id = str(body.get("topic_id") or "").strip()
-        try:
-            user_dag_meta = _chat_job_manager.save_compare_user_turn(
-                session_id,
-                user_rec,
-                parent_turn_id=dag_parent,
-                topic_id=req_topic_id,
-                compare_group_id=compare_group_id,
-                workspace_attached=bool(body.get("project_path")),
-            )
-        except ValueError as exc:
-            self._send_json({"success": False, "error": str(exc)}, status=400)
-            return
+        if is_ephemeral:
+            shared_user_turn_id = f"tmp_turn_{uuid.uuid4().hex[:10]}"
+            resolved_topic_id = req_topic_id or "topic_ephemeral"
+        else:
+            try:
+                user_dag_meta = _chat_job_manager.save_compare_user_turn(
+                    session_id,
+                    user_rec,
+                    parent_turn_id=dag_parent,
+                    topic_id=req_topic_id,
+                    compare_group_id=compare_group_id,
+                    workspace_attached=bool(body.get("project_path")),
+                )
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
 
-        shared_user_turn_id = str(user_dag_meta.get("user_turn_id") or "")
-        resolved_topic_id = str(user_dag_meta.get("topic_id") or req_topic_id)
+            shared_user_turn_id = str(user_dag_meta.get("user_turn_id") or "")
+            resolved_topic_id = str(user_dag_meta.get("topic_id") or req_topic_id)
         queue_local_seq = _should_queue_local_compare_models(cleaned_models)
         local_vram_lock = threading.Lock() if queue_local_seq else None
 
@@ -29530,6 +29537,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 user_rec,
                 compare_group_id=compare_group_id,
                 shared_user_turn_id=shared_user_turn_id,
+                ephemeral=is_ephemeral,
             )
             tasks_out.append(
                 {
@@ -29548,6 +29556,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             model_body["topic_id"] = resolved_topic_id
             model_body["compare_group_id"] = compare_group_id
             model_body["is_council_mode"] = False
+            if is_ephemeral:
+                model_body["ephemeral"] = True
 
             def _make_worker(
                 tid_w: str,
@@ -29605,47 +29615,57 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             res["compare_telemetry"] = tel
                             res["latency_ms"] = tel["latency_ms"]
                             res["tokens_per_sec"] = tel["tokens_per_sec"]
-                            assistant_rec = {
-                                "role": "assistant",
-                                "text": res.get("response", ""),
-                                "thinking": res.get("thinking", ""),
-                                "grounding": res.get("grounding", []),
-                                "factcheck": res.get("factcheck"),
-                                "topic_id": resolved_topic_id,
-                                "model": res["model"],
-                                "compare_group_id": compare_group_id,
-                                "compare_telemetry": tel,
-                                "inference_telemetry": res.get("inference_telemetry"),
-                                "context_telemetry": res.get("context_telemetry"),
-                                "timestamp": time.strftime("%I:%M %p"),
-                            }
-                            sib_meta = _chat_job_manager.save_compare_sibling_turn(
-                                session_id,
-                                shared_user_turn_id,
-                                assistant_rec,
-                                topic_id=resolved_topic_id,
-                                compare_group_id=compare_group_id,
-                                compare_telemetry=tel,
-                                select_if_first=True,
-                            )
-                            if sib_meta:
-                                res["user_turn_id"] = sib_meta.get(
-                                    "user_turn_id", shared_user_turn_id
+                            if is_ephemeral:
+                                res["user_turn_id"] = shared_user_turn_id
+                                res["assistant_turn_id"] = (
+                                    f"tmp_asst_{uuid.uuid4().hex[:10]}"
                                 )
-                                res["assistant_turn_id"] = sib_meta.get(
-                                    "assistant_turn_id"
-                                )
-                                res["assistant_sibling_count"] = sib_meta.get(
-                                    "assistant_sibling_count", 1
-                                )
-                                res["dag_active_path"] = sib_meta.get("active_path", [])
-                                res["topic_routing"] = {
-                                    "decision": "same_topic",
-                                    "topic_id": sib_meta.get(
-                                        "topic_id", resolved_topic_id
+                            else:
+                                assistant_rec = {
+                                    "role": "assistant",
+                                    "text": res.get("response", ""),
+                                    "thinking": res.get("thinking", ""),
+                                    "grounding": res.get("grounding", []),
+                                    "factcheck": res.get("factcheck"),
+                                    "topic_id": resolved_topic_id,
+                                    "model": res["model"],
+                                    "compare_group_id": compare_group_id,
+                                    "compare_telemetry": tel,
+                                    "inference_telemetry": res.get(
+                                        "inference_telemetry"
                                     ),
-                                    "branches": sib_meta.get("branches", []),
+                                    "context_telemetry": res.get("context_telemetry"),
+                                    "timestamp": time.strftime("%I:%M %p"),
                                 }
+                                sib_meta = _chat_job_manager.save_compare_sibling_turn(
+                                    session_id,
+                                    shared_user_turn_id,
+                                    assistant_rec,
+                                    topic_id=resolved_topic_id,
+                                    compare_group_id=compare_group_id,
+                                    compare_telemetry=tel,
+                                    select_if_first=True,
+                                )
+                                if sib_meta:
+                                    res["user_turn_id"] = sib_meta.get(
+                                        "user_turn_id", shared_user_turn_id
+                                    )
+                                    res["assistant_turn_id"] = sib_meta.get(
+                                        "assistant_turn_id"
+                                    )
+                                    res["assistant_sibling_count"] = sib_meta.get(
+                                        "assistant_sibling_count", 1
+                                    )
+                                    res["dag_active_path"] = sib_meta.get(
+                                        "active_path", []
+                                    )
+                                    res["topic_routing"] = {
+                                        "decision": "same_topic",
+                                        "topic_id": sib_meta.get(
+                                            "topic_id", resolved_topic_id
+                                        ),
+                                        "branches": sib_meta.get("branches", []),
+                                    }
                             _chat_job_manager.update_job(
                                 tid_w, status="completed", phase="Done", result=res
                             )
@@ -29682,6 +29702,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "user_turn_id": shared_user_turn_id,
                 "topic_id": resolved_topic_id,
                 "session_id": session_id,
+                "ephemeral": is_ephemeral,
                 "queued_local_sequential": queue_local_seq,
                 "tasks": tasks_out,
                 "status": "running",
@@ -29695,12 +29716,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         user_turn_id = str(body.get("user_turn_id") or "").strip()
         prompt = str(body.get("prompt") or "").strip()
         raw_responses = body.get("responses")
+        is_ephemeral = _is_ephemeral_request(body)
 
         collected: Dict[str, str] = {}
         resolved_topic_id = ""
         resolved_user_turn_id = user_turn_id
 
-        if session_id and (compare_group_id or user_turn_id):
+        if not is_ephemeral and session_id and (compare_group_id or user_turn_id):
             try:
                 dag = _chat_job_manager.load_or_migrate_session_dag(session_id)
                 if resolved_user_turn_id and resolved_user_turn_id in dag.turns:
@@ -29790,7 +29812,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         }
 
         merged_turn_id = ""
-        if session_id and resolved_user_turn_id:
+        if not is_ephemeral and session_id and resolved_user_turn_id:
             try:
                 sib_meta = _chat_job_manager.save_compare_sibling_turn(
                     session_id,
