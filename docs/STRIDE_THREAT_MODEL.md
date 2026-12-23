@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Chat archiving API traversal, unauthenticated bulk mutation, orphaned generation jobs & Archived Chats modal DOM injection (B1/B7)
+
+- **Spoofing:** `POST /api/sessions/<id>/archive`, `POST /api/sessions/archive-all`, `POST /api/sessions/unarchive-all`, and `GET /api/sessions?status=...` enforce existing `B1` loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` checks (`403` without valid token).
+- **Tampering:** `_parse_session_dag_path` and `ChatJobManager._validate_session_id` reject path-traversal sequences (`..`, `/`, `\`, `\x00`) with HTTP `400` and verify resolved `is_relative_to(base)` containment under `sessions_dir`; non-boolean `archived` fields and invalid `GET /api/sessions?status=` values are rejected with HTTP `400`; `set_session_archived` writes flat session JSON atomically via `_atomic_write_json` under `get_session_lock(clean_sid)` without modifying message content or calling attachment deletion; `#archived-chats-modal` and undo toasts render session titles/metadata exclusively via `textContent` and `escapeHtml`.
+- **Repudiation:** Archive and unarchive mutations stamp `archivedAt` (ISO-8601 UTC or `null`), surface an undoable toast in Studio UI, and gate permanent deletion from `#archived-chats-modal` behind `showPaiConfirm`.
+- **Information disclosure:** `GET /api/sessions` defaults to `status=active` so archived conversations stay hidden from default active listings unless `status=archived` or `status=all` is explicitly requested; ephemeral temporary chats remain non-persisted and non-archivable.
+- **Denial of service:** Archiving a session with an active generation job cancels matching server jobs via `ChatJobManager.cancel_session_jobs` and aborts client fetch/SSE streams via `stopChatGenerationForSession` so background workers do not continue writing to archived threads.
+- **Elevation of privilege:** Archive endpoints are registered under `_WORKSPACE_FREE_POLICY` in `BRIDGE_API_WORKSPACE_POLICIES` / `BRIDGE_API_WORKSPACE_PREFIX_POLICIES` and operate strictly on session metadata JSON inside `sessions_dir` without touching workspace files or tool capabilities.
+
+Residual: archived conversations remain plaintext JSON in WebView `IndexedDB` (`hugur_chat_db`) and `~/.pai/sessions` scoped to the active OS user profile, and any local process holding `X-PAI-Token` can archive or unarchive sessions (`B1`/`B7`). Verified by `tests/test_chat_archiving.py`.
 
 ## 4. Feature-Change Sync Protocol
 
