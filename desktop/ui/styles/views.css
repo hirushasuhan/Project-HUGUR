@@ -10807,6 +10807,59 @@
     border-radius: var(--radius-lg);
   }
 
+  .hub-empty-state.hub-offline-recovery {
+    padding: 40px 24px;
+    background: var(--bg-card);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .hub-offline-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-full);
+    background: var(--status-warn-bg);
+    border: 1px solid var(--status-warn-border);
+    color: var(--status-warn-fg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 2px;
+  }
+
+  .hub-offline-icon svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .hub-offline-title {
+    margin: 0;
+    font-size: var(--text-base);
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.35;
+  }
+
+  .hub-offline-copy {
+    margin: 0;
+    max-width: 420px;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    line-height: 1.55;
+  }
+
+  .hub-offline-actions {
+    margin-top: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+  }
+
   /* ==========================================================================
      Developer Tab · Local OpenAI Loopback Server
      ========================================================================== */
