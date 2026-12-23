@@ -1192,6 +1192,9 @@ const mentionAgentsPopup = document.getElementById("mention-agents-popup");
 const mentionAgentsList = document.getElementById("mention-agents-list");
 const mentionDivisionPills = document.getElementById("mention-division-pills");
 const mentionPopupTitle = document.getElementById("mention-popup-title");
+const contextMentionsPopup = document.getElementById("context-mentions-popup");
+const contextMentionsList = document.getElementById("context-mentions-list");
+const contextPopupTitle = document.getElementById("context-popup-title");
 const chatAutocompleteStatus = document.getElementById("chat-autocomplete-status");
 
 // MCP & Plugins DOM
@@ -3330,9 +3333,9 @@ function updateChatPlaceholderForActiveModel() {
   } else {
     if (imgBanner) imgBanner.classList.add("hidden");
     if (hasVisionModelInstalled()) {
-      chatInput.placeholder = "Ask anything, paste screenshots/images (Ctrl+V), or drop large files to auto-chunk...";
+      chatInput.placeholder = "Ask anything, paste images (Ctrl+V), drop large files, or type @ / #...";
     } else {
-      chatInput.placeholder = "Ask anything, drop large files to auto-chunk, or type @ / for agents and commands...";
+      chatInput.placeholder = "Ask anything, drop large files to auto-chunk, or type @ / # for agents, commands, and context...";
     }
   }
 }
@@ -3493,6 +3496,9 @@ function restoreChatDraftForSession(sessionId) {
   }
   if (mentionAgentsPopup && !chatInput.value.includes("@")) {
     mentionAgentsPopup.classList.add("hidden");
+  }
+  if (contextMentionsPopup && !chatInput.value.includes("#")) {
+    contextMentionsPopup.classList.add("hidden");
   }
 }
 
@@ -4411,6 +4417,470 @@ function setupMentionAutocomplete() {
   });
 }
 
+// 2c. #Context Mentions Autocomplete (Saved RAG Collections & Webpage URLs)
+let activeContextIndex = 0;
+let currentContextRange = null; // { start, end, query }
+
+function detectContextAtCursor(value, cursorPos) {
+  const text = typeof value === "string" ? value : (chatInput ? chatInput.value : "");
+  const pos = typeof cursorPos === "number"
+    ? cursorPos
+    : (chatInput && typeof chatInput.selectionStart === "number" ? chatInput.selectionStart : text.length);
+  const before = text.slice(0, pos);
+  const m = before.match(/(?:^|[\s(\["'])#([^\s]*)$/);
+  if (!m) return null;
+  const hashPos = pos - m[1].length - 1;
+  return { start: hashPos, end: pos, query: m[1] || "" };
+}
+
+function isContextUrlQuery(query) {
+  const q = String(query || "").trim().toLowerCase();
+  return q.startsWith("http://") || q.startsWith("https://") || q.startsWith("www.");
+}
+
+function normalizeContextUrl(query) {
+  const q = String(query || "").trim();
+  if (!q) return "";
+  if (q.toLowerCase().startsWith("www.")) return `https://${q}`;
+  return q;
+}
+
+function toggleRagCollectionById(collectionId) {
+  const cid = String(collectionId || "").trim();
+  if (!cid) return false;
+  if (!Array.isArray(activeRagCollectionIds)) activeRagCollectionIds = [];
+  let isNowActive = false;
+  if (activeRagCollectionIds.includes(cid)) {
+    activeRagCollectionIds = activeRagCollectionIds.filter((id) => id !== cid);
+    isNowActive = false;
+  } else {
+    activeRagCollectionIds.push(cid);
+    isNowActive = true;
+  }
+  if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
+  if (typeof renderRagCollectionsList === "function") renderRagCollectionsList();
+  if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+  return isNowActive;
+}
+
+async function attachUrlToChat(rawUrl) {
+  const normalizedUrl = normalizeContextUrl(rawUrl);
+  if (!normalizedUrl) return false;
+  const pendingList = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
+    : null;
+  const totalCount = (Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0)
+    + (pendingList ? pendingList.length : 0);
+  if (totalCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
+    if (typeof showToast === "function") {
+      showToast(`Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message.`, "warning");
+    }
+    return false;
+  }
+
+  let displayLabel = normalizedUrl.replace(/^https?:\/\//i, "");
+  if (displayLabel.length > 96) {
+    displayLabel = displayLabel.slice(0, 93) + "...";
+  }
+
+  const pendingId = `pending-url-${Date.now()}-${++pendingAttachmentSeq}`;
+  const abortController = typeof AbortController === "function" ? new AbortController() : null;
+  const pendingEntry = {
+    id: pendingId,
+    name: displayLabel,
+    size: 0,
+    size_str: "Webpage",
+    isImage: false,
+    stage: "Fetching webpage...",
+    source: "url",
+    reader: null,
+    abortController,
+    canceled: false,
+  };
+
+  const cleanupPendingEntry = () => {
+    if (pendingList) {
+      const idx = pendingList.findIndex((p) => p && p.id === pendingId);
+      if (idx !== -1) pendingList.splice(idx, 1);
+    }
+    if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+    if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState();
+  };
+
+  if (pendingList) pendingList.push(pendingEntry);
+  if (typeof attachmentInspectorCollapsed !== "undefined") {
+    attachmentInspectorCollapsed = false;
+  }
+  if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
+  if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
+
+  try {
+    const res = await fetch(`${API_BASE}/api/chat/attach_url`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: abortController ? abortController.signal : undefined,
+      body: JSON.stringify({
+        url: normalizedUrl,
+        session_id: (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session",
+        model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
+      }),
+    });
+    let data = {};
+    try {
+      data = await res.json();
+    } catch (_) {
+      data = { success: false, error: `HTTP ${res.status}` };
+    }
+    if (pendingEntry.canceled) {
+      cleanupPendingEntry();
+      return false;
+    }
+    if (res.ok && data && data.success) {
+      if (typeof data.context_window === "number" && data.context_window >= 2048) {
+        serverContextWindow = data.context_window;
+      }
+      const isAutoRag = !!(data.auto_rag && data.rag_doc_id);
+      const estTokens = typeof data.token_estimate === "number"
+        ? data.token_estimate
+        : (typeof data.estimated_tokens === "number"
+          ? data.estimated_tokens
+          : Math.max(1, Math.ceil((data.char_count || 0) / 4)));
+      const attObj = {
+        attachment_id: data.attachment_id || "",
+        session_id: data.session_id || ((typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session"),
+        name: data.display_name || data.filename || displayLabel,
+        url: data.url || normalizedUrl,
+        type: data.type || "txt",
+        mime_type: data.mime_type || "text/plain",
+        size: data.size || 0,
+        size_str: formatBytes(data.size || 0),
+        char_count: data.char_count || 0,
+        estimated_tokens: estTokens,
+        token_estimate: estTokens,
+        truncated: Boolean(data.truncated),
+        truncation_reason: data.truncation_reason || "",
+        total_sheets: null,
+        parsed_sheets: null,
+        sheet_count: 0,
+        page_count: 0,
+        chunk_count: typeof data.chunk_count === "number" ? data.chunk_count : 0,
+        rag_doc_id: data.rag_doc_id || "",
+        auto_rag: isAutoRag,
+        retrieval_mode: data.retrieval_mode || "",
+        fit_mode: data.fit_mode || data.recommended_fit_mode || "inline",
+        recommended_fit_mode: data.recommended_fit_mode || data.fit_mode || "inline",
+        exceeds_window: Boolean(data.exceeds_window),
+        context_window: data.context_window || getActiveModelContextWindow(),
+        thumbnail_url: "",
+        preview_url: data.preview_url || "",
+        vault_saved: Boolean(data.vault_saved || data.attachment_id),
+        content: "",
+        image_base64: null,
+        thumbnail_data_url: "",
+        source: "url",
+        preview: data.preview || "",
+      };
+      currentChatAttachments.push(attObj);
+      if (typeof savePinnedChatAttachments === "function") savePinnedChatAttachments();
+      attachmentInspectorCollapsed = false;
+      cleanupPendingEntry();
+      if (typeof showToast === "function") {
+        const modeNote = isAutoRag
+          ? ` · ${data.chunk_count} section${data.chunk_count === 1 ? "" : "s"} indexed`
+          : ` · ${formatTokenCount(estTokens)} tokens`;
+        showToast(`Attached webpage: ${attObj.name}${modeNote}`, "success");
+      }
+      return true;
+    }
+    cleanupPendingEntry();
+    const errTitle = data && data.code === "INTERNET_DISABLED" ? "Offline Air-Gap" : "Web Attach Failed";
+    if (typeof showToast === "function") {
+      showToast((data && data.error) || `Failed to attach ${displayLabel}`, "error", errTitle);
+    }
+    return false;
+  } catch (err) {
+    cleanupPendingEntry();
+    if (!pendingEntry.canceled && (!err || err.name !== "AbortError")) {
+      if (typeof showToast === "function") {
+        showToast(`Error attaching ${displayLabel}: ${err && err.message ? err.message : String(err)}`, "error");
+      }
+    }
+    return false;
+  }
+}
+
+function setupContextAutocomplete() {
+  const popupEl = document.getElementById("context-mentions-popup");
+  const listEl = document.getElementById("context-mentions-list");
+  if (!popupEl || !listEl || !chatInput) return;
+
+  chatAutocompleteController.register("context", {
+    popupEl,
+    listEl,
+    optionIdPrefix: "context-option",
+    onClose: () => {
+      currentContextRange = null;
+    },
+  });
+
+  function removeCurrentContextToken() {
+    const val = chatInput.value;
+    const range = currentContextRange || detectContextAtCursor(val);
+    if (!range) return;
+    let before = val.slice(0, range.start);
+    let after = val.slice(range.end);
+    if (before.endsWith(" ") && after.startsWith(" ")) {
+      after = after.slice(1);
+    }
+    chatInput.value = before + after;
+    const nextCursor = before.length;
+    if (typeof chatInput.setSelectionRange === "function") {
+      chatInput.setSelectionRange(nextCursor, nextCursor);
+    }
+    if (typeof resizeChatInput === "function") resizeChatInput();
+    if (typeof setChatDraft === "function" && typeof activeSessionId !== "undefined") {
+      setChatDraft(activeSessionId, chatInput.value);
+    }
+  }
+
+  function applyContextOption(optionEl) {
+    if (!optionEl) return;
+    const actionType = optionEl.dataset.contextAction || "";
+    if (actionType === "attach-url") {
+      const targetUrl = optionEl.dataset.url || "";
+      removeCurrentContextToken();
+      chatAutocompleteController.close("context", { restoreFocus: true });
+      currentContextRange = null;
+      if (targetUrl) {
+        attachUrlToChat(targetUrl);
+      }
+      return;
+    }
+    if (actionType === "toggle-collection") {
+      const cid = optionEl.dataset.colId || "";
+      const cname = optionEl.dataset.colName || "collection";
+      const nowActive = toggleRagCollectionById(cid);
+      removeCurrentContextToken();
+      chatAutocompleteController.close("context", { restoreFocus: true });
+      currentContextRange = null;
+      chatAutocompleteController.announce(
+        `${nowActive ? "Activated" : "Deactivated"} collection ${cname}.`,
+        { delayMs: 0 }
+      );
+    }
+  }
+
+  function renderContextList(queryText = "") {
+    const rawQuery = String(queryText || "").trim();
+    const isUrl = isContextUrlQuery(rawQuery);
+    const online = typeof isInternetOnline === "function" ? isInternetOnline() : false;
+
+    if (
+      typeof ragCollectionsLoadedOnce !== "undefined" &&
+      !ragCollectionsLoadedOnce &&
+      typeof ragCollectionsLoading !== "undefined" &&
+      !ragCollectionsLoading &&
+      typeof fetchRagCollections === "function"
+    ) {
+      fetchRagCollections().then(() => {
+        if (chatAutocompleteController.isOpen("context") && currentContextRange) {
+          renderContextList(currentContextRange.query);
+        }
+      });
+    }
+
+    const cols = typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : [];
+    const activeIds = typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)
+      ? activeRagCollectionIds
+      : [];
+    const qLower = rawQuery.toLowerCase();
+    const matchedCols = (isUrl || !qLower)
+      ? cols
+      : cols.filter((c) => String(c && c.name ? c.name : "").toLowerCase().includes(qLower));
+
+    listEl.innerHTML = "";
+    const optionEntries = [];
+
+    if (isUrl) {
+      const normalizedUrl = normalizeContextUrl(rawQuery);
+      if (online) {
+        const urlEl = document.createElement("div");
+        urlEl.setAttribute("role", "option");
+        urlEl.className = "slash-item context-item context-url-item";
+        urlEl.dataset.contextAction = "attach-url";
+        urlEl.dataset.url = normalizedUrl;
+        urlEl.innerHTML = `
+          <div class="context-item-left">
+            <svg class="context-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="2" y1="12" x2="22" y2="12"></line>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+            <span class="context-item-name">Attach web page</span>
+            <span class="context-item-url" title="${escapeHtml(normalizedUrl)}">${escapeHtml(normalizedUrl)}</span>
+          </div>
+          <span class="context-item-badge">Fetch URL</span>
+        `;
+        optionEntries.push(urlEl);
+        listEl.appendChild(urlEl);
+      } else {
+        const noticeEl = document.createElement("div");
+        noticeEl.className = "context-offline-notice";
+        noticeEl.setAttribute("role", "status");
+        noticeEl.innerHTML = `
+          <span class="context-offline-notice-text">Internet access is disabled in Local-Only mode. Enable Online mode to fetch web pages.</span>
+          <button type="button" class="context-offline-action-btn" data-action="context-enable-online">Enable Online...</button>
+        `;
+        const enableBtn = noticeEl.querySelector("[data-action='context-enable-online']");
+        if (enableBtn) {
+          enableBtn.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+          });
+          enableBtn.addEventListener("click", () => {
+            chatAutocompleteController.close("context", { restoreFocus: false });
+            const privacyBtn = document.getElementById("btn-composer-privacy-action");
+            if (privacyBtn && typeof privacyBtn.click === "function") {
+              privacyBtn.click();
+            } else if (typeof openOnlineConsentModal === "function") {
+              openOnlineConsentModal("internet");
+            }
+          });
+        }
+        listEl.appendChild(noticeEl);
+      }
+    }
+
+    if (matchedCols.length > 0) {
+      const sectionLabel = document.createElement("div");
+      sectionLabel.className = "context-section-label";
+      sectionLabel.textContent = "Saved Collections";
+      listEl.appendChild(sectionLabel);
+
+      matchedCols.forEach((col) => {
+        const isActive = activeIds.includes(col.id);
+        const fileCount = Number(col.file_count || 0);
+        const fileLabel = `(${fileCount} ${fileCount === 1 ? "file" : "files"})`;
+        const rowEl = document.createElement("div");
+        rowEl.setAttribute("role", "option");
+        rowEl.className = "slash-item context-item context-collection-item";
+        rowEl.dataset.contextAction = "toggle-collection";
+        rowEl.dataset.colId = String(col.id || "");
+        rowEl.dataset.colName = String(col.name || "");
+        rowEl.innerHTML = `
+          <div class="context-item-left">
+            <svg class="context-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span class="context-item-name">${escapeHtml(col.name || "Untitled Collection")}</span>
+            <span class="context-item-meta">${escapeHtml(fileLabel)}</span>
+          </div>
+          ${isActive ? `<span class="context-active-badge">&#10003; Active</span>` : ""}
+        `;
+        optionEntries.push(rowEl);
+        listEl.appendChild(rowEl);
+      });
+    } else if (!isUrl) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "slash-item empty";
+      emptyEl.textContent = cols.length === 0
+        ? "No saved collections yet. Paste #https://... to attach a webpage."
+        : "No matching collections. Type #https://... to attach a webpage.";
+      listEl.appendChild(emptyEl);
+    }
+
+    optionEntries.forEach((optEl, idx) => {
+      optEl.id = chatAutocompleteController.getOptionId("context", idx);
+      optEl.setAttribute("aria-selected", idx === 0 ? "true" : "false");
+      optEl.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        applyContextOption(optEl);
+      });
+      optEl.addEventListener("mouseenter", () => {
+        chatAutocompleteController.setActiveIndex("context", idx, { scroll: false });
+        activeContextIndex = idx;
+      });
+    });
+
+    if (optionEntries.length > 0) {
+      let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("context"), optionEntries.length - 1);
+      if (nextIdx < 0) nextIdx = 0;
+      chatAutocompleteController.setActiveIndex("context", nextIdx, { sync: false });
+      activeContextIndex = nextIdx;
+      chatAutocompleteController.syncActiveItem("context", { scroll: false });
+    } else {
+      chatAutocompleteController.setActiveIndex("context", 0, { sync: true, scroll: false });
+      activeContextIndex = 0;
+    }
+
+    const totalMatches = optionEntries.length;
+    if (isUrl && !online) {
+      chatAutocompleteController.announce(
+        `Internet access disabled. ${matchedCols.length} saved ${matchedCols.length === 1 ? "collection" : "collections"} available.`
+      );
+    } else if (totalMatches > 0) {
+      chatAutocompleteController.announce(
+        `${totalMatches} context ${totalMatches === 1 ? "option" : "options"} available.`
+      );
+    } else {
+      chatAutocompleteController.announce("No matching collections.");
+    }
+  }
+
+  function refreshContextPopup() {
+    const det = detectContextAtCursor();
+    if (det) {
+      currentContextRange = det;
+      chatAutocompleteController.setActiveIndex("context", 0, { sync: false });
+      activeContextIndex = 0;
+      chatAutocompleteController.open("context");
+      renderContextList(det.query);
+    } else {
+      currentContextRange = null;
+      chatAutocompleteController.close("context");
+    }
+  }
+
+  chatInput.addEventListener("input", refreshContextPopup);
+  chatInput.addEventListener("click", refreshContextPopup);
+  chatInput.addEventListener("keydown", (e) => {
+    if (!chatAutocompleteController.isOpen("context")) return;
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      chatAutocompleteController.close("context", { restoreFocus: true });
+      return;
+    }
+
+    const items = chatAutocompleteController.getOptions("context");
+    if (!items.length) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        chatAutocompleteController.close("context");
+      }
+      return;
+    }
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      chatAutocompleteController.moveActive("context", 1);
+      activeContextIndex = chatAutocompleteController.getActiveIndex("context");
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      chatAutocompleteController.moveActive("context", -1);
+      activeContextIndex = chatAutocompleteController.getActiveIndex("context");
+    } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+      const activeEl = chatAutocompleteController.getActiveOption("context");
+      if (activeEl) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        applyContextOption(activeEl);
+      }
+    }
+  });
+}
+
 function formatBytes(bytes) {
   if (!bytes || bytes === 0) return "0 B";
   const k = 1024;
@@ -4557,6 +5027,9 @@ function getAttachmentThumbnailUrl(att) {
 }
 
 function getAttachmentTypeIconSvg(att) {
+  if (att && att.source === "url") {
+    return `<svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path></svg>`;
+  }
   const ext = String(att?.type || (att?.name || "").split(".").pop() || "").toLowerCase();
   if (ext === "xlsx" || ext === "xls" || ext === "csv") {
     return `<svg class="att-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="3" y1="9" x2="21" y2="9"></line><line x1="3" y1="15" x2="21" y2="15"></line><line x1="9" y1="3" x2="9" y2="21"></line></svg>`;
@@ -15424,6 +15897,7 @@ function setupChat() {
   setupSlashCommands();
   setupPromptsDrawer();
   setupMentionAutocomplete();
+  setupContextAutocomplete();
   setupPcControlBar();
   initSkillDistillModal();
   updateChatPlaceholderForActiveModel();
@@ -15851,7 +16325,8 @@ function setupChat() {
   chatInput.addEventListener("keydown", (e) => {
     const slashOpen = slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden");
     const mentionOpen = mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden");
-    if (slashOpen || mentionOpen) return;
+    const contextOpen = contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden");
+    if (slashOpen || mentionOpen || contextOpen) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       chatForm.dispatchEvent(new Event("submit"));
@@ -42909,6 +43384,7 @@ function hasOpenOverlayForEscape() {
   if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.hasOpenOverlay()) return true;
   if (isElementVisibleOverlay(slashCommandsPopup)) return true;
   if (isElementVisibleOverlay(mentionAgentsPopup)) return true;
+  if (isElementVisibleOverlay(contextMentionsPopup)) return true;
   if (isElementVisibleOverlay(document.getElementById("custom-model-menu"))) return true;
   if (isElementVisibleOverlay(document.getElementById("engine-health-popover"))) return true;
   if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
