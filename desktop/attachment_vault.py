@@ -1046,7 +1046,9 @@ def _tokenize_pdf_content_stream(
 
     raw_text = "".join(out_parts)
     # Clean excess horizontal whitespace while preserving line breaks
-    cleaned_lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in raw_text.splitlines()]
+    cleaned_lines = [
+        re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in raw_text.splitlines()
+    ]
     return "\n".join(ln for ln in cleaned_lines if ln).strip(), saw_binary_cid
 
 
@@ -1217,11 +1219,19 @@ def _parse_pdf_structured(
                             f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
                         )
                     sections.append(
-                        {"title": f"Page {page_num}", "page": page_num, "text": page_text}
+                        {
+                            "title": f"Page {page_num}",
+                            "page": page_num,
+                            "text": page_text,
+                        }
                     )
                     parts.append(f"=== Page {page_num} ===\n{page_text}")
             if parts:
-                return "\n\n".join(parts).strip(), sections, max(page_marker_count, len(page_objs))
+                return (
+                    "\n\n".join(parts).strip(),
+                    sections,
+                    max(page_marker_count, len(page_objs)),
+                )
 
     # 3. Pure-Python stream-order fallback preserving cumulative decompression & stream bounds
     sections = []

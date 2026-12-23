@@ -1129,10 +1129,10 @@ try:
         get_attachment_vault,
     )
     from desktop.attachment_vault import (
-        estimate_tokens as _vault_estimate_tokens,
+        _parse_pdf_structured as _vault_parse_pdf_structured,
     )
     from desktop.attachment_vault import (
-        _parse_pdf_structured as _vault_parse_pdf_structured,
+        estimate_tokens as _vault_estimate_tokens,
     )
     from desktop.attachment_vault import (
         parse_document_full as _vault_parse_document_full,
@@ -1155,10 +1155,10 @@ except ImportError:
         get_attachment_vault,
     )
     from attachment_vault import (  # type: ignore
-        estimate_tokens as _vault_estimate_tokens,
+        _parse_pdf_structured as _vault_parse_pdf_structured,
     )
     from attachment_vault import (  # type: ignore
-        _parse_pdf_structured as _vault_parse_pdf_structured,
+        estimate_tokens as _vault_estimate_tokens,
     )
     from attachment_vault import (  # type: ignore
         parse_document_full as _vault_parse_document_full,

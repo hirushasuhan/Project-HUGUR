@@ -598,10 +598,22 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
             b"3 0 obj\n<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents 9 0 R>>\nendobj\n"
             b"4 0 obj\n<</Font<</f0 5 0 R/f1 7 0 R>>>>\nendobj\n"
             b"5 0 obj\n<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 6 0 R>>\nendobj\n"
-            b"6 0 obj\n<</Length " + str(len(cmap_bfchar)).encode() + b"/Filter/FlateDecode>>\nstream\n" + cmap_bfchar + b"\nendstream\nendobj\n"
+            b"6 0 obj\n<</Length "
+            + str(len(cmap_bfchar)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + cmap_bfchar
+            + b"\nendstream\nendobj\n"
             b"7 0 obj\n<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 8 0 R>>\nendobj\n"
-            b"8 0 obj\n<</Length " + str(len(cmap_bfrange)).encode() + b"/Filter/FlateDecode>>\nstream\n" + cmap_bfrange + b"\nendstream\nendobj\n"
-            b"9 0 obj\n<</Length " + str(len(content_stream)).encode() + b"/Filter/FlateDecode>>\nstream\n" + content_stream + b"\nendstream\nendobj\n"
+            b"8 0 obj\n<</Length "
+            + str(len(cmap_bfrange)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + cmap_bfrange
+            + b"\nendstream\nendobj\n"
+            b"9 0 obj\n<</Length "
+            + str(len(content_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + content_stream
+            + b"\nendstream\nendobj\n"
             b"%%EOF\n"
         )
         with patch.dict(sys.modules, {"pypdf": None}):
@@ -633,7 +645,11 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
             b"%PDF-1.4\n"
             b"1 0 obj\n<</Type/Page/Resources<</Font<</f0 2 0 R>>>>/Contents 3 0 R>>\nendobj\n"
             b"2 0 obj\n<</Type/Font/Subtype/Type0/Encoding/Identity-H>>\nendobj\n"
-            b"3 0 obj\n<</Length " + str(len(content_stream)).encode() + b"/Filter/FlateDecode>>\nstream\n" + content_stream + b"\nendstream\nendobj\n"
+            b"3 0 obj\n<</Length "
+            + str(len(content_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + content_stream
+            + b"\nendstream\nendobj\n"
             b"%%EOF\n"
         )
         with patch.dict(sys.modules, {"pypdf": None}):
@@ -643,14 +659,24 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
 
     def test_negative_control_pdf_tounicode_bomb_and_bfrange_span_capped(self):
         """Oversized /ToUnicode CMap stream raises VaultSecurityError and huge bfrange spans stay capped."""
-        bomb_cmap = zlib.compress(b" " * (64 * 1024) + b"beginbfchar endbfchar", level=9)
+        bomb_cmap = zlib.compress(
+            b" " * (64 * 1024) + b"beginbfchar endbfchar", level=9
+        )
         content_stream = zlib.compress(b"BT /f0 12 Tf (hi) Tj ET\n", level=9)
         pdf_bytes = (
             b"%PDF-1.4\n"
             b"1 0 obj\n<</Type/Page/Resources<</Font<</f0 2 0 R>>>>/Contents 4 0 R>>\nendobj\n"
             b"2 0 obj\n<</Type/Font/Subtype/Type0/ToUnicode 3 0 R>>\nendobj\n"
-            b"3 0 obj\n<</Length " + str(len(bomb_cmap)).encode() + b"/Filter/FlateDecode>>\nstream\n" + bomb_cmap + b"\nendstream\nendobj\n"
-            b"4 0 obj\n<</Length " + str(len(content_stream)).encode() + b"/Filter/FlateDecode>>\nstream\n" + content_stream + b"\nendstream\nendobj\n"
+            b"3 0 obj\n<</Length "
+            + str(len(bomb_cmap)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + bomb_cmap
+            + b"\nendstream\nendobj\n"
+            b"4 0 obj\n<</Length "
+            + str(len(content_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + content_stream
+            + b"\nendstream\nendobj\n"
             b"%%EOF\n"
         )
         with patch.dict(sys.modules, {"pypdf": None}):
