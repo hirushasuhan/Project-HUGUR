@@ -17,10 +17,100 @@
   "use strict";
 
   const AUTO_OPEN_STORAGE_KEY = "hugur_artifact_preview_auto_open";
+  const MAX_DIAGNOSTICS_PER_RENDER = 50;
+  let _renderTokenSeq = 0;
 
   // Strict local-only CSP: blocks outbound network & nested frames, permits inline scripts/styles & data: images.
   const STRICT_PREVIEW_CSP =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';";
+
+  function _createRenderToken() {
+    _renderTokenSeq += 1;
+    try {
+      if (global.crypto && typeof global.crypto.getRandomValues === "function") {
+        const buf = new Uint32Array(2);
+        global.crypto.getRandomValues(buf);
+        return `rt-${_renderTokenSeq}-${buf[0].toString(16)}${buf[1].toString(16)}`;
+      }
+    } catch (_) {}
+    return `rt-${_renderTokenSeq}-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
+  }
+
+  function _truncateDiagnosticText(val, maxLen) {
+    const str = String(val == null ? "" : val).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ").trim();
+    if (!maxLen || str.length <= maxLen) return str;
+    return str.slice(0, Math.max(0, maxLen - 1)) + "\u2026";
+  }
+
+  function _getHostTheme() {
+    if (
+      typeof document !== "undefined" &&
+      document.documentElement &&
+      document.documentElement.getAttribute("data-theme") === "light"
+    ) {
+      return "light";
+    }
+    return "dark";
+  }
+
+  function _buildPreviewBridgeScript(renderToken) {
+    const tokenJson = JSON.stringify(String(renderToken || ""));
+    // Single-line IIFE injected directly after host CSP meta tag to avoid shifting user line numbers.
+    const body =
+      `(function(){var T=${tokenJson},N=0,M=120;` +
+      `function tr(s,n){s=String(s==null?"":s).trim();return s.length>n?s.slice(0,n-1)+"\\u2026":s;}` +
+      `function post(p){if(N>=M)return;N+=1;p.type="hugur-preview-diagnostic";p.token=T;try{window.parent.postMessage(p,"*");}catch(_){}}` +
+      `window.addEventListener("securitypolicyviolation",function(e){` +
+      `var d=tr((e&&(e.effectiveDirective||e.violatedDirective))||"policy",80);` +
+      `var u=tr((e&&e.blockedURI)||"inline",240);` +
+      `post({kind:"csp",directive:d,blockedUri:u,lineNumber:e&&typeof e.lineNumber==="number"?e.lineNumber:0,columnNumber:e&&typeof e.columnNumber==="number"?e.columnNumber:0,message:tr("CSP "+d+" blocked "+u,320)});` +
+      `},true);` +
+      `window.addEventListener("error",function(e){` +
+      `if(!e)return;` +
+      `var err=e.error,raw=e.message||(err&&err.message)||"Script error";` +
+      `if(err&&err.name&&String(raw).indexOf(err.name)===-1){raw=err.name+": "+raw;}` +
+      `post({kind:"error",message:tr(raw,320),lineNumber:typeof e.lineno==="number"?e.lineno:0,columnNumber:typeof e.colno==="number"?e.colno:0});` +
+      `},false);` +
+      `window.addEventListener("unhandledrejection",function(e){` +
+      `var r=e&&e.reason,msg="",ln=0;` +
+      `if(r instanceof Error){msg=(r.name?r.name+": ":"")+(r.message||"Unhandled promise rejection");var st=String(r.stack||"").match(/:(\\d+):\\d+/);if(st)ln=parseInt(st[1],10)||0;}` +
+      `else if(typeof r==="string"){msg=r;}` +
+      `else{try{msg=JSON.stringify(r);}catch(_){msg=String(r);}}` +
+      `post({kind:"unhandledrejection",message:tr(msg||"Unhandled promise rejection",320),lineNumber:ln,columnNumber:0});` +
+      `},false);` +
+      `window.addEventListener("message",function(ev){` +
+      `if(ev.source!==window.parent)return;` +
+      `var d=ev&&ev.data;if(!d||d.type!=="hugur-preview-theme")return;` +
+      `if(T&&d.token&&d.token!==T)return;` +
+      `var light=d.theme==="light",root=document.documentElement;` +
+      `if(!root)return;` +
+      `root.setAttribute("data-theme",light?"light":"dark");` +
+      `root.style.colorScheme=light?"light":"dark";` +
+      `root.style.setProperty("--hugur-preview-bg",light?"#ffffff":"#050505");` +
+      `root.style.setProperty("--hugur-preview-fg",light?"#111111":"#e5e5e5");` +
+      `root.style.setProperty("--hugur-svg-bg",light?"#f7f7f7":"#0a0a0a");` +
+      `root.style.setProperty("--hugur-svg-grid",light?"rgba(0,0,0,0.06)":"rgba(255,255,255,0.05)");` +
+      `});` +
+      `})();`;
+    return `<script data-hugur-bridge="1">${body}</script>`;
+  }
+
+  function _injectPreviewBridge(htmlWithCsp, renderToken) {
+    const htmlStr = String(htmlWithCsp || "");
+    const bridgeTag = _buildPreviewBridgeScript(renderToken);
+    const cspMetaRe = /<meta\b[^>]*http-equiv\s*=\s*(?:"Content-Security-Policy"|'Content-Security-Policy'|Content-Security-Policy)[^>]*>/i;
+    const match = cspMetaRe.exec(htmlStr);
+    if (match) {
+      const insertAt = match.index + match[0].length;
+      return htmlStr.slice(0, insertAt) + bridgeTag + htmlStr.slice(insertAt);
+    }
+    const headMatch = /<head\b[^>]*>/i.exec(htmlStr);
+    if (headMatch) {
+      const insertAt = headMatch.index + headMatch[0].length;
+      return htmlStr.slice(0, insertAt) + bridgeTag + htmlStr.slice(insertAt);
+    }
+    return bridgeTag + htmlStr;
+  }
 
   function _normalizeCspHeader(cspHeader) {
     if (typeof cspHeader !== "string") return STRICT_PREVIEW_CSP;
@@ -371,24 +461,26 @@
     const hasDocShell = /<html[\s>]/i.test(rawHtml) || /<!doctype\s+html/i.test(rawHtml);
 
     if (!hasDocShell) {
-      const isDark =
-        typeof document !== "undefined" &&
-        document.documentElement &&
-        document.documentElement.getAttribute("data-theme") !== "light";
+      const isDark = _getHostTheme() !== "light";
       const baseReset = `<style>
+:root {
+  color-scheme: ${isDark ? "dark" : "light"};
+  --hugur-preview-bg: ${isDark ? "#050505" : "#ffffff"};
+  --hugur-preview-fg: ${isDark ? "#e5e5e5" : "#111111"};
+}
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
   margin: 0;
   padding: 16px;
   min-height: 100%;
-  background: ${isDark ? "#050505" : "#ffffff"};
-  color: ${isDark ? "#e5e5e5" : "#111111"};
+  background: var(--hugur-preview-bg);
+  color: var(--hugur-preview-fg);
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 </style>`;
       return [
         "<!DOCTYPE html>",
-        '<html lang="en">',
+        `<html lang="en" data-theme="${isDark ? "dark" : "light"}">`,
         "<head>",
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -431,18 +523,20 @@ html, body {
 
   function buildSvgPreviewDocument(svgCode) {
     const cleanSvg = String(svgCode || "").trim();
-    const isDark =
-      typeof document !== "undefined" &&
-      document.documentElement &&
-      document.documentElement.getAttribute("data-theme") !== "light";
+    const isDark = _getHostTheme() !== "light";
     const bg = isDark ? "#0a0a0a" : "#f7f7f7";
     const grid = isDark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.06)";
     return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="${isDark ? "dark" : "light"}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
+  :root {
+    color-scheme: ${isDark ? "dark" : "light"};
+    --hugur-svg-bg: ${bg};
+    --hugur-svg-grid: ${grid};
+  }
   *, *::before, *::after { box-sizing: border-box; }
   html, body {
     margin: 0;
@@ -450,10 +544,10 @@ html, body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background-color: ${bg};
+    background-color: var(--hugur-svg-bg);
     background-image:
-      linear-gradient(to right, ${grid} 1px, transparent 1px),
-      linear-gradient(to bottom, ${grid} 1px, transparent 1px);
+      linear-gradient(to right, var(--hugur-svg-grid) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--hugur-svg-grid) 1px, transparent 1px);
     background-size: 20px 20px;
     user-select: none;
   }
@@ -566,18 +660,23 @@ html, body {
 </html>`;
   }
 
-  function buildPreviewSrcdoc(artifact) {
+  function buildPreviewSrcdoc(artifact, opts) {
     if (!artifact) return "";
+    const options = opts || {};
+    const renderToken = typeof options.renderToken === "string" ? options.renderToken : "";
+    let withCsp = "";
     if (artifact.kind === "svg") {
       const wrapped = buildSvgPreviewDocument(artifact.sourceCode || "");
-      return _injectCspMeta(wrapped, STRICT_PREVIEW_CSP);
+      withCsp = _injectCspMeta(wrapped, STRICT_PREVIEW_CSP);
+    } else {
+      const bundled = bundleHtmlDocument(
+        artifact.sourceCode || "",
+        artifact.cssBlocks || [],
+        artifact.jsBlocks || []
+      );
+      withCsp = _injectCspMeta(bundled, STRICT_PREVIEW_CSP);
     }
-    const bundled = bundleHtmlDocument(
-      artifact.sourceCode || "",
-      artifact.cssBlocks || [],
-      artifact.jsBlocks || []
-    );
-    return _injectCspMeta(bundled, STRICT_PREVIEW_CSP);
+    return _injectPreviewBridge(withCsp, renderToken);
   }
 
   /**
@@ -653,11 +752,19 @@ html, body {
     _svgScale: 1,
     _initialized: false,
     _resizeObserver: null,
+    _themeObserver: null,
     _lastTriggerEl: null,
+    _renderToken: "",
+    _renderedTheme: "dark",
+    _diagnostics: [],
+    _diagnosticsExpanded: false,
+    _diagnosticsDismissed: false,
+    _copyResetTimer: null,
 
     _normalizeCspHeader,
     _injectCspMeta,
     _injectCspMetaTokenizer,
+    _injectPreviewBridge,
     _isPreviewableLang,
     bundleHtmlDocument,
     buildSvgPreviewDocument,
@@ -718,6 +825,7 @@ html, body {
       const versionSelect = document.getElementById("preview-version-select");
       const tabPreview = document.getElementById("btn-preview-tab-live");
       const tabSource = document.getElementById("btn-preview-tab-source");
+      const btnCopy = document.getElementById("btn-preview-copy");
       const btnReload = document.getElementById("btn-preview-reload");
       const btnFullscreen = document.getElementById("btn-preview-fullscreen");
       const btnDownload = document.getElementById("btn-preview-download");
@@ -725,6 +833,10 @@ html, body {
       const btnZoomOut = document.getElementById("btn-preview-svg-zoom-out");
       const btnZoomReset = document.getElementById("btn-preview-svg-zoom-reset");
       const chkAutoOpen = document.getElementById("chk-auto-open-preview");
+      const btnDiagToggle = document.getElementById("btn-preview-diagnostics-toggle");
+      const btnDiagSource = document.getElementById("btn-preview-diagnostics-source");
+      const btnDiagDismiss = document.getElementById("btn-preview-diagnostics-dismiss");
+      const frame = document.getElementById("artifact-preview-iframe");
 
       if (btnToggle) {
         btnToggle.addEventListener("click", () => {
@@ -750,6 +862,9 @@ html, body {
       if (tabSource) {
         tabSource.addEventListener("click", () => this.setTab("source"));
       }
+      if (btnCopy) {
+        btnCopy.addEventListener("click", () => this.copyCurrent());
+      }
       if (btnReload) {
         btnReload.addEventListener("click", () => this.reloadCurrent());
       }
@@ -758,6 +873,28 @@ html, body {
       }
       if (btnDownload) {
         btnDownload.addEventListener("click", () => this.downloadCurrent());
+      }
+      if (btnDiagToggle) {
+        btnDiagToggle.addEventListener("click", () => {
+          this._diagnosticsExpanded = !this._diagnosticsExpanded;
+          this._renderDiagnosticsBanner();
+        });
+      }
+      if (btnDiagSource) {
+        btnDiagSource.addEventListener("click", () => this.setTab("source"));
+      }
+      if (btnDiagDismiss) {
+        btnDiagDismiss.addEventListener("click", () => {
+          this._diagnosticsDismissed = true;
+          this._renderDiagnosticsBanner();
+        });
+      }
+      if (frame) {
+        frame.addEventListener("load", () => {
+          if (this._isOpen && this.getActiveArtifact() && _getHostTheme() !== this._renderedTheme) {
+            this._syncPreviewTheme();
+          }
+        });
       }
       if (btnZoomIn) {
         btnZoomIn.addEventListener("click", () => this._sendSvgZoom("in"));
@@ -818,8 +955,22 @@ html, body {
           if (zoomLabel) {
             zoomLabel.textContent = `${Math.round(clamped * 100)}%`;
           }
+          return;
+        }
+        if (msg.type === "hugur-preview-diagnostic") {
+          this._handleDiagnosticMessage(msg);
         }
       });
+
+      if (typeof global.MutationObserver === "function" && document.documentElement) {
+        this._themeObserver = new global.MutationObserver(() => {
+          this._syncPreviewTheme();
+        });
+        this._themeObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-theme"],
+        });
+      }
 
       const stage = document.getElementById("artifact-preview-stage");
       if (stage && typeof global.ResizeObserver === "function") {
@@ -831,6 +982,163 @@ html, body {
 
       this._syncHeaderBadge();
       this._renderDrawerState();
+    },
+
+    _announceStatus(text) {
+      const liveEl = document.getElementById("artifact-preview-status-live");
+      if (!liveEl) return;
+      liveEl.textContent = "";
+      liveEl.textContent = String(text || "");
+    },
+
+    _syncPreviewTheme() {
+      const theme = _getHostTheme();
+      this._renderedTheme = theme;
+      if (!this._isOpen || !this.getActiveArtifact()) return;
+      const frame = document.getElementById("artifact-preview-iframe");
+      if (!frame || !frame.contentWindow) return;
+      try {
+        frame.contentWindow.postMessage(
+          { type: "hugur-preview-theme", theme, token: this._renderToken },
+          "*"
+        );
+      } catch (_) {}
+    },
+
+    _resetDiagnostics() {
+      this._diagnostics = [];
+      this._diagnosticsExpanded = false;
+      this._diagnosticsDismissed = false;
+      this._renderDiagnosticsBanner();
+    },
+
+    _handleDiagnosticMessage(msg) {
+      if (!this._renderToken || typeof msg.token !== "string" || msg.token !== this._renderToken) {
+        return;
+      }
+      const kind = msg.kind;
+      if (kind !== "csp" && kind !== "error" && kind !== "unhandledrejection") {
+        return;
+      }
+
+      if (kind === "csp") {
+        const directive = _truncateDiagnosticText(msg.directive || "policy", 80) || "policy";
+        const blockedUri = _truncateDiagnosticText(msg.blockedUri || "resource", 240) || "resource";
+        const existing = this._diagnostics.find(
+          (entry) =>
+            entry.kind === "csp" &&
+            entry.directive === directive &&
+            entry.blockedUri === blockedUri
+        );
+        if (existing) {
+          existing.count += 1;
+          this._renderDiagnosticsBanner();
+          return;
+        }
+        if (this._diagnostics.length >= MAX_DIAGNOSTICS_PER_RENDER) {
+          return;
+        }
+        this._diagnostics.push({
+          kind: "csp",
+          directive,
+          blockedUri,
+          message: `CSP ${directive} blocked ${blockedUri}`,
+          lineNumber: Math.max(0, Number(msg.lineNumber) || 0),
+          count: 1,
+        });
+        this._renderDiagnosticsBanner();
+        return;
+      }
+
+      if (this._diagnostics.length >= MAX_DIAGNOSTICS_PER_RENDER) {
+        return;
+      }
+      const rawMessage = _truncateDiagnosticText(
+        msg.message || (kind === "unhandledrejection" ? "Unhandled promise rejection" : "Script error"),
+        320
+      );
+      const lineNumber = Math.max(0, Number(msg.lineNumber) || 0);
+      this._diagnostics.push({
+        kind,
+        directive: "",
+        blockedUri: "",
+        message: rawMessage,
+        lineNumber,
+        count: 1,
+      });
+      this._renderDiagnosticsBanner();
+    },
+
+    _formatDiagnosticSummary() {
+      let cspCount = 0;
+      let scriptErrorCount = 0;
+      for (const entry of this._diagnostics) {
+        if (entry.kind === "csp") {
+          cspCount += 1;
+        } else {
+          scriptErrorCount += 1;
+        }
+      }
+      const parts = [];
+      if (cspCount > 0) {
+        parts.push(
+          `${cspCount} external ${cspCount === 1 ? "resource" : "resources"} blocked by local-only sandbox`
+        );
+      }
+      if (scriptErrorCount > 0) {
+        parts.push(`${scriptErrorCount} script ${scriptErrorCount === 1 ? "error" : "errors"}`);
+      }
+      return parts.join(" \u00b7 ");
+    },
+
+    _formatDiagnosticLine(entry) {
+      if (entry.kind === "csp") {
+        const suffix = entry.count > 1 ? ` (\u00d7${entry.count})` : "";
+        return `CSP ${entry.directive} blocked ${entry.blockedUri}${suffix}`;
+      }
+      const prefix = entry.kind === "unhandledrejection" ? "Unhandled rejection: " : "Runtime ";
+      const lineSuffix = entry.lineNumber > 0 ? ` (line ${entry.lineNumber})` : "";
+      return `${prefix}${entry.message}${lineSuffix}`;
+    },
+
+    _renderDiagnosticsBanner() {
+      const banner = document.getElementById("artifact-preview-diagnostics");
+      const summaryEl = document.getElementById("artifact-preview-diagnostics-summary");
+      const toggleBtn = document.getElementById("btn-preview-diagnostics-toggle");
+      const listEl = document.getElementById("artifact-preview-diagnostics-list");
+      if (!banner) return;
+
+      const hasArtifact = !!this.getActiveArtifact();
+      const shouldShow = hasArtifact && this._diagnostics.length > 0 && !this._diagnosticsDismissed;
+      banner.classList.toggle("hidden", !shouldShow);
+
+      if (!shouldShow) {
+        if (toggleBtn) toggleBtn.setAttribute("aria-expanded", "false");
+        if (listEl) {
+          listEl.classList.add("hidden");
+          listEl.replaceChildren();
+        }
+        return;
+      }
+
+      if (summaryEl) {
+        summaryEl.textContent = this._formatDiagnosticSummary();
+      }
+      if (toggleBtn) {
+        toggleBtn.setAttribute("aria-expanded", this._diagnosticsExpanded ? "true" : "false");
+      }
+      if (listEl) {
+        listEl.classList.toggle("hidden", !this._diagnosticsExpanded);
+        listEl.replaceChildren();
+        for (const entry of this._diagnostics) {
+          const li = document.createElement("li");
+          if (entry.kind !== "csp") {
+            li.className = "is-runtime-error";
+          }
+          li.textContent = this._formatDiagnosticLine(entry);
+          listEl.appendChild(li);
+        }
+      }
     },
 
     _updateViewportDimensions() {
@@ -1119,13 +1427,98 @@ html, body {
       const frame = document.getElementById("artifact-preview-iframe");
       if (!frame) return;
       this._svgScale = 1;
-      const srcdoc = buildPreviewSrcdoc(artifact);
+      this._renderToken = _createRenderToken();
+      this._renderedTheme = _getHostTheme();
+      this._resetDiagnostics();
+      const srcdoc = buildPreviewSrcdoc(artifact, { renderToken: this._renderToken });
       // Force reload even when srcdoc string is identical
       frame.setAttribute("sandbox", "allow-scripts");
       frame.srcdoc = "";
       frame.srcdoc = srcdoc;
       const zoomLabel = document.getElementById("preview-svg-zoom-label");
       if (zoomLabel) zoomLabel.textContent = "100%";
+    },
+
+    _fallbackCopyText(text) {
+      if (typeof document === "undefined" || !document.body) return false;
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      let ok = false;
+      try {
+        ta.focus();
+        ta.select();
+        ok = typeof document.execCommand === "function" && document.execCommand("copy");
+      } catch (_) {
+        ok = false;
+      } finally {
+        try {
+          document.body.removeChild(ta);
+        } catch (_) {}
+      }
+      return ok;
+    },
+
+    _onCopySuccess() {
+      const btnCopy = document.getElementById("btn-preview-copy");
+      if (btnCopy) {
+        if (this._copyResetTimer) {
+          clearTimeout(this._copyResetTimer);
+          this._copyResetTimer = null;
+        }
+        btnCopy.textContent = "Copied";
+        btnCopy.classList.add("copied");
+        this._copyResetTimer = setTimeout(() => {
+          btnCopy.textContent = "Copy";
+          btnCopy.classList.remove("copied");
+          this._copyResetTimer = null;
+        }, 1800);
+      }
+      this._announceStatus("Copied bundled source to clipboard");
+      if (typeof global.showToast === "function") {
+        global.showToast("Copied bundled source to clipboard", "success");
+      }
+    },
+
+    copyCurrent() {
+      const artifact = this.getActiveArtifact();
+      if (!artifact) return Promise.resolve(false);
+      const content = artifact.downloadCode || artifact.sourceCode || "";
+      if (!content) return Promise.resolve(false);
+
+      const nav = global.navigator;
+      if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+        return Promise.resolve()
+          .then(() => nav.clipboard.writeText(content))
+          .then(() => {
+            this._onCopySuccess();
+            return true;
+          })
+          .catch(() => {
+            if (this._fallbackCopyText(content)) {
+              this._onCopySuccess();
+              return true;
+            }
+            if (typeof global.showToast === "function") {
+              global.showToast("Could not copy source to clipboard", "error");
+            }
+            return false;
+          });
+      }
+
+      if (this._fallbackCopyText(content)) {
+        this._onCopySuccess();
+        return Promise.resolve(true);
+      }
+      if (typeof global.showToast === "function") {
+        global.showToast("Could not copy source to clipboard", "error");
+      }
+      return Promise.resolve(false);
     },
 
     downloadCurrent() {
@@ -1204,6 +1597,7 @@ html, body {
       const versionSelect = document.getElementById("preview-version-select");
       const frame = document.getElementById("artifact-preview-iframe");
       const sourceCodeEl = document.getElementById("artifact-preview-source-code");
+      const btnCopy = document.getElementById("btn-preview-copy");
       const btnReload = document.getElementById("btn-preview-reload");
       const btnDownload = document.getElementById("btn-preview-download");
       const zoomLabel = document.getElementById("preview-svg-zoom-label");
@@ -1232,20 +1626,26 @@ html, body {
       if (titleEl) {
         titleEl.textContent = artifact ? `Preview \u00b7 ${artifact.filename}` : "Preview";
       }
+      if (btnCopy) btnCopy.disabled = !artifact;
       if (btnReload) btnReload.disabled = !artifact;
       if (btnDownload) btnDownload.disabled = !artifact;
       if (zoomLabel) zoomLabel.textContent = "100%";
 
+      this._resetDiagnostics();
+
       if (artifact) {
+        this._renderToken = _createRenderToken();
+        this._renderedTheme = _getHostTheme();
         if (sourceCodeEl) {
           sourceCodeEl.textContent = artifact.downloadCode || artifact.sourceCode || "";
         }
         if (frame) {
           // Enforce sandbox attribute strictly on every render (never allow-same-origin / allow-top-navigation)
           frame.setAttribute("sandbox", "allow-scripts");
-          frame.srcdoc = buildPreviewSrcdoc(artifact);
+          frame.srcdoc = buildPreviewSrcdoc(artifact, { renderToken: this._renderToken });
         }
       } else {
+        this._renderToken = "";
         if (sourceCodeEl) sourceCodeEl.textContent = "";
         if (frame) {
           frame.setAttribute("sandbox", "allow-scripts");
@@ -1254,6 +1654,7 @@ html, body {
       }
 
       this._renderTabVisibility();
+      this._renderDiagnosticsBanner();
       this._updateViewportDimensions();
     },
   };

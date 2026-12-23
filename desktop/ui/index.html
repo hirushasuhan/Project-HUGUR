@@ -1178,12 +1178,28 @@
                 <button type="button" id="btn-preview-svg-zoom-in" class="preview-toolbar-btn preview-zoom-btn" title="Zoom in SVG" aria-label="Zoom in SVG">+</button>
               </div>
               <div class="preview-toolbar-actions">
+                <button type="button" id="btn-preview-copy" class="preview-toolbar-btn" title="Copy bundled source code" disabled>Copy</button>
                 <button type="button" id="btn-preview-reload" class="preview-toolbar-btn" title="Reload preview iframe" disabled>Reload</button>
                 <button type="button" id="btn-preview-fullscreen" class="preview-toolbar-btn" aria-pressed="false" title="Toggle fullscreen preview">Fullscreen</button>
                 <button type="button" id="btn-preview-download" class="preview-toolbar-btn" title="Download artifact file" disabled>Download</button>
               </div>
             </div>
             <div class="preview-drawer-body">
+              <span id="artifact-preview-status-live" class="sr-only" aria-live="polite" aria-atomic="true"></span>
+              <section id="artifact-preview-diagnostics" class="preview-diagnostics-banner hidden" aria-label="Preview sandbox diagnostics">
+                <div class="preview-diagnostics-header">
+                  <button type="button" id="btn-preview-diagnostics-toggle" class="preview-diagnostics-toggle" aria-expanded="false" aria-controls="artifact-preview-diagnostics-list" aria-label="Toggle preview diagnostics details" aria-labelledby="artifact-preview-diagnostics-summary">
+                    <svg class="preview-diagnostics-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+                    <span id="artifact-preview-diagnostics-summary" class="preview-diagnostics-summary" aria-live="polite"></span>
+                    <svg class="preview-diagnostics-chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="preview-diagnostics-actions">
+                    <button type="button" id="btn-preview-diagnostics-source" class="preview-diagnostics-link">View Source</button>
+                    <button type="button" id="btn-preview-diagnostics-dismiss" class="preview-diagnostics-dismiss">Dismiss</button>
+                  </div>
+                </div>
+                <ol id="artifact-preview-diagnostics-list" class="preview-diagnostics-list hidden"></ol>
+              </section>
               <div id="artifact-preview-empty" class="preview-drawer-empty">
                 <p>No HTML or SVG previews in this conversation yet.</p>
                 <p class="preview-drawer-empty-hint">Click <strong>Preview</strong> on any fenced <code>html</code> or <code>svg</code> code block to render it in a local-only sandbox.</p>
