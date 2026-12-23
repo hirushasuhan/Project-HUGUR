@@ -3885,8 +3885,26 @@
   }
 
   @media (max-width: 900px) {
-    .compare-columns-grid {
+    .compare-columns-grid,
+    .compare-columns-grid.is-multi-scroll {
+      grid-auto-flow: row;
       grid-template-columns: 1fr;
+      grid-auto-columns: auto;
+    }
+
+    .compare-col-header,
+    .compare-footer-bar {
+      flex-wrap: wrap;
+    }
+
+    .compare-col-meta {
+      flex: 1 1 140px;
+    }
+
+    .compare-col-actions {
+      flex-wrap: wrap;
+      flex-shrink: 1;
+      max-width: 100%;
     }
 
     .compare-column {
