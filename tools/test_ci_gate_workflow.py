@@ -1219,6 +1219,16 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 "import unittest\n",
                 encoding="utf-8",
             )
+            (root / "tests" / "test_synthetic_poller.mjs").write_text(
+                "import test from 'node:test';\n",
+                encoding="utf-8",
+            )
+            (
+                root / "research" / "tests" / "test_synthetic_research_unit.py"
+            ).write_text(
+                "import unittest\n",
+                encoding="utf-8",
+            )
 
             for browser_path in (
                 "tests/test_synthetic_browser_suite.py",
@@ -1235,16 +1245,75 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                         ((browser_path, "browser_suite:discover_browser_test_files"),),
                     )
 
-            non_browser = self.helper.evaluate_changed_files(
+            root_unit = self.helper.evaluate_changed_files(
                 ["tests/test_synthetic_unit_only.py"], repo_root=root
             )
-            self.assertFalse(non_browser.desktop)
-            self.assertFalse(non_browser.fail_open)
+            self.assertTrue(root_unit.desktop)
+            self.assertFalse(root_unit.fail_open)
+            self.assertEqual(
+                root_unit.matches,
+                (
+                    (
+                        "tests/test_synthetic_unit_only.py",
+                        "root_unit_suite:discover_root_unit_test_files",
+                    ),
+                ),
+            )
+
+            root_js = self.helper.evaluate_changed_files(
+                ["tests/test_synthetic_poller.mjs"], repo_root=root
+            )
+            self.assertTrue(root_js.desktop)
+            self.assertFalse(root_js.fail_open)
+            self.assertEqual(
+                root_js.matches,
+                (
+                    (
+                        "tests/test_synthetic_poller.mjs",
+                        "root_js_suite:discover_root_js_test_files",
+                    ),
+                ),
+            )
+
+            non_browser_research = self.helper.evaluate_changed_files(
+                ["research/tests/test_synthetic_research_unit.py"], repo_root=root
+            )
+            self.assertFalse(non_browser_research.desktop)
+            self.assertFalse(non_browser_research.fail_open)
+
+    def test_all_seven_root_non_playwright_tests_trigger_desktop_ci(self) -> None:
+        root_non_pw = (
+            "tests/test_bridge_team_handlers.py",
+            "tests/test_desktop_launcher.py",
+            "tests/test_desktop_ui_poller.mjs",
+            "tests/test_hub_queue_sse_cap.py",
+            "tests/test_local_audio_voice.py",
+            "tests/test_ollama_vision_probe_cache.py",
+            "tests/test_prompt_templates_bridge.py",
+        )
+        for path in root_non_pw:
+            with self.subTest(root_test=path):
+                res = self.helper.evaluate_changed_files(
+                    [path], repo_root=REPO_ROOT, rules=self.rules
+                )
+                self.assertTrue(
+                    res.desktop,
+                    f"Root non-Playwright test {path!r} must trigger Desktop CI",
+                )
+                self.assertFalse(res.fail_open)
+
+        combined = self.helper.evaluate_changed_files(
+            list(root_non_pw), repo_root=REPO_ROOT, rules=self.rules
+        )
+        self.assertTrue(combined.desktop)
+        self.assertFalse(combined.fail_open)
+        self.assertEqual(len(combined.matches), len(root_non_pw))
 
     def test_deleted_browser_test_paths_trigger_desktop_ci(self) -> None:
         deleted_test_paths = (
             "tests/test_deleted_browser_suite.py",
             "tests/nested/test_deleted_nested_suite.py",
+            "tests/test_deleted_poller.mjs",
             "research/tests/test_deleted_research_suite.py",
         )
         for path in deleted_test_paths:
@@ -1261,12 +1330,14 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                     res.matches, ((path, "deleted_test:potential_browser_suite"),)
                 )
 
-        # Negative controls: deleted non-test files and existing non-Playwright tests
+        # Negative controls: deleted non-test files and existing non-Playwright research tests
         # must remain desktop=False.
         non_matching_paths = (
             "tests/deleted_notes.md",
             "tests/helper_removed.py",
+            "tests/helper_removed.mjs",
             "research/tests/conftest_removed.py",
+            "research/tests/test_deleted_worker.mjs",
             "research/tests/test_claims.py",
         )
         for path in non_matching_paths:
@@ -1368,6 +1439,19 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         )
         self.assertIn('"tools/ci_gate_runner.py"', filter_text)
         self.assertIn('"tools/playwright_test_helper.py"', filter_text)
+        self.assertIn("discover_root_js_test_files", frontend_block)
+        self.assertIn("'--test'", frontend_block)
+
+    def test_windows_ci_runs_root_unit_and_js_suites_on_windows_and_linux(
+        self,
+    ) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        for job_id in ("python-research", "linux-portability"):
+            with self.subTest(job_id=job_id):
+                block = extract_job_block(wf_text, job_id)
+                self.assertIn("python tools/ci_gate_runner.py root-unit-suite", block)
+                self.assertIn("discover_root_js_test_files", block)
+                self.assertIn("'--test'", block)
 
     def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
         self.assertTrue(
