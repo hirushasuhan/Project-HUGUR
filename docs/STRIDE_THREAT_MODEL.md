@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Dictation focus loss, focus theft, and 500ms live-region flooding in composer audio controls (B1)
+
+- **Spoofing:** No new identity, route, or authentication surface is introduced; local STT (`/api/audio/transcriptions`) and TTS (`/api/audio/speech`) requests retain existing `B1` loopback `Host`/`Origin` and `X-PAI-Token`/`X-HUGUR-Token` enforcement (`T132`).
+- **Tampering:** All dictation and Read Aloud status announcements route through `window.HugurA11y.announceStatus()` (`desktop/ui/a11y_live.js`), which writes fixed static strings via `textContent`-only DOM updates with zero `innerHTML` sinks.
+- **Repudiation:** Discrete dictation transitions (recording started, transcribing, canceled, inserted) and Read Aloud transitions (synthesizing, playback started, playback finished, explicit stop) are programmatically announced via `HugurA11y.announceStatus()`, while Read Aloud/STT error paths continue to surface via `#composer-audio-notice` (`role="status"` `aria-live="polite"`) without duplicate or spurious stop announcements when switching messages.
+- **Information disclosure:** Static status strings do not echo transcript contents, audio payloads, or spoken reply text into the global live region.
+- **Denial of service:** Removing `aria-live="polite"` from `#recording-status-text` eliminates 500ms screen-reader speech-queue flooding during recording; transferring focus to `#btn-recording-confirm` (with `#btn-recording-cancel` fallback) prevents keyboard focus from dropping to `document.body` when `.chat-form.is-recording` hides `.btn-dictate` and `.chat-textarea`, and `_isFocusInDictationOrLost()` prevents focus theft on `confirmLocalDictation()` failure/empty/cancel paths if the user navigated elsewhere during transcription.
+- **Elevation of privilege:** No new backend permissions, Tauri commands, or bridge routes are added.
+
+Residual: assistive-technology live-region speech cadence remains subject to OS screen-reader queueing and WebView focus behavior; verified by `TestDesktopA11yLiveStaticContracts` and `TestDictationAndReadAloudA11yBehavioral` in `research/tests/test_desktop_a11y_live.py` and `tools/test_dictation_audio_a11y_js.js`.
 
 ## 4. Feature-Change Sync Protocol
 

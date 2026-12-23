@@ -10783,7 +10783,7 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
 function loadSessionMessages(session) {
   if (!session) return;
   if (typeof stopActiveReadAloud === "function") {
-    stopActiveReadAloud();
+    stopActiveReadAloud({ reason: "silent" });
   }
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
@@ -14835,6 +14835,42 @@ function hideComposerAudioNotice() {
   if (box) box.classList.add("hidden");
 }
 
+function _announceComposerAudioStatus(message, opts) {
+  if (
+    typeof window !== "undefined" &&
+    window.HugurA11y &&
+    typeof window.HugurA11y.announceStatus === "function"
+  ) {
+    window.HugurA11y.announceStatus(message, opts);
+  }
+}
+
+function _isFocusInDictationOrLost() {
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  if (!active || active === document.body || active === document.documentElement) {
+    return true;
+  }
+  const recBar = document.getElementById("composer-recording-bar");
+  if (recBar && typeof recBar.contains === "function" && recBar.contains(active)) {
+    return true;
+  }
+  return false;
+}
+
+function _restoreDictationFocus() {
+  const targetInput =
+    (typeof chatInput !== "undefined" && chatInput) ||
+    document.getElementById("chat-input");
+  if (targetInput && !targetInput.disabled && typeof targetInput.focus === "function") {
+    targetInput.focus();
+    return;
+  }
+  const btnDictate = document.getElementById("btn-dictate");
+  if (btnDictate && !btnDictate.disabled && typeof btnDictate.focus === "function") {
+    btnDictate.focus();
+  }
+}
+
 function _setReadAloudButtonIdle(btnEl, speedSelectEl) {
   if (btnEl) {
     btnEl.classList.remove("is-playing", "is-loading");
@@ -14848,7 +14884,7 @@ function _setReadAloudButtonIdle(btnEl, speedSelectEl) {
   }
 }
 
-function stopActiveReadAloud() {
+function stopActiveReadAloud(options = {}) {
   if (!_activeReadAloud) return;
   const cur = _activeReadAloud;
   _activeReadAloud = null;
@@ -14865,16 +14901,23 @@ function stopActiveReadAloud() {
     if (cur.objectUrl) URL.revokeObjectURL(cur.objectUrl);
   } catch (_) {}
   _setReadAloudButtonIdle(cur.btnEl, cur.speedSelectEl);
+
+  const reason = options && typeof options === "object" ? options.reason : undefined;
+  if (reason === "ended") {
+    _announceComposerAudioStatus("Read Aloud playback finished.");
+  } else if (reason === "stopped" || reason === undefined) {
+    _announceComposerAudioStatus("Read Aloud stopped.");
+  }
 }
 
 async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
   if (!btnEl) return;
   if (_activeReadAloud && _activeReadAloud.btnEl === btnEl) {
-    stopActiveReadAloud();
+    stopActiveReadAloud({ reason: "stopped" });
     return;
   }
 
-  stopActiveReadAloud();
+  stopActiveReadAloud({ reason: "switch" });
 
   const spokenText = stripMarkdownForSpeech(rawText);
   if (!spokenText) {
@@ -14900,6 +14943,7 @@ async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
   btnEl.setAttribute("aria-pressed", "true");
   const labelSpan = btnEl.querySelector(".read-aloud-label");
   if (labelSpan) labelSpan.textContent = "Synthesizing...";
+  _announceComposerAudioStatus("Synthesizing Read Aloud audio...");
 
   try {
     const res = await fetch(`${API_BASE}/api/audio/speech`, {
@@ -14924,7 +14968,7 @@ async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
           : (errData.error || errMsg);
         errMsg = detail;
       } catch (_) {}
-      stopActiveReadAloud();
+      stopActiveReadAloud({ reason: "error" });
       showComposerAudioNotice(errMsg, "warn");
       showToast(errMsg, "error", "Read Aloud Unavailable");
       return;
@@ -14951,20 +14995,23 @@ async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
     hideComposerAudioNotice();
 
     audio.addEventListener("ended", () => {
-      if (_activeReadAloud === state) stopActiveReadAloud();
+      if (_activeReadAloud === state) stopActiveReadAloud({ reason: "ended" });
     });
     audio.addEventListener("error", () => {
       if (_activeReadAloud === state) {
-        stopActiveReadAloud();
+        stopActiveReadAloud({ reason: "error" });
         showComposerAudioNotice("Audio playback failed in the local WebView.", "warn");
       }
     });
 
     await audio.play();
+    if (_activeReadAloud === state) {
+      _announceComposerAudioStatus("Read Aloud playback started.");
+    }
   } catch (err) {
     if (err && err.name === "AbortError") return;
     if (_activeReadAloud === state) {
-      stopActiveReadAloud();
+      stopActiveReadAloud({ reason: "error" });
       const msg = `Local Read Aloud error: ${err && err.message ? err.message : String(err)}`;
       showComposerAudioNotice(msg, "warn");
     }
@@ -15038,6 +15085,7 @@ function _cleanupDictationResources(state) {
 
 function cancelLocalDictation() {
   const state = _dictationState;
+  const hadActiveDictation = Boolean(state);
   _dictationState = null;
   if (state) {
     state.cancelled = true;
@@ -15049,7 +15097,10 @@ function cancelLocalDictation() {
     _cleanupDictationResources(state);
   }
   _resetDictationUi();
-  if (chatInput) chatInput.focus();
+  _restoreDictationFocus();
+  if (hadActiveDictation) {
+    _announceComposerAudioStatus("Recording canceled.");
+  }
 }
 
 function _blobToBase64(blob) {
@@ -15078,6 +15129,7 @@ async function confirmLocalDictation() {
     if (span) span.textContent = "Transcribing...";
   }
   if (statusEl) statusEl.textContent = "Transcribing locally...";
+  _announceComposerAudioStatus("Transcribing local recording...");
 
   try {
     const audioBlob = await new Promise((resolve) => {
@@ -15099,7 +15151,9 @@ async function confirmLocalDictation() {
     _dictationState = null;
 
     if (state.cancelled) {
+      const shouldRestoreFocus = _isFocusInDictationOrLost();
       _resetDictationUi();
+      if (shouldRestoreFocus) _restoreDictationFocus();
       return;
     }
 
@@ -15116,9 +15170,11 @@ async function confirmLocalDictation() {
     });
 
     const data = await res.json().catch(() => ({}));
+    const shouldRestoreFocus = _isFocusInDictationOrLost();
     _resetDictationUi();
 
     if (!res.ok || !data.success) {
+      if (shouldRestoreFocus) _restoreDictationFocus();
       const errMsg = data.setup_instructions
         ? `${data.error || "Local transcription failed."} ${data.setup_instructions}`
         : (data.error || `Local transcription failed (HTTP ${res.status}).`);
@@ -15129,23 +15185,34 @@ async function confirmLocalDictation() {
 
     const transcript = String(data.text || "").trim();
     if (!transcript) {
+      if (shouldRestoreFocus) _restoreDictationFocus();
       showComposerAudioNotice("No speech was detected in the recording. Try speaking closer to the microphone.", "info");
       return;
     }
 
     hideComposerAudioNotice();
-    if (chatInput) {
-      const existing = chatInput.value || "";
+    const targetInput =
+      (typeof chatInput !== "undefined" && chatInput) ||
+      document.getElementById("chat-input");
+    if (targetInput) {
+      const existing = targetInput.value || "";
       const separator = existing && !/\s$/.test(existing) ? " " : "";
-      chatInput.value = `${existing}${separator}${transcript}`;
-      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
-      chatInput.focus();
-      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+      targetInput.value = `${existing}${separator}${transcript}`;
+      targetInput.dispatchEvent(new Event("input", { bubbles: true }));
+      targetInput.focus();
+      if (typeof targetInput.setSelectionRange === "function") {
+        targetInput.setSelectionRange(targetInput.value.length, targetInput.value.length);
+      }
+    } else if (shouldRestoreFocus) {
+      _restoreDictationFocus();
     }
+    _announceComposerAudioStatus("Dictation inserted into message input.");
   } catch (err) {
+    const shouldRestoreFocus = _isFocusInDictationOrLost();
     _cleanupDictationResources(state);
     _dictationState = null;
     _resetDictationUi();
+    if (shouldRestoreFocus) _restoreDictationFocus();
     showComposerAudioNotice(`Local dictation failed: ${err && err.message ? err.message : String(err)}`, "warn");
   }
 }
@@ -15298,11 +15365,20 @@ async function startLocalDictation() {
   const recBar = document.getElementById("composer-recording-bar");
   const btnDictate = document.getElementById("btn-dictate");
   const btnSendEl = document.getElementById("btn-send");
+  const btnConfirm = document.getElementById("btn-recording-confirm");
+  const btnCancel = document.getElementById("btn-recording-cancel");
   if (form) form.classList.add("is-recording");
   if (recBar) recBar.classList.remove("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
   if (btnSendEl) btnSendEl.disabled = true;
   if (statusEl) statusEl.textContent = "Recording locally · 0:00";
+
+  if (btnConfirm && !btnConfirm.disabled && typeof btnConfirm.focus === "function") {
+    btnConfirm.focus();
+  } else if (btnCancel && !btnCancel.disabled && typeof btnCancel.focus === "function") {
+    btnCancel.focus();
+  }
+  _announceComposerAudioStatus("Local voice recording started.");
 
   recorder.start(250);
 }
