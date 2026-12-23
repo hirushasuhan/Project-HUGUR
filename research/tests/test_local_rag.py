@@ -645,9 +645,14 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             top_k=5,
             embed_fn=lambda texts: ([[0.9, 0.1, 0.0, 0.0]], "embed-v1"),
         )
-        self.assertEqual(res["retrieval_mode"], "vector")
-        self.assertEqual(len(res["passages"]), 1)
+        # Mismatched-dim / corrupt chunks in scope trigger hybrid_rrf safely without raising;
+        # the healthy 4-dim chunk still ranks first (matched by both vector and lexical search).
+        self.assertEqual(res["retrieval_mode"], "hybrid_rrf")
+        self.assertTrue(res["passages"])
         self.assertEqual(res["passages"][0]["chunk_index"], 1)
+        for p in res["passages"]:
+            self.assertGreater(p["score"], 0.0)
+            self.assertLessEqual(p["score"], 1.0)
 
         # Zero-norm query vector falls back cleanly to FTS5 without raising
         res_zero_q = self.store.retrieve(
@@ -785,6 +790,382 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         assert unpacked is not None
         for expected, actual in zip(sample, unpacked):
             self.assertAlmostEqual(expected, actual, places=6)
+
+    def test_hybrid_rrf_mixed_unembedded_and_embedded_collection(self):
+        """Mixed collection (unembedded + embedded) surfaces both via hybrid RRF with (0, 1] scores."""
+        col = self.store.create_collection("MixedEmbeddings")
+
+        def embed_v1(texts: list[str]):
+            vecs = []
+            for t in texts:
+                low = t.lower()
+                if "spiffe" in low or "mtls" in low or "certificate" in low:
+                    vecs.append([0.98, 0.02, 0.0, 0.0])
+                else:
+                    vecs.append([0.0, 0.05, 0.95, 0.0])
+            return vecs, "nomic-embed-text"
+
+        # 1. Offline unembedded document
+        unemb_doc = self.store.index_document(
+            filename="offline_runbook.md",
+            text="# Runbook\nCircuit breaker trips after 5 consecutive PostgreSQL failover timeouts.",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+        self.assertEqual(unemb_doc["retrieval_mode"], "fts5_bm25")
+
+        # 2. Embedded document
+        emb_doc = self.store.index_document(
+            filename="service_auth.md",
+            text="# Auth\nEast-west RPC uses SPIFFE X.509 identity bundles rotated every 6 hours.",
+            collection_id=col["id"],
+            embed_fn=embed_v1,
+        )
+        self.assertEqual(emb_doc["retrieval_mode"], "vector")
+
+        # Query targeting unembedded doc terms must surface offline_runbook.md via hybrid_rrf
+        res_unemb = self.store.retrieve(
+            query="PostgreSQL failover circuit breaker",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=embed_v1,
+        )
+        self.assertEqual(res_unemb["retrieval_mode"], "hybrid_rrf")
+        self.assertEqual(res_unemb["embedding_model"], "nomic-embed-text")
+        self.assertLessEqual(len(res_unemb["passages"]), 2)
+        filenames = [p["filename"] for p in res_unemb["passages"]]
+        self.assertIn("offline_runbook.md", filenames)
+        for p in res_unemb["passages"]:
+            self.assertEqual(p["retrieval_mode"], "hybrid_rrf")
+            self.assertGreater(p["score"], 0.0)
+            self.assertLessEqual(p["score"], 1.0)
+
+        # Semantic query targeting embedded doc (no exact word "SPIFFE") still ranks service_auth.md first
+        res_sem = self.store.retrieve(
+            query="mTLS certificate rotation",
+            collection_ids=[col["id"]],
+            top_k=1,
+            embed_fn=embed_v1,
+        )
+        self.assertEqual(res_sem["retrieval_mode"], "hybrid_rrf")
+        self.assertEqual(len(res_sem["passages"]), 1)
+        self.assertEqual(res_sem["passages"][0]["filename"], "service_auth.md")
+        self.assertIn("SPIFFE", res_sem["passages"][0]["text"])
+
+    def test_hybrid_rrf_mixed_legacy_4d_and_current_8d_dimensions(self):
+        """Mixed 4-dim legacy and 8-dim current docs both remain searchable under 8-dim query."""
+        col = self.store.create_collection("ModelUpgrade")
+
+        def embed_4d(texts: list[str]):
+            return [[0.9, 0.1, 0.0, 0.0] for _ in texts], "legacy-4d"
+
+        def embed_8d(texts: list[str]):
+            vecs = []
+            for t in texts:
+                low = t.lower()
+                if "telemetry" in low or "prometheus" in low:
+                    vecs.append([0.95, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+                else:
+                    vecs.append([0.0, 0.0, 0.0, 0.0, 0.95, 0.05, 0.0, 0.0])
+            return vecs, "modern-8d"
+
+        self.store.index_document(
+            filename="legacy_tax_rules.md",
+            text="# Legacy Rules\nQuarterly withholding ledger reconciliation closes on business day 3.",
+            collection_id=col["id"],
+            embed_fn=embed_4d,
+        )
+        self.store.index_document(
+            filename="modern_metrics.md",
+            text="# Metrics\nPrometheus scrape interval is fixed at 15 seconds for local telemetry.",
+            collection_id=col["id"],
+            embed_fn=embed_8d,
+        )
+
+        res = self.store.retrieve(
+            query="withholding ledger reconciliation",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=embed_8d,
+        )
+        self.assertEqual(res["retrieval_mode"], "hybrid_rrf")
+        self.assertEqual(res["embedding_model"], "modern-8d")
+        filenames = [p["filename"] for p in res["passages"]]
+        self.assertIn("legacy_tax_rules.md", filenames)
+        for p in res["passages"]:
+            self.assertGreater(p["score"], 0.0)
+            self.assertLessEqual(p["score"], 1.0)
+
+    def test_hybrid_rrf_broad_query_token_overlap_fallback_for_uncovered_chunks(self):
+        """Broad query with no FTS5 matches on uncovered chunks includes them via token-overlap fallback."""
+        col = self.store.create_collection("BroadFallback")
+
+        def embed_v1(texts: list[str]):
+            return [[0.8, 0.2, 0.0, 0.0] for _ in texts], "embed-v1"
+
+        self.store.index_document(
+            filename="embedded_notes.md",
+            text="# Notes\nAlpha architecture notes for local workstation.",
+            collection_id=col["id"],
+            embed_fn=embed_v1,
+        )
+        self.store.index_document(
+            filename="unembedded_roadmap.md",
+            text="# Roadmap\nBeta milestone schedule for Q4 hardware rollout.",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+
+        # Broad query with zero FTS5 hits across both documents
+        res = self.store.retrieve(
+            query="summarize everything",
+            collection_ids=[col["id"]],
+            top_k=4,
+            embed_fn=embed_v1,
+        )
+        self.assertEqual(res["retrieval_mode"], "hybrid_rrf")
+        filenames = {p["filename"] for p in res["passages"]}
+        self.assertEqual(filenames, {"embedded_notes.md", "unembedded_roadmap.md"})
+        for p in res["passages"]:
+            self.assertGreater(p["score"], 0.0)
+            self.assertLessEqual(p["score"], 1.0)
+
+    def test_index_document_backfills_unembedded_document_in_place(self):
+        """Re-indexing an unembedded document backfills chunk vectors in place and preserves doc_id."""
+        col = self.store.create_collection("BackfillUnembedded")
+        text = (
+            "# Section 1\nOffline indexed policy document with retention rules.\n\n"
+            "# Section 2\nAudit trails remain on local disk under ~/.pai.\n"
+        )
+        first = self.store.index_document(
+            filename="policy.md",
+            text=text,
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+            chunk_size=220,
+            chunk_overlap=20,
+        )
+        self.assertEqual(first["embedding_model"], "")
+        self.assertEqual(first["retrieval_mode"], "fts5_bm25")
+        orig_doc = self.store.get_document(first["id"])
+        assert orig_doc is not None
+
+        prepare_calls = 0
+        lock_available_during_backfill: list[bool] = []
+
+        def embed_with_prepare(texts: list[str]):
+            return [[0.7, 0.3, 0.0, 0.0] for _ in texts], "nomic-embed-text"
+
+        def _prepare():
+            nonlocal prepare_calls
+            prepare_calls += 1
+
+            def _batch(batch_texts: list[str]):
+                acquired = [False]
+
+                def probe():
+                    got = self.store._lock.acquire(blocking=False)
+                    acquired[0] = got
+                    if got:
+                        self.store._lock.release()
+
+                t = threading.Thread(target=probe)
+                t.start()
+                t.join(timeout=5.0)
+                lock_available_during_backfill.append(acquired[0])
+                return [[0.7, 0.3, 0.0, 0.0] for _ in batch_texts], "nomic-embed-text"
+
+            return _batch
+
+        embed_with_prepare.prepare_batch = _prepare  # type: ignore[attr-defined]
+
+        second = self.store.index_document(
+            filename="policy.md",
+            text=text,
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=embed_with_prepare,
+            chunk_size=220,
+            chunk_overlap=20,
+        )
+        self.assertEqual(second["id"], first["id"])
+        self.assertFalse(second["deduplicated"])
+        self.assertTrue(second.get("backfilled"))
+        self.assertEqual(second["embedding_model"], "nomic-embed-text")
+        self.assertEqual(second["retrieval_mode"], "vector")
+        self.assertEqual(prepare_calls, 1)
+        self.assertTrue(lock_available_during_backfill)
+        self.assertTrue(all(lock_available_during_backfill))
+
+        updated_doc = self.store.get_document(first["id"])
+        assert updated_doc is not None
+        self.assertEqual(updated_doc["embedding_model"], "nomic-embed-text")
+        self.assertGreaterEqual(updated_doc["updated_at"], orig_doc["updated_at"])
+
+        # Collection is now homogeneous vector-only; retrieve returns retrieval_mode == "vector"
+        res = self.store.retrieve(
+            query="retention rules",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=embed_with_prepare,
+        )
+        self.assertEqual(res["retrieval_mode"], "vector")
+        self.assertEqual(res["embedding_model"], "nomic-embed-text")
+
+    def test_index_document_backfills_legacy_dimension_document_in_place(self):
+        """Re-indexing a legacy-dimension document with a new model replaces vectors in place."""
+        col = self.store.create_collection("BackfillUpgrade")
+        text = (
+            "# Part A\nFirst section describing local GGUF inference.\n\n"
+            "# Part B\nSecond section describing KV cache sizing.\n"
+        )
+        first = self.store.index_document(
+            filename="gguf.md",
+            text=text,
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=lambda texts: ([[0.9, 0.1, 0.0, 0.0] for _ in texts], "legacy-4d"),
+            chunk_size=220,
+            chunk_overlap=20,
+        )
+        self.assertEqual(first["embedding_model"], "legacy-4d")
+
+        def embed_8d(texts: list[str]):
+            return [
+                [0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] for _ in texts
+            ], "modern-8d"
+
+        second = self.store.index_document(
+            filename="gguf.md",
+            text=text,
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=embed_8d,
+            chunk_size=220,
+            chunk_overlap=20,
+        )
+        self.assertEqual(second["id"], first["id"])
+        self.assertFalse(second["deduplicated"])
+        self.assertTrue(second.get("backfilled"))
+        self.assertEqual(second["embedding_model"], "modern-8d")
+        self.assertEqual(second["retrieval_mode"], "vector")
+
+        conn = sqlite3.connect(str(self.db_path))
+        chunk_info = conn.execute(
+            "SELECT embedding_dim, embedding_model, embedding_norm FROM chunks WHERE doc_id = ?",
+            (first["id"],),
+        ).fetchall()
+        conn.close()
+        self.assertTrue(chunk_info)
+        for dim, model, norm in chunk_info:
+            self.assertEqual(dim, 8)
+            self.assertEqual(model, "modern-8d")
+            self.assertGreater(norm, 0.0)
+
+        res = self.store.retrieve(
+            query="KV cache sizing",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=embed_8d,
+        )
+        self.assertEqual(res["retrieval_mode"], "vector")
+        self.assertEqual(res["embedding_model"], "modern-8d")
+
+    def test_index_document_deduplicates_when_active_model_matches_without_chunk_inference(
+        self,
+    ):
+        """Re-indexing an already-embedded doc with the same active model skips chunk inference."""
+        col = self.store.create_collection("DedupMatch")
+        text = "# Spec\nImmutable specification document for deduplication check."
+
+        def embed_v1(texts: list[str]):
+            return [[0.6, 0.8, 0.0, 0.0] for _ in texts], "nomic-embed-text"
+
+        first = self.store.index_document(
+            filename="spec.md",
+            text=text,
+            collection_id=col["id"],
+            embed_fn=embed_v1,
+        )
+        self.assertFalse(first["deduplicated"])
+
+        embed_spy = mock.Mock(side_effect=embed_v1)
+        embed_spy.embedding_model = "nomic-embed-text"
+
+        second = self.store.index_document(
+            filename="spec.md",
+            text=text,
+            collection_id=col["id"],
+            embed_fn=embed_spy,
+        )
+        self.assertEqual(second["id"], first["id"])
+        self.assertTrue(second["deduplicated"])
+        self.assertEqual(second["embedding_model"], "nomic-embed-text")
+        self.assertEqual(second["retrieval_mode"], "vector")
+        embed_spy.assert_not_called()
+
+        # Re-indexing offline (embed_fn=None) also deduplicates immediately
+        third = self.store.index_document(
+            filename="spec.md",
+            text=text,
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+        self.assertEqual(third["id"], first["id"])
+        self.assertTrue(third["deduplicated"])
+        self.assertEqual(third["retrieval_mode"], "vector")
+
+    def test_index_document_backfill_failure_preserves_existing_data(self):
+        """Negative control: failed backfill leaves existing chunks and metadata intact without raising."""
+        col = self.store.create_collection("BackfillFailure")
+        text = "# Keep\nExisting vector data must survive failed backfill attempts."
+
+        first = self.store.index_document(
+            filename="keep.md",
+            text=text,
+            collection_id=col["id"],
+            embed_fn=lambda texts: ([[0.9, 0.1, 0.0, 0.0] for _ in texts], "model-v1"),
+        )
+
+        # 1. embed_fn raises an exception
+        def raising_embed(_texts: list[str]):
+            raise RuntimeError("local ollama unavailable")
+
+        raising_embed.embedding_model = "model-v2"  # type: ignore[attr-defined]
+        res_err = self.store.index_document(
+            filename="keep.md",
+            text=text,
+            collection_id=col["id"],
+            embed_fn=raising_embed,
+        )
+        self.assertEqual(res_err["id"], first["id"])
+        self.assertTrue(res_err["deduplicated"])
+        self.assertEqual(res_err["embedding_model"], "model-v1")
+
+        # 2. embed_fn returns (None, "")
+        def empty_embed(_texts: list[str]):
+            return None, ""
+
+        empty_embed.embedding_model = "model-v2"  # type: ignore[attr-defined]
+        res_none = self.store.index_document(
+            filename="keep.md",
+            text=text,
+            collection_id=col["id"],
+            embed_fn=empty_embed,
+        )
+        self.assertEqual(res_none["id"], first["id"])
+        self.assertTrue(res_none["deduplicated"])
+        self.assertEqual(res_none["embedding_model"], "model-v1")
+
+        # Verify SQLite rows are completely intact
+        conn = sqlite3.connect(str(self.db_path))
+        row = conn.execute(
+            "SELECT embedding_dim, embedding_model FROM chunks WHERE doc_id = ?",
+            (first["id"],),
+        ).fetchone()
+        conn.close()
+        self.assertEqual(row, (4, "model-v1"))
 
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
