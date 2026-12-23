@@ -857,11 +857,14 @@
       slotsWrap.appendChild(_el("strong", "hw-panel-label", "Active Model Runtime Slots"));
       const slotsRowsWrap = _el("div", "hw-slots-rows-list");
       slotsWrap.appendChild(slotsRowsWrap);
-      const slotsDetails = _el("details", "aux-raw-json-details");
-      slotsDetails.appendChild(_el("summary", "", "View raw JSON"));
-      const slotsPre = _el("pre", "hw-fit-meta", "");
+      const slotsRaw = this._createRawJsonSection(
+        "View raw JSON",
+        "Active model runtime slots raw JSON",
+        ""
+      );
+      const slotsDetails = slotsRaw.details;
+      const slotsPre = slotsRaw.pre;
       slotsPre.style.whiteSpace = "pre-wrap";
-      slotsDetails.appendChild(slotsPre);
       slotsWrap.appendChild(slotsDetails);
       matCard.appendChild(slotsWrap);
 
@@ -1087,13 +1090,22 @@
       return `data:${mime};base64,${cleaned}`;
     },
 
-    _createRawJsonSection(summaryLabel) {
+    _createRawJsonSection(summaryLabel, ariaLabel, initialText) {
+      const resolvedSummary =
+        typeof summaryLabel === "string" && summaryLabel.trim()
+          ? summaryLabel
+          : "Raw Payload JSON";
+      const resolvedAriaLabel =
+        typeof ariaLabel === "string" && ariaLabel.trim()
+          ? ariaLabel.trim()
+          : resolvedSummary;
+      const preText = initialText !== undefined ? String(initialText) : "{}";
       const details = _el("details", "aux-raw-json-details");
-      details.appendChild(_el("summary", "", summaryLabel || "Raw Payload JSON"));
-      const pre = _el("pre", "hw-fit-meta a11y-scroll-region", "{}");
+      details.appendChild(_el("summary", "", resolvedSummary));
+      const pre = _el("pre", "hw-fit-meta a11y-scroll-region", preText);
       pre.setAttribute("tabindex", "0");
       pre.setAttribute("role", "region");
-      pre.setAttribute("aria-label", summaryLabel || "Raw Payload JSON");
+      pre.setAttribute("aria-label", resolvedAriaLabel);
       details.appendChild(pre);
       return { details, pre };
     },
@@ -1123,11 +1135,18 @@
       return { banner, setState };
     },
 
-    _buildRawJsonDisclosure(data, summaryLabel) {
-      const details = _el("details", "aux-raw-json-details");
-      details.appendChild(_el("summary", "", summaryLabel || "View raw JSON"));
-      const pre = _el("pre", "hw-fit-meta", JSON.stringify(data, null, 2));
-      details.appendChild(pre);
+    _buildRawJsonDisclosure(data, summaryLabel, ariaLabel) {
+      const label =
+        typeof summaryLabel === "string" && summaryLabel.trim()
+          ? summaryLabel
+          : "View raw JSON";
+      const { details, pre } = this._createRawJsonSection(
+        label,
+        ariaLabel || label,
+        ""
+      );
+      const formatted = JSON.stringify(data, null, 2);
+      pre.textContent = formatted !== undefined ? formatted : "";
       return details;
     },
 
@@ -1952,12 +1971,15 @@
         card.appendChild(rowsWrap);
         const moreNote = _el("div", "hw-fit-meta hidden", "");
         card.appendChild(moreNote);
-        const rawDetails = _el("details", "aux-raw-json-details");
-        rawDetails.appendChild(_el("summary", "", "View raw JSON"));
-        const pre = _el("pre", "hw-fit-meta", "");
+        const rawSection = this._createRawJsonSection(
+          "View raw JSON",
+          `${this._humanizeUriTitle(uri)} raw JSON`,
+          ""
+        );
+        const rawDetails = rawSection.details;
+        const pre = rawSection.pre;
         pre.style.whiteSpace = "pre-wrap";
         pre.style.wordBreak = "break-word";
-        rawDetails.appendChild(pre);
         card.appendChild(rawDetails);
         container.appendChild(card);
         view = { uri, container, card, stopBtn, rowsWrap, moreNote, rawDetails, pre };

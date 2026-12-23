@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — MCP App raw JSON disclosure keyboard-inaccessible scroll regions & unlabeled regions (`desktop/ui/mcp_app_host.js`, B1)
+
+- **Spoofing:** No new identity, authentication, or origin boundary is introduced; native built-in `ui://hugur/*` panes continue to render inside the authenticated Studio WebView (`B1`) while external `ui://` apps remain isolated in `<iframe sandbox="allow-scripts">` (`T50`).
+- **Tampering:** Routing `_ensureHardwareInspectorView` (active runtime slots), `_buildRawJsonDisclosure`, and `_renderBuiltinJsonPane` through `_createRawJsonSection` sets `aria-label` via `setAttribute` and JSON payloads strictly via `textContent` (never `innerHTML`), preserving `T105` text-only hygiene even for hostile URI slugs or payload keys.
+- **Repudiation:** Every raw JSON disclosure `<pre>` now exposes `role="region"` and a descriptive non-empty `aria-label` (e.g., `"Active model runtime slots raw JSON"`, `"${this._humanizeUriTitle(uri)} raw JSON"`, falling back to `"Raw Payload JSON"` when omitted or blank), preventing ambiguous or unlabeled diagnostic regions for assistive technologies.
+- **Information disclosure:** No new diagnostic fields, routes, or egress paths are exposed; raw JSON disclosures remain collapsed (`<details>` without `open`) by default and reuse existing `B1` payloads.
+- **Denial of service:** Overflowing `.aux-raw-json-details > pre` containers (`max-height: 260px; overflow: auto`) previously lacked `tabindex="0"`, locking keyboard-only users out of scrolling long JSON payloads (WCAG 2.2 SC 2.1.1 / `scrollable-region-focusable`). Adding `class="hw-fit-meta a11y-scroll-region"` and `tabindex="0"` restores keyboard focus, shared `.a11y-scroll-region:focus-visible` focus rings, and `PageDown`/`ArrowDown` scrolling across both dark and light themes.
+- **Elevation of privilege:** No new permissions, bridge endpoints, or tool-call paths are added; mutating MCP actions remain gated behind `confirm: true` (`T50`).
+
+Residual: empty or short JSON payloads remain focusable when `<details>` is expanded (consistent with other `.a11y-scroll-region` blocks across `desktop/ui/`), and assistive-technology speech phrasing for `role="region"` varies by screen reader. Verified by `tools/test_mcp_app_host_js.js` and `tests/test_mcp_raw_json_a11y.py` (including axe-core `scrollable-region-focusable` dark/light checks, keyboard scroll checks, and a failing negative control).
 
 ## 4. Feature-Change Sync Protocol
 
