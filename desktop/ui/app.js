@@ -3318,7 +3318,7 @@ function updateChatPlaceholderForActiveModel() {
   const imgBannerTxt = document.getElementById("image-mode-banner-text");
   const btnSwitchChat = document.getElementById("btn-switch-chat-model");
   if (isImageModelName(m)) {
-    chatInput.placeholder = `Image Mode (${activeModel}): Describe the image you want to create (e.g. 'sunset beach 8k'), or switch Model for text Q&A...`;
+    chatInput.placeholder = `Image Mode (${activeModel}): Describe the image to create...`;
     if (imgBanner && imgBannerTxt) {
       imgBannerTxt.textContent = `Image Model Active (${activeModel}) — Only generates images. For text/code Q&A, switch to a Chat model.`;
       imgBanner.classList.remove("hidden");
@@ -3330,9 +3330,9 @@ function updateChatPlaceholderForActiveModel() {
   } else {
     if (imgBanner) imgBanner.classList.add("hidden");
     if (hasVisionModelInstalled()) {
-      chatInput.placeholder = "Ask anything, paste screenshots/images (Ctrl+V), or drop large files to auto-chunk...";
+      chatInput.placeholder = "Ask anything, paste images, or drop files...";
     } else {
-      chatInput.placeholder = "Ask anything, drop large files to auto-chunk, or type @ / for agents and commands...";
+      chatInput.placeholder = "Ask anything, drop files, or type @ or /...";
     }
   }
 }
@@ -40717,7 +40717,7 @@ async function applyHardwareResourceProfile(nextProf, source = "popover") {
 
 async function runSharedMemoryOptimization({
   triggerBtn = null,
-  idleLabel = "Optimize & Free Memory",
+  idleLabel = "Optimize Memory",
   busyLabel = "Optimizing RAM & VRAM...",
   refreshSettings = false,
 } = {}) {
@@ -40770,7 +40770,7 @@ async function runSharedMemoryOptimization({
   } finally {
     if (popBtn) {
       popBtn.disabled = false;
-      popBtn.textContent = "Optimize & Free Memory";
+      popBtn.textContent = "Optimize Memory";
     }
     if (setBtn) {
       setBtn.disabled = false;
@@ -40989,7 +40989,7 @@ function setupMemoryOptimizer() {
       e.stopPropagation();
       await runSharedMemoryOptimization({
         triggerBtn: popOptBtn,
-        idleLabel: "Optimize & Free Memory",
+        idleLabel: "Optimize Memory",
         busyLabel: "Optimizing RAM & VRAM...",
         refreshSettings: false,
       });

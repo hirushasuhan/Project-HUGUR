@@ -2780,6 +2780,11 @@
   .chat-textarea::placeholder {
     color: var(--text-dim);
   }
+  .chat-textarea:placeholder-shown {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .btn-send {
     background: var(--btn-primary-bg);
     border: 1px solid var(--btn-primary-bg);

@@ -750,9 +750,6 @@
     align-items: center;
     gap: 8px;
   }
-  .cmd-memory-actions .cmd-optimize-btn {
-    flex: 1;
-  }
   .cmd-eject-all-btn {
     flex-shrink: 0;
     padding: 7px 10px;
@@ -1255,6 +1252,13 @@
   .btn-primary:hover {
     background: var(--btn-primary-hover);
     border-color: var(--btn-primary-hover);
+  }
+  .cmd-memory-actions .cmd-optimize-btn {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .btn-secondary {
     background: var(--bg-elevated);
@@ -2269,8 +2273,8 @@
     color: var(--text-muted);
   }
 
-  /* Toast Notifications (Top-Right below Header, never occludes chat composer) */
-  .toast-container { position: fixed; top: 92px; right: 20px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+  /* Toast Notifications (Bottom-Right above Chat Composer, clear of top-right controls) */
+  .toast-container { position: fixed; bottom: 88px; right: 20px; z-index: var(--z-toast); display: flex; flex-direction: column-reverse; gap: 10px; pointer-events: none; }
   .toast {
     pointer-events: auto;
     background: var(--bg-elevated);
@@ -2281,8 +2285,8 @@
     box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
     animation: toastSlideIn 0.22s ease forwards;
   }
-  @keyframes toastSlideIn { from { transform: translateY(-10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
-  .toast.toast-hiding { opacity: 0; transform: translateY(8px); transition: opacity 0.18s ease, transform 0.18s ease; }
+  @keyframes toastSlideIn { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  .toast.toast-hiding { animation: none; opacity: 0; transform: translateY(10px); transition: opacity 0.18s ease, transform 0.18s ease; }
   .toast-icon { width: 18px; height: 18px; flex-shrink: 0; margin-top: 2px; }
   .toast-success { border-left: 3px solid var(--accent-green); }
   .toast-success .toast-icon { stroke: var(--accent-green); }
