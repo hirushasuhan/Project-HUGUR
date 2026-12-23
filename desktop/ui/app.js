@@ -9302,8 +9302,8 @@ function toggleBranchesDrawer(forceOpen, options = {}) {
       });
       void drawer.offsetWidth;
       const focusTarget =
-        drawer.querySelector(".branch-card.active") ||
-        drawer.querySelector(".branch-card") ||
+        drawer.querySelector(".branch-card.active .branch-card-switch") ||
+        drawer.querySelector(".branch-card .branch-card-switch") ||
         document.getElementById("btn-close-branches-drawer");
       if (focusTarget && typeof focusTarget.focus === "function") {
         focusTarget.focus();
@@ -9346,8 +9346,8 @@ function toggleBranchesDrawer(forceOpen, options = {}) {
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
-      drawer.querySelector(".branch-card.active") ||
-      drawer.querySelector(".branch-card") ||
+      drawer.querySelector(".branch-card.active .branch-card-switch") ||
+      drawer.querySelector(".branch-card .branch-card-switch") ||
       document.getElementById("btn-close-branches-drawer");
     if (focusTarget && typeof focusTarget.focus === "function") {
       focusTarget.focus();
@@ -9367,8 +9367,8 @@ function initBranchesDrawer() {
       hiddenClass: "collapsed",
       activeClassOnTrigger: "active",
       initialFocus: (panel) =>
-        panel.querySelector(".branch-card.active") ||
-        panel.querySelector(".branch-card") ||
+        panel.querySelector(".branch-card.active .branch-card-switch") ||
+        panel.querySelector(".branch-card .branch-card-switch") ||
         document.getElementById("btn-close-branches-drawer"),
       closeOnOutsideClick: false,
       closeOnEscape: true,
@@ -9407,24 +9407,62 @@ function initBranchesDrawer() {
   renderBranchesDrawer();
 }
 
-function renderBranchesDrawer() {
+function renderBranchesDrawer(options = {}) {
   const badge = document.getElementById("branches-count-badge");
+  const pillLabel = document.getElementById("branches-pill-label");
+  const toggleBtn = document.getElementById("btn-toggle-branches-drawer");
   const subtitle = document.getElementById("branches-drawer-subtitle");
   const listEl = document.getElementById("branches-drawer-list");
   const drawer = document.getElementById("branches-drawer");
   const branches = Array.isArray(activeDagState.branches) ? activeDagState.branches : [];
   const count = branches.length;
+  const countWord = count === 1 ? "branch" : "branches";
+
+  const activeBranch =
+    branches.find((b) => b.topic_id === activeDagState.activeTopicId || b.status === "active") ||
+    branches[0] ||
+    null;
 
   if (badge) badge.textContent = String(count);
+  if (count > 0 && activeBranch) {
+    const activeLabel = activeBranch.label || "Untitled Branch";
+    if (pillLabel) pillLabel.textContent = activeLabel;
+    if (toggleBtn) {
+      toggleBtn.title = `Active branch: ${activeLabel} (${count} ${countWord}) — Toggle conversation branches drawer`;
+      toggleBtn.setAttribute(
+        "aria-label",
+        `Active branch: ${activeLabel}, ${count} ${countWord}. Toggle conversation branches drawer`
+      );
+    }
+  } else {
+    if (pillLabel) pillLabel.textContent = "Branches";
+    if (toggleBtn) {
+      toggleBtn.title = "Toggle conversation branches drawer";
+      toggleBtn.setAttribute("aria-label", "Toggle conversation branches drawer (0 branches)");
+    }
+  }
+
   if (subtitle) {
-    subtitle.textContent = `ConversationDAG · ${count} ${count === 1 ? "branch" : "branches"}`;
+    subtitle.textContent = `Conversation branches · ${count} ${countWord}`;
   }
   if (!listEl) return;
 
   const drawerIsOpen = drawer && !drawer.classList.contains("collapsed") && !drawer.inert;
   const activeEl = document.activeElement;
-  const focusWasOnCard = drawerIsOpen && activeEl && activeEl !== listEl && listEl.contains(activeEl);
-  const focusedTopicId = focusWasOnCard ? activeEl.getAttribute("data-topic-id") : null;
+  const focusWasOnCard =
+    Boolean(options.restoreDrawerFocus) ||
+    (drawerIsOpen && activeEl && activeEl !== listEl && listEl.contains(activeEl));
+  const focusedCard =
+    activeEl && listEl.contains(activeEl) ? activeEl.closest(".branch-card") : null;
+  const focusedTopicId =
+    options.preferredTopicId ||
+    (focusedCard ? focusedCard.getAttribute("data-topic-id") : null);
+  const focusedIndex =
+    typeof options.preferredIndex === "number"
+      ? options.preferredIndex
+      : focusedCard
+        ? Array.from(listEl.querySelectorAll(".branch-card")).indexOf(focusedCard)
+        : -1;
 
   if (count === 0) {
     listEl.innerHTML = `<div class="branches-drawer-empty">No conversation branches yet. Send a message or fork any turn to create a branch.</div>`;
@@ -9434,34 +9472,114 @@ function renderBranchesDrawer() {
     return;
   }
 
-  listEl.innerHTML = "";
+  const labelByTopicId = new Map();
   branches.forEach((b) => {
+    if (b && b.topic_id) {
+      labelByTopicId.set(b.topic_id, b.label || "Untitled Branch");
+    }
+  });
+
+  const isSoleBranch = count <= 1;
+
+  listEl.innerHTML = "";
+  branches.forEach((b, cardIndex) => {
     const isActive = b.topic_id === activeDagState.activeTopicId || b.status === "active";
     const turnCount = Number(b.turn_count || 0);
-    const card = document.createElement("button");
-    card.type = "button";
+    const branchLabel = b.label || "Untitled Branch";
+
+    const card = document.createElement("div");
     card.className = `branch-card${isActive ? " active" : ""}`;
     card.setAttribute("data-topic-id", b.topic_id || "");
-    card.setAttribute("aria-current", isActive ? "true" : "false");
 
     const head = document.createElement("div");
     head.className = "branch-card-head";
 
+    const switchBtn = document.createElement("button");
+    switchBtn.type = "button";
+    switchBtn.className = "branch-card-switch";
+    switchBtn.setAttribute("data-topic-id", b.topic_id || "");
+    switchBtn.setAttribute("aria-current", isActive ? "true" : "false");
+
     const labelSpan = document.createElement("span");
     labelSpan.className = "branch-card-label";
-    labelSpan.textContent = b.label || "Untitled Branch";
-    head.appendChild(labelSpan);
+    labelSpan.textContent = branchLabel;
+    labelSpan.title = branchLabel;
+    switchBtn.appendChild(labelSpan);
 
     if (isActive) {
-      const dot = document.createElement("span");
-      dot.className = "branch-status-dot";
-      dot.title = "Active branch";
-      head.appendChild(dot);
+      const activeBadge = document.createElement("span");
+      activeBadge.className = "branch-status-badge";
+      activeBadge.textContent = "Active";
+      switchBtn.appendChild(activeBadge);
     }
+
+    switchBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!b.topic_id) return;
+      switchDagBranch({ topic_id: b.topic_id });
+    });
+
+    const actions = document.createElement("div");
+    actions.className = "branch-card-actions";
+
+    const renameBtn = document.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.className = "branch-card-action-btn branch-card-rename";
+    renameBtn.title = "Rename branch";
+    renameBtn.setAttribute("aria-label", `Rename branch ${branchLabel}`);
+    renameBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`;
+    renameBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!b.topic_id) return;
+      renameDagBranch(b.topic_id, branchLabel, { cardIndex });
+    });
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "branch-card-action-btn branch-card-delete";
+    deleteBtn.disabled = isSoleBranch;
+    deleteBtn.title = isSoleBranch
+      ? "Cannot delete the only remaining branch"
+      : "Delete branch";
+    deleteBtn.setAttribute(
+      "aria-label",
+      isSoleBranch
+        ? `Cannot delete ${branchLabel}: only remaining branch`
+        : `Delete branch ${branchLabel}`
+    );
+    deleteBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>`;
+    deleteBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isSoleBranch || !b.topic_id) return;
+      deleteDagBranch(b.topic_id, branchLabel, { cardIndex });
+    });
+
+    actions.appendChild(renameBtn);
+    actions.appendChild(deleteBtn);
+
+    head.appendChild(switchBtn);
+    head.appendChild(actions);
 
     const meta = document.createElement("div");
     meta.className = "branch-card-meta";
-    meta.textContent = `${isActive ? "Active" : "Dormant"} · ${turnCount} ${turnCount === 1 ? "turn" : "turns"}`;
+
+    const lineageSpan = document.createElement("span");
+    lineageSpan.className = "branch-card-lineage";
+    const parentLabel = b.parent_topic_id ? labelByTopicId.get(b.parent_topic_id) : null;
+    const lineageText = b.parent_topic_id
+      ? parentLabel
+        ? `Forked from ${parentLabel}`
+        : "Forked branch"
+      : "Main thread";
+    lineageSpan.textContent = lineageText;
+    lineageSpan.title = lineageText;
+
+    const turnsSpan = document.createElement("span");
+    turnsSpan.className = "branch-card-turns";
+    turnsSpan.textContent = `${turnCount} ${turnCount === 1 ? "turn" : "turns"}`;
+
+    meta.appendChild(lineageSpan);
+    meta.appendChild(turnsSpan);
 
     const summary = document.createElement("p");
     summary.className = "branch-card-summary";
@@ -9471,7 +9589,10 @@ function renderBranchesDrawer() {
     card.appendChild(meta);
     card.appendChild(summary);
 
-    card.addEventListener("click", () => {
+    card.addEventListener("click", (e) => {
+      if (e.target.closest(".branch-card-actions") || e.target.closest(".branch-card-switch")) {
+        return;
+      }
       if (!b.topic_id) return;
       switchDagBranch({ topic_id: b.topic_id });
     });
@@ -9479,15 +9600,20 @@ function renderBranchesDrawer() {
     listEl.appendChild(card);
   });
 
-  if (focusWasOnCard) {
+  if (focusWasOnCard && drawerIsOpen) {
+    const newCards = Array.from(listEl.querySelectorAll(".branch-card"));
+    const matchingCard = focusedTopicId
+      ? newCards.find((el) => el.getAttribute("data-topic-id") === focusedTopicId)
+      : null;
+    const nextCard =
+      !matchingCard && focusedIndex >= 0 && newCards.length > 0
+        ? newCards[Math.min(focusedIndex, newCards.length - 1)]
+        : null;
     const restored =
-      (focusedTopicId
-        ? Array.from(listEl.querySelectorAll(".branch-card")).find(
-            (el) => el.getAttribute("data-topic-id") === focusedTopicId
-          )
-        : null) ||
-      listEl.querySelector(".branch-card.active") ||
-      listEl.querySelector(".branch-card") ||
+      matchingCard?.querySelector(".branch-card-switch") ||
+      nextCard?.querySelector(".branch-card-switch") ||
+      listEl.querySelector(".branch-card.active .branch-card-switch") ||
+      listEl.querySelector(".branch-card .branch-card-switch") ||
       document.getElementById("btn-close-branches-drawer");
     if (restored && typeof restored.focus === "function") {
       restored.focus();
@@ -10017,7 +10143,7 @@ async function forkFromTurnId(turnId, previewText = "") {
   const defaultLabel = cleanPreview ? `Fork: ${cleanPreview}` : "Forked Branch";
   const label = await showPaiPrompt({
     title: "Fork Conversation Branch",
-    badge: "ConversationDAG",
+    badge: "Conversation Branch",
     message: "Create a new branch rooted at this turn without modifying the original thread.",
     placeholder: "Branch label (e.g., Index Optimization)",
     defaultValue: defaultLabel,
@@ -10042,6 +10168,99 @@ async function forkFromTurnId(turnId, previewText = "") {
     showToast(`Forked branch "${data.branch?.label || label}"`, "success");
   } catch (err) {
     showToast(`Fork failed: ${err.message}`, "error");
+  }
+}
+
+async function renameDagBranch(topicId, currentLabel = "", options = {}) {
+  if (!activeSessionId || !topicId) return;
+  if (isSessionGenerating(activeSessionId)) {
+    showToast("Please wait or stop current generation before renaming a branch", "info");
+    return;
+  }
+  const newLabel = await showPaiPrompt({
+    title: "Rename Branch",
+    badge: "Conversation Branch",
+    message: "Enter a new label for this conversation branch.",
+    placeholder: "Branch label (e.g., Index Optimization)",
+    defaultValue: currentLabel || "",
+    confirmText: "Rename",
+    cancelText: "Cancel",
+  });
+  if (newLabel === null) return;
+  const trimmed = String(newLabel || "").trim();
+  if (!trimmed) {
+    showToast("Branch label cannot be empty", "error");
+    return;
+  }
+  if (trimmed === String(currentLabel || "").trim()) return;
+
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/sessions/${encodeURIComponent(activeSessionId)}/branches/${encodeURIComponent(topicId)}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: trimmed }),
+      }
+    );
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || "Failed to rename branch", "error");
+      return;
+    }
+    applyDagTreeToUi(activeSessionId, data, { updateBranchesOnly: true });
+    renderBranchesDrawer({
+      restoreDrawerFocus: true,
+      preferredTopicId: topicId,
+      preferredIndex: options.cardIndex,
+    });
+    showToast(`Renamed branch to "${data.branch?.label || trimmed}"`, "success");
+  } catch (err) {
+    showToast(`Branch rename failed: ${err.message}`, "error");
+  }
+}
+
+async function deleteDagBranch(topicId, branchLabel = "", options = {}) {
+  if (!activeSessionId || !topicId) return;
+  if (isSessionGenerating(activeSessionId)) {
+    showToast("Please wait or stop current generation before deleting a branch", "info");
+    return;
+  }
+  if (!Array.isArray(activeDagState.branches) || activeDagState.branches.length <= 1) {
+    showToast("Cannot delete the only remaining branch", "info");
+    return;
+  }
+  const displayLabel = branchLabel || "Untitled Branch";
+  const ok = await showPaiConfirm({
+    title: "Delete Branch",
+    badge: "Conversation Branch",
+    badgeTone: "danger",
+    message: `Delete branch "${displayLabel}"? Turns unique to this branch will be removed, while shared parent turns and child branches will be preserved.`,
+    confirmText: "Delete",
+    cancelText: "Cancel",
+  });
+  if (!ok) return;
+
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/sessions/${encodeURIComponent(activeSessionId)}/branches/${encodeURIComponent(topicId)}`,
+      {
+        method: "DELETE",
+      }
+    );
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || "Failed to delete branch", "error");
+      return;
+    }
+    applyDagTreeToUi(activeSessionId, data, { forceEmpty: true });
+    renderBranchesDrawer({
+      restoreDrawerFocus: true,
+      preferredIndex: typeof options.cardIndex === "number" ? options.cardIndex : 0,
+    });
+    showToast(`Deleted branch "${displayLabel}"`, "success");
+  } catch (err) {
+    showToast(`Branch delete failed: ${err.message}`, "error");
   }
 }
 

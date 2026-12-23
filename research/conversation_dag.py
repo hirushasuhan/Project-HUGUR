@@ -867,6 +867,116 @@ class ConversationDAG:
         )
         return new_branch
 
+    def rename_branch(self, topic_id: str, label: str) -> TopicBranch:
+        """Renames an existing TopicBranch after T48 secret scanning and defanging."""
+        branch = self.branches.get(topic_id)
+        if branch is None:
+            raise KeyError(f"Branch not found: {topic_id}")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("Branch label cannot be empty.")
+        safe_label = _sanitize_text_for_dag(label, max_len=120).strip()
+        if not safe_label:
+            raise ValueError("Branch label cannot be empty.")
+        branch.label = safe_label
+        return branch
+
+    def delete_branch(self, topic_id: str) -> Optional[str]:
+        """Deletes a non-sole TopicBranch, re-parents direct children, preserves shared ancestors, and activates a fallback branch if needed."""
+        branch = self.branches.get(topic_id)
+        if branch is None:
+            raise KeyError(f"Branch not found: {topic_id}")
+        if len(self.branches) <= 1:
+            raise ValueError("Cannot delete the last remaining branch.")
+
+        parent_tid = branch.parent_topic_id
+        if parent_tid == topic_id or parent_tid not in self.branches:
+            parent_tid = None
+
+        reparented_child_ids: List[str] = []
+        for tid, other in self.branches.items():
+            if tid != topic_id and other.parent_topic_id == topic_id:
+                other.parent_topic_id = parent_tid
+                reparented_child_ids.append(tid)
+
+        # Collect every turn reachable from any remaining branch or owned by another branch
+        # so shared ancestor turns are never deleted.
+        protected_turn_ids: set[str] = set()
+
+        def _protect_ancestors(start_turn_id: Optional[str]) -> None:
+            if not start_turn_id or start_turn_id not in self.turns:
+                return
+            for node in self.get_path_to_turn(start_turn_id):
+                protected_turn_ids.add(node.turn_id)
+
+        for tid, other in self.branches.items():
+            if tid == topic_id:
+                continue
+            _protect_ancestors(other.active_leaf_turn_id)
+            _protect_ancestors(other.root_turn_id)
+            for ref_tid in other.turn_ids:
+                _protect_ancestors(ref_tid)
+            for sel_tid in other.selected_children.values():
+                _protect_ancestors(sel_tid)
+
+        for t in self.turns.values():
+            if t.topic_id != topic_id:
+                _protect_ancestors(t.turn_id)
+
+        turns_to_prune = [
+            tid
+            for tid, t in list(self.turns.items())
+            if t.topic_id == topic_id and tid not in protected_turn_ids
+        ]
+        for prune_id in turns_to_prune:
+            node = self.turns.get(prune_id)
+            if node is None:
+                continue
+            p_key = self._parent_key(node.parent_turn_id)
+            siblings = self._children_by_parent.get(p_key)
+            if siblings is not None:
+                siblings[:] = [cid for cid in siblings if cid != prune_id]
+                if not siblings:
+                    self._children_by_parent.pop(p_key, None)
+            self._children_by_parent.pop(prune_id, None)
+            del self.turns[prune_id]
+            self._turn_order.pop(prune_id, None)
+            self._verified_turn_digests.pop(prune_id, None)
+
+        del self.branches[topic_id]
+        self._verified_branch_digests.pop(topic_id, None)
+
+        # Determine fallback active branch if deleting the active branch
+        if (
+            self.active_topic_id == topic_id
+            or self.active_topic_id not in self.branches
+        ):
+            if parent_tid and parent_tid in self.branches:
+                fallback_id = parent_tid
+            else:
+                fallback_id = max(
+                    self.branches.values(),
+                    key=lambda b: (b.last_active_at, b.topic_id),
+                ).topic_id
+            self.switch_active_branch(fallback_id)
+
+        # Re-home any protected shared ancestor turns that still reference the deleted topic_id
+        rehome_topic_id = (
+            parent_tid
+            if (parent_tid and parent_tid in self.branches)
+            else (
+                reparented_child_ids[0]
+                if (reparented_child_ids and reparented_child_ids[0] in self.branches)
+                else self.active_topic_id
+            )
+        )
+        if rehome_topic_id and rehome_topic_id in self.branches:
+            for t in self.turns.values():
+                if t.topic_id == topic_id:
+                    t.topic_id = rehome_topic_id
+
+        object.__setattr__(self, "_cached_serialized_path", None)
+        return self.active_topic_id
+
     def edit_turn_in_place(self, turn_id: str, new_content: str) -> ChatTurnNode:
         """Edits a turn's content in place after T48 secret scanning and defanging."""
         turn = self.turns.get(turn_id)
