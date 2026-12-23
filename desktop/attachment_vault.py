@@ -529,18 +529,581 @@ def _parse_xlsx_structured(
     return "\n\n".join(full_parts).strip(), sections, len(sheets)
 
 
+_MAX_PDF_CMAP_ENTRIES = 16384
+_MAX_PDF_CMAP_RANGE_SPAN = 4096
+_PDF_BINARY_CID_RE = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _decode_pdf_literal_bytes(raw_s: bytes) -> bytes:
+    """Decode PDF literal string escapes including octal codes (\\ddd), \\b, \\f, and line continuations."""
+    out = bytearray()
+    i = 0
+    n = len(raw_s)
+    escapes = {
+        ord("n"): b"\n",
+        ord("r"): b"\r",
+        ord("t"): b"\t",
+        ord("b"): b"\b",
+        ord("f"): b"\f",
+        ord("("): b"(",
+        ord(")"): b")",
+        ord("\\"): b"\\",
+    }
+    while i < n:
+        ch = raw_s[i]
+        if ch == 0x5C and i + 1 < n:  # backslash
+            nxt = raw_s[i + 1]
+            if nxt in (0x0A, 0x0D):
+                i += 2
+                if nxt == 0x0D and i < n and raw_s[i] == 0x0A:
+                    i += 1
+                continue
+            if nxt in escapes:
+                out.extend(escapes[nxt])
+                i += 2
+                continue
+            if 0x30 <= nxt <= 0x37:  # octal \d, \dd, \ddd
+                oct_digits = bytes([nxt])
+                j = i + 2
+                while j < n and len(oct_digits) < 3 and 0x30 <= raw_s[j] <= 0x37:
+                    oct_digits += bytes([raw_s[j]])
+                    j += 1
+                out.append(int(oct_digits, 8) & 0xFF)
+                i = j
+                continue
+            out.append(nxt)
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return bytes(out)
+
+
+def _decode_pdf_hex_bytes(hex_s: bytes) -> bytes:
+    """Decode PDF hex string contents into raw bytes, padding odd trailing nibble with 0."""
+    cleaned = bytes(b for b in hex_s if b in b"0123456789abcdefABCDEF")
+    if not cleaned:
+        return b""
+    if len(cleaned) % 2 == 1:
+        cleaned += b"0"
+    try:
+        return bytes.fromhex(cleaned.decode("ascii"))
+    except ValueError:
+        return b""
+
+
+def _decode_pdf_utf16be_bytes(raw_b: bytes) -> str:
+    """Decode a ToUnicode destination byte sequence into Unicode text."""
+    if not raw_b:
+        return ""
+    if len(raw_b) % 2 == 0:
+        return raw_b.decode("utf-16-be", errors="replace")
+    return raw_b.decode("latin-1", errors="replace")
+
+
 def _decode_pdf_str(raw_s: bytes) -> str:
-    raw_s = (
-        raw_s.replace(rb"\(", b"(")
-        .replace(rb"\)", b")")
-        .replace(rb"\\", b"\\")
-        .replace(rb"\n", b" ")
-        .replace(rb"\r", b" ")
-        .replace(rb"\t", b" ")
-    )
-    if raw_s.startswith(b"\xfe\xff"):
-        return raw_s[2:].decode("utf-16-be", errors="replace")
-    return raw_s.decode("utf-8", errors="replace")
+    """Decode a PDF literal string into readable text without emitting raw octal or NUL garbage."""
+    decoded = _decode_pdf_literal_bytes(raw_s)
+    if not decoded:
+        return ""
+    if decoded.startswith(b"\xfe\xff"):
+        return decoded[2:].decode("utf-16-be", errors="replace")
+    if _looks_like_binary_cid_bytes(decoded):
+        return ""
+    text = decoded.decode("utf-8", errors="replace")
+    return text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+
+
+def _looks_like_binary_cid_bytes(data: bytes) -> bool:
+    """Return True when raw bytes look like unmapped 2-byte CID glyph indices rather than ASCII/UTF-8 text."""
+    if not data:
+        return False
+    nul_count = data.count(0)
+    ctrl_count = len(_PDF_BINARY_CID_RE.findall(data))
+    if nul_count >= 1 and (nul_count / len(data)) >= 0.15:
+        return True
+    if ctrl_count >= 2 and (ctrl_count / len(data)) >= 0.15:
+        return True
+    return False
+
+
+def _extract_pdf_objects(raw_bytes: bytes) -> Dict[int, bytes]:
+    """Extract indirect PDF objects keyed by object number without crossing stream contents."""
+    objs: Dict[int, bytes] = {}
+    obj_header_re = re.compile(rb"(?<![0-9])(\d+)\s+\d+\s+obj\b")
+    pos = 0
+    n = len(raw_bytes)
+    while pos < n:
+        m = obj_header_re.search(raw_bytes, pos)
+        if not m:
+            break
+        obj_num = int(m.group(1))
+        body_start = m.end()
+        next_endobj = raw_bytes.find(b"endobj", body_start)
+        if next_endobj == -1:
+            break
+        # Check whether a stream starts before endobj; if so, skip past endstream first
+        stream_kw = raw_bytes.find(b"stream", body_start, next_endobj)
+        if stream_kw != -1:
+            prev_ch = raw_bytes[stream_kw - 1 : stream_kw]
+            after_kw = raw_bytes[stream_kw + 6 : stream_kw + 8]
+            if prev_ch not in (b"d", b"/") and (
+                after_kw.startswith(b"\r\n")
+                or after_kw.startswith(b"\n")
+                or after_kw.startswith(b"\r")
+            ):
+                endstream_kw = raw_bytes.find(b"endstream", stream_kw + 6)
+                if endstream_kw != -1:
+                    real_endobj = raw_bytes.find(b"endobj", endstream_kw + 9)
+                    if real_endobj != -1:
+                        next_endobj = real_endobj
+        if obj_num not in objs:
+            objs[obj_num] = raw_bytes[body_start:next_endobj]
+        pos = next_endobj + 6
+    return objs
+
+
+def _extract_stream_payload(obj_body: bytes) -> Optional[bytes]:
+    """Extract the raw stream bytes from an indirect PDF object body, if present."""
+    m = re.search(rb"(?<!end)stream(?:\r\n|\n|\r)", obj_body)
+    if not m:
+        return None
+    start = m.end()
+    end = obj_body.rfind(b"endstream", start)
+    if end == -1:
+        return None
+    payload = obj_body[start:end]
+    if payload.endswith(b"\r\n"):
+        payload = payload[:-2]
+    elif payload.endswith((b"\n", b"\r")):
+        payload = payload[:-1]
+    return payload
+
+
+def _decompress_pdf_stream_bounded(
+    stream_bytes: bytes,
+    remaining_budget: int,
+    max_decomp_bytes: int,
+) -> Tuple[bytes, int, bool]:
+    """Decompress a PDF stream with strict cumulative cap; returns (data, remaining_budget, was_flate)."""
+    stream_cap = min(MAX_PDF_STREAM_DECOMP_BYTES, remaining_budget)
+    try:
+        decomp_obj = zlib.decompressobj()
+        decomp = decomp_obj.decompress(stream_bytes, stream_cap + 1)
+        if len(decomp) > stream_cap or decomp_obj.unconsumed_tail:
+            raise VaultSecurityError(
+                f"PDF cumulative decompressed size exceeds {max_decomp_bytes} byte cap."
+            )
+        return decomp, remaining_budget - len(decomp), True
+    except zlib.error:
+        return (
+            stream_bytes[: min(MAX_PDF_STREAM_DECOMP_BYTES, max_decomp_bytes)],
+            remaining_budget,
+            False,
+        )
+
+
+def _parse_tounicode_cmap(
+    cmap_bytes: bytes,
+    max_entries: int = _MAX_PDF_CMAP_ENTRIES,
+    max_range_span: int = _MAX_PDF_CMAP_RANGE_SPAN,
+) -> Tuple[Dict[bytes, str], Tuple[int, ...]]:
+    """Parse a PDF /ToUnicode CMap stream into ({src_bytes: unicode_str}, code_widths_desc)."""
+    cmap: Dict[bytes, str] = {}
+    widths = set()
+
+    for block in re.finditer(
+        rb"begincodespacerange([\s\S]*?)endcodespacerange", cmap_bytes
+    ):
+        for pair in re.finditer(
+            rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>", block.group(1)
+        ):
+            src_b = _decode_pdf_hex_bytes(pair.group(1))
+            if src_b:
+                widths.add(len(src_b))
+
+    for block in re.finditer(rb"beginbfchar([\s\S]*?)endbfchar", cmap_bytes):
+        for pair in re.finditer(
+            rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>", block.group(1)
+        ):
+            if len(cmap) >= max_entries:
+                break
+            src_b = _decode_pdf_hex_bytes(pair.group(1))
+            dst_b = _decode_pdf_hex_bytes(pair.group(2))
+            if src_b:
+                cmap[src_b] = _decode_pdf_utf16be_bytes(dst_b)
+                widths.add(len(src_b))
+
+    for block in re.finditer(rb"beginbfrange([\s\S]*?)endbfrange", cmap_bytes):
+        text = block.group(1)
+        # Array form: <start> <end> [<d1> <d2> ...]
+        for m in re.finditer(
+            rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*\[([\s\S]*?)\]", text
+        ):
+            if len(cmap) >= max_entries:
+                break
+            start_b = _decode_pdf_hex_bytes(m.group(1))
+            end_b = _decode_pdf_hex_bytes(m.group(2))
+            if not start_b or len(start_b) != len(end_b):
+                continue
+            start_i = int.from_bytes(start_b, "big")
+            end_i = int.from_bytes(end_b, "big")
+            if end_i < start_i:
+                continue
+            w = len(start_b)
+            widths.add(w)
+            dst_list = re.findall(rb"<([0-9A-Fa-f\s]+)>", m.group(3))
+            limit = min(end_i - start_i + 1, len(dst_list), max_range_span)
+            for offset in range(limit):
+                if len(cmap) >= max_entries:
+                    break
+                key = (start_i + offset).to_bytes(w, "big")
+                cmap[key] = _decode_pdf_utf16be_bytes(
+                    _decode_pdf_hex_bytes(dst_list[offset])
+                )
+        # Scalar range form: <start> <end> <dstStart>
+        for m in re.finditer(
+            rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>", text
+        ):
+            if len(cmap) >= max_entries:
+                break
+            start_b = _decode_pdf_hex_bytes(m.group(1))
+            end_b = _decode_pdf_hex_bytes(m.group(2))
+            dst_b = _decode_pdf_hex_bytes(m.group(3))
+            if not start_b or len(start_b) != len(end_b) or not dst_b:
+                continue
+            start_i = int.from_bytes(start_b, "big")
+            end_i = int.from_bytes(end_b, "big")
+            if end_i < start_i:
+                continue
+            src_w = len(start_b)
+            dst_w = len(dst_b)
+            dst_i = int.from_bytes(dst_b, "big")
+            widths.add(src_w)
+            limit = min(end_i - start_i + 1, max_range_span)
+            for offset in range(limit):
+                if len(cmap) >= max_entries:
+                    break
+                key = (start_i + offset).to_bytes(src_w, "big")
+                try:
+                    val_b = (dst_i + offset).to_bytes(dst_w, "big")
+                except OverflowError:
+                    break
+                cmap[key] = _decode_pdf_utf16be_bytes(val_b)
+
+    sorted_widths = tuple(sorted(widths, reverse=True)) if widths else (2, 1)
+    return cmap, sorted_widths
+
+
+def _map_bytes_with_cmap(
+    data: bytes, cmap: Dict[bytes, str], widths: Tuple[int, ...]
+) -> str:
+    """Translate raw CID bytes into Unicode text using a parsed /ToUnicode CMap."""
+    out: List[str] = []
+    i = 0
+    n = len(data)
+    while i < n:
+        matched = False
+        for w in widths:
+            if i + w <= n:
+                chunk = data[i : i + w]
+                mapped = cmap.get(chunk)
+                if mapped is not None:
+                    out.append(mapped)
+                    i += w
+                    matched = True
+                    break
+        if not matched:
+            b = data[i]
+            # Preserve printable ASCII only as a last resort; drop NUL/control bytes
+            if 0x20 <= b <= 0x7E:
+                out.append(chr(b))
+            i += 1
+    return "".join(out)
+
+
+def _extract_pdf_dict_section(body: bytes, key: bytes) -> Optional[bytes]:
+    """Extract the balanced << ... >> dictionary immediately following ``key``."""
+    m = re.search(re.escape(key) + rb"\s*<<", body)
+    if not m:
+        return None
+    start = m.end() - 2
+    depth = 0
+    i = start
+    n = len(body)
+    while i < n:
+        if body[i : i + 2] == b"<<":
+            depth += 1
+            i += 2
+        elif body[i : i + 2] == b">>":
+            depth -= 1
+            i += 2
+            if depth == 0:
+                return body[start:i]
+        else:
+            i += 1
+    return None
+
+
+def _decode_pdf_content_string(
+    raw_bytes: bytes,
+    active_cmap: Optional[Tuple[Dict[bytes, str], Tuple[int, ...]]],
+) -> Tuple[str, bool]:
+    """Decode one PDF string operand using the active CMap if available.
+
+    Returns ``(decoded_text, saw_unmapped_binary_cid)``.
+    """
+    if not raw_bytes:
+        return "", False
+    if active_cmap is not None and active_cmap[0]:
+        return _map_bytes_with_cmap(raw_bytes, active_cmap[0], active_cmap[1]), False
+    if raw_bytes.startswith(b"\xfe\xff"):
+        return raw_bytes[2:].decode("utf-16-be", errors="replace"), False
+    if _looks_like_binary_cid_bytes(raw_bytes):
+        return "", True
+    text = raw_bytes.decode("utf-8", errors="replace")
+    return text.replace("\r", " ").replace("\n", " ").replace("\t", " "), False
+
+
+def _tokenize_pdf_content_stream(
+    content: bytes,
+    font_cmaps: Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]],
+) -> Tuple[str, bool]:
+    """Linear single-pass PDF content stream text extractor with CMap, Tf, Tm/Td/T* support.
+
+    Returns ``(extracted_text, saw_unmapped_binary_cid)``.
+    """
+    out_parts: List[str] = []
+    operands: List[Tuple[str, Any]] = []
+    current_font: Optional[bytes] = None
+    in_array = False
+    array_items: List[Tuple[str, Any]] = []
+    saw_binary_cid = False
+    last_y: Optional[float] = None
+    last_x: Optional[float] = None
+
+    def _emit_break(new_line: bool) -> None:
+        if not out_parts:
+            return
+        last = out_parts[-1]
+        if new_line:
+            if not last.endswith("\n"):
+                out_parts.append("\n")
+        else:
+            if not last.endswith((" ", "\n", "\t")):
+                out_parts.append(" ")
+
+    def _emit_str_bytes(raw_b: bytes) -> None:
+        nonlocal saw_binary_cid
+        active_cmap = font_cmaps.get(current_font) if current_font is not None else None
+        piece, was_bin = _decode_pdf_content_string(raw_b, active_cmap)
+        if was_bin:
+            saw_binary_cid = True
+        if piece:
+            out_parts.append(piece)
+
+    i = 0
+    n = len(content)
+    while i < n:
+        ch = content[i]
+        # Whitespace
+        if ch in (0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20):
+            i += 1
+            continue
+        # Comment
+        if ch == 0x25:  # %
+            while i < n and content[i] not in (0x0A, 0x0D):
+                i += 1
+            continue
+        # Literal string (...)
+        if ch == 0x28:  # (
+            depth = 1
+            j = i + 1
+            while j < n and depth > 0:
+                c = content[j]
+                if c == 0x5C:  # backslash
+                    j += 2
+                    continue
+                if c == 0x28:
+                    depth += 1
+                elif c == 0x29:
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            raw_lit = _decode_pdf_literal_bytes(content[i + 1 : j])
+            item = ("str", raw_lit)
+            if in_array:
+                array_items.append(item)
+            else:
+                operands.append(item)
+            i = j + 1
+            continue
+        # Hex string <...> or dictionary <<...>>
+        if ch == 0x3C:  # <
+            if i + 1 < n and content[i + 1] == 0x3C:
+                i += 2
+                continue
+            j = content.find(b">", i + 1)
+            if j == -1:
+                break
+            raw_hex = _decode_pdf_hex_bytes(content[i + 1 : j])
+            item = ("str", raw_hex)
+            if in_array:
+                array_items.append(item)
+            else:
+                operands.append(item)
+            i = j + 1
+            continue
+        if ch == 0x3E:  # >
+            i += 2 if i + 1 < n and content[i + 1] == 0x3E else 1
+            continue
+        # Array start / end
+        if ch == 0x5B:  # [
+            in_array = True
+            array_items = []
+            i += 1
+            continue
+        if ch == 0x5D:  # ]
+            in_array = False
+            operands.append(("arr", array_items))
+            array_items = []
+            i += 1
+            continue
+        # Name /...
+        if ch == 0x2F:  # /
+            j = i + 1
+            while j < n and content[j] not in b" \t\r\n\f\0()<>[]{}/%":
+                j += 1
+            item = ("name", content[i:j])
+            if in_array:
+                array_items.append(item)
+            else:
+                operands.append(item)
+            i = j
+            continue
+        # Number or operator
+        j = i
+        while j < n and content[j] not in b" \t\r\n\f\0()<>[]{}/%":
+            j += 1
+        tok = content[i:j]
+        i = j
+        if not tok:
+            continue
+        # Try numeric
+        try:
+            num = float(tok)
+            item = ("num", num)
+            if in_array:
+                array_items.append(item)
+            else:
+                operands.append(item)
+            continue
+        except ValueError:
+            pass
+        # Operator handling
+        if tok == b"Tf" and len(operands) >= 2 and operands[-2][0] == "name":
+            current_font = operands[-2][1]
+        elif tok == b"Tm" and len(operands) >= 6:
+            nums = [v for t, v in operands[-6:] if t == "num"]
+            if len(nums) == 6:
+                x, y = nums[4], nums[5]
+                if last_y is not None and abs(y - last_y) > 2.0:
+                    _emit_break(new_line=True)
+                elif last_x is not None and abs(x - last_x) > 8.0:
+                    _emit_break(new_line=False)
+                last_x, last_y = x, y
+        elif tok in (b"Td", b"TD") and len(operands) >= 2:
+            nums = [v for t, v in operands[-2:] if t == "num"]
+            if len(nums) == 2:
+                tx, ty = nums
+                if abs(ty) > 2.0:
+                    _emit_break(new_line=True)
+                    if last_y is not None:
+                        last_y += ty
+                elif abs(tx) > 8.0:
+                    _emit_break(new_line=False)
+        elif tok == b"T*":
+            _emit_break(new_line=True)
+        elif tok in (b"Tj", b"'", b'"'):
+            if tok in (b"'", b'"'):
+                _emit_break(new_line=True)
+            if operands and operands[-1][0] == "str":
+                _emit_str_bytes(operands[-1][1])
+        elif tok == b"TJ":
+            if operands and operands[-1][0] == "arr":
+                for kind, val in operands[-1][1]:
+                    if kind == "str":
+                        _emit_str_bytes(val)
+                    elif kind == "num" and val < -120.0:
+                        _emit_break(new_line=False)
+        elif tok == b"ET":
+            _emit_break(new_line=True)
+        elif tok == b"BT":
+            last_x = None
+            last_y = None
+        operands.clear()
+
+    raw_text = "".join(out_parts)
+    # Clean excess horizontal whitespace while preserving line breaks
+    cleaned_lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in raw_text.splitlines()]
+    return "\n".join(ln for ln in cleaned_lines if ln).strip(), saw_binary_cid
+
+
+def _resolve_page_font_cmaps(
+    page_body: bytes,
+    objs: Dict[int, bytes],
+    cmap_cache: Dict[int, Tuple[Dict[bytes, str], Tuple[int, ...]]],
+    remaining_budget: int,
+    max_decomp_bytes: int,
+) -> Tuple[Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]], int]:
+    """Resolve /Resources -> /Font -> /ToUnicode CMap mappings for a PDF page."""
+    font_cmaps: Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]] = {}
+    res_dict: Optional[bytes] = None
+    m_res_ref = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R\b", page_body)
+    if m_res_ref:
+        res_dict = objs.get(int(m_res_ref.group(1)))
+    else:
+        res_dict = _extract_pdf_dict_section(page_body, b"/Resources")
+    if not res_dict:
+        return font_cmaps, remaining_budget
+
+    font_dict: Optional[bytes] = None
+    m_font_ref = re.search(rb"/Font\s+(\d+)\s+\d+\s+R\b", res_dict)
+    if m_font_ref:
+        font_dict = objs.get(int(m_font_ref.group(1)))
+    else:
+        font_dict = _extract_pdf_dict_section(res_dict, b"/Font")
+    if not font_dict:
+        return font_cmaps, remaining_budget
+
+    for fm in re.finditer(rb"(/[A-Za-z0-9_.\-+]+)\s+(\d+)\s+\d+\s+R\b", font_dict):
+        fname = fm.group(1)
+        font_oid = int(fm.group(2))
+        font_body = objs.get(font_oid)
+        if not font_body:
+            continue
+        m_tu = re.search(rb"/ToUnicode\s+(\d+)\s+\d+\s+R\b", font_body)
+        if not m_tu:
+            continue
+        tu_oid = int(m_tu.group(1))
+        if tu_oid in cmap_cache:
+            font_cmaps[fname] = cmap_cache[tu_oid]
+            continue
+        tu_body = objs.get(tu_oid)
+        if not tu_body:
+            continue
+        payload = _extract_stream_payload(tu_body)
+        if payload is None:
+            continue
+        decomp, remaining_budget, _ = _decompress_pdf_stream_bounded(
+            payload, remaining_budget, max_decomp_bytes
+        )
+        parsed = _parse_tounicode_cmap(decomp)
+        cmap_cache[tu_oid] = parsed
+        font_cmaps[fname] = parsed
+
+    return font_cmaps, remaining_budget
 
 
 def _parse_pdf_structured(
@@ -585,7 +1148,82 @@ def _parse_pdf_structured(
     except Exception:
         pass
 
-    # 2. Pure-Python stream extraction preserving page/stream boundaries within cumulative budget
+    # 2. Pure-Python structured page + /ToUnicode CMap extraction (handles Canva / Identity-H PDFs)
+    page_marker_count = len(re.findall(rb"/Type\s*/Page\b", raw_bytes))
+    remaining_budget = max_decomp_bytes
+    total_extracted_chars = 0
+    saw_any_binary_cid = False
+
+    objs = _extract_pdf_objects(raw_bytes)
+    if objs:
+        page_objs = [
+            (oid, body)
+            for oid, body in objs.items()
+            if re.search(rb"/Type\s*/Page\b", body)
+            and not re.search(rb"/Type\s*/Pages\b", body)
+        ]
+        if page_objs:
+            if len(page_objs) > max_streams:
+                raise VaultSecurityError(
+                    f"PDF page count ({len(page_objs)}) exceeds maximum allowed limit of {max_streams}."
+                )
+            sections = []
+            parts = []
+            cmap_cache: Dict[int, Tuple[Dict[bytes, str], Tuple[int, ...]]] = {}
+            streams_seen = 0
+            for page_num, (_oid, page_body) in enumerate(page_objs, start=1):
+                font_cmaps, remaining_budget = _resolve_page_font_cmaps(
+                    page_body, objs, cmap_cache, remaining_budget, max_decomp_bytes
+                )
+                content_ids: List[int] = []
+                m_carr = re.search(rb"/Contents\s*\[([^\]]+)\]", page_body)
+                if m_carr:
+                    content_ids = [
+                        int(cid)
+                        for cid in re.findall(rb"(\d+)\s+\d+\s+R\b", m_carr.group(1))
+                    ]
+                else:
+                    m_cref = re.search(rb"/Contents\s+(\d+)\s+\d+\s+R\b", page_body)
+                    if m_cref:
+                        content_ids = [int(m_cref.group(1))]
+                page_chunks: List[str] = []
+                for cid in content_ids:
+                    streams_seen += 1
+                    if streams_seen > max_streams:
+                        raise VaultSecurityError(
+                            f"PDF stream count ({streams_seen}) exceeds maximum allowed limit of {max_streams}."
+                        )
+                    cbody = objs.get(cid)
+                    if not cbody:
+                        continue
+                    payload = _extract_stream_payload(cbody)
+                    if payload is None:
+                        continue
+                    decomp, remaining_budget, _ = _decompress_pdf_stream_bounded(
+                        payload, remaining_budget, max_decomp_bytes
+                    )
+                    chunk_text, was_bin = _tokenize_pdf_content_stream(
+                        decomp, font_cmaps
+                    )
+                    if was_bin:
+                        saw_any_binary_cid = True
+                    if chunk_text:
+                        page_chunks.append(chunk_text)
+                page_text = "\n".join(page_chunks).strip()
+                if page_text:
+                    total_extracted_chars += len(page_text)
+                    if total_extracted_chars > max_decomp_bytes:
+                        raise VaultSecurityError(
+                            f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                        )
+                    sections.append(
+                        {"title": f"Page {page_num}", "page": page_num, "text": page_text}
+                    )
+                    parts.append(f"=== Page {page_num} ===\n{page_text}")
+            if parts:
+                return "\n\n".join(parts).strip(), sections, max(page_marker_count, len(page_objs))
+
+    # 3. Pure-Python stream-order fallback preserving cumulative decompression & stream bounds
     sections = []
     parts = []
     streams = re.findall(rb"(?<!end)stream\r?\n([\s\S]*?)\r?\n?endstream", raw_bytes)
@@ -593,50 +1231,35 @@ def _parse_pdf_structured(
         raise VaultSecurityError(
             f"PDF stream count ({len(streams)}) exceeds maximum allowed limit of {max_streams}."
         )
-    page_marker_count = len(re.findall(rb"/Type\s*/Page\b", raw_bytes))
     remaining_budget = max_decomp_bytes
     total_extracted_chars = 0
 
-    for s_idx, s in enumerate(streams, start=1):
-        stream_cap = min(MAX_PDF_STREAM_DECOMP_BYTES, remaining_budget)
-        try:
-            decomp_obj = zlib.decompressobj()
-            decomp = decomp_obj.decompress(s, stream_cap + 1)
-            if len(decomp) > stream_cap or decomp_obj.unconsumed_tail:
+    for s in streams:
+        decomp, remaining_budget, _ = _decompress_pdf_stream_bounded(
+            s, remaining_budget, max_decomp_bytes
+        )
+        page_text, was_bin = _tokenize_pdf_content_stream(decomp, {})
+        if was_bin:
+            saw_any_binary_cid = True
+        if page_text:
+            total_extracted_chars += len(page_text)
+            if total_extracted_chars > max_decomp_bytes:
                 raise VaultSecurityError(
-                    f"PDF cumulative decompressed size exceeds {max_decomp_bytes} byte cap."
+                    f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
                 )
-            remaining_budget -= len(decomp)
-        except zlib.error:
-            # Non-zlib stream (e.g. uncompressed text or embedded image already bounded by file size cap)
-            decomp = s[: min(MAX_PDF_STREAM_DECOMP_BYTES, max_decomp_bytes)]
-        text_pieces: List[str] = []
-        for tok in re.finditer(
-            rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])",
-            decomp,
-        ):
-            seg = tok.group(0)
-            seg_parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
-            joined = "".join(_decode_pdf_str(p) for p in seg_parts).strip()
-            if joined:
-                text_pieces.append(joined)
-        if text_pieces:
-            page_text = re.sub(r"-\s+", "", " ".join(text_pieces)).strip()
-            if page_text:
-                total_extracted_chars += len(page_text)
-                if total_extracted_chars > max_decomp_bytes:
-                    raise VaultSecurityError(
-                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
-                    )
-                page_num = len(sections) + 1
-                sections.append(
-                    {"title": f"Page {page_num}", "page": page_num, "text": page_text}
-                )
-                parts.append(f"=== Page {page_num} ===\n{page_text}")
+            page_num = len(sections) + 1
+            sections.append(
+                {"title": f"Page {page_num}", "page": page_num, "text": page_text}
+            )
+            parts.append(f"=== Page {page_num} ===\n{page_text}")
 
     if parts:
         page_count = max(page_marker_count, len(sections))
         return "\n\n".join(parts).strip(), sections, page_count
+
+    # Do not dump raw binary PDF internals or octal CID glyphs as fake text into RAG
+    if saw_any_binary_cid:
+        return "", [], max(1, page_marker_count)
 
     # Fallback: printable ASCII runs from uncompressed PDF objects
     runs = re.findall(rb"[\x20-\x7E\r\n]{5,}", raw_bytes)

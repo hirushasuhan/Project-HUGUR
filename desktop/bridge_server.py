@@ -1132,6 +1132,9 @@ try:
         estimate_tokens as _vault_estimate_tokens,
     )
     from desktop.attachment_vault import (
+        _parse_pdf_structured as _vault_parse_pdf_structured,
+    )
+    from desktop.attachment_vault import (
         parse_document_full as _vault_parse_document_full,
     )
     from desktop.attachment_vault import (
@@ -1153,6 +1156,9 @@ except ImportError:
     )
     from attachment_vault import (  # type: ignore
         estimate_tokens as _vault_estimate_tokens,
+    )
+    from attachment_vault import (  # type: ignore
+        _parse_pdf_structured as _vault_parse_pdf_structured,
     )
     from attachment_vault import (  # type: ignore
         parse_document_full as _vault_parse_document_full,
@@ -12464,82 +12470,22 @@ def parse_uploaded_file_content(
                     if not r.startswith(rb"PK")
                 )
 
-        # 4. PDF Documents (.pdf) — structured parser first, stdlib stream regex fallback
+        # 4. PDF Documents (.pdf) — structured parser first, unified pure-Python /ToUnicode CMap fallback
         elif ext == "pdf":
             page_count = max(1, len(re.findall(rb"/Type\s*/Page\b", raw_bytes)))
             structured_text = _extract_pdf_text_structured(raw_bytes)
             if structured_text is not None:
                 text = structured_text
             else:
-
-                def _decode_pdf_str(raw_s: bytes) -> str:
-                    raw_s = (
-                        raw_s.replace(rb"\(", b"(")
-                        .replace(rb"\)", b")")
-                        .replace(rb"\\", b"\\")
-                        .replace(rb"\n", b" ")
-                        .replace(rb"\r", b" ")
-                        .replace(rb"\t", b" ")
-                    )
-                    if raw_s.startswith(b"\xfe\xff"):
-                        return raw_s[2:].decode("utf-16-be", errors="replace")
-                    return raw_s.decode("utf-8", errors="replace")
-
-                import zlib
-
-                text_pieces = []
-                streams = re.findall(
-                    rb"(?<!end)stream\r?\n([\s\S]*?)\r?\n?endstream", raw_bytes
+                # Reuse attachment_vault's pure-Python CMap + bounded-decompression parser
+                # (skip pypdf here since _extract_pdf_text_structured already checked it)
+                pdf_text, _pdf_sections, parsed_pages = _vault_parse_pdf_structured(
+                    raw_bytes,
+                    max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
+                    max_streams=_VAULT_MAX_PDF_STREAM_COUNT,
                 )
-                if len(streams) > _VAULT_MAX_PDF_STREAM_COUNT:
-                    raise VaultSecurityError(
-                        f"PDF stream count ({len(streams)}) exceeds maximum allowed limit of {_VAULT_MAX_PDF_STREAM_COUNT}."
-                    )
-                remaining_pdf_decomp = _MAX_DECOMPRESSED_ARCHIVE_BYTES
-                total_extracted_chars = 0
-                for s in streams:
-                    try:
-                        decomp_obj = zlib.decompressobj()
-                        decomp = decomp_obj.decompress(s, remaining_pdf_decomp + 1)
-                        if (
-                            len(decomp) > remaining_pdf_decomp
-                            or decomp_obj.unconsumed_tail
-                        ):
-                            raise VaultSecurityError(
-                                f"PDF cumulative decompressed size exceeds {_MAX_DECOMPRESSED_ARCHIVE_BYTES} byte cap."
-                            )
-                        remaining_pdf_decomp -= len(decomp)
-                    except zlib.error:
-                        decomp = s[:_MAX_DECOMPRESSED_ARCHIVE_BYTES]
-                    # Match both (text) Tj and [(text) -15 (more)] TJ arrays
-                    for tok in re.finditer(
-                        rb"(\[(?:[^\[\]]|\((?:\\.|[^\)])*\))+\]\s*TJ|\((?:\\.|[^\)\\])*\)\s*T[jJ])",
-                        decomp,
-                    ):
-                        seg = tok.group(0)
-                        parts = re.findall(rb"\(([^\)\\]*(?:\\.[^\)\\]*)*)\)", seg)
-                        joined = "".join(_decode_pdf_str(p) for p in parts).strip()
-                        if joined:
-                            total_extracted_chars += len(joined)
-                            if total_extracted_chars > _MAX_DECOMPRESSED_ARCHIVE_BYTES:
-                                raise VaultSecurityError(
-                                    f"PDF extracted text exceeds cumulative {_MAX_DECOMPRESSED_ARCHIVE_BYTES} character cap."
-                                )
-                            text_pieces.append(joined)
-                if text_pieces:
-                    text = " ".join(text_pieces)
-                    text = re.sub(r"-\s+", "", text)
-                else:
-                    runs = re.findall(rb"[\x20-\x7E\r\n]{5,}", raw_bytes)
-                    text = "\n".join(
-                        r.decode("latin-1", errors="ignore")
-                        for r in runs
-                        if not r.startswith(rb"%PDF") and not r.startswith(rb"/")
-                    )
-                    if len(text) > _MAX_DECOMPRESSED_ARCHIVE_BYTES:
-                        raise VaultSecurityError(
-                            f"PDF extracted text exceeds cumulative {_MAX_DECOMPRESSED_ARCHIVE_BYTES} character cap."
-                        )
+                text = pdf_text
+                page_count = max(page_count, parsed_pages)
 
         # 5. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision
         elif ext in _VAULT_IMAGE_EXTENSIONS:
