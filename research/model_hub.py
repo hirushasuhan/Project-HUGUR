@@ -1436,6 +1436,7 @@ class LocalGGUFIndexer:
         self.max_depth = max(1, int(max_depth))
         self.max_files = max(1, int(max_files))
         self._lock = threading.RLock()
+        self._reindex_lock = threading.Lock()
 
     def _get_index_path(self) -> Path:
         return self.index_path if self.index_path is not None else get_gguf_index_path()
@@ -1662,18 +1663,32 @@ class LocalGGUFIndexer:
         hw_snapshot: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Incrementally scans watch folders by (mtime_ns, size), parses new/changed GGUF headers, and computes fit."""
-        t0 = time.time()
-        with self._lock:
-            state = self._load_state()
-            watch_list = [
-                str(w.get("path") or "")
-                for w in state.get("watch_folders", [])
-                if w.get("path")
-            ]
-            target_folders = list(folders) if folders is not None else watch_list
-            existing_models: Dict[str, Dict[str, Any]] = state.get("models", {})
-            runtime_prefs: Dict[str, str] = state.get("runtime_prefs", {})
 
+        def _norm_folder_key(folder_str: str) -> str:
+            try:
+                return os.path.normcase(str(Path(folder_str).resolve()))
+            except OSError:
+                return os.path.normcase(folder_str)
+
+        t0 = time.time()
+        with self._reindex_lock:
+            # Phase 1: Brief locked snapshot of current watch folders and indexed models.
+            with self._lock:
+                state = self._load_state()
+                watch_list = [
+                    str(w.get("path") or "")
+                    for w in state.get("watch_folders", [])
+                    if w.get("path")
+                ]
+                pre_scan_watch_norm = {_norm_folder_key(wf) for wf in watch_list}
+                target_folders = list(folders) if folders is not None else watch_list
+                snapshot_models: Dict[str, Dict[str, Any]] = {
+                    k: dict(v)
+                    for k, v in state.get("models", {}).items()
+                    if isinstance(v, dict)
+                }
+
+            # Phase 2: Unlocked disk traversal, stat calls, and GGUF header parsing.
             parsed_count = 0
             skipped_unchanged = 0
             skipped_symlinks = 0
@@ -1681,6 +1696,7 @@ class LocalGGUFIndexer:
             capped_any = False
 
             seen_paths_in_targets: set[str] = set()
+            updated_models: Dict[str, Dict[str, Any]] = {}
 
             for wf_str in target_folders:
                 ok, _err, wf_res = _validate_watch_folder_path(wf_str)
@@ -1754,7 +1770,7 @@ class LocalGGUFIndexer:
                         mtime_ns = int(
                             getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
                         )
-                        prev = existing_models.get(norm_p)
+                        prev = snapshot_models.get(norm_p)
 
                         if (
                             not force
@@ -1779,13 +1795,8 @@ class LocalGGUFIndexer:
                             display_name = m_sh.group("base")
                         quant = _extract_quant_from_filename(gf.name)
                         size_gb = round(total_bytes / (1024**3), 3)
-                        pref_rt = (
-                            runtime_prefs.get(display_name.lower())
-                            or runtime_prefs.get(norm_p.lower())
-                            or "llama.cpp"
-                        )
 
-                        existing_models[norm_p] = {
+                        updated_models[norm_p] = {
                             "id": display_name.lower(),
                             "name": display_name,
                             "gguf_name": str(meta.get("name") or display_name),
@@ -1805,29 +1816,53 @@ class LocalGGUFIndexer:
                             "mmproj_path": mmproj_path,
                             "has_vision": bool(mmproj_path)
                             or ("vision" in _infer_capabilities(display_name)),
-                            "preferred_runtime": pref_rt,
+                            "preferred_runtime": "llama.cpp",
                             "indexed_at": time.time(),
                         }
 
-            # Prune deleted files belonging to scanned target folders
-            target_set = set()
-            for wf_str in target_folders:
-                try:
-                    target_set.add(str(Path(wf_str).resolve()))
-                except OSError:
-                    target_set.add(wf_str)
-            pruned = 0
-            for k in list(existing_models.keys()):
-                if (
-                    existing_models[k].get("watch_folder") in target_set
-                    and k not in seen_paths_in_targets
-                ):
-                    existing_models.pop(k, None)
-                    pruned += 1
+            # Phase 3: Re-acquire self._lock to merge scan results onto the latest state.
+            target_set = {_norm_folder_key(wf_str) for wf_str in target_folders}
+            with self._lock:
+                latest_state = self._load_state()
+                latest_watch_norm = {
+                    _norm_folder_key(str(w.get("path") or ""))
+                    for w in latest_state.get("watch_folders", [])
+                    if w.get("path")
+                }
+                removed_during_scan = pre_scan_watch_norm - latest_watch_norm
+                latest_models: Dict[str, Dict[str, Any]] = latest_state.get(
+                    "models", {}
+                )
+                latest_runtime_prefs: Dict[str, str] = latest_state.get(
+                    "runtime_prefs", {}
+                )
 
-            state["models"] = existing_models
-            state["last_scan_ts"] = time.time()
-            self._save_state(state)
+                for norm_p, rec in updated_models.items():
+                    wf_key = _norm_folder_key(str(rec.get("watch_folder") or ""))
+                    if wf_key in removed_during_scan:
+                        continue
+                    name_key = str(rec.get("name") or "").lower()
+                    path_key = str(rec.get("path") or norm_p).lower()
+                    rec["preferred_runtime"] = (
+                        latest_runtime_prefs.get(name_key)
+                        or latest_runtime_prefs.get(path_key)
+                        or "llama.cpp"
+                    )
+                    latest_models[norm_p] = rec
+
+                # Prune deleted files belonging to scanned target folders
+                pruned = 0
+                for k in list(latest_models.keys()):
+                    wf_key = _norm_folder_key(
+                        str(latest_models[k].get("watch_folder") or "")
+                    )
+                    if wf_key in target_set and k not in seen_paths_in_targets:
+                        latest_models.pop(k, None)
+                        pruned += 1
+
+                latest_state["models"] = latest_models
+                latest_state["last_scan_ts"] = time.time()
+                self._save_state(latest_state)
 
         models_with_fit = self.list_indexed_models(hw_snapshot=hw_snapshot)
         return {
