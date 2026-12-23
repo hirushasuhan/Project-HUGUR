@@ -26,6 +26,8 @@ if str(_REPO_ROOT / "research") not in sys.path:
 import bridge_server  # noqa: E402
 import cloud_ai  # noqa: E402
 
+import desktop.attachment_vault as attachment_vault  # noqa: E402
+
 
 def _extract_js_function(source: str, func_name: str) -> str:
     """Extract a top-level JS function declaration (sync or async) ending with column-0 '}'."""
@@ -245,9 +247,19 @@ class TestMultimodalAttachments(unittest.TestCase):
     def test_parse_pdf_uses_structured_parser_when_available_and_falls_back(self):
         # 1. Structured parser path
         with mock.patch.object(
-            bridge_server,
+            attachment_vault,
             "_extract_pdf_text_structured",
-            return_value="Structured PDF Content Page 1",
+            return_value=(
+                "Structured PDF Content Page 1",
+                [
+                    {
+                        "title": "Page 1",
+                        "page": 1,
+                        "text": "Structured PDF Content Page 1",
+                    }
+                ],
+                1,
+            ),
         ):
             res = bridge_server.parse_uploaded_file_content(
                 "report.pdf", b"%PDF-1.4 dummy"
@@ -259,7 +271,7 @@ class TestMultimodalAttachments(unittest.TestCase):
         # 2. Fallback stream regex path when structured parsers return None
         raw_pdf = b"%PDF-1.4\nstream\n(Fallback PDF Text) Tj\nendstream\n%%EOF"
         with mock.patch.object(
-            bridge_server, "_extract_pdf_text_structured", return_value=None
+            attachment_vault, "_extract_pdf_text_structured", return_value=None
         ):
             res_fb = bridge_server.parse_uploaded_file_content("fallback.pdf", raw_pdf)
         self.assertTrue(res_fb["success"])

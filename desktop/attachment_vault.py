@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -24,6 +25,8 @@ import zipfile
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_log = logging.getLogger(__name__)
 
 MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB per file
 MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024  # 250 MiB per session
@@ -434,8 +437,14 @@ def _resolve_xlsx_sheet_names(
 def _parse_xlsx_structured(
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_ARCHIVE_TOTAL_DECOMP_BYTES,
-) -> Tuple[str, List[Dict[str, Any]], int]:
-    """Parse ALL sheets of an .xlsx workbook into structured sections with streaming byte caps."""
+    max_sheets: Optional[int] = None,
+) -> Tuple[str, List[Dict[str, Any]], int, int]:
+    """Parse sheets of an .xlsx workbook into structured sections with streaming byte caps.
+
+    When *max_sheets* is ``None``, all sheets are parsed; otherwise at most *max_sheets*
+    sheets (in numeric worksheet order) are parsed. Returns
+    ``(full_text, sections, total_sheets, parsed_sheets)``.
+    """
     sections: List[Dict[str, Any]] = []
     full_parts: List[str] = []
     remaining_budget = max_decomp_bytes
@@ -466,10 +475,18 @@ def _parse_xlsx_structured(
             ],
             key=_sheet_sort_key,
         )
+        total_sheets = len(sheets)
+        sheets_to_parse = (
+            sheets[:max_sheets]
+            if (max_sheets is not None and max_sheets >= 0)
+            else sheets
+        )
+        parsed_sheets = 0
 
-        for idx, sheet_path in enumerate(sheets, start=1):
+        for idx, sheet_path in enumerate(sheets_to_parse, start=1):
             sheet_bytes = _read_zip_member_bounded(z, sheet_path, remaining_budget)
             remaining_budget -= len(sheet_bytes)
+            parsed_sheets += 1
             stree = ET.fromstring(sheet_bytes)
             sheet_rows: List[str] = []
             for row in stree.iter():
@@ -526,7 +543,7 @@ def _parse_xlsx_structured(
                     }
                 )
 
-    return "\n\n".join(full_parts).strip(), sections, len(sheets)
+    return "\n\n".join(full_parts).strip(), sections, total_sheets, parsed_sheets
 
 
 _MAX_PDF_CMAP_ENTRIES = 16384
@@ -1108,6 +1125,124 @@ def _resolve_page_font_cmaps(
     return font_cmaps, remaining_budget
 
 
+def _extract_pdf_text_structured(
+    raw_bytes: bytes,
+    max_decomp_bytes: int = MAX_PDF_TOTAL_DECOMP_BYTES,
+    max_pages: int = MAX_PDF_STREAM_COUNT,
+) -> Optional[Tuple[str, List[Dict[str, Any]], int]]:
+    """Try optional structured PDF parsers (pypdf, PyPDF2, fitz/PyMuPDF, pdfplumber) within cumulative bounds."""
+    if max_decomp_bytes < 0:
+        raise VaultSecurityError(
+            "PDF decompression budget exhausted before parsing document."
+        )
+    if max_pages < 1:
+        raise VaultSecurityError("PDF stream count cap must be at least 1.")
+
+    # 1. pypdf / PyPDF2
+    for mod_name in ("pypdf", "PyPDF2"):
+        try:
+            mod = __import__(mod_name)
+            reader_cls = getattr(mod, "PdfReader", None)
+            if reader_cls is not None:
+                reader = reader_cls(io.BytesIO(raw_bytes))
+                sections: List[Dict[str, Any]] = []
+                parts: List[str] = []
+                total_chars = 0
+                for idx, page in enumerate(getattr(reader, "pages", []), start=1):
+                    if idx > max_pages:
+                        raise VaultSecurityError(
+                            f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                        )
+                    p_text = (page.extract_text() or "").strip()
+                    total_chars += len(p_text)
+                    if total_chars > max_decomp_bytes:
+                        raise VaultSecurityError(
+                            f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                        )
+                    sections.append(
+                        {"title": f"Page {idx}", "page": idx, "text": p_text}
+                    )
+                    if p_text:
+                        parts.append(f"=== Page {idx} ===\n{p_text}")
+                if parts:
+                    return "\n\n".join(parts).strip(), sections, len(sections)
+        except VaultSecurityError:
+            raise
+        except Exception:
+            _log.debug(
+                "_extract_pdf_text_structured: %s unavailable or failed",
+                mod_name,
+                exc_info=True,
+            )
+
+    # 2. PyMuPDF (fitz)
+    try:
+        fitz = __import__("fitz")
+        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        try:
+            sections = []
+            parts = []
+            total_chars = 0
+            for idx, page in enumerate(doc, start=1):
+                if idx > max_pages:
+                    raise VaultSecurityError(
+                        f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                    )
+                p_text = (page.get_text("text") or "").strip()
+                total_chars += len(p_text)
+                if total_chars > max_decomp_bytes:
+                    raise VaultSecurityError(
+                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                    )
+                sections.append({"title": f"Page {idx}", "page": idx, "text": p_text})
+                if p_text:
+                    parts.append(f"=== Page {idx} ===\n{p_text}")
+            if parts:
+                return "\n\n".join(parts).strip(), sections, len(sections)
+        finally:
+            doc.close()
+    except VaultSecurityError:
+        raise
+    except Exception:
+        _log.debug(
+            "_extract_pdf_text_structured: fitz unavailable or failed",
+            exc_info=True,
+        )
+
+    # 3. pdfplumber
+    try:
+        pdfplumber = __import__("pdfplumber")
+        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+            sections = []
+            parts = []
+            total_chars = 0
+            for idx, page in enumerate(pdf.pages, start=1):
+                if idx > max_pages:
+                    raise VaultSecurityError(
+                        f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                    )
+                p_text = (page.extract_text() or "").strip()
+                total_chars += len(p_text)
+                if total_chars > max_decomp_bytes:
+                    raise VaultSecurityError(
+                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                    )
+                sections.append({"title": f"Page {idx}", "page": idx, "text": p_text})
+                if p_text:
+                    parts.append(f"=== Page {idx} ===\n{p_text}")
+            if parts:
+                return "\n\n".join(parts).strip(), sections, len(sections)
+    except VaultSecurityError:
+        raise
+    except Exception:
+        _log.debug(
+            "_extract_pdf_text_structured: pdfplumber unavailable or failed",
+            exc_info=True,
+        )
+
+    return None
+
+
 def _parse_pdf_structured(
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_PDF_TOTAL_DECOMP_BYTES,
@@ -1121,34 +1256,14 @@ def _parse_pdf_structured(
     if max_streams < 1:
         raise VaultSecurityError("PDF stream count cap must be at least 1.")
 
-    # 1. Optional pypdf if installed
-    try:
-        import pypdf  # type: ignore
-
-        reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
-        sections: List[Dict[str, Any]] = []
-        parts: List[str] = []
-        total_chars = 0
-        for idx, page in enumerate(reader.pages, start=1):
-            if idx > max_streams:
-                raise VaultSecurityError(
-                    f"PDF page count exceeds maximum allowed limit of {max_streams}."
-                )
-            p_text = (page.extract_text() or "").strip()
-            total_chars += len(p_text)
-            if total_chars > max_decomp_bytes:
-                raise VaultSecurityError(
-                    f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
-                )
-            sections.append({"title": f"Page {idx}", "page": idx, "text": p_text})
-            if p_text:
-                parts.append(f"=== Page {idx} ===\n{p_text}")
-        if parts:
-            return "\n\n".join(parts).strip(), sections, len(reader.pages)
-    except VaultSecurityError:
-        raise
-    except Exception:
-        pass
+    # 1. Optional structured PDF libraries (pypdf, PyPDF2, fitz, pdfplumber)
+    structured = _extract_pdf_text_structured(
+        raw_bytes,
+        max_decomp_bytes=max_decomp_bytes,
+        max_pages=max_streams,
+    )
+    if structured is not None:
+        return structured
 
     # 2. Pure-Python structured page + /ToUnicode CMap extraction (handles Canva / Identity-H PDFs)
     page_marker_count = len(re.findall(rb"/Type\s*/Page\b", raw_bytes))
@@ -1315,6 +1430,7 @@ def parse_document_full(
     filename: str,
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES,
+    max_sheets: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Parse uploaded document completely into structured sections without silent 40k/3-sheet truncation."""
     safe_name = sanitize_display_filename(filename)
@@ -1323,6 +1439,8 @@ def parse_document_full(
     sections: List[Dict[str, Any]] = []
     page_count = 0
     sheet_count = 0
+    total_sheets: Optional[int] = None
+    parsed_sheets: Optional[int] = None
 
     if ext in (
         "txt",
@@ -1350,6 +1468,7 @@ def parse_document_full(
         "h",
         "hpp",
         "sh",
+        "bat",
         "ps1",
         "sql",
         "toml",
@@ -1361,7 +1480,7 @@ def parse_document_full(
         except UnicodeDecodeError:
             text = raw_bytes.decode("latin-1", errors="replace")
         sections = _split_markdown_or_text_sections(text, safe_name)
-    elif ext == "docx":
+    elif ext in ("docx", "doc"):
         try:
             text, sections = _parse_docx_structured(
                 raw_bytes, max_decomp_bytes=max_decomp_bytes
@@ -1375,11 +1494,14 @@ def parse_document_full(
             )
             if text.strip():
                 sections = [{"title": safe_name, "text": text.strip()}]
-    elif ext == "xlsx":
+    elif ext in ("xlsx", "xls"):
         try:
-            text, sections, sheet_count = _parse_xlsx_structured(
-                raw_bytes, max_decomp_bytes=max_decomp_bytes
+            text, sections, sheet_count, parsed_sheets = _parse_xlsx_structured(
+                raw_bytes,
+                max_decomp_bytes=max_decomp_bytes,
+                max_sheets=max_sheets,
             )
+            total_sheets = sheet_count
         except Exception:
             runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
             text = "\n".join(
@@ -1391,7 +1513,9 @@ def parse_document_full(
                 sections = [{"title": safe_name, "text": text.strip()}]
     elif ext == "pdf":
         text, sections, page_count = _parse_pdf_structured(
-            raw_bytes, max_decomp_bytes=max_decomp_bytes
+            raw_bytes,
+            max_decomp_bytes=max_decomp_bytes,
+            max_streams=MAX_PDF_STREAM_COUNT,
         )
     else:
         try:
@@ -1410,6 +1534,8 @@ def parse_document_full(
         "sections": sections,
         "page_count": page_count,
         "sheet_count": sheet_count,
+        "total_sheets": total_sheets,
+        "parsed_sheets": parsed_sheets,
         "char_count": len(clean_text),
         "token_estimate": estimate_tokens(clean_text, is_image=False),
     }
