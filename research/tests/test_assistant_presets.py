@@ -105,6 +105,187 @@ class TestAssistantPresetStore(unittest.TestCase):
             "preset_abc123",
         )
 
+    def test_export_single_and_all_omits_internal_ids_timestamps_and_secrets(self):
+        store = bridge_server.AssistantPresetStore(db_path=self.db_path)
+        p1 = store.create_preset(
+            {
+                "name": "Security Auditor",
+                "description": "Audit code",
+                "base_model": "qwen2.5-coder:32b",
+                "system_prompt": "Check trust boundaries.",
+                "temperature": 0.2,
+                "top_p": 0.85,
+                "max_tokens": 4096,
+                "collection_ids": ["sec-runbooks"],
+                "mcp_server_names": ["github"],
+                "source_agency_id": "security-engineer",
+            }
+        )
+        p2 = store.create_preset({"name": "Writer", "system_prompt": "Be clear."})
+
+        all_env = store.export_presets()
+        self.assertIsNotNone(all_env)
+        self.assertEqual(all_env["schema_version"], 1)
+        self.assertEqual(all_env["format"], "hugur-assistant-presets")
+        self.assertEqual(len(all_env["presets"]), 2)
+        for item in all_env["presets"]:
+            self.assertNotIn("id", item)
+            self.assertNotIn("created_at", item)
+            self.assertNotIn("updated_at", item)
+            self.assertNotIn("api_key", item)
+            self.assertNotIn("token", item)
+            self.assertNotIn("path", item)
+
+        single_env = store.export_presets(preset_id=p1["id"])
+        self.assertIsNotNone(single_env)
+        self.assertEqual(len(single_env["presets"]), 1)
+        self.assertEqual(single_env["presets"][0]["name"], "Security Auditor")
+        self.assertEqual(single_env["presets"][0]["collection_ids"], ["sec-runbooks"])
+        self.assertIsNotNone(p2["id"])
+
+        self.assertIsNone(store.export_presets(preset_id="preset_doesnotexist"))
+        with self.assertRaises(ValueError):
+            store.export_presets(preset_id="../etc/passwd")
+
+    def test_import_native_openwebui_and_lmstudio_formats(self):
+        store = bridge_server.AssistantPresetStore(db_path=self.db_path)
+        # 1. Open WebUI custom model export format
+        owui_payload = [
+            {
+                "id": "security-auditor",
+                "name": "Security Auditor",
+                "base_model_id": "qwen2.5-coder:32b",
+                "meta": {
+                    "description": "Imported from Open WebUI",
+                    "knowledge": [{"id": "sec-runbooks", "name": "Security Runbooks"}],
+                },
+                "params": {
+                    "system": "Audit every trust boundary.",
+                    "temperature": 0.15,
+                    "top_p": 0.8,
+                    "num_predict": 2048,
+                },
+            }
+        ]
+        res1 = store.import_presets(owui_payload, conflict_mode="skip")
+        self.assertEqual(res1["created"], 1)
+        p_owui = res1["presets"][0]
+        self.assertEqual(p_owui["name"], "Security Auditor")
+        self.assertEqual(p_owui["base_model"], "qwen2.5-coder:32b")
+        self.assertEqual(p_owui["description"], "Imported from Open WebUI")
+        self.assertEqual(p_owui["system_prompt"], "Audit every trust boundary.")
+        self.assertEqual(p_owui["temperature"], 0.15)
+        self.assertEqual(p_owui["top_p"], 0.8)
+        self.assertEqual(p_owui["max_tokens"], 2048)
+        self.assertEqual(p_owui["collection_ids"], ["sec-runbooks"])
+
+        # 2. LM Studio classic inference_params format (with n_predict: -1 -> None)
+        lms_classic = {
+            "name": "Python Refactor",
+            "inference_params": {
+                "pre_prompt": "Refactor Python cleanly.",
+                "temperature": 0.4,
+                "top_p": 0.92,
+                "n_predict": -1,
+            },
+        }
+        res2 = store.import_presets(lms_classic, conflict_mode="skip")
+        self.assertEqual(res2["created"], 1)
+        p_lms = res2["presets"][0]
+        self.assertEqual(p_lms["name"], "Python Refactor")
+        self.assertEqual(p_lms["system_prompt"], "Refactor Python cleanly.")
+        self.assertEqual(p_lms["temperature"], 0.4)
+        self.assertEqual(p_lms["top_p"], 0.92)
+        self.assertIsNone(p_lms["max_tokens"])
+
+        # 3. LM Studio v0.3 operation.fields format
+        lms_op = {
+            "name": "Rust Reviewer",
+            "operation": {
+                "fields": [
+                    {"key": "llm.modelKey", "value": "deepseek-r1:14b"},
+                    {
+                        "key": "llm.prediction.systemPrompt",
+                        "value": "Verify unsafe blocks.",
+                    },
+                    {"key": "llm.prediction.temperature", "value": 0.25},
+                    {"key": "llm.prediction.topPSampling", "value": 0.85},
+                    {"key": "llm.prediction.maxPredictedTokens", "value": 4096},
+                ]
+            },
+        }
+        res3 = store.import_presets(lms_op, conflict_mode="skip")
+        self.assertEqual(res3["created"], 1)
+        p_op = res3["presets"][0]
+        self.assertEqual(p_op["base_model"], "deepseek-r1:14b")
+        self.assertEqual(p_op["system_prompt"], "Verify unsafe blocks.")
+        self.assertEqual(p_op["max_tokens"], 4096)
+
+    def test_import_conflict_modes_skip_overwrite_rename_and_bounds(self):
+        store = bridge_server.AssistantPresetStore(db_path=self.db_path)
+        orig = store.create_preset(
+            {
+                "name": "Architecture Reviewer",
+                "system_prompt": "Original prompt",
+                "temperature": 0.3,
+            }
+        )
+
+        batch = {
+            "schema_version": 1,
+            "format": "hugur-assistant-presets",
+            "presets": [
+                {
+                    "name": "Architecture Reviewer",
+                    "system_prompt": "Updated prompt",
+                    "temperature": 9.5,  # clamped to 2.0
+                    "max_tokens": 9999999,  # clamped to 131072
+                },
+                {
+                    "name": "Brand New",
+                    "system_prompt": "Hello",
+                },
+            ],
+        }
+
+        # Skip mode
+        res_skip = store.import_presets(batch, conflict_mode="skip")
+        self.assertEqual(res_skip["created"], 1)
+        self.assertEqual(res_skip["skipped"], 1)
+        self.assertEqual(res_skip["skipped_names"], ["Architecture Reviewer"])
+        self.assertEqual(
+            store.get_preset(orig["id"])["system_prompt"], "Original prompt"
+        )
+
+        # Overwrite mode preserves original ID & created_at
+        res_over = store.import_presets(
+            {"presets": [batch["presets"][0]]}, conflict_mode="overwrite"
+        )
+        self.assertEqual(res_over["overwritten"], 1)
+        updated = store.get_preset(orig["id"])
+        self.assertEqual(updated["system_prompt"], "Updated prompt")
+        self.assertEqual(updated["temperature"], 2.0)
+        self.assertEqual(updated["max_tokens"], 131072)
+        self.assertEqual(updated["created_at"], orig["created_at"])
+
+        # Rename mode creates a unique copy
+        res_ren = store.import_presets(
+            {"presets": [batch["presets"][0]]}, conflict_mode="rename"
+        )
+        self.assertEqual(res_ren["renamed"], 1)
+        self.assertEqual(res_ren["presets"][0]["name"], "Architecture Reviewer (2)")
+
+        # Negative controls: > MAX_IMPORT_ITEMS, invalid conflict_mode, empty list
+        too_many = [{"name": f"Preset {i}"} for i in range(store.MAX_IMPORT_ITEMS + 1)]
+        with self.assertRaises(ValueError):
+            store.import_presets(too_many, conflict_mode="skip")
+        with self.assertRaises(ValueError):
+            store.import_presets([{"name": "Valid"}], conflict_mode="merge_all")
+        with self.assertRaises(ValueError):
+            store.import_presets([], conflict_mode="skip")
+        with self.assertRaises(ValueError):
+            store.import_presets([{"name": "   "}], conflict_mode="skip")
+
 
 class TestAssistantPresetsHTTPAPI(unittest.TestCase):
     def setUp(self):
@@ -157,7 +338,9 @@ class TestAssistantPresetsHTTPAPI(unittest.TestCase):
     def test_workspace_policy_registry_covers_all_preset_routes(self):
         for method, path in (
             ("GET", "/api/presets"),
+            ("GET", "/api/presets/export"),
             ("POST", "/api/presets"),
+            ("POST", "/api/presets/import"),
             ("GET", "/api/presets/preset_123"),
             ("PUT", "/api/presets/preset_123"),
             ("DELETE", "/api/presets/preset_123"),
@@ -255,6 +438,83 @@ class TestAssistantPresetsHTTPAPI(unittest.TestCase):
         status, _, data = self._request("POST", "/api/presets", body={"name": ""})
         self.assertEqual(status, 400)
         self.assertFalse(data.get("success", True))
+
+    def test_http_export_and_import_roundtrip_and_negative_controls(self):
+        # Unauthenticated export/import must fail closed with 403
+        for method, path, body in (
+            ("GET", "/api/presets/export", None),
+            ("POST", "/api/presets/import", {"presets": [{"name": "NoAuth"}]}),
+        ):
+            status, _, _ = self._request(method, path, body=body, auth=False)
+            self.assertEqual(status, 403)
+
+        # Create a preset and export single + all
+        status, _, created = self._request(
+            "POST",
+            "/api/presets",
+            body={
+                "name": "Sec Auditor",
+                "description": "Threat modeler",
+                "base_model": "qwen2.5-coder:32b",
+                "system_prompt": "Check B1-B8.",
+                "collection_ids": ["sec-runbooks"],
+            },
+        )
+        self.assertEqual(status, 201)
+        pid = created["preset"]["id"]
+
+        status, _, exp_single = self._request("GET", f"/api/presets/export?id={pid}")
+        self.assertEqual(status, 200)
+        self.assertTrue(exp_single["success"])
+        self.assertEqual(exp_single["schema_version"], 1)
+        self.assertEqual(exp_single["format"], "hugur-assistant-presets")
+        self.assertEqual(len(exp_single["presets"]), 1)
+        self.assertNotIn("id", exp_single["presets"][0])
+        self.assertNotIn("created_at", exp_single["presets"][0])
+
+        status, _, exp_all = self._request("GET", "/api/presets/export")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(exp_all["presets"]), 1)
+
+        # Negative controls on export
+        status, _, _ = self._request("GET", "/api/presets/export?id=bad..id")
+        self.assertEqual(status, 400)
+        status, _, _ = self._request("GET", "/api/presets/export?id=preset_notfound")
+        self.assertEqual(status, 404)
+
+        # Import with rename mode
+        status, _, imp_res = self._request(
+            "POST",
+            "/api/presets/import",
+            body={"presets": exp_single["presets"], "conflict_mode": "rename"},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(imp_res["success"])
+        self.assertEqual(imp_res["renamed"], 1)
+        self.assertEqual(imp_res["presets"][0]["name"], "Sec Auditor (2)")
+
+        # Negative controls on import: invalid mode, oversized batch, empty payload
+        status, _, _ = self._request(
+            "POST",
+            "/api/presets/import",
+            body={"presets": [{"name": "X"}], "conflict_mode": "invalid"},
+        )
+        self.assertEqual(status, 400)
+        status, _, _ = self._request(
+            "POST",
+            "/api/presets/import",
+            body={
+                "presets": [{"name": f"P{i}"} for i in range(101)],
+                "conflict_mode": "skip",
+            },
+        )
+        self.assertEqual(status, 400)
+        status, _, _ = self._request(
+            "POST",
+            "/api/presets/import",
+            body={"presets": [], "conflict_mode": "skip"},
+        )
+        self.assertEqual(status, 400)
 
 
 class _DummyToolIndex:
@@ -874,6 +1134,337 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
         finally:
             httpd.shutdown()
             httpd.server_close()
+
+
+class TestAssistantPresetsExportImportUI(unittest.TestCase):
+    """Headless browser E2E verification of preset JSON export, inline import preview, conflict modes, and fallback warnings."""
+
+    def test_preset_drawer_export_import_preview_and_fallback_warning(self):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed in this environment")
+
+        ui_dir = REPO_ROOT / "desktop" / "ui"
+        tmpdir = tempfile.TemporaryDirectory()
+        store = bridge_server.AssistantPresetStore(
+            db_path=Path(tmpdir.name) / "ui_export_import.db"
+        )
+        existing_preset = store.create_preset(
+            {
+                "name": "Architecture Reviewer",
+                "description": "Systems-level code review focused on concurrency, memory safety, and modular boundaries.",
+                "base_model": "llama3.2:latest",
+                "system_prompt": "Review architecture thoroughly.",
+                "temperature": 0.2,
+                "top_p": 0.9,
+            }
+        )
+        mime_map = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".json": "application/json",
+        }
+
+        class _ExportImportUIHandler(bridge_server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def _send_json(self, obj, status=200):
+                raw = json.dumps(obj).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                parsed = bridge_server.urllib.parse.urlparse(self.path)
+                path = parsed.path
+                q = bridge_server.urllib.parse.parse_qs(parsed.query)
+                if path == "/api/presets":
+                    return self._send_json(
+                        {"success": True, "presets": store.list_presets()}
+                    )
+                if path == "/api/presets/export":
+                    pid = (q.get("id", [""])[0] or "").strip() or None
+                    try:
+                        exp = store.export_presets(preset_id=pid)
+                    except ValueError as exc:
+                        return self._send_json(
+                            {"success": False, "error": str(exc)}, status=400
+                        )
+                    if exp is None:
+                        return self._send_json(
+                            {"success": False, "error": "Not found"}, status=404
+                        )
+                    return self._send_json({"success": True, **exp})
+                if path == "/api/models":
+                    return self._send_json(
+                        {
+                            "success": True,
+                            "models": [
+                                {"name": "llama3.2:latest", "size": 2_000_000_000}
+                            ],
+                        }
+                    )
+                if path == "/api/rag/collections":
+                    return self._send_json({"success": True, "collections": []})
+                if path == "/api/mcp/servers":
+                    return self._send_json({"success": True, "servers": []})
+                if path.startswith("/api/"):
+                    return self._send_json({"success": True})
+
+                rel = "index.html" if path in ("/", "") else path.lstrip("/")
+                target = (ui_dir / rel).resolve()
+                if not target.is_file() or not str(target).startswith(
+                    str(ui_dir.resolve())
+                ):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body = target.read_bytes()
+                self.send_response(200)
+                self.send_header(
+                    "Content-Type",
+                    mime_map.get(target.suffix.lower(), "application/octet-stream"),
+                )
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                parsed = bridge_server.urllib.parse.urlparse(self.path)
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(length) if length else b"{}"
+                try:
+                    body = json.loads(raw.decode("utf-8"))
+                except Exception:
+                    return self._send_json(
+                        {"success": False, "error": "Invalid JSON"}, status=400
+                    )
+                if parsed.path == "/api/presets/import":
+                    mode = str(body.get("conflict_mode") or "skip")
+                    payload = body.get("presets", body)
+                    try:
+                        res = store.import_presets(payload, conflict_mode=mode)
+                        return self._send_json(res, status=200)
+                    except ValueError as exc:
+                        return self._send_json(
+                            {"success": False, "error": str(exc)}, status=400
+                        )
+                return self._send_json({"success": True})
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _ExportImportUIHandler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with sync_playwright() as pw:
+                launch_kwargs = {
+                    "headless": True,
+                    "args": ["--no-sandbox", "--disable-gpu"],
+                }
+                chrome_bin = Path("/usr/bin/google-chrome")
+                if chrome_bin.exists():
+                    launch_kwargs["executable_path"] = str(chrome_bin)
+                browser = pw.chromium.launch(**launch_kwargs)
+                try:
+                    context = browser.new_context(
+                        viewport={"width": 1440, "height": 900},
+                        bypass_csp=True,
+                        accept_downloads=True,
+                    )
+                    page = context.new_page()
+                    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+                    page.evaluate(
+                        """() => {
+                            for (const id of ["startup-resource-overlay", "preflight-modal", "onboarding-modal"]) {
+                                const el = document.getElementById(id);
+                                if (el) { el.classList.add("hidden"); el.style.display = "none"; }
+                            }
+                        }"""
+                    )
+                    page.wait_for_timeout(450)
+
+                    # Open existing preset in editor drawer
+                    page.evaluate(
+                        f"() => openPresetEditorDrawer(assistantPresets.find(p => p.id === '{existing_preset['id']}'))"
+                    )
+                    page.wait_for_timeout(200)
+
+                    # Verify header Import JSON, Export All, and footer Export JSON are visible
+                    self.assertTrue(
+                        page.locator("#btn-preset-import-json").is_visible()
+                    )
+                    self.assertTrue(page.locator("#btn-preset-export-all").is_visible())
+                    self.assertTrue(
+                        page.locator("#btn-preset-export-single").is_visible()
+                    )
+
+                    # Test single preset export download
+                    with page.expect_download() as dl_info:
+                        page.click("#btn-preset-export-single")
+                    dl_path = dl_info.value.path()
+                    exported_single = json.loads(
+                        Path(dl_path).read_text(encoding="utf-8")
+                    )
+                    self.assertEqual(exported_single["schema_version"], 1)
+                    self.assertEqual(len(exported_single["presets"]), 1)
+                    self.assertEqual(
+                        exported_single["presets"][0]["name"], "Architecture Reviewer"
+                    )
+                    self.assertNotIn("id", exported_single["presets"][0])
+
+                    # Upload a multi-preset JSON (Open WebUI + LM Studio + duplicate)
+                    import_file = Path(tmpdir.name) / "mixed_presets.json"
+                    import_file.write_text(
+                        json.dumps(
+                            [
+                                {
+                                    "id": "security-auditor",
+                                    "name": "Security Auditor",
+                                    "base_model_id": "llama3.2:latest",
+                                    "meta": {
+                                        "description": "Audit security",
+                                        "knowledge": [{"id": "sec-runbooks"}],
+                                    },
+                                    "params": {
+                                        "system": "Audit boundaries.",
+                                        "temperature": 0.2,
+                                    },
+                                },
+                                {
+                                    "name": "Python Refactor",
+                                    "operation": {
+                                        "fields": [
+                                            {
+                                                "key": "llm.modelKey",
+                                                "value": "qwen2.5-coder:32b",
+                                            },
+                                            {
+                                                "key": "llm.prediction.systemPrompt",
+                                                "value": "Refactor Python cleanly.",
+                                            },
+                                        ]
+                                    },
+                                },
+                                {
+                                    "name": "Architecture Reviewer",
+                                    "base_model": "llama3.2:latest",
+                                    "system_prompt": "Updated architecture reviewer.",
+                                },
+                            ]
+                        ),
+                        encoding="utf-8",
+                    )
+                    page.set_input_files("#preset-import-file-input", str(import_file))
+                    page.wait_for_selector(
+                        "#preset-import-preview-panel:not(.hidden)", timeout=5000
+                    )
+                    page.wait_for_timeout(150)
+
+                    summary = (
+                        page.locator("#preset-import-summary").text_content() or ""
+                    )
+                    self.assertEqual(summary.strip(), "2 new · 1 existing")
+                    preview_text = (
+                        page.locator("#preset-import-list").text_content() or ""
+                    )
+                    self.assertIn("Missing RAG collection: sec-runbooks", preview_text)
+                    self.assertIn(
+                        "Model qwen2.5-coder:32b not installed, will use Auto",
+                        preview_text,
+                    )
+                    self.assertEqual(
+                        (
+                            page.locator("#btn-preset-import-confirm").text_content()
+                            or ""
+                        ).strip(),
+                        "Import 2 Presets",
+                    )
+
+                    # Switch conflict mode to Rename and verify button updates to Import 3 Presets
+                    page.click('[data-conflict-mode="rename"]')
+                    self.assertEqual(
+                        (
+                            page.locator("#btn-preset-import-confirm").text_content()
+                            or ""
+                        ).strip(),
+                        "Import 3 Presets",
+                    )
+
+                    # Switch back to Skip and confirm import
+                    page.click('[data-conflict-mode="skip"]')
+                    page.click("#btn-preset-import-confirm")
+                    page.wait_for_timeout(300)
+
+                    # Verify preview closed and presets persisted (1 original + 2 new = 3)
+                    self.assertTrue(
+                        page.locator("#preset-import-preview-panel").evaluate(
+                            "el => el.classList.contains('hidden')"
+                        )
+                    )
+                    self.assertEqual(len(store.list_presets()), 3)
+
+                    # Activate imported Python Refactor preset and verify fallback warning banner
+                    py_preset = next(
+                        p
+                        for p in store.list_presets()
+                        if p["name"] == "Python Refactor"
+                    )
+                    page.evaluate(
+                        f"() => selectAssistantPreset('{py_preset['id']}', {{ silent: true }})"
+                    )
+                    page.wait_for_timeout(200)
+                    self.assertFalse(
+                        page.locator("#chat-preset-warning-banner").evaluate(
+                            "el => el.classList.contains('hidden')"
+                        ),
+                        "Activating imported preset with unavailable model must show warning banner",
+                    )
+                    warn_text = (
+                        page.locator("#chat-preset-warning-text").text_content() or ""
+                    )
+                    self.assertIn("qwen2.5-coder:32b", warn_text)
+                    self.assertIn("Auto", warn_text)
+
+                    # Negative control: untrusted XSS string in import preview must not inject DOM
+                    xss_file = Path(tmpdir.name) / "xss_preset.json"
+                    xss_file.write_text(
+                        json.dumps(
+                            [
+                                {
+                                    "name": 'Evil <img src=x onerror="window.__presetImportXss=1">',
+                                    "base_model": "<script>window.__presetImportXss=2</script>",
+                                    "collection_ids": ["<b>col</b>"],
+                                }
+                            ]
+                        ),
+                        encoding="utf-8",
+                    )
+                    page.set_input_files("#preset-import-file-input", str(xss_file))
+                    page.wait_for_selector(
+                        "#preset-import-preview-panel:not(.hidden)", timeout=5000
+                    )
+                    self.assertEqual(
+                        page.evaluate("() => Boolean(window.__presetImportXss)"), False
+                    )
+                    self.assertEqual(
+                        page.locator(
+                            "#preset-import-list img, #preset-import-list script"
+                        ).count(),
+                        0,
+                    )
+                finally:
+                    browser.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            tmpdir.cleanup()
 
 
 if __name__ == "__main__":

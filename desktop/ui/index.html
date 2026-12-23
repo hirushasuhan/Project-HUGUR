@@ -1327,12 +1327,23 @@
           <!-- Right-side Slide-Over Custom Assistant Preset Editor Drawer -->
           <aside class="preset-editor-drawer collapsed" id="preset-editor-drawer" role="dialog" aria-modal="false" aria-labelledby="preset-editor-title" aria-hidden="true" inert>
             <div class="preset-drawer-header">
-              <h2 class="preset-drawer-title" id="preset-editor-title">Edit Assistant Preset</h2>
-              <div class="preset-drawer-header-actions">
-                <button type="button" id="btn-preset-clone-agency" class="btn-preset-clone-agency" aria-expanded="false" aria-controls="preset-agency-picker">Clone from Agency</button>
+              <div class="preset-drawer-header-top">
+                <h2 class="preset-drawer-title" id="preset-editor-title">Edit Assistant Preset</h2>
                 <button type="button" class="btn-close-preset-drawer" id="btn-close-preset-drawer" title="Close preset editor drawer" aria-label="Close preset editor drawer">
                   <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                 </button>
+              </div>
+              <div class="preset-drawer-header-actions">
+                <button type="button" id="btn-preset-import-json" class="btn-preset-header-action" title="Import JSON (HUGUR, Open WebUI, or LM Studio)" aria-label="Import assistant presets JSON">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                  <span>Import JSON</span>
+                </button>
+                <button type="button" id="btn-preset-export-all" class="btn-preset-header-action" title="Export all saved presets as JSON" aria-label="Export all assistant presets JSON">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                  <span>Export All</span>
+                </button>
+                <button type="button" id="btn-preset-clone-agency" class="btn-preset-clone-agency" aria-expanded="false" aria-controls="preset-agency-picker">Clone from Agency</button>
+                <input type="file" id="preset-import-file-input" class="hidden" accept=".json,application/json" aria-label="Select assistant presets JSON file to import" />
               </div>
             </div>
             <div id="preset-agency-picker" class="preset-agency-picker hidden">
@@ -1340,63 +1351,89 @@
               <input type="text" id="preset-agency-picker-search" class="preset-input" placeholder="Search Agency roles (e.g. security, python, architect)..." autocomplete="off" />
               <div id="preset-agency-picker-list" class="preset-agency-picker-list" role="listbox" aria-label="Agency roles"></div>
             </div>
-            <form id="preset-editor-form" class="preset-drawer-body" novalidate>
-              <input type="hidden" id="preset-field-id" value="" />
-              <input type="hidden" id="preset-field-source-agency-id" value="" />
-              <div class="preset-field-group">
-                <label class="preset-field-label" for="preset-field-name">Preset Name</label>
-                <input type="text" id="preset-field-name" class="preset-input" maxlength="80" placeholder="e.g. Security Auditor" autocomplete="off" required />
-              </div>
-              <div class="preset-field-group">
-                <label class="preset-field-label" for="preset-field-description">Description</label>
-                <input type="text" id="preset-field-description" class="preset-input" maxlength="500" placeholder="Short summary of this assistant's workflow (optional)" autocomplete="off" />
-              </div>
-              <div class="preset-field-group">
-                <label class="preset-field-label" for="preset-field-model">Base Model</label>
-                <select id="preset-field-model" class="preset-select">
-                  <option value="auto">Auto (Balanced Routing)</option>
-                </select>
-              </div>
-              <div class="preset-field-group">
-                <label class="preset-field-label" for="preset-field-system-prompt">System Prompt</label>
-                <textarea id="preset-field-system-prompt" class="preset-textarea" rows="4" maxlength="8000" placeholder="Instructions prepended to every chat turn when this preset is active..."></textarea>
-              </div>
-              <div class="preset-field-group">
-                <span class="preset-field-label">Sampling</span>
-                <div class="preset-sampling-grid">
-                  <div>
-                    <label class="preset-sub-label" for="preset-field-temperature">Temperature</label>
-                    <input type="number" id="preset-field-temperature" class="preset-input preset-input-mono" min="0" max="2" step="0.1" value="0.3" />
+            <div class="preset-drawer-scroll">
+              <!-- Inline Import Preview Panel -->
+              <section id="preset-import-preview-panel" class="preset-import-preview hidden" role="region" aria-label="Import assistant presets preview">
+                <div class="preset-import-preview-header">
+                  <span class="preset-import-preview-title">Import Preview</span>
+                  <span id="preset-import-summary" class="preset-import-summary">0 new · 0 existing</span>
+                </div>
+                <div id="preset-import-list" class="preset-import-list"></div>
+                <div id="preset-import-error" class="preset-editor-error hidden" role="alert"></div>
+                <div class="preset-import-preview-footer">
+                  <div class="preset-import-conflict-row">
+                    <span class="preset-import-conflict-label" id="preset-conflict-label">On conflict</span>
+                    <div class="preset-conflict-segmented" id="preset-conflict-mode-group" role="radiogroup" aria-labelledby="preset-conflict-label">
+                      <button type="button" class="preset-conflict-option active" role="radio" aria-checked="true" data-conflict-mode="skip">Skip</button>
+                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" data-conflict-mode="overwrite">Overwrite</button>
+                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" data-conflict-mode="rename">Rename</button>
+                    </div>
                   </div>
-                  <div>
-                    <label class="preset-sub-label" for="preset-field-top-p">Top P</label>
-                    <input type="number" id="preset-field-top-p" class="preset-input preset-input-mono" min="0.05" max="1" step="0.05" value="0.9" />
-                  </div>
-                  <div>
-                    <label class="preset-sub-label" for="preset-field-max-tokens">Max Tokens</label>
-                    <input type="number" id="preset-field-max-tokens" class="preset-input preset-input-mono" min="1" max="131072" step="64" placeholder="Auto" />
+                  <div class="preset-import-actions">
+                    <button type="button" id="btn-preset-import-cancel" class="btn-preset-import-cancel">Cancel</button>
+                    <button type="button" id="btn-preset-import-confirm" class="btn-preset-save">Import Presets</button>
                   </div>
                 </div>
-              </div>
-              <div class="preset-field-group">
-                <span class="preset-field-label">RAG Collections</span>
-                <div id="preset-collections-list" class="preset-checklist-box" role="group" aria-label="RAG Collections">
-                  <div class="preset-checklist-empty">No RAG collections created yet.</div>
+              </section>
+              <form id="preset-editor-form" class="preset-drawer-body" novalidate>
+                <input type="hidden" id="preset-field-id" value="" />
+                <input type="hidden" id="preset-field-source-agency-id" value="" />
+                <div class="preset-field-group">
+                  <label class="preset-field-label" for="preset-field-name">Preset Name</label>
+                  <input type="text" id="preset-field-name" class="preset-input" maxlength="80" placeholder="e.g. Security Auditor" autocomplete="off" required />
                 </div>
-              </div>
-              <div class="preset-field-group">
-                <span class="preset-field-label">MCP Server Allowlist</span>
-                <div id="preset-mcp-list" class="preset-checklist-box" role="group" aria-label="MCP Server Allowlist">
-                  <div class="preset-checklist-empty">No MCP servers configured.</div>
+                <div class="preset-field-group">
+                  <label class="preset-field-label" for="preset-field-description">Description</label>
+                  <input type="text" id="preset-field-description" class="preset-input" maxlength="500" placeholder="Short summary of this assistant's workflow (optional)" autocomplete="off" />
                 </div>
-                <p class="preset-field-hint">Leave unchecked to allow all enabled MCP servers. Allowlists only restrict already-enabled servers.</p>
-              </div>
-              <div id="preset-editor-error" class="preset-editor-error hidden" role="alert"></div>
-            </form>
+                <div class="preset-field-group">
+                  <label class="preset-field-label" for="preset-field-model">Base Model</label>
+                  <select id="preset-field-model" class="preset-select">
+                    <option value="auto">Auto (Balanced Routing)</option>
+                  </select>
+                </div>
+                <div class="preset-field-group">
+                  <label class="preset-field-label" for="preset-field-system-prompt">System Prompt</label>
+                  <textarea id="preset-field-system-prompt" class="preset-textarea" rows="4" maxlength="8000" placeholder="Instructions prepended to every chat turn when this preset is active..."></textarea>
+                </div>
+                <div class="preset-field-group">
+                  <span class="preset-field-label">Sampling</span>
+                  <div class="preset-sampling-grid">
+                    <div>
+                      <label class="preset-sub-label" for="preset-field-temperature">Temperature</label>
+                      <input type="number" id="preset-field-temperature" class="preset-input preset-input-mono" min="0" max="2" step="0.1" value="0.3" />
+                    </div>
+                    <div>
+                      <label class="preset-sub-label" for="preset-field-top-p">Top P</label>
+                      <input type="number" id="preset-field-top-p" class="preset-input preset-input-mono" min="0.05" max="1" step="0.05" value="0.9" />
+                    </div>
+                    <div>
+                      <label class="preset-sub-label" for="preset-field-max-tokens">Max Tokens</label>
+                      <input type="number" id="preset-field-max-tokens" class="preset-input preset-input-mono" min="1" max="131072" step="64" placeholder="Auto" />
+                    </div>
+                  </div>
+                </div>
+                <div class="preset-field-group">
+                  <span class="preset-field-label">RAG Collections</span>
+                  <div id="preset-collections-list" class="preset-checklist-box" role="group" aria-label="RAG Collections">
+                    <div class="preset-checklist-empty">No RAG collections created yet.</div>
+                  </div>
+                </div>
+                <div class="preset-field-group">
+                  <span class="preset-field-label">MCP Server Allowlist</span>
+                  <div id="preset-mcp-list" class="preset-checklist-box" role="group" aria-label="MCP Server Allowlist">
+                    <div class="preset-checklist-empty">No MCP servers configured.</div>
+                  </div>
+                  <p class="preset-field-hint">Leave unchecked to allow all enabled MCP servers. Allowlists only restrict already-enabled servers.</p>
+                </div>
+                <div id="preset-editor-error" class="preset-editor-error hidden" role="alert"></div>
+              </form>
+            </div>
             <div class="preset-drawer-footer">
               <div class="preset-footer-left">
                 <button type="button" id="btn-preset-delete" class="btn-preset-text-danger hidden">Delete</button>
                 <button type="button" id="btn-preset-duplicate" class="btn-preset-text-muted hidden">Duplicate</button>
+                <button type="button" id="btn-preset-export-single" class="btn-preset-footer-action hidden" title="Export this preset as JSON">Export JSON</button>
               </div>
               <button type="submit" form="preset-editor-form" id="btn-preset-save" class="btn-preset-save">Save Preset</button>
             </div>
