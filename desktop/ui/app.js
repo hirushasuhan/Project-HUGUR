@@ -30992,7 +30992,7 @@ async function switchModel(modelName) {
     openOnlineConsentModal("internet", {
       onConfirm: () => switchModel(modelName),
     });
-    return;
+    return { ok: false, reason: "consent_required" };
   }
   const shouldPreload = isLocalModelName(modelName);
   try {
@@ -31007,47 +31007,64 @@ async function switchModel(modelName) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: modelName, preload: shouldPreload }),
     });
-    const data = await res.json();
-    if (data.success) {
-      if (typeof syncActiveModelAcrossViews === "function") {
-        syncActiveModelAcrossViews(modelName);
-      } else {
-        activeModel = modelName;
-        if (headerModelSelect) headerModelSelect.value = modelName;
-        document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-          const isMatch = pill.getAttribute("data-model") === modelName;
-          pill.classList.toggle("active", isMatch);
-          pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
-        });
+    const contentType = (res.headers && res.headers.get("content-type")) || "";
+    let data = null;
+    if (contentType.toLowerCase().includes("application/json")) {
+      try {
+        data = await res.json();
+      } catch (_parseErr) {
+        data = null;
       }
-      if (typeof updateTriggerLabel === "function") updateTriggerLabel(modelName);
-      updateChatPlaceholderForActiveModel();
-      updateVirtualModelsBarActive(modelName);
-      if (data.lifecycle && typeof applyRuntimeLifecyclePatch === "function") {
-        applyRuntimeLifecyclePatch(data.lifecycle);
-      }
-      if (data.preloading) {
-        _pendingPreloadModel = data.loading_model || modelName;
-        updateModelTriggerStatusBadge();
-        triggerActiveMemoryPolling(true);
-        showToast(`Loading ${modelName} into GPU memory...`, "info", "Preloading Model");
-      } else {
-        _pendingPreloadModel = null;
-        updateModelTriggerStatusBadge();
-        showToast(`Model switched to ${modelName}`, "success");
-      }
-      loadInstalledModels();
-      if (typeof updateZeroKeySetupBanner === "function") {
-        updateZeroKeySetupBanner();
-      }
+    }
+    if (!res.ok || !data || !data.success) {
+      _pendingPreloadModel = null;
+      updateModelTriggerStatusBadge();
+      const errMsg =
+        (data && typeof data.error === "string" && data.error.trim()) ||
+        (res.ok
+          ? `Failed to switch model to ${modelName}.`
+          : `Could not switch to ${modelName} (bridge returned HTTP ${res.status}).`);
+      showToast(errMsg, "error", "Model Switch Failed");
+      return { ok: false, reason: res.ok ? "api_error" : "http_error", error: errMsg };
+    }
+    if (typeof syncActiveModelAcrossViews === "function") {
+      syncActiveModelAcrossViews(modelName);
+    } else {
+      activeModel = modelName;
+      if (headerModelSelect) headerModelSelect.value = modelName;
+      document.querySelectorAll(".phub-model-pill").forEach((pill) => {
+        const isMatch = pill.getAttribute("data-model") === modelName;
+        pill.classList.toggle("active", isMatch);
+        pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
+      });
+    }
+    if (typeof updateTriggerLabel === "function") updateTriggerLabel(modelName);
+    updateChatPlaceholderForActiveModel();
+    updateVirtualModelsBarActive(modelName);
+    if (data.lifecycle && typeof applyRuntimeLifecyclePatch === "function") {
+      applyRuntimeLifecyclePatch(data.lifecycle);
+    }
+    if (data.preloading) {
+      _pendingPreloadModel = data.loading_model || modelName;
+      updateModelTriggerStatusBadge();
+      triggerActiveMemoryPolling(true);
+      showToast(`Loading ${modelName} into GPU memory...`, "info", "Preloading Model");
     } else {
       _pendingPreloadModel = null;
       updateModelTriggerStatusBadge();
+      showToast(`Model switched to ${modelName}`, "success");
     }
+    loadInstalledModels();
+    if (typeof updateZeroKeySetupBanner === "function") {
+      updateZeroKeySetupBanner();
+    }
+    return { ok: true, preloading: Boolean(data.preloading) };
   } catch (err) {
     _pendingPreloadModel = null;
     updateModelTriggerStatusBadge();
-    showToast(`Failed to switch model: ${err.message}`, "error");
+    const errMsg = _sanitizeHubErrorMessage(err, `Failed to switch model to ${modelName}.`);
+    showToast(errMsg, "error", "Model Switch Failed");
+    return { ok: false, reason: "network_error", error: errMsg };
   }
 }
 
@@ -41246,6 +41263,88 @@ async function addHubWatchFolder(folderPath, label = "") {
   }
 }
 
+function _sanitizeHubErrorMessage(errOrMsg, fallback) {
+  const raw =
+    typeof errOrMsg === "string"
+      ? errOrMsg
+      : errOrMsg && typeof errOrMsg.message === "string"
+        ? errOrMsg.message
+        : "";
+  const cleaned = raw.trim();
+  if (
+    !cleaned ||
+    /<!doctype|<html|unexpected token|is not valid json|syntaxerror|failed to fetch|networkerror/i.test(
+      cleaned,
+    )
+  ) {
+    return fallback;
+  }
+  return cleaned;
+}
+
+async function _parseJsonResponseSafe(res) {
+  const contentType = (res && res.headers && res.headers.get("content-type")) || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return { isJson: false, data: null };
+  }
+  try {
+    const data = await res.json();
+    return { isJson: true, data };
+  } catch (_err) {
+    return { isJson: false, data: null };
+  }
+}
+
+function renderHubDiscoverOfflineState(
+  listEl,
+  {
+    title = "Local bridge is unreachable",
+    message = "Start or reconnect the local HUGUR bridge to search Hugging Face and Ollama catalogs.",
+  } = {},
+) {
+  if (!listEl) return;
+  listEl.innerHTML = `
+    <div class="hub-empty-state hub-offline-recovery" role="status" aria-live="polite">
+      <div class="hub-offline-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"></path>
+        </svg>
+      </div>
+      <h3 class="hub-offline-title">${escapeHtml(title)}</h3>
+      <p class="hub-offline-copy">${escapeHtml(message)}</p>
+      <div class="hub-offline-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-hub-discover-retry">Retry</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-open-local">Open Local Libraries</button>
+      </div>
+    </div>
+  `;
+
+  const retryBtn = listEl.querySelector("#btn-hub-discover-retry");
+  if (retryBtn) {
+    retryBtn.addEventListener("click", async () => {
+      retryBtn.disabled = true;
+      retryBtn.textContent = "Retrying...";
+      try {
+        await loadHubSearch({ forceRefresh: true });
+      } finally {
+        if (retryBtn.isConnected) {
+          retryBtn.disabled = false;
+          retryBtn.textContent = "Retry";
+        }
+      }
+    });
+  }
+
+  const openLocalBtn = listEl.querySelector("#btn-hub-open-local");
+  if (openLocalBtn) {
+    openLocalBtn.addEventListener("click", () => {
+      if (typeof switchHubTab === "function") {
+        switchHubTab("local");
+      }
+    });
+  }
+}
+
 async function loadHubSearch({ forceRefresh = false } = {}) {
   const listEl = document.getElementById("hub-model-list");
   const offlineBanner = document.getElementById("hub-offline-banner");
@@ -41264,9 +41363,23 @@ async function loadHubSearch({ forceRefresh = false } = {}) {
 
   try {
     const res = await fetch(`${API_BASE}/api/hub/search?${qs.toString()}`);
-    const data = await res.json();
+    if (!res.ok) {
+      renderHubDiscoverOfflineState(listEl);
+      return null;
+    }
+    const { isJson, data } = await _parseJsonResponseSafe(res);
+    if (!isJson || !data) {
+      renderHubDiscoverOfflineState(listEl);
+      return null;
+    }
     if (!data.success) {
-      listEl.innerHTML = `<div class="hub-empty-state">${escapeHtml(data.error || "Search failed.")}</div>`;
+      renderHubDiscoverOfflineState(listEl, {
+        title: "Unable to load Model Hub catalog",
+        message: _sanitizeHubErrorMessage(
+          data.error,
+          "The local HUGUR bridge could not complete the catalog search. Retry or check your local libraries.",
+        ),
+      });
       return data;
     }
     if (offlineBanner) {
@@ -41285,8 +41398,8 @@ async function loadHubSearch({ forceRefresh = false } = {}) {
       }
     }
     return data;
-  } catch (err) {
-    listEl.innerHTML = `<div class="hub-empty-state">Error loading Model Hub: ${escapeHtml(err.message)}</div>`;
+  } catch (_err) {
+    renderHubDiscoverOfflineState(listEl);
     return null;
   }
 }
@@ -41691,23 +41804,52 @@ function renderHubIndexedModels() {
       }
     });
 
-    card.querySelector(".hub-local-runtime-sel").addEventListener("change", async (e) => {
-      const rt = e.target.value;
-      const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "set_runtime", model: m.name, runtime: rt }),
+    const runtimeSel = card.querySelector(".hub-local-runtime-sel");
+    if (runtimeSel) {
+      let prevRuntime = runtimeSel.value;
+      runtimeSel.addEventListener("change", async (e) => {
+        const rt = e.target.value;
+        runtimeSel.disabled = true;
+        try {
+          const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "set_runtime", model: m.name, runtime: rt }),
+          });
+          const { isJson, data } = await _parseJsonResponseSafe(res);
+          if (!res.ok || !isJson || !data || !data.success) {
+            runtimeSel.value = prevRuntime;
+            const errMsg = _sanitizeHubErrorMessage(
+              data && data.error,
+              `Failed to update runtime for ${m.name}.`,
+            );
+            showToast(errMsg, "error", "Runtime Update Failed");
+            return;
+          }
+          prevRuntime = rt;
+          m.preferred_runtime = rt;
+          showToast(`Runtime for ${m.name} set to ${rt}.`, "success", "Runtime Updated");
+        } catch (err) {
+          runtimeSel.value = prevRuntime;
+          const errMsg = _sanitizeHubErrorMessage(err, `Failed to update runtime for ${m.name}.`);
+          showToast(errMsg, "error", "Runtime Update Failed");
+        } finally {
+          runtimeSel.disabled = false;
+        }
       });
-      const data = await res.json();
-      if (data.success) {
-        showToast(`Runtime for ${m.name} set to ${rt}.`, "success", "Runtime Updated");
-      }
-    });
+    }
 
-    card.querySelector(".btn-use-indexed-model").addEventListener("click", async () => {
-      await switchModel(m.name);
-      showToast(`Activated ${m.name} for Chat.`, "success", "Model Switched");
-    });
+    const useIndexedBtn = card.querySelector(".btn-use-indexed-model");
+    if (useIndexedBtn) {
+      useIndexedBtn.addEventListener("click", async () => {
+        useIndexedBtn.disabled = true;
+        try {
+          await switchModel(m.name);
+        } finally {
+          useIndexedBtn.disabled = false;
+        }
+      });
+    }
 
     grid.appendChild(card);
   });
@@ -41792,18 +41934,43 @@ function renderHubQueue(jobs) {
       ${job.error ? `<div class="text-xs text-danger">${escapeHtml(job.error)}</div>` : ""}
     `;
 
-    card.querySelectorAll(".btn-q-action").forEach((btn) => {
+    const cardActionButtons = Array.from(card.querySelectorAll(".btn-q-action"));
+    cardActionButtons.forEach((btn) => {
       btn.addEventListener("click", async () => {
         const action = btn.dataset.action;
-        await fetch(`${API_BASE}/api/hub/queue`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action, job_id: job.job_id }),
+        cardActionButtons.forEach((b) => {
+          b.disabled = true;
         });
-        await loadHubQueue();
-        if (action === "resume" || job.status === "completed") {
-          loadHubWatchFolders();
-          loadInstalledModels();
+        try {
+          const res = await fetch(`${API_BASE}/api/hub/queue`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action, job_id: job.job_id }),
+          });
+          const { isJson, data } = await _parseJsonResponseSafe(res);
+          if (!res.ok || !isJson || !data || !data.success) {
+            const errMsg = _sanitizeHubErrorMessage(
+              data && data.error,
+              `Failed to ${action || "update"} download job.`,
+            );
+            showToast(errMsg, "error", "Download Queue Error");
+            return;
+          }
+          await loadHubQueue();
+          if (action === "resume" || job.status === "completed") {
+            loadHubWatchFolders();
+            loadInstalledModels();
+          }
+        } catch (err) {
+          const errMsg = _sanitizeHubErrorMessage(
+            err,
+            `Failed to ${action || "update"} download job.`,
+          );
+          showToast(errMsg, "error", "Download Queue Error");
+        } finally {
+          cardActionButtons.forEach((b) => {
+            b.disabled = false;
+          });
         }
       });
     });
