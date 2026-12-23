@@ -44829,50 +44829,93 @@ function _applyCompareColumnUiState(cardEl, colIdx) {
 
   const actionsEl = colEl.querySelector(".compare-col-actions");
   if (actionsEl) {
-    actionsEl.innerHTML = "";
-    if (col.status === "running" || col.status === "queued") {
-      const stopBtn = document.createElement("button");
-      stopBtn.type = "button";
-      stopBtn.className = "compare-col-btn compare-btn-stop";
-      stopBtn.textContent = "Stop";
-      stopBtn.addEventListener("click", () => {
-        if (col.taskId) stopCompareColumnJob(col.taskId);
-      });
-      actionsEl.appendChild(stopBtn);
+    const isActive = col.status === "running" || col.status === "queued";
+    const nextMode = isActive ? "active" : "settled";
+    const prevMode = actionsEl.dataset.compareActionsMode || "";
+    const hadFocus = Boolean(document.activeElement && actionsEl.contains(document.activeElement));
+    const modelLabel = String(col.model || "model");
+
+    if (prevMode !== nextMode) {
+      actionsEl.innerHTML = "";
+      actionsEl.dataset.compareActionsMode = nextMode;
+      if (nextMode === "active") {
+        const stopBtn = document.createElement("button");
+        stopBtn.type = "button";
+        stopBtn.className = "compare-col-btn compare-btn-stop";
+        stopBtn.textContent = "Stop";
+        stopBtn.addEventListener("click", () => {
+          const currentCol = cardEl._compareState && cardEl._compareState.columns[colIdx];
+          if (currentCol && currentCol.taskId) stopCompareColumnJob(currentCol.taskId);
+        });
+        actionsEl.appendChild(stopBtn);
+      } else {
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "compare-col-btn compare-btn-retry";
+        retryBtn.textContent = "Retry";
+        retryBtn.addEventListener("click", () => {
+          retryCompareColumn(cardEl, colIdx);
+        });
+        actionsEl.appendChild(retryBtn);
+
+        const copyBtn = document.createElement("button");
+        copyBtn.type = "button";
+        copyBtn.className = "compare-col-btn compare-btn-copy";
+        copyBtn.textContent = "Copy";
+        copyBtn.addEventListener("click", async () => {
+          const currentCol = cardEl._compareState && cardEl._compareState.columns[colIdx];
+          try {
+            await navigator.clipboard.writeText((currentCol && currentCol.text) || "");
+            copyBtn.textContent = "Copied";
+            setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+          } catch (_) {}
+        });
+        actionsEl.appendChild(copyBtn);
+
+        const contBtn = document.createElement("button");
+        contBtn.type = "button";
+        contBtn.className = "compare-col-btn compare-btn-continue";
+        contBtn.textContent = "Continue with this";
+        contBtn.addEventListener("click", () => {
+          const currentCol = cardEl._compareState && cardEl._compareState.columns[colIdx];
+          if (currentCol && currentCol.turnId) selectCompareWinner(cardEl, currentCol.turnId);
+        });
+        actionsEl.appendChild(contBtn);
+      }
+    }
+
+    if (nextMode === "active") {
+      const stopBtn = actionsEl.querySelector(".compare-btn-stop");
+      if (stopBtn) {
+        stopBtn.setAttribute("aria-label", `Stop ${modelLabel}`);
+      }
     } else {
-      const retryBtn = document.createElement("button");
-      retryBtn.type = "button";
-      retryBtn.className = "compare-col-btn compare-btn-retry";
-      retryBtn.textContent = "Retry";
-      retryBtn.title = `Retry ${col.model} without changing sibling columns`;
-      retryBtn.addEventListener("click", () => {
-        retryCompareColumn(cardEl, colIdx);
-      });
-      actionsEl.appendChild(retryBtn);
+      const retryBtn = actionsEl.querySelector(".compare-btn-retry");
+      if (retryBtn) {
+        retryBtn.title = `Retry ${modelLabel} without changing sibling columns`;
+        retryBtn.setAttribute("aria-label", `Retry ${modelLabel}`);
+      }
 
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "compare-col-btn compare-btn-copy";
-      copyBtn.textContent = "Copy";
-      copyBtn.disabled = !String(col.text || "").trim();
-      copyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(col.text || "");
-          copyBtn.textContent = "Copied";
-          setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-        } catch (_) {}
-      });
-      actionsEl.appendChild(copyBtn);
+      const copyBtn = actionsEl.querySelector(".compare-btn-copy");
+      if (copyBtn) {
+        copyBtn.disabled = !String(col.text || "").trim();
+        copyBtn.setAttribute("aria-label", `Copy ${modelLabel} reply`);
+      }
 
-      const contBtn = document.createElement("button");
-      contBtn.type = "button";
-      contBtn.className = `compare-col-btn compare-btn-continue ${isSelected ? "is-selected" : ""}`;
-      contBtn.textContent = "Continue with this";
-      contBtn.disabled = !col.turnId || col.status !== "completed";
-      contBtn.addEventListener("click", () => {
-        if (col.turnId) selectCompareWinner(cardEl, col.turnId);
-      });
-      actionsEl.appendChild(contBtn);
+      const contBtn = actionsEl.querySelector(".compare-btn-continue");
+      if (contBtn) {
+        contBtn.classList.toggle("is-selected", isSelected);
+        contBtn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+        contBtn.disabled = !col.turnId || col.status !== "completed";
+        contBtn.setAttribute("aria-label", `Continue with this (${modelLabel})`);
+      }
+    }
+
+    if (hadFocus && prevMode && prevMode !== nextMode) {
+      const nextFocusTarget = actionsEl.querySelector("button:not(:disabled)");
+      if (nextFocusTarget && typeof nextFocusTarget.focus === "function") {
+        nextFocusTarget.focus();
+      }
     }
   }
 
@@ -44959,7 +45002,10 @@ function createCompareTurnCardElement({
   pillsWrap.className = "compare-tab-pills";
 
   const scrollWrap = document.createElement("div");
-  scrollWrap.className = "compare-columns-scroll";
+  scrollWrap.className = "compare-columns-scroll a11y-scroll-region";
+  scrollWrap.tabIndex = 0;
+  scrollWrap.setAttribute("role", "region");
+  scrollWrap.setAttribute("aria-label", "Model comparison columns");
 
   const grid = document.createElement("div");
   grid.className = `compare-columns-grid ${state.columns.length > 2 ? "is-multi-scroll" : ""}`;
@@ -44972,15 +45018,21 @@ function createCompareTurnCardElement({
     });
     const pills = pillsWrap.querySelectorAll(".compare-tab-pill");
     pills.forEach((pEl, i) => {
-      pEl.classList.toggle("is-active", i === state.activeTabIndex);
+      const isActivePill = i === state.activeTabIndex;
+      pEl.classList.toggle("is-active", isActivePill);
+      pEl.setAttribute("aria-pressed", isActivePill ? "true" : "false");
     });
     viewToggleBtn.textContent = state.isTabView ? "Columns view" : "Tab view";
+    viewToggleBtn.setAttribute("aria-pressed", state.isTabView ? "true" : "false");
   };
+
+  const safeCardId = String(cardId || compareGroupId || `compare-card-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, "-");
 
   state.columns.forEach((col, idx) => {
     const pill = document.createElement("button");
     pill.type = "button";
     pill.className = `compare-tab-pill ${idx === 0 ? "is-active" : ""}`;
+    pill.setAttribute("aria-pressed", idx === 0 ? "true" : "false");
     pill.textContent = col.model;
     pill.addEventListener("click", () => {
       state.activeTabIndex = idx;
@@ -44994,14 +45046,16 @@ function createCompareTurnCardElement({
     });
     pillsWrap.appendChild(pill);
 
+    const modelHeadingId = `${safeCardId}-col-${idx}-model`;
     const colEl = document.createElement("article");
     colEl.className = `compare-column ${idx === 0 ? "is-tab-visible" : ""}`;
     colEl.setAttribute("data-col-index", String(idx));
     colEl.setAttribute("data-model", col.model);
+    colEl.setAttribute("aria-labelledby", modelHeadingId);
     colEl.innerHTML = `
       <div class="compare-col-header">
         <div class="compare-col-meta">
-          <span class="compare-col-model" title="${escapeHtml(col.model)}">${escapeHtml(col.model)}</span>
+          <span class="compare-col-model" id="${escapeHtml(modelHeadingId)}" title="${escapeHtml(col.model)}">${escapeHtml(col.model)}</span>
           <span class="compare-col-telemetry"></span>
         </div>
         <div class="compare-col-actions"></div>
@@ -45015,6 +45069,7 @@ function createCompareTurnCardElement({
   viewToggleBtn.type = "button";
   viewToggleBtn.className = "compare-view-toggle-btn";
   viewToggleBtn.textContent = "Tab view";
+  viewToggleBtn.setAttribute("aria-pressed", "false");
   viewToggleBtn.addEventListener("click", () => {
     state.isTabView = !state.isTabView;
     syncTabViewUi();

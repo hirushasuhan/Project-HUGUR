@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Multi-model compare card streaming focus loss, clipped controls at 320px, and untrusted model label injection (B1)
+
+- **Spoofing:** Untrusted or misleading model identifiers in compare columns are bound to each `<article class="compare-column">` via unique sanitized `id`/`aria-labelledby` targets and model-qualified `aria-label` strings (starting with the visible action text) on Stop, Retry, Copy, and Continue buttons, while winner selection, tab pills, and view toggle expose explicit `aria-pressed` states so assistive technologies cannot confuse which model is being stopped, copied, retried, or selected as the active branch.
+- **Tampering:** Dynamic model names and generated `modelHeadingId` values use `escapeHtml` inside column markup and `setAttribute` DOM APIs for `aria-label`/`aria-labelledby`/`aria-pressed` (no inline `on*` handlers or unescaped HTML interpolation); button click handlers read live `cardEl._compareState.columns[colIdx]` state so reused action nodes cannot act on stale task or turn IDs.
+- **Repudiation:** No new mutating bridge endpoints or audit bypasses; Stop (`/api/chat/stop`), Retry (`/api/chat/submit`), winner branch switch (`/api/sessions/<id>/branches/switch`), and Council merge (`/api/chat/compare/merge`) retain existing bridge logging and `ConversationDAG` persistence.
+- **Information disclosure:** No new data fields or network calls are exposed; `aria-label` and `aria-labelledby` expose only the model identifier already rendered in the compare column header.
+- **Denial of service:** `_applyCompareColumnUiState` tracks `actionsEl.dataset.compareActionsMode` (`"active"` vs `"settled"`) to reuse action buttons instead of clearing `actionsEl.innerHTML` on every streaming `phase`/`token` tick, preventing focus drops to `BODY` during live streams and transferring focus to the first enabled button (such as `.compare-btn-retry`) across active/settled transitions; `.compare-columns-scroll` gains `.a11y-scroll-region`, `tabindex="0"`, `role="region"`, and `aria-label` for keyboard scrolling, and `@media (max-width: 900px)` resets `.compare-columns-grid.is-multi-scroll` to single-column row flow with wrapped headers/actions so 320px viewports avoid horizontal overflow and clipped Stop/Retry controls.
+- **Elevation of privilege:** No new backend permissions, CSP relaxations, or route expansions; existing `B1` token and workspace policies remain unchanged.
+
+Residual: model identifiers remain caller/provider-supplied display strings, so authenticated local callers or configured remote model catalogs can still supply visually similar model names across sibling columns (`B1`). Verified by `tests/test_compare_cards_a11y.py` (including 320px/1280px Playwright reflow, streaming focus preservation, `aria-labelledby`/`aria-pressed` transitions, and an `<img onerror>` XSS negative control) and `research/tests/test_multi_model_compare.py`.
 
 ## 4. Feature-Change Sync Protocol
 
