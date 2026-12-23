@@ -44,6 +44,7 @@
 /desktop/apply_pending_update.py @hirushasuhan
 /packaging/ @hirushasuhan
 /tools/package_release.py @hirushasuhan
+/tools/release_manifest.py @hirushasuhan
 /tools/verify_release_archive.py @hirushasuhan
 /tools/sign_catalog.py @hirushasuhan
 /tools/update_installed_desktop_pai.py @hirushasuhan

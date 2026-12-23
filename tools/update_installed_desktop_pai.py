@@ -1,6 +1,5 @@
 """Update the Desktop-installed PAI Studio installation with latest code and UI."""
 
-import json
 import logging
 import os
 import shutil
@@ -19,6 +18,10 @@ from desktop.asset_manifest import (  # noqa: E402
     UI_ROOT_PROTECTED_FILES,
 )
 from research.subprocess_win32 import no_window_kwargs  # noqa: E402
+from tools.release_manifest import (  # noqa: E402
+    ARTIFACT_MANIFEST_REL,
+    load_safe_research_data_files,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -27,38 +30,12 @@ _FALLBACK_RESEARCH_DATA_FILES: tuple[str, ...] = RESEARCH_DATA_FILES
 
 def _load_research_data_files(repo_root: Path) -> tuple[str, ...]:
     """Loads required research JSON filenames from packaging/release_artifacts.json with standalone fallback."""
-    manifest_path = repo_root / "packaging" / "release_artifacts.json"
+    manifest_path = repo_root / ARTIFACT_MANIFEST_REL
     if manifest_path.is_file():
         try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                raw_list = data.get("research_data_files")
-                if not isinstance(raw_list, list) or not raw_list:
-                    req = data.get("required_paths", {})
-                    if isinstance(req, dict) and isinstance(
-                        req.get("research_data"), list
-                    ):
-                        raw_list = [
-                            str(p).split("/", 1)[1]
-                            for p in req["research_data"]
-                            if isinstance(p, str) and p.startswith("research/")
-                        ]
-                if isinstance(raw_list, list) and raw_list:
-                    validated = []
-                    for item in raw_list:
-                        if (
-                            isinstance(item, str)
-                            and item.endswith(".json")
-                            and "\\" not in item
-                            and ":" not in item
-                            and all(
-                                part not in ("", ".", "..") for part in item.split("/")
-                            )
-                            and item not in validated
-                        ):
-                            validated.append(item)
-                    if validated:
-                        return tuple(validated)
+            validated = load_safe_research_data_files(manifest_path)
+            if validated:
+                return validated
         except Exception as exc:
             _log.warning(
                 "Could not parse %s (%s); using built-in research data file list",

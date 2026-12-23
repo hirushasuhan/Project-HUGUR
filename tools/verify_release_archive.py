@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import re
 import sys
 import zipfile
 from pathlib import Path
@@ -34,8 +33,18 @@ if hasattr(sys.stderr, "reconfigure"):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-DEFAULT_ARTIFACT_MANIFEST = REPO_ROOT / "packaging" / "release_artifacts.json"
-_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+from tools.release_manifest import (  # noqa: E402
+    ARTIFACT_MANIFEST_REL,
+    HEX64_RE,
+    flatten_required_paths,
+    load_release_artifact_manifest,
+    parse_sha256sums,
+    sha256_file,
+)
+
+DEFAULT_ARTIFACT_MANIFEST = REPO_ROOT / ARTIFACT_MANIFEST_REL
+_HEX64_RE = HEX64_RE
 
 
 class ReleaseVerificationError(RuntimeError):
@@ -50,11 +59,7 @@ class ReleaseVerificationError(RuntimeError):
 
 
 def _sha256_file(filepath: Path) -> str:
-    h = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        while chunk := f.read(65536):
-            h.update(chunk)
-    return h.hexdigest().lower()
+    return sha256_file(filepath)
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -62,79 +67,27 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _load_artifact_manifest(manifest_path: Path) -> tuple[list[str], list[str]]:
-    if not manifest_path.is_file():
-        raise ReleaseVerificationError(
-            [f"Shared artifact manifest not found: {manifest_path}"]
-        )
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise ReleaseVerificationError(
-            [f"Failed to parse artifact manifest {manifest_path}: {exc}"]
-        ) from exc
-
-    if not isinstance(data, dict):
-        raise ReleaseVerificationError(
-            [f"Artifact manifest must be a JSON object: {manifest_path}"]
+        manifest = load_release_artifact_manifest(
+            manifest_path,
+            require_research_data_files=False,
+            require_required_paths=True,
+            require_forbidden_paths=False,
+            strict_entries=False,
         )
+    except (OSError, ValueError) as exc:
+        raise ReleaseVerificationError([str(exc)]) from exc
 
-    required_groups = data.get("required_paths")
-    if not isinstance(required_groups, dict) or not required_groups:
-        raise ReleaseVerificationError(
-            [f"Artifact manifest missing non-empty 'required_paths': {manifest_path}"]
-        )
-
-    required_paths: list[str] = []
-    seen: set[str] = set()
-    for group_paths in required_groups.values():
-        if not isinstance(group_paths, list):
-            continue
-        for entry in group_paths:
-            if isinstance(entry, str) and entry and entry not in seen:
-                seen.add(entry)
-                required_paths.append(entry)
-
-    research_files = data.get("research_data_files", [])
-    if isinstance(research_files, list):
-        for fname in research_files:
-            if isinstance(fname, str) and fname:
-                rel = f"research/{fname}"
-                if rel not in seen:
-                    seen.add(rel)
-                    required_paths.append(rel)
-
+    required_paths = flatten_required_paths(manifest, include_research_data=True)
     if not required_paths:
         raise ReleaseVerificationError(
             [f"Artifact manifest defines zero required paths: {manifest_path}"]
         )
-
-    raw_forbidden = data.get("forbidden_paths", [])
-    if not isinstance(raw_forbidden, list):
-        raise ReleaseVerificationError(
-            [f"Artifact manifest 'forbidden_paths' must be a list: {manifest_path}"]
-        )
-    forbidden_paths = [str(p) for p in raw_forbidden if isinstance(p, str) and p]
-    return required_paths, forbidden_paths
+    return required_paths, list(manifest.forbidden_paths)
 
 
 def _parse_sha256sums(sums_path: Path) -> dict[str, str]:
-    entries: dict[str, str] = {}
-    for line_no, raw_line in enumerate(
-        sums_path.read_text(encoding="utf-8").splitlines(), start=1
-    ):
-        line = raw_line.strip()
-        if not line:
-            continue
-        parts = line.split(None, 1)
-        if len(parts) != 2:
-            raise ValueError(f"Malformed SHA256SUMS.txt line {line_no}: {raw_line!r}")
-        digest, fname = parts[0].lower(), parts[1].lstrip("*").strip()
-        if not _HEX64_RE.match(digest):
-            raise ValueError(
-                f"Invalid SHA-256 hex on SHA256SUMS.txt line {line_no}: {digest!r}"
-            )
-        entries[fname] = digest
-    return entries
+    return parse_sha256sums(sums_path)
 
 
 def _is_safe_member_path(norm_path: str) -> bool:
