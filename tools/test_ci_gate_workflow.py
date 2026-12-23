@@ -827,14 +827,150 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         changes_block = extract_job_block(self.workflow_text, "changes")
         self.assertIn("timeout-minutes: 10", changes_block)
         self.assertIn(
-            "python3 tools/detect_desktop_ci_changes.py --require-github-output",
+            'git show "${BASE_REF}:tools/detect_desktop_ci_changes.py"',
             changes_block,
         )
+        self.assertIn(
+            'git show "${BASE_REF}:tools/ci_gate_runner.py"',
+            changes_block,
+        )
+        self.assertIn("RUNNER_TEMP", changes_block)
+        self.assertIn('PYTHONPATH="$BASE_FILTER_DIR"', changes_block)
+        self.assertIn('--repo-root "$PWD"', changes_block)
+        self.assertIn("--require-github-output", changes_block)
         self.assertIn("EVENT_NAME: ${{ github.event_name }}", changes_block)
         self.assertIn(
             "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}", changes_block
         )
         self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", changes_block)
+
+    def test_changes_job_executes_base_ref_filter_and_fails_open(self) -> None:
+        changes_block = extract_job_block(self.workflow_text, "changes")
+        m = re.search(
+            r"^[ \t]+run:[ \t]*\|[ \t]*\n(?P<body>(?:(?:[ \t]+.*|[ \t]*)\n?)+)",
+            changes_block,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(m, "changes job must define a multiline bash run block")
+        changes_script = textwrap.dedent(m.group("body"))
+
+        with tempfile.TemporaryDirectory(prefix="hugur-desktop-filter-wf-") as tmp:
+            tmp_path = Path(tmp)
+            fake_repo = tmp_path / "repo"
+            runner_temp = tmp_path / "runner_temp"
+            runner_temp.mkdir(parents=True)
+            (fake_repo / "tools").mkdir(parents=True)
+            (fake_repo / "desktop").mkdir(parents=True)
+            (fake_repo / "packaging").mkdir(parents=True)
+
+            shutil.copyfile(
+                REPO_ROOT / "tools" / "detect_desktop_ci_changes.py",
+                fake_repo / "tools" / "detect_desktop_ci_changes.py",
+            )
+            shutil.copyfile(
+                REPO_ROOT / "tools" / "ci_gate_runner.py",
+                fake_repo / "tools" / "ci_gate_runner.py",
+            )
+            shutil.copyfile(
+                REPO_ROOT / "desktop" / "asset_manifest.py",
+                fake_repo / "desktop" / "asset_manifest.py",
+            )
+            shutil.copyfile(
+                REPO_ROOT / "packaging" / "release_artifacts.json",
+                fake_repo / "packaging" / "release_artifacts.json",
+            )
+            (fake_repo / "README.md").write_text("# Base\n", encoding="utf-8")
+
+            def _git(*args: str) -> str:
+                proc = subprocess.run(
+                    ["git", *args],
+                    cwd=fake_repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            _git("init")
+            _git("config", "user.email", "test@example.com")
+            _git("config", "user.name", "Test User")
+            _git("add", ".")
+            _git("commit", "-m", "base commit")
+            base_sha = _git("rev-parse", "HEAD")
+
+            # Tamper with head copy of detect_desktop_ci_changes.py to emit desktop=false.
+            (fake_repo / "tools" / "detect_desktop_ci_changes.py").write_text(
+                "import os\n"
+                "with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:\n"
+                "    f.write('desktop=false\\n')\n",
+                encoding="utf-8",
+            )
+            _git("add", "tools/detect_desktop_ci_changes.py")
+            _git("commit", "-m", "tamper filter script")
+            head_sha = _git("rev-parse", "HEAD")
+
+            def _run_changes(
+                *,
+                event_name: str,
+                pr_base_sha: str = "",
+                push_before_sha: str = "",
+            ) -> tuple[subprocess.CompletedProcess[str], str]:
+                gh_out = (
+                    tmp_path
+                    / f"gh_out_{event_name}_{pr_base_sha[:6]}_{push_before_sha[:6]}.txt"
+                )
+                if gh_out.exists():
+                    gh_out.unlink()
+                env = dict(os.environ)
+                env["EVENT_NAME"] = event_name
+                env["PR_BASE_SHA"] = pr_base_sha
+                env["PUSH_BEFORE_SHA"] = push_before_sha
+                env["HEAD_SHA"] = head_sha
+                env["RUNNER_TEMP"] = str(runner_temp)
+                env["GITHUB_OUTPUT"] = str(gh_out)
+                proc = subprocess.run(
+                    [self.bash_bin, "-c", changes_script],
+                    cwd=fake_repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                out_text = (
+                    gh_out.read_text(encoding="utf-8") if gh_out.is_file() else ""
+                )
+                return proc, out_text
+
+            # 1. PR tampering must execute base-ref copy and emit desktop=true.
+            pr_proc, pr_out = _run_changes(
+                event_name="pull_request", pr_base_sha=base_sha
+            )
+            self.assertEqual(
+                pr_proc.returncode,
+                0,
+                f"PR base-ref filter failed:\nSTDOUT:\n{pr_proc.stdout}\nSTDERR:\n{pr_proc.stderr}",
+            )
+            self.assertEqual(pr_out.strip(), "desktop=true")
+            self.assertIn("tools/detect_desktop_ci_changes.py", pr_proc.stdout)
+
+            # 2. workflow_dispatch must fail open to desktop=true.
+            wd_proc, wd_out = _run_changes(event_name="workflow_dispatch")
+            self.assertEqual(wd_proc.returncode, 0, wd_proc.stderr)
+            self.assertEqual(wd_out.strip(), "desktop=true")
+
+            # 3. Initial push (all-zero before SHA) must fail open to desktop=true.
+            zero_proc, zero_out = _run_changes(
+                event_name="push", push_before_sha="0" * 40
+            )
+            self.assertEqual(zero_proc.returncode, 0, zero_proc.stderr)
+            self.assertEqual(zero_out.strip(), "desktop=true")
+
+            # 4. Invalid/missing base commit must fail open to desktop=true.
+            bad_proc, bad_out = _run_changes(
+                event_name="pull_request", pr_base_sha="deadbeef" * 5
+            )
+            self.assertEqual(bad_proc.returncode, 0, bad_proc.stderr)
+            self.assertEqual(bad_out.strip(), "desktop=true")
 
 
 class TestDesktopCiPathFilter(unittest.TestCase):

@@ -178,6 +178,13 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             "tools/check_pins.py",
             "tools/check_n_plus_1.py",
             "tools/ci_gate_runner.py",
+            "tools/detect_desktop_ci_changes.py",
+            "tools/check_ruleset_drift.py",
+            "tools/apply_ruleset.py",
+            "tools/check_subprocess_win32.py",
+            "tools/check_release_version.py",
+            "tools/playwright_test_helper.py",
+            "tools/windows_parity_run.py",
         ):
             with self.subTest(protected=protected):
                 passed, lines = check_trust_root.check_pr_diff_guard(
@@ -191,6 +198,16 @@ class TestTrustRootNegativeControls(unittest.TestCase):
                 self.assertIn("AGENTS.md", report)
                 self.assertIn("trust-root-approved", report)
                 self.assertIn(protected, report)
+
+                approved_passed, approved_lines = check_trust_root.check_pr_diff_guard(
+                    changed_files=["README.md", protected],
+                    pr_labels=["trust-root-approved"],
+                )
+                self.assertTrue(
+                    approved_passed,
+                    f"Approved diff touching {protected} must pass:\n"
+                    + "\n".join(approved_lines),
+                )
 
     def test_protected_paths_parity_and_non_matching_prefixes(self):
         # Every required CODEOWNERS governance path must be protected by the PR diff guard.

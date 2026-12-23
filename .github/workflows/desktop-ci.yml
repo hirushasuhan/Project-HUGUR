@@ -35,7 +35,47 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
-        run: python3 tools/detect_desktop_ci_changes.py --require-github-output
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          fail_open() {
+            reason="$1"
+            echo "Decision: desktop=true (fail-open: ${reason})"
+            if [ -z "${GITHUB_OUTPUT:-}" ]; then
+              echo "ERROR: GITHUB_OUTPUT is not set" >&2
+              exit 1
+            fi
+            echo "desktop=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          BASE_REF=""
+          if [ "${EVENT_NAME:-}" = "pull_request" ]; then
+            BASE_REF="${PR_BASE_SHA:-}"
+          elif [ "${EVENT_NAME:-}" = "push" ]; then
+            if [ -n "${PUSH_BEFORE_SHA:-}" ] && [ "${PUSH_BEFORE_SHA}" != "$ZERO_SHA" ]; then
+              BASE_REF="${PUSH_BEFORE_SHA}"
+            fi
+          fi
+
+          if [ -z "$BASE_REF" ] || ! git cat-file -e "${BASE_REF}^{commit}" 2>/dev/null; then
+            fail_open "event '${EVENT_NAME:-}' has no valid base commit (${BASE_REF:-none})"
+          fi
+
+          BASE_FILTER_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/desktop-ci-filter.XXXXXX")"
+          trap 'rm -rf "$BASE_FILTER_DIR"' EXIT
+
+          if ! git show "${BASE_REF}:tools/detect_desktop_ci_changes.py" > "${BASE_FILTER_DIR}/detect_desktop_ci_changes.py" \
+            || [ ! -s "${BASE_FILTER_DIR}/detect_desktop_ci_changes.py" ] \
+            || ! git show "${BASE_REF}:tools/ci_gate_runner.py" > "${BASE_FILTER_DIR}/ci_gate_runner.py" \
+            || [ ! -s "${BASE_FILTER_DIR}/ci_gate_runner.py" ]; then
+            fail_open "failed to extract base-ref desktop CI filter scripts from ${BASE_REF}"
+          fi
+
+          PYTHONPATH="$BASE_FILTER_DIR" python3 "${BASE_FILTER_DIR}/detect_desktop_ci_changes.py" \
+            --repo-root "$PWD" \
+            --require-github-output
 
   desktop-build:
     name: Desktop Build (Reusable)

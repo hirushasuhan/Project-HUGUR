@@ -98,6 +98,13 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/check_pins.py",
     "tools/check_n_plus_1.py",
     "tools/ci_gate_runner.py",
+    "tools/detect_desktop_ci_changes.py",
+    "tools/check_ruleset_drift.py",
+    "tools/apply_ruleset.py",
+    "tools/check_subprocess_win32.py",
+    "tools/check_release_version.py",
+    "tools/playwright_test_helper.py",
+    "tools/windows_parity_run.py",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
 
