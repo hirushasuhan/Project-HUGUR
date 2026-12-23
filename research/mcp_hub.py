@@ -9,6 +9,7 @@ Implements:
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -20,7 +21,7 @@ import time
 import urllib.parse
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 if __package__ == "research":
     from research import credential_store, ingest, mcp_client, net_guard
@@ -2354,6 +2355,212 @@ class MCPHubManager:
                     pass
             if worker is not None and worker.is_alive():
                 worker.join(timeout=1.0)
+
+    MAX_BATCH_WORKERS: int = 8
+
+    def connect_server_configs(
+        self,
+        configs: Sequence[Dict[str, Any]],
+        confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
+        allow_unpinned: bool = False,
+        max_workers: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Connects multiple MCP server configs concurrently with a bounded thread pool.
+
+        Preserves input order, isolates per-server failures, and deduplicates duplicate
+        server names so only the final entry per name is connected (preventing races on
+        ``self._clients[name]``).
+        """
+        targets = list(configs)
+        if not targets:
+            return []
+
+        def _connect_one(cfg: Dict[str, Any]) -> Dict[str, Any]:
+            name = str(cfg.get("name") or "").strip()
+            try:
+                return self.connect_server_config(
+                    cfg,
+                    confirm_fn=confirm_fn,
+                    allow_unpinned=allow_unpinned,
+                )
+            except Exception as exc:
+                return {
+                    "name": name,
+                    "connected": False,
+                    "error": str(exc),
+                }
+
+        last_idx_by_name: Dict[str, int] = {}
+        for idx, cfg in enumerate(targets):
+            name = str(cfg.get("name") or "").strip()
+            if name:
+                last_idx_by_name[name] = idx
+
+        results_by_idx: Dict[int, Dict[str, Any]] = {}
+        unique_targets: List[Tuple[int, Dict[str, Any]]] = []
+        for idx, cfg in enumerate(targets):
+            name = str(cfg.get("name") or "").strip()
+            if name and last_idx_by_name.get(name) != idx:
+                results_by_idx[idx] = {
+                    "name": name,
+                    "connected": False,
+                    "error": "Superseded by later config with the same server name.",
+                }
+                continue
+            unique_targets.append((idx, cfg))
+
+        if len(unique_targets) == 1:
+            idx, cfg = unique_targets[0]
+            results_by_idx[idx] = _connect_one(cfg)
+        elif unique_targets:
+            worker_cap = (
+                self.MAX_BATCH_WORKERS
+                if max_workers is None
+                else max(1, int(max_workers))
+            )
+            pool_size = max(1, min(worker_cap, len(unique_targets)))
+            pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=pool_size,
+                thread_name_prefix="mcp-connect",
+            )
+            try:
+                future_to_idx: Dict[concurrent.futures.Future, int] = {
+                    pool.submit(_connect_one, cfg): idx for idx, cfg in unique_targets
+                }
+                for fut in concurrent.futures.as_completed(future_to_idx):
+                    idx = future_to_idx[fut]
+                    results_by_idx[idx] = fut.result()
+            finally:
+                pool.shutdown(wait=True)
+
+        return [results_by_idx[i] for i in range(len(targets))]
+
+    def probe_server_configs(
+        self,
+        targets: Sequence[
+            Union[Dict[str, Any], Tuple[Dict[str, Any], Optional[Dict[str, str]]]]
+        ],
+        confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
+        allow_unpinned: bool = False,
+        timeout_sec: float = 15.0,
+        max_workers: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Probes multiple MCP server configs concurrently with a bounded thread pool.
+
+        Each item in ``targets`` may be either a config dict or a ``(cfg, secret_overrides)``
+        tuple. Preserves input order, isolates per-server failures, and cancels pending
+        futures cleanly if any probe raises ``PermissionError`` or exceeds the bounded
+        timeout.
+        """
+        raw_targets = list(targets)
+        if not raw_targets:
+            return []
+
+        bounded_timeout = max(1.0, min(float(timeout_sec), 15.0))
+        normalized: List[Tuple[Dict[str, Any], Optional[Dict[str, str]]]] = []
+        for item in raw_targets:
+            if isinstance(item, tuple):
+                cfg, overrides = item
+                normalized.append((cfg, overrides))
+            else:
+                normalized.append((item, None))
+
+        def _probe_error_result(
+            cfg: Dict[str, Any], exc: BaseException
+        ) -> Dict[str, Any]:
+            return {
+                "name": str(cfg.get("name") or ""),
+                "transport": str(cfg.get("transport") or "stdio"),
+                "ok": False,
+                "tools_count": 0,
+                "tools": [],
+                "error": str(exc),
+            }
+
+        def _probe_one(
+            cfg: Dict[str, Any], overrides: Optional[Dict[str, str]]
+        ) -> Dict[str, Any]:
+            return self.probe_server_config(
+                cfg,
+                secret_overrides=overrides,
+                confirm_fn=confirm_fn,
+                allow_unpinned=allow_unpinned,
+                timeout_sec=bounded_timeout,
+            )
+
+        if len(normalized) == 1:
+            cfg, overrides = normalized[0]
+            try:
+                return [_probe_one(cfg, overrides)]
+            except PermissionError:
+                raise
+            except Exception as exc:
+                return [_probe_error_result(cfg, exc)]
+
+        worker_cap = (
+            self.MAX_BATCH_WORKERS if max_workers is None else max(1, int(max_workers))
+        )
+        pool_size = max(1, min(worker_cap, len(normalized)))
+        waves = (len(normalized) + pool_size - 1) // pool_size
+        overall_timeout = (bounded_timeout + 2.0) * waves
+
+        results_by_idx: Dict[int, Dict[str, Any]] = {}
+        aborted = False
+        pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=pool_size,
+            thread_name_prefix="mcp-probe",
+        )
+        try:
+            future_to_meta: Dict[
+                concurrent.futures.Future, Tuple[int, Dict[str, Any]]
+            ] = {}
+            for idx, (cfg, overrides) in enumerate(normalized):
+                fut = pool.submit(_probe_one, cfg, overrides)
+                future_to_meta[fut] = (idx, cfg)
+
+            try:
+                for fut in concurrent.futures.as_completed(
+                    future_to_meta, timeout=overall_timeout
+                ):
+                    idx, cfg = future_to_meta[fut]
+                    try:
+                        results_by_idx[idx] = fut.result()
+                    except PermissionError:
+                        aborted = True
+                        for pending in future_to_meta:
+                            if not pending.done():
+                                pending.cancel()
+                        raise
+                    except Exception as exc:
+                        results_by_idx[idx] = _probe_error_result(cfg, exc)
+            except concurrent.futures.TimeoutError:
+                aborted = True
+                for fut, (idx, cfg) in future_to_meta.items():
+                    if idx in results_by_idx:
+                        continue
+                    if fut.done():
+                        try:
+                            results_by_idx[idx] = fut.result()
+                        except PermissionError:
+                            for pending in future_to_meta:
+                                if not pending.done():
+                                    pending.cancel()
+                            raise
+                        except Exception as exc:
+                            results_by_idx[idx] = _probe_error_result(cfg, exc)
+                    else:
+                        fut.cancel()
+                        name = str(cfg.get("name") or "").strip() or "probe-server"
+                        results_by_idx[idx] = _probe_error_result(
+                            cfg,
+                            TimeoutError(
+                                f"MCP probe for '{name}' timed out after {bounded_timeout:.0f}s."
+                            ),
+                        )
+        finally:
+            pool.shutdown(wait=not aborted, cancel_futures=aborted)
+
+        return [results_by_idx[i] for i in range(len(normalized))]
 
     def disconnect_server(self, name: str) -> None:
         with self._lock:

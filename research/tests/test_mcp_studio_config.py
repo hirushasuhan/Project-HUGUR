@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1331,6 +1332,573 @@ console.log("JSON_INSERT_VM_OK");
         mcp_js_slice = js_text[mcp_js_start:mcp_js_end]
         self.assertNotIn("DPAPI", mcp_js_slice)
         self.assertNotIn("~/.pai/mcp_vault.json", mcp_js_slice)
+
+    def test_bulk_config_json_reconnect_parallel_ordered_and_isolated(self):
+        self._cfg_path.write_text(json.dumps([]), encoding="utf-8")
+        barrier = threading.Barrier(3, timeout=3.0)
+        in_flight = 0
+        max_in_flight = 0
+        in_flight_lock = threading.Lock()
+        called_names: list[str] = []
+
+        def fake_connect(cfg, confirm_fn=None, allow_unpinned=False):
+            nonlocal in_flight, max_in_flight
+            name = cfg["name"]
+            with in_flight_lock:
+                called_names.append(name)
+                in_flight += 1
+                if in_flight > max_in_flight:
+                    max_in_flight = in_flight
+            try:
+                if name == "srv-fail":
+                    raise RuntimeError("simulated connect failure")
+                barrier.wait()
+                return {
+                    "name": name,
+                    "connected": True,
+                    "protocol_version": "2025-06-18",
+                    "tools_count": 2,
+                    "resources_count": 0,
+                    "prompts_count": 0,
+                    "read_only": True,
+                    "lockdown_mode": True,
+                }
+            finally:
+                with in_flight_lock:
+                    in_flight -= 1
+
+        cfg_payload = {
+            "mcpServers": {
+                "srv-alpha": {"command": "npx", "args": ["-y", "alpha-mcp"]},
+                "srv-fail": {"command": "npx", "args": ["-y", "fail-mcp"]},
+                "srv-beta": {"command": "npx", "args": ["-y", "beta-mcp"]},
+                "srv-disabled": {
+                    "command": "npx",
+                    "args": ["-y", "disabled-mcp"],
+                    "disabled": True,
+                },
+                "srv-gamma": {"command": "npx", "args": ["-y", "gamma-mcp"]},
+            }
+        }
+        with mock.patch.object(
+            self.bs._mcp_hub, "connect_server_config", side_effect=fake_connect
+        ):
+            st, data = self._req(
+                "POST",
+                "/api/mcp/config_json",
+                {"config": cfg_payload, "confirm": True, "connect_changed": True},
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(data["success"])
+        self.assertGreaterEqual(max_in_flight, 3)
+        self.assertNotIn("srv-disabled", called_names)
+        reconnect = data["reconnect_results"]
+        self.assertEqual(
+            list(reconnect.keys()),
+            ["srv-alpha", "srv-fail", "srv-beta", "srv-gamma"],
+        )
+        self.assertTrue(reconnect["srv-alpha"]["connected"])
+        self.assertTrue(reconnect["srv-beta"]["connected"])
+        self.assertTrue(reconnect["srv-gamma"]["connected"])
+        self.assertFalse(reconnect["srv-fail"]["connected"])
+        self.assertIn("simulated connect failure", reconnect["srv-fail"]["error"])
+
+    def test_bulk_probe_both_branches_parallel_ordered_isolated_403_and_speedup(self):
+        self._cfg_path.write_text(json.dumps([]), encoding="utf-8")
+        delay_sec = 0.15
+
+        # 1. config branch: concurrent overlap, ordering, isolated failure, speedup
+        barrier = threading.Barrier(3, timeout=3.0)
+        in_flight = 0
+        max_in_flight = 0
+        lock = threading.Lock()
+
+        def fake_probe(
+            cfg,
+            secret_overrides=None,
+            confirm_fn=None,
+            allow_unpinned=False,
+            timeout_sec=15.0,
+        ):
+            nonlocal in_flight, max_in_flight
+            name = cfg["name"]
+            with lock:
+                in_flight += 1
+                if in_flight > max_in_flight:
+                    max_in_flight = in_flight
+            try:
+                if name == "probe-fail":
+                    time.sleep(delay_sec)
+                    raise RuntimeError("simulated probe failure")
+                barrier.wait()
+                time.sleep(delay_sec)
+                return {
+                    "name": name,
+                    "transport": cfg.get("transport", "stdio"),
+                    "ok": True,
+                    "protocol_version": "2025-06-18",
+                    "tools_count": 1,
+                    "resources_count": 0,
+                    "prompts_count": 0,
+                    "tools": [],
+                }
+            finally:
+                with lock:
+                    in_flight -= 1
+
+        servers_obj = {
+            "probe-1": {"command": "npx", "args": ["-y", "p1"]},
+            "probe-fail": {"command": "npx", "args": ["-y", "pfail"]},
+            "probe-2": {"command": "npx", "args": ["-y", "p2"]},
+            "probe-3": {"command": "npx", "args": ["-y", "p3"]},
+        }
+        with mock.patch.object(
+            self.bs._mcp_hub, "probe_server_config", side_effect=fake_probe
+        ):
+            t0 = time.monotonic()
+            st, data = self._req(
+                "POST",
+                "/api/mcp/probe",
+                {"confirm": True, "config": {"mcpServers": servers_obj}},
+            )
+            elapsed = time.monotonic() - t0
+
+        self.assertEqual(st, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["probed_count"], 4)
+        self.assertGreaterEqual(max_in_flight, 3)
+        # Sequential 4 * 0.15s = 0.60s; parallel should complete well under 0.50s
+        self.assertLess(elapsed, 0.50)
+        self.assertEqual(
+            [r["name"] for r in data["results"]],
+            ["probe-1", "probe-fail", "probe-2", "probe-3"],
+        )
+        self.assertTrue(data["results"][0]["ok"])
+        self.assertFalse(data["results"][1]["ok"])
+        self.assertIn("simulated probe failure", data["results"][1]["error"])
+        self.assertTrue(data["results"][2]["ok"])
+        self.assertTrue(data["results"][3]["ok"])
+
+        # 2. mcp_json branch: concurrent overlap, ordering, isolated failure
+        barrier2 = threading.Barrier(3, timeout=3.0)
+        max_in_flight2 = 0
+        in_flight2 = 0
+
+        def fake_probe_json(
+            cfg,
+            secret_overrides=None,
+            confirm_fn=None,
+            allow_unpinned=False,
+            timeout_sec=15.0,
+        ):
+            nonlocal in_flight2, max_in_flight2
+            name = cfg["name"]
+            with lock:
+                in_flight2 += 1
+                if in_flight2 > max_in_flight2:
+                    max_in_flight2 = in_flight2
+            try:
+                if name == "probe-fail":
+                    raise RuntimeError("json branch failure")
+                barrier2.wait()
+                return {
+                    "name": name,
+                    "transport": cfg.get("transport", "stdio"),
+                    "ok": True,
+                    "protocol_version": "2025-06-18",
+                    "tools_count": 1,
+                    "resources_count": 0,
+                    "prompts_count": 0,
+                    "tools": [],
+                }
+            finally:
+                with lock:
+                    in_flight2 -= 1
+
+        with mock.patch.object(
+            self.bs._mcp_hub, "probe_server_config", side_effect=fake_probe_json
+        ):
+            st2, data2 = self._req(
+                "POST",
+                "/api/mcp/probe",
+                {"confirm": True, "mcp_json": {"mcpServers": servers_obj}},
+            )
+        self.assertEqual(st2, 200)
+        self.assertTrue(data2["success"])
+        self.assertGreaterEqual(max_in_flight2, 3)
+        self.assertEqual(
+            [r["name"] for r in data2["results"]],
+            ["probe-1", "probe-fail", "probe-2", "probe-3"],
+        )
+        self.assertFalse(data2["results"][1]["ok"])
+        self.assertIn("json branch failure", data2["results"][1]["error"])
+
+        # 3. Negative control: PermissionError from probe_server_config -> HTTP 403 in both branches
+        def fake_probe_perm(cfg, **kwargs):
+            if cfg["name"] == "probe-2":
+                raise PermissionError("vault scope denied during probe")
+            time.sleep(0.05)
+            return {
+                "name": cfg["name"],
+                "transport": cfg.get("transport", "stdio"),
+                "ok": True,
+                "tools_count": 0,
+                "tools": [],
+            }
+
+        with mock.patch.object(
+            self.bs._mcp_hub, "probe_server_config", side_effect=fake_probe_perm
+        ):
+            st_cfg_403, body_cfg_403 = self._req(
+                "POST",
+                "/api/mcp/probe",
+                {"confirm": True, "config": {"mcpServers": servers_obj}},
+            )
+            st_json_403, body_json_403 = self._req(
+                "POST",
+                "/api/mcp/probe",
+                {"confirm": True, "mcp_json": {"mcpServers": servers_obj}},
+            )
+        self.assertEqual(st_cfg_403, 403)
+        self.assertFalse(body_cfg_403["success"])
+        self.assertIn("vault scope denied", body_cfg_403["error"])
+        self.assertEqual(st_json_403, 403)
+        self.assertFalse(body_json_403["success"])
+        self.assertIn("vault scope denied", body_json_403["error"])
+
+    def test_bulk_import_parallel_vault_before_connect_dedup_order_and_speedup(self):
+        self._cfg_path.write_text(json.dumps([]), encoding="utf-8")
+        delay_sec = 0.15
+        barrier = threading.Barrier(3, timeout=3.0)
+        events: list[str] = []
+        events_lock = threading.Lock()
+        in_flight = 0
+        max_in_flight = 0
+
+        orig_set_secret = self.bs._mcp_vault.set_secret
+        orig_save = self.bs.save_mcp_servers
+
+        def tracked_set_secret(*args, **kwargs):
+            with events_lock:
+                events.append(f"vault:{args[0]}")
+            return orig_set_secret(*args, **kwargs)
+
+        def tracked_save(servers):
+            with events_lock:
+                events.append("save")
+            return orig_save(servers)
+
+        def fake_connect(cfg, confirm_fn=None, allow_unpinned=False):
+            nonlocal in_flight, max_in_flight
+            name = cfg["name"]
+            with events_lock:
+                events.append(f"connect:{name}")
+                in_flight += 1
+                if in_flight > max_in_flight:
+                    max_in_flight = in_flight
+            try:
+                if name == "imp-fail":
+                    time.sleep(delay_sec)
+                    raise RuntimeError("import connect failed")
+                barrier.wait()
+                time.sleep(delay_sec)
+                return {
+                    "name": name,
+                    "connected": True,
+                    "protocol_version": "2025-06-18",
+                    "tools_count": 3,
+                    "resources_count": 0,
+                    "prompts_count": 0,
+                    "read_only": True,
+                    "lockdown_mode": True,
+                }
+            finally:
+                with events_lock:
+                    in_flight -= 1
+
+        secret_a = "sk_" + "importSecretAlpha" + "11223344"
+        secret_b = "sk_" + "importSecretBeta" + "55667788"
+        import_payload = {
+            "confirm": True,
+            "connect_now": True,
+            "mcp_json": {
+                "mcpServers": {
+                    "imp-1": {
+                        "command": "npx",
+                        "args": ["-y", "imp1-mcp"],
+                        "env": {"API_TOKEN": secret_a},
+                    },
+                    "imp-fail": {
+                        "command": "npx",
+                        "args": ["-y", "impfail-mcp"],
+                    },
+                    "imp-2": {
+                        "command": "npx",
+                        "args": ["-y", "imp2-mcp"],
+                        "env": {"API_TOKEN": secret_b},
+                    },
+                    "imp-3": {
+                        "command": "npx",
+                        "args": ["-y", "imp3-mcp"],
+                    },
+                }
+            },
+        }
+        with (
+            mock.patch.object(
+                self.bs._mcp_vault, "set_secret", side_effect=tracked_set_secret
+            ),
+            mock.patch.object(self.bs, "save_mcp_servers", side_effect=tracked_save),
+            mock.patch.object(
+                self.bs._mcp_hub, "connect_server_config", side_effect=fake_connect
+            ),
+        ):
+            t0 = time.monotonic()
+            st, data = self._req("POST", "/api/mcp/import", import_payload)
+            elapsed = time.monotonic() - t0
+
+        self.assertEqual(st, 200)
+        self.assertTrue(data["success"])
+        self.assertEqual(data["imported_count"], 4)
+        self.assertEqual(data["connected_count"], 3)
+        self.assertGreaterEqual(max_in_flight, 3)
+        self.assertLess(elapsed, 0.50)
+        self.assertEqual(
+            [r["name"] for r in data["results"]],
+            ["imp-1", "imp-fail", "imp-2", "imp-3"],
+        )
+        self.assertTrue(data["results"][0]["connected"])
+        self.assertEqual(data["results"][0]["tools_count"], 3)
+        self.assertFalse(data["results"][1]["connected"])
+        self.assertIn("import connect failed", data["results"][1]["error"])
+        self.assertTrue(data["results"][2]["connected"])
+        self.assertTrue(data["results"][3]["connected"])
+
+        # All vault writes must precede every connect, and save must occur after connects
+        vault_indices = [i for i, ev in enumerate(events) if ev.startswith("vault:")]
+        connect_indices = [
+            i for i, ev in enumerate(events) if ev.startswith("connect:")
+        ]
+        save_indices = [i for i, ev in enumerate(events) if ev == "save"]
+        self.assertEqual(len(vault_indices), 2)
+        self.assertEqual(len(connect_indices), 4)
+        self.assertEqual(len(save_indices), 1)
+        self.assertLess(max(vault_indices), min(connect_indices))
+        self.assertLess(max(connect_indices), save_indices[0])
+
+        # Duplicate server names: only the final entry per name is connected
+        dup_connected: list[str] = []
+        dup_parsed = [
+            {
+                "name": "dup-srv",
+                "command": "npx -y old-dup",
+                "transport": "stdio",
+                "valid": True,
+                "env": {},
+                "headers": {},
+                "secret_env": {},
+                "secret_headers": {},
+            },
+            {
+                "name": "other-srv",
+                "command": "npx -y other-mcp",
+                "transport": "stdio",
+                "valid": True,
+                "env": {},
+                "headers": {},
+                "secret_env": {},
+                "secret_headers": {},
+            },
+            {
+                "name": "dup-srv",
+                "command": "npx -y new-dup",
+                "transport": "stdio",
+                "valid": True,
+                "env": {},
+                "headers": {},
+                "secret_env": {},
+                "secret_headers": {},
+            },
+        ]
+
+        def fake_dup_connect(cfg, confirm_fn=None, allow_unpinned=False):
+            dup_connected.append(f"{cfg['name']}:{cfg['command']}")
+            return {
+                "name": cfg["name"],
+                "connected": True,
+                "tools_count": 1,
+            }
+
+        with (
+            mock.patch.object(
+                self.bs._mcp_hub_mod,
+                "parse_mcp_json_config",
+                return_value=dup_parsed,
+            ),
+            mock.patch.object(
+                self.bs._mcp_hub, "connect_server_config", side_effect=fake_dup_connect
+            ),
+        ):
+            st_dup, data_dup = self._req(
+                "POST",
+                "/api/mcp/import",
+                {"confirm": True, "connect_now": True, "mcp_json": {"mcpServers": {}}},
+            )
+        self.assertEqual(st_dup, 200)
+        self.assertEqual(data_dup["connected_count"], 2)
+        self.assertEqual(
+            sorted(dup_connected),
+            ["dup-srv:npx -y new-dup", "other-srv:npx -y other-mcp"],
+        )
+        self.assertFalse(data_dup["results"][0]["connected"])
+        self.assertTrue(data_dup["results"][1]["connected"])
+        self.assertTrue(data_dup["results"][2]["connected"])
+
+
+class TestMCPHubBatchHelpers(unittest.TestCase):
+    """Direct unit tests for MCPHubManager.connect_server_configs and probe_server_configs."""
+
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        td = Path(self._tmpdir.name)
+        self.vault = mcp_hub.MCPVaultManager(vault_path=td / "mcp_vault.json")
+        self.hub = mcp_hub.MCPHubManager(
+            config_path=td / "mcp_servers.json",
+            vault=self.vault,
+            offline_check_fn=lambda: True,
+        )
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_connect_server_configs_bounded_workers_dedup_order_and_isolation(self):
+        # 1. Verify worker pool is capped at MAX_BATCH_WORKERS (8) even with 12 servers
+        in_flight = 0
+        max_in_flight = 0
+        lock = threading.Lock()
+
+        def slow_connect(cfg, confirm_fn=None, allow_unpinned=False):
+            nonlocal in_flight, max_in_flight
+            with lock:
+                in_flight += 1
+                if in_flight > max_in_flight:
+                    max_in_flight = in_flight
+            try:
+                time.sleep(0.06)
+                return {"name": cfg["name"], "connected": True, "tools_count": 1}
+            finally:
+                with lock:
+                    in_flight -= 1
+
+        many_cfgs = [
+            {"name": f"srv-{i}", "command": f"npx -y srv-{i}"} for i in range(12)
+        ]
+        with mock.patch.object(
+            self.hub, "connect_server_config", side_effect=slow_connect
+        ):
+            results = self.hub.connect_server_configs(many_cfgs)
+
+        self.assertEqual([r["name"] for r in results], [f"srv-{i}" for i in range(12)])
+        self.assertTrue(all(r["connected"] for r in results))
+        self.assertGreaterEqual(max_in_flight, 2)
+        self.assertLessEqual(max_in_flight, self.hub.MAX_BATCH_WORKERS)
+
+        # 2. Verify duplicate server names connect only the final entry and isolate failures
+        seen_cmds: list[str] = []
+
+        def dedup_connect(cfg, confirm_fn=None, allow_unpinned=False):
+            seen_cmds.append(cfg["command"])
+            if cfg["name"] == "bad":
+                raise RuntimeError("boom")
+            return {"name": cfg["name"], "connected": True, "tools_count": 2}
+
+        dup_cfgs = [
+            {"name": "alpha", "command": "npx -y alpha-v1"},
+            {"name": "bad", "command": "npx -y bad-v1"},
+            {"name": "alpha", "command": "npx -y alpha-v2"},
+        ]
+        with mock.patch.object(
+            self.hub, "connect_server_config", side_effect=dedup_connect
+        ):
+            dup_results = self.hub.connect_server_configs(dup_cfgs)
+
+        self.assertEqual(len(dup_results), 3)
+        self.assertFalse(dup_results[0]["connected"])
+        self.assertFalse(dup_results[1]["connected"])
+        self.assertIn("boom", dup_results[1]["error"])
+        self.assertTrue(dup_results[2]["connected"])
+        self.assertEqual(sorted(seen_cmds), ["npx -y alpha-v2", "npx -y bad-v1"])
+
+    def test_probe_server_configs_permission_error_cancellation_and_timeout(self):
+        # 1. PermissionError cancels pending work and propagates cleanly
+        started = threading.Event()
+        release = threading.Event()
+
+        def probe_with_perm(
+            cfg,
+            secret_overrides=None,
+            confirm_fn=None,
+            allow_unpinned=False,
+            timeout_sec=15.0,
+        ):
+            if cfg["name"] == "perm-denied":
+                started.wait(timeout=1.0)
+                raise PermissionError("cross-server secret denied")
+            started.set()
+            release.wait(timeout=2.0)
+            return {"name": cfg["name"], "ok": True, "tools_count": 0, "tools": []}
+
+        cfgs = [
+            {"name": "slow-1", "command": "npx -y s1"},
+            {"name": "perm-denied", "command": "npx -y s2"},
+            {"name": "queued-3", "command": "npx -y s3"},
+        ]
+        try:
+            with mock.patch.object(
+                self.hub, "probe_server_config", side_effect=probe_with_perm
+            ):
+                t0 = time.monotonic()
+                with self.assertRaises(PermissionError):
+                    self.hub.probe_server_configs(cfgs, max_workers=2)
+                elapsed = time.monotonic() - t0
+            # Must return promptly without waiting for the 2s slow worker
+            self.assertLess(elapsed, 1.0)
+        finally:
+            release.set()
+
+        # 2. Per-server TimeoutError is isolated into ok=False result preserving order
+        def probe_with_timeout(
+            cfg,
+            secret_overrides=None,
+            confirm_fn=None,
+            allow_unpinned=False,
+            timeout_sec=15.0,
+        ):
+            if cfg["name"] == "timed-out":
+                raise TimeoutError("MCP probe for 'timed-out' timed out after 15s.")
+            return {
+                "name": cfg["name"],
+                "transport": "stdio",
+                "ok": True,
+                "tools_count": 1,
+                "tools": [],
+            }
+
+        with mock.patch.object(
+            self.hub, "probe_server_config", side_effect=probe_with_timeout
+        ):
+            res = self.hub.probe_server_configs(
+                [
+                    {"name": "fast-a", "command": "npx -y a"},
+                    {"name": "timed-out", "command": "npx -y b"},
+                    {"name": "fast-c", "command": "npx -y c"},
+                ]
+            )
+        self.assertEqual([r["name"] for r in res], ["fast-a", "timed-out", "fast-c"])
+        self.assertTrue(res[0]["ok"])
+        self.assertFalse(res[1]["ok"])
+        self.assertIn("timed out", res[1]["error"])
+        self.assertTrue(res[2]["ok"])
 
 
 if __name__ == "__main__":
