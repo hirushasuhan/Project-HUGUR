@@ -788,6 +788,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
 
+### T145 — Multi-model compare streaming UI freeze & stale off-thread Markdown worker DOM mutation (B1)
+
+- **Spoofing:** No new identity, route, or authentication surface is introduced; compare mode streams over existing authenticated loopback `GET /api/chat/stream` and `POST /api/chat/submit`/`/api/chat/stop`/`/api/chat/compare/merge` endpoints on `B1`.
+- **Tampering:** Asynchronous `parse_chunk` responses from `desktop/ui/markdown_worker.js` could overwrite a retried, stopped, completed, or detached compare column if not invalidated, and untrusted model output could attempt DOM XSS. `_renderCompareLiveMarkdownInto` binds every `requestChunkParse` callback to an `isStillValid` guard verifying `cardEl.isConnected`, `cardEl._compareState`, `col.status === "running"`, `col.taskId`, and `activeChatJobs` identity, while `done`, `aborted`, `error`, `stopCompareColumnJob`, and `retryCompareColumn` cancel pending timers/rAF and call `_cancelStreamingMarkdownJob(taskId)` + `resetStreamingContainerState(bodyEl)`. Both `markdown_worker.js` and main-thread fallback execute identical `markdown_core.js` `sanitizeUrl`/`escapeHtml` sanitization under `script-src 'self'` CSP, and terminal states render settled text once through `_renderCompareMarkdownInto`.
+- **Repudiation:** Terminal states (`completed`, `aborted` with `*[Generation stopped]*`, `error`) flush immediately with exact final Markdown and rebuild `.compare-col-actions` and footer merge enablement deterministically when `col.status`, `col.turnId`, or `state.selectedTurnId` changes.
+- **Information disclosure:** `desktop/ui/markdown_worker.js` is a pure local Web Worker with zero network, storage, or host API access; no new data fields or egress paths are introduced.
+- **Denial of service:** Re-parsing full accumulated Markdown synchronously on every SSE token across up to 4 concurrent compare columns caused quadratic main-thread CPU stalls (freezing scrolling and Stop controls). `streamCompareColumnJob` now coalesces `token` events using `getAdaptiveStreamRenderIntervalMs` (50/75/100 ms) and `requestAnimationFrame`, delegates live rendering to `_renderIncrementalMarkdown` with off-thread `parse_chunk` offloading at >= 512 characters, caches per-column DOM references (`col._dom`, `state._mergeBtn`), and skips `.compare-col-actions` teardown and `_updateCompareCardFooterState` while `col.status` remains `running`.
+- **Elevation of privilege:** No new backend permissions, Tauri capabilities, or worker privileges are granted.
+
+Residual: when Web Workers are unavailable in a constrained WebView environment, committed compare chunks fall back cleanly to synchronous main-thread incremental block parsing via `createStreamingParseClient`. Verified by `tools/test_compare_streaming_js.js` (including batched rAF coalescing, zero action-bar teardown during streaming, worker `parse_chunk` offload, and stale-callback negative controls on stop, retry, done, and detached cards) and `research/tests/test_multi_model_compare.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
