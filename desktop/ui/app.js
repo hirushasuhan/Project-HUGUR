@@ -12607,7 +12607,7 @@ async function commitChatImport() {
   const selectedItems = chatImportState.items.filter(
     (it) => it.selected && !(it.isDuplicate && conflictMode === "skip")
   );
-  const skippedCount = chatImportState.items.length - selectedItems.length + chatImportState.skippedInvalidCount;
+  let skippedCount = chatImportState.items.length - selectedItems.length + chatImportState.skippedInvalidCount;
 
   if (selectedItems.length === 0) {
     showToast("No conversations selected to import.", "info");
@@ -12646,7 +12646,7 @@ async function commitChatImport() {
 
     // 1. Sync to local bridge backend (POST /api/sessions/import)
     let backendSynced = false;
-    let backendIdMap = new Map();
+    const backendIdQueues = new Map();
     let backendErrors = [];
     try {
       const res = await fetch(`${API_BASE}/api/sessions/import`, {
@@ -12659,14 +12659,31 @@ async function commitChatImport() {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data && data.success) {
+      const hasStructuredBatchResult = Boolean(
+        data &&
+          (Array.isArray(data.imported) ||
+            Array.isArray(data.skipped) ||
+            Array.isArray(data.errors))
+      );
+      if (
+        (res.ok && data && data.success) ||
+        (res.status === 400 && hasStructuredBatchResult && !data.error)
+      ) {
         backendSynced = true;
         if (Array.isArray(data.imported)) {
-          data.imported.forEach((rec, idx) => {
-            if (rec && rec.id && prepared[idx]) {
-              backendIdMap.set(prepared[idx].targetId, rec.id);
+          for (const rec of data.imported) {
+            if (!rec || !rec.id) continue;
+            const origKey = rec.original_id || rec.id;
+            let queue = backendIdQueues.get(origKey);
+            if (!queue) {
+              queue = [];
+              backendIdQueues.set(origKey, queue);
             }
-          });
+            queue.push(rec.id);
+          }
+        }
+        if (Array.isArray(data.skipped) && data.skipped.length > 0) {
+          skippedCount += data.skipped.length;
         }
         if (Array.isArray(data.errors) && data.errors.length > 0) {
           backendErrors = data.errors;
@@ -12682,10 +12699,31 @@ async function commitChatImport() {
     }
 
     // 2. Build normalized sessions and batch-write to IndexedDB in one transaction
-    const sessionsToPersist = prepared.map((entry) => {
-      const finalId = backendIdMap.get(entry.targetId) || entry.targetId;
-      return {
-        id: finalId,
+    let sessionsToPersist;
+    if (backendSynced) {
+      sessionsToPersist = [];
+      for (const entry of prepared) {
+        const queue =
+          backendIdQueues.get(entry.targetId) ||
+          (typeof sanitizeImportSessionId === "function"
+            ? backendIdQueues.get(sanitizeImportSessionId(entry.targetId))
+            : null);
+        if (!queue || queue.length === 0) continue;
+        const finalId = queue.shift();
+        sessionsToPersist.push({
+          id: finalId,
+          title: entry.item.title,
+          createdAt: entry.item.createdAt,
+          updatedAt: entry.item.updatedAt,
+          pinned: entry.item.pinned,
+          titleEdited: entry.item.titleEdited,
+          messages: entry.item.messages,
+          _messagesLoaded: true,
+        });
+      }
+    } else {
+      sessionsToPersist = prepared.map((entry) => ({
+        id: entry.targetId,
         title: entry.item.title,
         createdAt: entry.item.createdAt,
         updatedAt: entry.item.updatedAt,
@@ -12693,27 +12731,29 @@ async function commitChatImport() {
         titleEdited: entry.item.titleEdited,
         messages: entry.item.messages,
         _messagesLoaded: true,
-      };
-    });
-
-    await chatHistoryStore.importSessions(sessionsToPersist);
-
-    // 3. Merge into in-memory chatSessions list
-    for (const ses of sessionsToPersist) {
-      const existingIdx = chatSessions.findIndex((s) => s.id === ses.id);
-      if (existingIdx >= 0) {
-        chatSessions[existingIdx] = ses;
-      } else {
-        chatSessions.unshift(ses);
-      }
+      }));
     }
-    chatSessions.sort((a, b) => {
-      const ta = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
-      const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
-      return tb - ta;
-    });
 
-    renderChatHistorySidebar();
+    if (sessionsToPersist.length > 0) {
+      await chatHistoryStore.importSessions(sessionsToPersist);
+
+      // 3. Merge into in-memory chatSessions list
+      for (const ses of sessionsToPersist) {
+        const existingIdx = chatSessions.findIndex((s) => s.id === ses.id);
+        if (existingIdx >= 0) {
+          chatSessions[existingIdx] = ses;
+        } else {
+          chatSessions.unshift(ses);
+        }
+      }
+      chatSessions.sort((a, b) => {
+        const ta = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
+        const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
+        return tb - ta;
+      });
+
+      renderChatHistorySidebar();
+    }
     closeChatImportModal();
 
     // 4. Select the first newly imported conversation and hydrate its DAG
