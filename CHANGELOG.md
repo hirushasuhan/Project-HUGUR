@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.4-beta.9] — 2026-12-23 — Chat Toolbar, Model Hub UI & Canva PDF ToUnicode Recovery
+
+- Fixes Chat Options being pushed off-screen when active mode chips (e.g., `Internet`) are enabled by allowing `.chat-header-bar`, `.chat-header-actions`, and `.chat-active-mode-chips` to wrap cleanly across desktop widths (`#419`).
+- Fixes Model Hub Discover vertical card overlap (`flex-shrink: 0` on `.hub-model-card`), `Check for Updates` right-edge clipping in `.hub-facet-bar`, Indexed GGUF footer select/button collisions (`width: auto` override on `.hub-select` / `.hub-local-runtime-sel` and `flex-wrap: wrap` actions), and missing section spacing above Installed Ollama & Managed Models (`#419`).
+- Replaces duplicated pure-Python PDF fallbacks in `desktop/attachment_vault.py` and `desktop/bridge_server.py` with a single stdlib-only `/ToUnicode` CMap parser (`beginbfchar`/`beginbfrange`, octal/hex literals, lowercase font resource names, `Tm` line breaks, linear content-stream tokenizer, bounded cumulative FlateDecode decompression applied to CMap streams, CMap entry/span caps `16384`/`4096`, and suppression of unmapped binary CID glyph noise) so Canva/Identity-H PDFs extract readable text under isolated Python without stalling RAG embeddings (`#419`, T82).
+- Keeps published `v1.5.4-beta.8` and `v1.5.4-beta.7` tags and signed release slots immutable. Requires fresh CI, offline `rel-1` manifest signing, and signed-archive verification before beta.9 publication and desktop installation.
+
 ## [1.5.4-beta.8] — 2026-12-22 — Stitch Integration, Security Hardening & Governance Candidate
 
 - Integrates the reviewed Stitch feature, security, and performance waves (`#397`, `#407`, `#398`, `#413`, `#411`), including Temporary Chat compare/job-list isolation (T136), chat import hardening (T137), nested IndexedDB v2 chat folders (T138), per-model GGUF load settings with RAM spillover checks (T140), bounded client chat history uploads (T142), project-scoped editor unsaved-change guardrails (T143), and bounded Model Hub queue SSE subscribers with lock-free HTTP 429 writes (T144).
