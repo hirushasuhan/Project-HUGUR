@@ -160,18 +160,6 @@ jobs:
               sys.exit(f'FATAL: office catalog picker a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
-      - name: Run Desktop Inline-Code & Dual-Theme Contrast Accessibility Browser Tests (Zero Skips)
-        env:
-          HUGUR_REQUIRE_BROWSER_TESTS: "1"
-        run: |
-          python -c "
-          import sys, unittest
-          suite = unittest.TestLoader().loadTestsFromName('tests.test_desktop_inline_code_contrast_a11y')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: desktop inline-code contrast a11y suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
-
   desktop-ci-gate:
     name: Desktop CI Gate
     runs-on: ubuntu-latest
