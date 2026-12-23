@@ -96,7 +96,7 @@
         trust: false,
       });
       if (displayMode) {
-        return `<div class="hugur-math hugur-math-display a11y-scroll-region" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-label="Math equation (click to copy LaTeX)" title="Click to copy LaTeX">${rendered}</div>`;
+        return `<div class="hugur-math hugur-math-display a11y-scroll-region" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${rendered}</div>`;
       }
       return `<span class="hugur-math hugur-math-inline" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" title="Click to copy LaTeX">${rendered}</span>`;
     } catch (_) {
@@ -359,7 +359,7 @@
       '<div class="mermaid-header-controls">',
       '<div class="mermaid-zoom-group" role="group" aria-label="Diagram zoom controls">',
       '<button type="button" class="mermaid-zoom-btn" data-action="mermaid-zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>',
-      '<button type="button" class="mermaid-zoom-btn mermaid-zoom-reset" data-action="mermaid-zoom-reset" title="Reset zoom" aria-label="Reset zoom">100%</button>',
+      '<button type="button" class="mermaid-zoom-btn mermaid-zoom-reset" data-action="mermaid-zoom-reset" title="Reset zoom"><span class="mermaid-zoom-label">100%</span><span class="sr-only"> Reset zoom</span></button>',
       '<button type="button" class="mermaid-zoom-btn" data-action="mermaid-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>',
       "</div>",
       '<span class="mermaid-header-divider" aria-hidden="true"></span>',

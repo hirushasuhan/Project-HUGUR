@@ -440,8 +440,9 @@
                 <div class="chat-session-indicator" id="chat-session-indicator">
                   <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
                   <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
+                  <span id="hugur-math-copy-hint" class="sr-only">Click to copy LaTeX</span>
                 </div>
-                <button type="button" id="btn-toggle-temp-chat" class="btn-toggle-temp-chat" aria-pressed="false" aria-label="Toggle Temporary Chat mode" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
+                <button type="button" id="btn-toggle-temp-chat" class="btn-toggle-temp-chat" aria-pressed="false" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
                   <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <path d="M9 10h.01"></path>
                     <path d="M15 10h.01"></path>
@@ -608,7 +609,7 @@
                   </svg>
                   <span>Temporary Chat &middot; Not saved to history or memory</span>
                 </div>
-                <button type="button" id="btn-save-temp-chat" class="btn-save-temp-chat" aria-label="Save temporary chat to history">
+                <button type="button" id="btn-save-temp-chat" class="btn-save-temp-chat">
                   Save Chat
                 </button>
               </div>
@@ -1141,9 +1142,9 @@
                   <div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>
                 </div>
               </div>
-              <div class="rag-dropzone" id="rag-dropzone" role="button" tabindex="0" aria-label="Drop PDF, Markdown, or TXT files to index locally">
-                <svg class="rag-dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                <p class="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
+              <div class="rag-dropzone" id="rag-dropzone" role="button" tabindex="0" aria-labelledby="rag-dropzone-text rag-dropzone-target" aria-describedby="rag-dropzone-target">
+                <svg class="rag-dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                <p class="rag-dropzone-text" id="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
                 <span class="rag-dropzone-target" id="rag-dropzone-target">Select a collection above to index files</span>
                 <input type="file" id="rag-file-input" class="hidden" aria-label="Upload document to local RAG collection" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
               </div>
@@ -1174,7 +1175,7 @@
               </div>
               <div class="preview-svg-controls hidden" id="preview-svg-controls" role="group" aria-label="SVG zoom controls">
                 <button type="button" id="btn-preview-svg-zoom-out" class="preview-toolbar-btn preview-zoom-btn" title="Zoom out SVG" aria-label="Zoom out SVG">&minus;</button>
-                <button type="button" id="btn-preview-svg-zoom-reset" class="preview-toolbar-btn preview-zoom-reset" title="Reset SVG zoom and pan" aria-label="Reset SVG zoom and pan"><span id="preview-svg-zoom-label">100%</span></button>
+                <button type="button" id="btn-preview-svg-zoom-reset" class="preview-toolbar-btn preview-zoom-reset" title="Reset SVG zoom and pan"><span id="preview-svg-zoom-label">100%</span><span class="sr-only"> Reset SVG zoom and pan</span></button>
                 <button type="button" id="btn-preview-svg-zoom-in" class="preview-toolbar-btn preview-zoom-btn" title="Zoom in SVG" aria-label="Zoom in SVG">+</button>
               </div>
               <div class="preview-toolbar-actions">
