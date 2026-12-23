@@ -776,6 +776,236 @@ console.log("XSS_ESCAPED_OK");
                     allow_unpinned=True,
                 )
 
+    def test_servers_list_to_mcp_json_serializes_secret_env_and_header_refs_roundtrip(
+        self,
+    ):
+        servers = [
+            {
+                "name": "imported-stdio",
+                "command": "npx -y firecrawl-mcp",
+                "transport": "stdio",
+                "credential_ref": "mcp_imported_stdio_api_key",
+                "secret_env_var": "PRIMARY_API_KEY",
+                "env": {
+                    "FIRECRAWL_MODE": "fast",
+                    "EXPLICIT_VAR": "${VAULT:explicit_ref}",
+                },
+                "secret_env_refs": {
+                    "PRIMARY_API_KEY": "mcp_imported_stdio_api_key",
+                    "SECONDARY_TOKEN": "mcp_imported_stdio_secondary",
+                    "EXPLICIT_VAR": "should_not_overwrite",
+                    "   ": "blank_key_ignored",
+                    "BLANK_REF_VAR": "   ",
+                },
+                "enabled": True,
+            },
+            {
+                "name": "imported-http-custom-hdr",
+                "command": "https://1.1.1.1/mcp",
+                "transport": "streamable_http",
+                "credential_ref": "mcp_imported_http_hdr_x_api_key",
+                "headers": {"X-Client-Name": "hugur"},
+                "secret_header_refs": {
+                    "X-API-Key": "mcp_imported_http_hdr_x_api_key",
+                    "X-Tenant-Secret": "mcp_imported_http_hdr_x_tenant",
+                    "x-api-key": "duplicate_case_ignored",
+                    " ": "blank_hdr_ignored",
+                    "X-Empty-Ref": "",
+                },
+                "enabled": True,
+            },
+            {
+                "name": "imported-http-auth-hdr",
+                "command": "https://1.0.0.1/mcp",
+                "transport": "sse",
+                "credential_ref": "mcp_auth_hdr_authorization",
+                "headers": {},
+                "secret_header_refs": {
+                    "Authorization": "mcp_auth_hdr_authorization",
+                },
+                "enabled": True,
+            },
+            {
+                "name": "mixed-case-auth-hdr",
+                "command": "https://8.8.8.8/mcp",
+                "transport": "sse",
+                "credential_ref": "legacy_unused_ref",
+                "headers": {"authorization": "CustomScheme existing"},
+                "secret_header_refs": {
+                    "Authorization": "should_not_duplicate",
+                },
+                "enabled": True,
+            },
+        ]
+
+        canonical = mcp_hub.servers_list_to_mcp_json(servers)
+        mcp_servers = canonical["mcpServers"]
+
+        stdio_entry = mcp_servers["imported-stdio"]
+        self.assertEqual(
+            stdio_entry["env"],
+            {
+                "FIRECRAWL_MODE": "fast",
+                "EXPLICIT_VAR": "${VAULT:explicit_ref}",
+                "PRIMARY_API_KEY": "${VAULT:mcp_imported_stdio_api_key}",
+                "SECONDARY_TOKEN": "${VAULT:mcp_imported_stdio_secondary}",
+            },
+        )
+
+        custom_hdr_entry = mcp_servers["imported-http-custom-hdr"]
+        self.assertEqual(
+            custom_hdr_entry["headers"],
+            {
+                "X-Client-Name": "hugur",
+                "X-API-Key": "${VAULT:mcp_imported_http_hdr_x_api_key}",
+                "X-Tenant-Secret": "${VAULT:mcp_imported_http_hdr_x_tenant}",
+            },
+        )
+        self.assertNotIn("Authorization", custom_hdr_entry["headers"])
+
+        auth_hdr_entry = mcp_servers["imported-http-auth-hdr"]
+        self.assertEqual(
+            auth_hdr_entry["headers"],
+            {"Authorization": "${VAULT:mcp_auth_hdr_authorization}"},
+        )
+
+        mixed_entry = mcp_servers["mixed-case-auth-hdr"]
+        self.assertEqual(
+            mixed_entry["headers"],
+            {"authorization": "CustomScheme existing"},
+        )
+        self.assertNotIn("Authorization", mixed_entry["headers"])
+
+        # Round-trip through mcp_json_to_servers_list preserves all placeholders
+        roundtripped = {
+            s["name"]: s
+            for s in mcp_hub.mcp_json_to_servers_list(
+                {
+                    "mcpServers": {
+                        "imported-stdio": stdio_entry,
+                        "imported-http-custom-hdr": custom_hdr_entry,
+                        "imported-http-auth-hdr": auth_hdr_entry,
+                    }
+                },
+                allow_unpinned=True,
+            )
+        }
+        self.assertEqual(
+            roundtripped["imported-stdio"]["env"],
+            stdio_entry["env"],
+        )
+        self.assertEqual(
+            roundtripped["imported-http-custom-hdr"]["headers"],
+            custom_hdr_entry["headers"],
+        )
+        self.assertEqual(
+            roundtripped["imported-http-auth-hdr"]["headers"],
+            {"Authorization": "${VAULT:mcp_auth_hdr_authorization}"},
+        )
+
+    def test_build_transport_guards_bearer_fallback_with_secret_header_refs(self):
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            vault = mcp_hub.MCPVaultManager(vault_path=td_path / "mcp_vault.json")
+            api_key_val = "custom-" + "x-api-key-" + "val-001"
+            auth_hdr_val = "Bearer " + "exact-" + "vaulted-token-002"
+            legacy_val = "legacy-" + "bearer-" + "val-003"
+
+            vault.set_secret(
+                "mcp_custom_hdr_x_api_key",
+                api_key_val,
+                allowed_servers=["custom-hdr-srv"],
+                allowed_origins=["https://1.1.1.1"],
+            )
+            vault.set_secret(
+                "mcp_auth_hdr_authorization",
+                auth_hdr_val,
+                allowed_servers=["auth-hdr-srv"],
+                allowed_origins=["https://1.0.0.1"],
+            )
+            vault.set_secret(
+                "mcp_mixed_case_cred",
+                legacy_val,
+                allowed_servers=["mixed-auth-srv"],
+                allowed_origins=["https://8.8.8.8"],
+            )
+            vault.set_secret(
+                "mcp_legacy_cred",
+                legacy_val,
+                allowed_servers=["legacy-http-srv"],
+                allowed_origins=["https://8.8.4.4"],
+            )
+
+            hub = mcp_hub.MCPHubManager(
+                config_path=td_path / "mcp_servers.json",
+                vault=vault,
+                offline_check_fn=lambda: True,
+            )
+            policy = mcp_client.MCPServerPolicy()
+
+            # 1. Custom vaulted header via secret_header_refs + credential_ref must NOT inject Authorization: Bearer
+            cfg_custom = {
+                "name": "custom-hdr-srv",
+                "transport": "streamable_http",
+                "command": "https://1.1.1.1/mcp",
+                "credential_ref": "mcp_custom_hdr_x_api_key",
+                "headers": {},
+                "secret_header_refs": {"X-API-Key": "mcp_custom_hdr_x_api_key"},
+            }
+            tr_custom = hub._build_transport_for_config(
+                cfg_custom, policy=policy, approver=lambda _r: True
+            )
+            self.assertEqual(tr_custom._headers.get("X-API-Key"), api_key_val)
+            self.assertFalse(
+                any(k.lower() == "authorization" for k in tr_custom._headers)
+            )
+
+            # 2. Vaulted Authorization header via secret_header_refs preserves exact value (no double Bearer)
+            cfg_auth = {
+                "name": "auth-hdr-srv",
+                "transport": "sse",
+                "command": "https://1.0.0.1/mcp",
+                "credential_ref": "mcp_auth_hdr_authorization",
+                "headers": {},
+                "secret_header_refs": {"Authorization": "mcp_auth_hdr_authorization"},
+            }
+            tr_auth = hub._build_transport_for_config(
+                cfg_auth, policy=policy, approver=lambda _r: True
+            )
+            self.assertEqual(tr_auth._headers.get("Authorization"), auth_hdr_val)
+            self.assertNotIn("Bearer Bearer", tr_auth._headers.get("Authorization", ""))
+
+            # 3. Existing lowercase 'authorization' header in raw headers must NOT get a duplicate 'Authorization'
+            cfg_mixed = {
+                "name": "mixed-auth-srv",
+                "transport": "sse",
+                "command": "https://8.8.8.8/mcp",
+                "credential_ref": "mcp_mixed_case_cred",
+                "headers": {"authorization": "Basic dXNlcjpwYXNz"},
+            }
+            tr_mixed = hub._build_transport_for_config(
+                cfg_mixed, policy=policy, approver=lambda _r: True
+            )
+            self.assertEqual(
+                tr_mixed._headers.get("authorization"), "Basic dXNlcjpwYXNz"
+            )
+            self.assertNotIn("Authorization", tr_mixed._headers)
+
+            # 4. Legacy HTTP server with only credential_ref still receives Authorization: Bearer <secret>
+            cfg_legacy = {
+                "name": "legacy-http-srv",
+                "transport": "sse",
+                "command": "https://8.8.4.4/mcp",
+                "credential_ref": "mcp_legacy_cred",
+                "headers": {},
+            }
+            tr_legacy = hub._build_transport_for_config(
+                cfg_legacy, policy=policy, approver=lambda _r: True
+            )
+            self.assertEqual(
+                tr_legacy._headers.get("Authorization"), f"Bearer {legacy_val}"
+            )
+
 
 class TestMCPStudioBridgeEndpoints(unittest.TestCase):
     """End-to-end HTTP tests against desktop/bridge_server.py MCP Studio routes."""
