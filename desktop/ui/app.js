@@ -7107,6 +7107,9 @@ function clearActivePreset(options = {}) {
   } catch (_) {}
   updateActivePresetBadge();
   validateActivePresetResources();
+  if (typeof syncCompareModeOptionsAndStatusBar === "function") {
+    syncCompareModeOptionsAndStatusBar();
+  }
   if (!options.skipRepopulate && typeof populateModelSelectors === "function") {
     populateModelSelectors(availableModels || []);
   }
@@ -7141,6 +7144,9 @@ function selectAssistantPreset(presetId, options = {}) {
   }
   updateActivePresetBadge();
   validateActivePresetResources();
+  if (typeof syncCompareModeOptionsAndStatusBar === "function") {
+    syncCompareModeOptionsAndStatusBar();
+  }
   if (typeof populateModelSelectors === "function") {
     populateModelSelectors(availableModels || []);
   }
@@ -44680,6 +44686,9 @@ function showComposerValidationBanner({ code = "", message = "", actionLabel = "
       actionBtn._boundValidationAction = true;
       actionBtn.addEventListener("click", (e) => {
         e.preventDefault();
+        if (typeof e.stopPropagation === "function") {
+          e.stopPropagation();
+        }
         if (typeof _activeComposerValidationAction === "function") {
           _activeComposerValidationAction();
         }
