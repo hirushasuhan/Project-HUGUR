@@ -18705,6 +18705,38 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 status=500,
             )
 
+    def _execute_session_dag_mutation(
+        self,
+        session_id: str,
+        mutate_fn: Callable[[Any], Optional[Dict[str, Any]]],
+        error_prefix: str,
+    ) -> None:
+        try:
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(
+                    session_id, persist_if_migrated=False
+                )
+                extra = mutate_fn(dag)
+                if extra is None:
+                    return
+                _chat_job_manager.persist_session_mutation(session_id, dag)
+                resp = dag.serialize_tree_response()
+                if extra:
+                    resp.update(extra)
+            self._send_json(resp)
+        except KeyError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json(
+                {"success": False, "error": f"{error_prefix}: {exc}"},
+                status=500,
+            )
+
     def _handle_session_branch_switch(self, path: str, body: Dict[str, Any]) -> None:
         session_id, action, _ = self._parse_session_dag_path(path)
         if not session_id or action != "branches/switch":
@@ -18720,38 +18752,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 status=400,
             )
             return
-        try:
-            with _chat_job_manager.get_session_lock(session_id):
-                dag = _chat_job_manager.load_or_migrate_session_dag(
-                    session_id, persist_if_migrated=False
-                )
-                if turn_id:
-                    dag.switch_to_turn(turn_id, topic_id=topic_id or None)
-                else:
-                    target = dag.switch_active_branch(topic_id)
-                    if target is None:
-                        self._send_json(
-                            {
-                                "success": False,
-                                "error": f"Branch not found: {topic_id}",
-                            },
-                            status=404,
-                        )
-                        return
-                _chat_job_manager.persist_session_mutation(session_id, dag)
-                resp = dag.serialize_tree_response()
-            self._send_json(resp)
-        except KeyError as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json({"success": False, "error": str(exc)}, status=404)
-        except ValueError as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json({"success": False, "error": str(exc)}, status=400)
-        except Exception as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
+        not_found = False
+
+        def _mutate(dag: Any) -> Optional[Dict[str, Any]]:
+            nonlocal not_found
+            if turn_id:
+                dag.switch_to_turn(turn_id, topic_id=topic_id or None)
+                return {}
+            target = dag.switch_active_branch(topic_id)
+            if target is None:
+                not_found = True
+                return None
+            return {}
+
+        self._execute_session_dag_mutation(
+            session_id, _mutate, error_prefix="Failed to switch branch"
+        )
+        if not_found:
             self._send_json(
-                {"success": False, "error": f"Failed to switch branch: {exc}"},
-                status=500,
+                {"success": False, "error": f"Branch not found: {topic_id}"},
+                status=404,
             )
 
     def _handle_session_branch_fork(self, path: str, body: Dict[str, Any]) -> None:
@@ -18769,29 +18789,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 status=400,
             )
             return
-        try:
-            with _chat_job_manager.get_session_lock(session_id):
-                dag = _chat_job_manager.load_or_migrate_session_dag(
-                    session_id, persist_if_migrated=False
-                )
-                new_branch = dag.fork_from_turn(
-                    turn_id, label=label or None, activate=True
-                )
-                _chat_job_manager.persist_session_mutation(session_id, dag)
-                resp = dag.serialize_tree_response()
-                resp["branch"] = new_branch.to_dict()
-            self._send_json(resp)
-        except KeyError as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json({"success": False, "error": str(exc)}, status=404)
-        except ValueError as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json({"success": False, "error": str(exc)}, status=400)
-        except Exception as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json(
-                {"success": False, "error": f"Failed to fork branch: {exc}"}, status=500
-            )
+
+        def _mutate(dag: Any) -> Dict[str, Any]:
+            new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
+            return {"branch": new_branch.to_dict()}
+
+        self._execute_session_dag_mutation(
+            session_id, _mutate, error_prefix="Failed to fork branch"
+        )
 
     def _handle_session_turn_patch(self, path: str, body: Dict[str, Any]) -> None:
         session_id, action, turn_id = self._parse_session_dag_path(path)
@@ -18811,27 +18816,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 status=400,
             )
             return
-        try:
-            with _chat_job_manager.get_session_lock(session_id):
-                dag = _chat_job_manager.load_or_migrate_session_dag(
-                    session_id, persist_if_migrated=False
-                )
-                updated_turn = dag.edit_turn_in_place(turn_id, new_content)
-                _chat_job_manager.persist_session_mutation(session_id, dag)
-                resp = dag.serialize_tree_response()
-                resp["turn"] = updated_turn.to_dict()
-            self._send_json(resp)
-        except KeyError as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json({"success": False, "error": str(exc)}, status=404)
-        except ValueError as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json({"success": False, "error": str(exc)}, status=400)
-        except Exception as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json(
-                {"success": False, "error": f"Failed to edit turn: {exc}"}, status=500
-            )
+
+        def _mutate(dag: Any) -> Dict[str, Any]:
+            updated_turn = dag.edit_turn_in_place(turn_id, new_content)
+            return {"turn": updated_turn.to_dict()}
+
+        self._execute_session_dag_mutation(
+            session_id, _mutate, error_prefix="Failed to edit turn"
+        )
 
     def _handle_session_turn_delete(self, path: str) -> None:
         session_id, action, turn_id = self._parse_session_dag_path(path)
@@ -18840,28 +18832,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 {"success": False, "error": "Invalid turn delete path."}, status=400
             )
             return
-        try:
-            with _chat_job_manager.get_session_lock(session_id):
-                dag = _chat_job_manager.load_or_migrate_session_dag(
-                    session_id, persist_if_migrated=False
-                )
-                reparented_to = dag.delete_turn(turn_id)
-                _chat_job_manager.persist_session_mutation(session_id, dag)
-                resp = dag.serialize_tree_response()
-                resp["deleted_turn_id"] = turn_id
-                resp["reparented_to"] = reparented_to
-            self._send_json(resp)
-        except KeyError as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json({"success": False, "error": str(exc)}, status=404)
-        except ValueError as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json({"success": False, "error": str(exc)}, status=400)
-        except Exception as exc:
-            _chat_job_manager.invalidate_session_cache(session_id)
-            self._send_json(
-                {"success": False, "error": f"Failed to delete turn: {exc}"}, status=500
-            )
+
+        def _mutate(dag: Any) -> Dict[str, Any]:
+            reparented_to = dag.delete_turn(turn_id)
+            return {"deleted_turn_id": turn_id, "reparented_to": reparented_to}
+
+        self._execute_session_dag_mutation(
+            session_id, _mutate, error_prefix="Failed to delete turn"
+        )
 
     def do_POST(self) -> None:
         if not self._validate_request():
