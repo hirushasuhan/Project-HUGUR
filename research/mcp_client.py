@@ -946,6 +946,7 @@ class StreamableHttpMCPTransport(MCPTransport):
         self.offline_check_fn = offline_check_fn
         self._headers = {str(k): str(v) for k, v in (headers or {}).items()}
         self._session_id: Optional[str] = None
+        self._session_epoch = 0
         self._req_id = 0
         self._lock = threading.Lock()
 
@@ -988,68 +989,72 @@ class StreamableHttpMCPTransport(MCPTransport):
         with self._lock:
             self._req_id += 1
             cur_id = self._req_id
-            payload: Dict[str, Any] = {
-                "jsonrpc": "2.0",
-                "id": cur_id,
-                "method": method,
-            }
-            if params is not None:
-                payload["params"] = params
-            body_bytes = json.dumps(payload).encode("utf-8")
+            session_id = self._session_id
+            session_epoch = self._session_epoch
 
-            req_headers = {
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-                **self._headers,
-            }
-            if self._session_id:
-                req_headers["Mcp-Session-Id"] = self._session_id
+        payload: Dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": cur_id,
+            "method": method,
+        }
+        if params is not None:
+            payload["params"] = params
+        body_bytes = json.dumps(payload).encode("utf-8")
 
-            req = urllib.request.Request(
-                self.url, data=body_bytes, headers=req_headers, method="POST"
-            )
-            opener = net_guard.build_safe_opener(
-                allow_private=allow_private,
-                allow_cross_origin=not allow_private,
-            )
-            try:
-                with opener.open(req, timeout=self.timeout_sec) as resp:
-                    sid = resp.headers.get("Mcp-Session-Id")
-                    if sid:
-                        self._session_id = sid
-                    ctype = (resp.headers.get("Content-Type") or "").lower()
-                    raw_text = resp.read(2 * 1024 * 1024).decode(
-                        "utf-8", errors="replace"
-                    )
-            except net_guard.UrlRejected:
-                raise
-            except urllib.error.HTTPError as exc:
-                raise RuntimeError(f"MCP HTTP {exc.code} during '{method}'") from exc
-            except Exception as exc:
-                raise ConnectionError(
-                    f"MCP HTTP transport error during '{method}': {exc}"
-                ) from exc
+        req_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self._headers,
+        }
+        if session_id:
+            req_headers["Mcp-Session-Id"] = session_id
 
-            if (
-                "text/event-stream" in ctype
-                or raw_text.lstrip().startswith("event:")
-                or raw_text.lstrip().startswith("data:")
-            ):
-                resp_obj = self._parse_sse_jsonrpc(raw_text, cur_id)
-            else:
-                resp_obj = json.loads(raw_text.strip()) if raw_text.strip() else {}
+        req = urllib.request.Request(
+            self.url, data=body_bytes, headers=req_headers, method="POST"
+        )
+        opener = net_guard.build_safe_opener(
+            allow_private=allow_private,
+            allow_cross_origin=not allow_private,
+        )
+        try:
+            with opener.open(req, timeout=self.timeout_sec) as resp:
+                sid = resp.headers.get("Mcp-Session-Id")
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                raw_text = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+        except net_guard.UrlRejected:
+            raise
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"MCP HTTP {exc.code} during '{method}'") from exc
+        except Exception as exc:
+            raise ConnectionError(
+                f"MCP HTTP transport error during '{method}': {exc}"
+            ) from exc
 
-            if "error" in resp_obj and resp_obj["error"] is not None:
-                err = resp_obj["error"]
-                if isinstance(err, dict):
-                    raise RuntimeError(
-                        f"MCP error {err.get('code')}: {err.get('message')}"
-                    )
-                raise RuntimeError(f"MCP error: {err}")
-            return resp_obj.get("result", {})
+        if sid:
+            with self._lock:
+                if self._session_epoch == session_epoch:
+                    self._session_id = sid
+
+        if (
+            "text/event-stream" in ctype
+            or raw_text.lstrip().startswith("event:")
+            or raw_text.lstrip().startswith("data:")
+        ):
+            resp_obj = self._parse_sse_jsonrpc(raw_text, cur_id)
+        else:
+            resp_obj = json.loads(raw_text.strip()) if raw_text.strip() else {}
+
+        if "error" in resp_obj and resp_obj["error"] is not None:
+            err = resp_obj["error"]
+            if isinstance(err, dict):
+                raise RuntimeError(f"MCP error {err.get('code')}: {err.get('message')}")
+            raise RuntimeError(f"MCP error: {err}")
+        return resp_obj.get("result", {})
 
     def close(self) -> None:
-        self._session_id = None
+        with self._lock:
+            self._session_id = None
+            self._session_epoch += 1
 
 
 class MCPClient:

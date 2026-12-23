@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Streamable HTTP MCP transport lock contention & stale `Mcp-Session-Id` restoration on close (B2 / B6)
+
+- **Spoofing:** Every `StreamableHttpMCPTransport.send_request()` call continues to enforce offline air-gap checks (`offline_check_fn`), `net_guard.validate_url()`, and a fresh per-request `net_guard.build_safe_opener()` (`PinnedHTTPHandler`/`PinnedHTTPSHandler` + `GuardedRedirectHandler` stripping cross-origin credentials and blocking cross-origin loopback redirects) outside `self._lock`, preventing DNS-rebinding or redirect-based endpoint spoofing without sharing mutable opener state across threads.
+- **Tampering:** `StreamableHttpMCPTransport.__init__` tracks a monotonic `self._session_epoch`; `send_request()` snapshots `(self._session_id, self._session_epoch)` and increments `self._req_id` under `self._lock`, and only writes back a response `Mcp-Session-Id` header under `self._lock` when `self._session_epoch` still matches the snapshotted epoch. `close()` acquires `self._lock`, clears `self._session_id = None`, and increments `self._session_epoch`, preventing an in-flight response from tampering with or restoring a closed session.
+- **Repudiation:** Distinct monotonic JSON-RPC request IDs (`self._req_id`) are allocated atomically under `self._lock` per call, and existing `ToolBroker` / `ToolFirewall` audit logging and error classification (`net_guard.UrlRejected`, `RuntimeError`, `ConnectionError`) remain unchanged.
+- **Information disclosure:** Each concurrent request builds its own isolated `OpenerDirector` and request header dictionary from a snapshot of `self._headers` and `session_id`, preventing cross-thread header or opener state leakage; `2 MiB` bounded response reads remain enforced.
+- **Denial of service:** Releasing `self._lock` before payload encoding, `net_guard.build_safe_opener`, `opener.open(..., timeout=self.timeout_sec)`, `resp.read(2 * 1024 * 1024)`, and JSON/SSE parsing prevents a single slow HTTP MCP tool call from serializing concurrent metadata refreshes, resource reads, or `close()` calls on the same `StreamableHttpMCPTransport`.
+- **Elevation of privilege:** Public signatures, `ToolBroker` / `mcp_connect` confirmation gating, `MCPServerPolicy`, and `net_guard` SSRF/air-gap checks are unchanged.
+
+Residual: `StreamableHttpMCPTransport` does not enforce per-server outbound concurrency rate limits or HTTP keep-alive connection pooling; concurrent request volume remains bounded by callers (such as `MCPRegistry._collect_from_servers` and `desktop/bridge_server.py`) and per-request `timeout_sec`. Verified by `test_streamable_http_concurrent_requests_run_in_parallel_with_unique_ids` and `test_streamable_http_close_during_inflight_request_prevents_stale_session_restore` in `research/tests/test_mcp_and_plugin_ecosystem.py`.
 
 ## 4. Feature-Change Sync Protocol
 
