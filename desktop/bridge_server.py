@@ -1975,6 +1975,10 @@ class AssistantPresetStore:
     MAX_AGENCY_ID_LEN = 120
     MAX_LIST_ITEMS = 64
     MAX_ITEM_LEN = 120
+    MAX_IMPORT_ITEMS = 100
+    EXPORT_SCHEMA_VERSION = 1
+    EXPORT_FORMAT = "hugur-assistant-presets"
+    VALID_CONFLICT_MODES = ("skip", "overwrite", "rename")
 
     def __init__(self, db_path: Optional[Path] = None) -> None:
         if db_path is not None:
@@ -2290,6 +2294,388 @@ class AssistantPresetStore:
                 return cur.rowcount > 0
             finally:
                 conn.close()
+
+    @classmethod
+    def export_preset_dict(cls, preset: Dict[str, Any]) -> Dict[str, Any]:
+        """Serialize a preset to its portable schema (no internal IDs, timestamps, keys, or paths)."""
+        return {
+            "name": str(preset.get("name") or "").strip()[: cls.MAX_NAME_LEN],
+            "description": str(preset.get("description") or "").strip()[
+                : cls.MAX_DESC_LEN
+            ],
+            "base_model": str(preset.get("base_model") or "auto").strip()[
+                : cls.MAX_MODEL_LEN
+            ]
+            or "auto",
+            "system_prompt": str(preset.get("system_prompt") or "").strip()[
+                : cls.MAX_PROMPT_LEN
+            ],
+            "temperature": _sanitize_temperature(
+                preset.get("temperature"), default=0.3
+            ),
+            "top_p": _sanitize_top_p(preset.get("top_p"), default=0.9) or 0.9,
+            "max_tokens": _sanitize_bounded_int(
+                preset.get("max_tokens"), cap=131072, default=None
+            ),
+            "collection_ids": cls._clean_str_list(preset.get("collection_ids")),
+            "mcp_server_names": cls._clean_str_list(preset.get("mcp_server_names")),
+            "source_agency_id": str(preset.get("source_agency_id") or "").strip()[
+                : cls.MAX_AGENCY_ID_LEN
+            ],
+        }
+
+    def export_presets(
+        self, preset_id: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Export either all saved presets or one requested preset in a versioned JSON envelope."""
+        if preset_id is not None and str(preset_id).strip() != "":
+            pid = str(preset_id).strip()
+            if not _PRESET_ID_RE.match(pid):
+                raise ValueError("Invalid preset id.")
+            preset = self.get_preset(pid)
+            if preset is None:
+                return None
+            exported = [self.export_preset_dict(preset)]
+        else:
+            exported = [self.export_preset_dict(p) for p in self.list_presets()]
+        return {
+            "schema_version": self.EXPORT_SCHEMA_VERSION,
+            "format": self.EXPORT_FORMAT,
+            "presets": exported,
+        }
+
+    @classmethod
+    def _extract_import_items(cls, raw_payload: Any) -> List[Any]:
+        """Extract raw preset objects from native HUGUR, Open WebUI, or LM Studio JSON payloads."""
+        if isinstance(raw_payload, list):
+            return raw_payload
+        if isinstance(raw_payload, dict):
+            for key in ("presets", "models", "data"):
+                if key in raw_payload and isinstance(raw_payload[key], list):
+                    return raw_payload[key]
+            if any(
+                k in raw_payload
+                for k in (
+                    "name",
+                    "id",
+                    "system_prompt",
+                    "base_model",
+                    "base_model_id",
+                    "params",
+                    "inference_params",
+                    "operation",
+                )
+            ):
+                return [raw_payload]
+        raise ValueError(
+            "Import payload must be a JSON array or a valid preset object."
+        )
+
+    @classmethod
+    def _map_import_entry(cls, entry: Any) -> Dict[str, Any]:
+        """Normalize a native HUGUR, Open WebUI, or LM Studio preset entry."""
+        if not isinstance(entry, dict):
+            raise ValueError("Preset entry must be a JSON object.")
+
+        meta = entry.get("meta") if isinstance(entry.get("meta"), dict) else {}
+        params = entry.get("params") if isinstance(entry.get("params"), dict) else {}
+        inf_params = (
+            entry.get("inference_params")
+            if isinstance(entry.get("inference_params"), dict)
+            else {}
+        )
+        load_params = (
+            entry.get("load_params")
+            if isinstance(entry.get("load_params"), dict)
+            else {}
+        )
+
+        # LM Studio v0.3+ operation.fields key/value format
+        op_fields: Dict[str, Any] = {}
+        operation = entry.get("operation")
+        if isinstance(operation, dict) and isinstance(operation.get("fields"), list):
+            for field in operation["fields"]:
+                if isinstance(field, dict) and isinstance(field.get("key"), str):
+                    op_fields[field["key"]] = field.get("value")
+
+        raw_name = (
+            entry.get("name")
+            if entry.get("name") not in (None, "")
+            else entry.get("title")
+            if entry.get("title") not in (None, "")
+            else entry.get("id")
+        )
+        raw_desc = (
+            entry.get("description")
+            if entry.get("description") not in (None, "")
+            else meta.get("description")
+            if meta.get("description") not in (None, "")
+            else entry.get("summary")
+        )
+        raw_model = (
+            entry.get("base_model")
+            if entry.get("base_model") not in (None, "")
+            else entry.get("base_model_id")
+            if entry.get("base_model_id") not in (None, "")
+            else entry.get("model")
+            if entry.get("model") not in (None, "")
+            else op_fields.get("llm.modelKey")
+            if op_fields.get("llm.modelKey") not in (None, "")
+            else load_params.get("model")
+            if load_params.get("model") not in (None, "")
+            else "auto"
+        )
+        raw_prompt = (
+            entry.get("system_prompt")
+            if entry.get("system_prompt") not in (None, "")
+            else params.get("system")
+            if params.get("system") not in (None, "")
+            else params.get("system_prompt")
+            if params.get("system_prompt") not in (None, "")
+            else inf_params.get("pre_prompt")
+            if inf_params.get("pre_prompt") not in (None, "")
+            else inf_params.get("system_prompt")
+            if inf_params.get("system_prompt") not in (None, "")
+            else op_fields.get("llm.prediction.systemPrompt")
+            if op_fields.get("llm.prediction.systemPrompt") not in (None, "")
+            else entry.get("system")
+            if entry.get("system") not in (None, "")
+            else ""
+        )
+
+        def _first_present(*vals: Any) -> Any:
+            for v in vals:
+                if v is not None and v != "":
+                    return v
+            return None
+
+        raw_temp = _first_present(
+            entry.get("temperature"),
+            params.get("temperature"),
+            inf_params.get("temperature"),
+            op_fields.get("llm.prediction.temperature"),
+        )
+        raw_top_p = _first_present(
+            entry.get("top_p"),
+            params.get("top_p"),
+            inf_params.get("top_p"),
+            op_fields.get("llm.prediction.topPSampling"),
+        )
+        raw_max_tokens = _first_present(
+            entry.get("max_tokens"),
+            params.get("max_tokens"),
+            params.get("num_predict"),
+            inf_params.get("max_tokens"),
+            inf_params.get("max_predicted_tokens"),
+            inf_params.get("n_predict"),
+            op_fields.get("llm.prediction.maxPredictedTokens"),
+        )
+        # LM Studio and Ollama use -1 or 0 to represent unlimited max tokens
+        if isinstance(raw_max_tokens, (int, float)) and not isinstance(
+            raw_max_tokens, bool
+        ):
+            if raw_max_tokens <= 0:
+                raw_max_tokens = None
+
+        raw_collections: List[str] = []
+        if isinstance(entry.get("collection_ids"), list):
+            raw_collections.extend(str(c) for c in entry["collection_ids"] if c)
+        elif isinstance(meta.get("knowledge"), list):
+            for k_item in meta["knowledge"]:
+                if isinstance(k_item, str) and k_item.strip():
+                    raw_collections.append(k_item.strip())
+                elif isinstance(k_item, dict):
+                    k_ref = (
+                        k_item.get("id")
+                        or k_item.get("collection_name")
+                        or k_item.get("name")
+                        or ""
+                    )
+                    if str(k_ref).strip():
+                        raw_collections.append(str(k_ref).strip())
+
+        raw_mcps = (
+            entry.get("mcp_server_names")
+            if isinstance(entry.get("mcp_server_names"), list)
+            else []
+        )
+
+        mapped = {
+            "name": raw_name,
+            "description": raw_desc or "",
+            "base_model": raw_model or "auto",
+            "system_prompt": raw_prompt or "",
+            "temperature": raw_temp if raw_temp is not None else 0.3,
+            "top_p": raw_top_p if raw_top_p is not None else 0.9,
+            "max_tokens": raw_max_tokens,
+            "collection_ids": raw_collections,
+            "mcp_server_names": raw_mcps,
+            "source_agency_id": entry.get("source_agency_id") or "",
+        }
+        return cls._normalize_fields(mapped)
+
+    @classmethod
+    def _make_unique_name(cls, base_name: str, taken_lower: Set[str]) -> str:
+        """Generate a unique renamed copy name within MAX_NAME_LEN."""
+        clean_base = str(base_name or "").strip()[: cls.MAX_NAME_LEN]
+        suffix_num = 2
+        while True:
+            suffix = f" ({suffix_num})"
+            max_base = max(1, cls.MAX_NAME_LEN - len(suffix))
+            candidate = f"{clean_base[:max_base].rstrip()}{suffix}"
+            if candidate.lower() not in taken_lower:
+                return candidate
+            suffix_num += 1
+
+    def import_presets(
+        self,
+        raw_payload: Any,
+        *,
+        conflict_mode: str = "skip",
+    ) -> Dict[str, Any]:
+        """Validate, normalize, and bulk-import presets with skip/overwrite/rename conflict handling."""
+        mode = str(conflict_mode or "skip").strip().lower()
+        if mode not in self.VALID_CONFLICT_MODES:
+            raise ValueError(
+                "Invalid conflict_mode. Expected 'skip', 'overwrite', or 'rename'."
+            )
+        raw_items = self._extract_import_items(raw_payload)
+        if len(raw_items) == 0:
+            raise ValueError("No presets provided for import.")
+        if len(raw_items) > self.MAX_IMPORT_ITEMS:
+            raise ValueError(
+                f"Import exceeds maximum of {self.MAX_IMPORT_ITEMS} presets per upload."
+            )
+
+        normalized_entries: List[Dict[str, Any]] = []
+        errors: List[str] = []
+        for idx, entry in enumerate(raw_items):
+            try:
+                normalized_entries.append(self._map_import_entry(entry))
+            except ValueError as exc:
+                errors.append(f"Item #{idx + 1}: {exc}")
+
+        if not normalized_entries:
+            raise ValueError("No valid presets found in import payload.")
+
+        with self._lock:
+            existing_list = self.list_presets()
+            by_name_lower: Dict[str, Dict[str, Any]] = {
+                str(p["name"]).strip().lower(): p for p in existing_list
+            }
+            taken_lower: Set[str] = set(by_name_lower.keys())
+
+            imported_presets: List[Dict[str, Any]] = []
+            skipped_names: List[str] = []
+            created_count = 0
+            overwritten_count = 0
+            renamed_count = 0
+
+            now_base = time.time()
+            conn = self._connect()
+            try:
+                for idx, fields in enumerate(normalized_entries):
+                    now = now_base + (idx * 0.0001)
+                    name_key = fields["name"].strip().lower()
+                    existing = by_name_lower.get(name_key)
+
+                    if existing is not None:
+                        if mode == "skip":
+                            skipped_names.append(fields["name"])
+                            continue
+                        if mode == "overwrite":
+                            pid = existing["id"]
+                            conn.execute(
+                                """
+                                UPDATE assistant_presets
+                                SET name = ?, description = ?, base_model = ?, system_prompt = ?,
+                                    temperature = ?, top_p = ?, max_tokens = ?, collection_ids = ?,
+                                    mcp_server_names = ?, source_agency_id = ?, updated_at = ?
+                                WHERE id = ?
+                                """,
+                                (
+                                    fields["name"],
+                                    fields["description"],
+                                    fields["base_model"],
+                                    fields["system_prompt"],
+                                    fields["temperature"],
+                                    fields["top_p"],
+                                    fields["max_tokens"],
+                                    json.dumps(fields["collection_ids"]),
+                                    json.dumps(fields["mcp_server_names"]),
+                                    fields["source_agency_id"],
+                                    now,
+                                    pid,
+                                ),
+                            )
+                            record = {
+                                "id": pid,
+                                **fields,
+                                "created_at": existing["created_at"],
+                                "updated_at": now,
+                            }
+                            by_name_lower[name_key] = record
+                            imported_presets.append(record)
+                            overwritten_count += 1
+                            continue
+                        # mode == "rename"
+                        new_name = self._make_unique_name(fields["name"], taken_lower)
+                        fields = {**fields, "name": new_name}
+                        name_key = new_name.strip().lower()
+                        renamed_count += 1
+                    else:
+                        created_count += 1
+
+                    preset_id = f"preset_{uuid.uuid4().hex[:12]}"
+                    conn.execute(
+                        """
+                        INSERT INTO assistant_presets (
+                            id, name, description, base_model, system_prompt,
+                            temperature, top_p, max_tokens, collection_ids,
+                            mcp_server_names, source_agency_id, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            preset_id,
+                            fields["name"],
+                            fields["description"],
+                            fields["base_model"],
+                            fields["system_prompt"],
+                            fields["temperature"],
+                            fields["top_p"],
+                            fields["max_tokens"],
+                            json.dumps(fields["collection_ids"]),
+                            json.dumps(fields["mcp_server_names"]),
+                            fields["source_agency_id"],
+                            now,
+                            now,
+                        ),
+                    )
+                    record = {
+                        "id": preset_id,
+                        **fields,
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                    by_name_lower[name_key] = record
+                    taken_lower.add(name_key)
+                    imported_presets.append(record)
+                conn.commit()
+            finally:
+                conn.close()
+
+            return {
+                "success": True,
+                "conflict_mode": mode,
+                "imported": len(imported_presets),
+                "created": created_count,
+                "overwritten": overwritten_count,
+                "renamed": renamed_count,
+                "skipped": len(skipped_names),
+                "skipped_names": skipped_names,
+                "errors": errors,
+                "presets": imported_presets,
+            }
 
 
 _assistant_preset_store = _LazySingletonProxy(lambda: AssistantPresetStore())
@@ -6247,6 +6633,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/presets"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/presets/export"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/search"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/model_detail"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/watch_folders"): _WORKSPACE_FREE_POLICY,
@@ -6458,6 +6845,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ),
     ("POST", "/api/sessions/import"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/presets"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/presets/import"): _WORKSPACE_FREE_POLICY,
 }
 
 BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
@@ -18469,6 +18857,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "presets": _assistant_preset_store.list_presets(),
                 }
             )
+        elif path == "/api/presets/export":
+            preset_id_q = (query_params.get("id", [""])[0] or "").strip()
+            try:
+                exported = _assistant_preset_store.export_presets(
+                    preset_id=preset_id_q or None
+                )
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+            if exported is None:
+                self._send_json(
+                    {"success": False, "error": f"Preset not found: {preset_id_q}"},
+                    status=404,
+                )
+            else:
+                self._send_json({"success": True, **exported})
         elif path.startswith("/api/presets/"):
             preset_id = _parse_preset_id_from_path(path)
             if not preset_id:
@@ -22601,6 +23005,37 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             try:
                 created = _assistant_preset_store.create_preset(body)
                 self._send_json({"success": True, "preset": created}, status=201)
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+        elif path == "/api/presets/import":
+            if not isinstance(body, dict):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Import payload must be a JSON object.",
+                    },
+                    status=400,
+                )
+                return
+            conflict_mode = str(
+                body.get("conflict_mode") or body.get("mode") or "skip"
+            ).strip()
+            raw_import_payload = (
+                body.get("payload")
+                if "payload" in body
+                else body.get("presets")
+                if "presets" in body
+                else body.get("models")
+                if "models" in body
+                else body.get("data")
+                if "data" in body
+                else body
+            )
+            try:
+                result = _assistant_preset_store.import_presets(
+                    raw_import_payload, conflict_mode=conflict_mode
+                )
+                self._send_json(result, status=200)
             except ValueError as exc:
                 self._send_json({"success": False, "error": str(exc)}, status=400)
         elif path == "/api/rag/collections":
