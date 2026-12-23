@@ -82,9 +82,53 @@
     return mermaid;
   }
 
+  function _getRenderedMermaidSvg(wrapperEl) {
+    if (!wrapperEl) return null;
+    if (wrapperEl.getAttribute("data-mermaid-rendered") !== "true") return null;
+    const target = wrapperEl.querySelector(".mermaid-render-target");
+    return target ? target.querySelector("svg") : null;
+  }
+
+  function _isMermaidDiagramVisible(wrapperEl) {
+    if (!wrapperEl) return false;
+    if (wrapperEl.getAttribute("data-mermaid-view") !== "diagram") return false;
+    const diagramView = wrapperEl.querySelector(".mermaid-diagram-view");
+    if (diagramView && diagramView.classList && diagramView.classList.contains("hidden")) {
+      return false;
+    }
+    return !!_getRenderedMermaidSvg(wrapperEl);
+  }
+
+  function _syncMermaidControls(wrapperEl) {
+    if (!wrapperEl) return;
+    const renderState = wrapperEl.getAttribute("data-mermaid-rendered");
+    const isFailed = renderState === "error" || renderState === "unavailable";
+    const isDiagramVisible = _isMermaidDiagramVisible(wrapperEl);
+
+    const btnDiagram = wrapperEl.querySelector("[data-action='mermaid-view-diagram']");
+    if (btnDiagram) {
+      btnDiagram.disabled = isFailed;
+      if (isFailed) {
+        btnDiagram.setAttribute("aria-disabled", "true");
+      } else if (typeof btnDiagram.removeAttribute === "function") {
+        btnDiagram.removeAttribute("aria-disabled");
+      }
+    }
+
+    const zoomGroup = wrapperEl.querySelector(".mermaid-zoom-group");
+    if (zoomGroup && zoomGroup.classList) {
+      zoomGroup.classList.toggle("hidden", !isDiagramVisible);
+    }
+    const divider = wrapperEl.querySelector(".mermaid-header-divider");
+    if (divider && divider.classList) {
+      divider.classList.toggle("hidden", !isDiagramVisible);
+    }
+  }
+
   function _setMermaidView(wrapperEl, mode) {
     if (!wrapperEl) return;
-    const targetMode = mode === "source" ? "source" : "diagram";
+    const canShowDiagram = !!_getRenderedMermaidSvg(wrapperEl);
+    const targetMode = mode === "diagram" && canShowDiagram ? "diagram" : "source";
     wrapperEl.setAttribute("data-mermaid-view", targetMode);
 
     const diagramView = wrapperEl.querySelector(".mermaid-diagram-view");
@@ -106,22 +150,82 @@
       btnSource.classList.toggle("active", targetMode === "source");
       btnSource.setAttribute("aria-pressed", targetMode === "source" ? "true" : "false");
     }
+    _syncMermaidControls(wrapperEl);
+  }
+
+  function _getMermaidSvgBaseSize(svg) {
+    if (!svg) return null;
+    const storedW = parseFloat(svg.getAttribute("data-mermaid-base-width") || "");
+    const storedH = parseFloat(svg.getAttribute("data-mermaid-base-height") || "");
+    if (Number.isFinite(storedW) && storedW > 0 && Number.isFinite(storedH) && storedH > 0) {
+      return { width: storedW, height: storedH };
+    }
+
+    let baseW = 0;
+    let baseH = 0;
+
+    const vb = svg.getAttribute("viewBox");
+    if (vb) {
+      const parts = String(vb).trim().split(/[\s,]+/).map(Number);
+      if (parts.length === 4 && Number.isFinite(parts[2]) && parts[2] > 0 && Number.isFinite(parts[3]) && parts[3] > 0) {
+        baseW = parts[2];
+        baseH = parts[3];
+      }
+    }
+
+    if (!(baseW > 0 && baseH > 0)) {
+      const attrW = svg.getAttribute("width") || "";
+      const attrH = svg.getAttribute("height") || "";
+      const parsedW = !String(attrW).includes("%") ? parseFloat(attrW) : NaN;
+      const parsedH = !String(attrH).includes("%") ? parseFloat(attrH) : NaN;
+      if (Number.isFinite(parsedW) && parsedW > 0 && Number.isFinite(parsedH) && parsedH > 0) {
+        baseW = parsedW;
+        baseH = parsedH;
+      }
+    }
+
+    if (!(baseW > 0 && baseH > 0) && typeof svg.getBoundingClientRect === "function") {
+      const rect = svg.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        baseW = rect.width;
+        baseH = rect.height;
+      }
+    }
+
+    if (baseW > 0 && baseH > 0) {
+      svg.setAttribute("data-mermaid-base-width", String(baseW));
+      svg.setAttribute("data-mermaid-base-height", String(baseH));
+      return { width: baseW, height: baseH };
+    }
+    return null;
   }
 
   function _applyMermaidZoom(wrapperEl, nextZoom) {
-    if (!wrapperEl) return;
+    if (!wrapperEl) return false;
+    const svg = _getRenderedMermaidSvg(wrapperEl);
+    if (!svg) return false;
+
     const clamped = Math.max(0.7, Math.min(1.5, Math.round(Number(nextZoom || 1) * 10) / 10));
     wrapperEl.setAttribute("data-mermaid-zoom", String(clamped));
-    const target = wrapperEl.querySelector(".mermaid-render-target");
-    const svg = target ? target.querySelector("svg") : null;
-    if (svg) {
-      svg.style.transform = `scale(${clamped})`;
-      svg.style.transformOrigin = "top center";
+
+    svg.style.transform = "";
+    svg.style.transformOrigin = "";
+
+    const baseSize = _getMermaidSvgBaseSize(svg);
+    if (baseSize) {
+      const scaledW = Math.round(baseSize.width * clamped * 100) / 100;
+      const scaledH = Math.round(baseSize.height * clamped * 100) / 100;
+      svg.style.width = `${scaledW}px`;
+      svg.style.height = `${scaledH}px`;
+      svg.style.minWidth = `${scaledW}px`;
+      svg.style.maxWidth = "none";
     }
+
     const resetBtn = wrapperEl.querySelector("[data-action='mermaid-zoom-reset']");
     if (resetBtn) {
       resetBtn.textContent = `${Math.round(clamped * 100)}%`;
     }
+    return true;
   }
 
   function _cleanupStrayMermaidErrorNode(renderId) {
@@ -140,8 +244,14 @@
     const theme = forceTheme || _getActiveTheme();
     const prevState = wrapperEl.getAttribute("data-mermaid-rendered");
     const prevTheme = wrapperEl.getAttribute("data-mermaid-theme");
-    if (prevState === "true" && prevTheme === theme) return true;
-    if (prevState === "error" && !forceTheme) return false;
+    if (prevState === "true" && prevTheme === theme) {
+      _syncMermaidControls(wrapperEl);
+      return true;
+    }
+    if (prevState === "error" && !forceTheme) {
+      _syncMermaidControls(wrapperEl);
+      return false;
+    }
 
     const codeEl = wrapperEl.querySelector(".mermaid-source-code") || wrapperEl.querySelector("code");
     const source = codeEl ? (codeEl.textContent || "").trim() : "";
@@ -150,7 +260,17 @@
     if (!source || !targetEl) return false;
 
     const mermaid = _ensureMermaidInitialized(theme);
-    if (!mermaid) return false;
+    if (!mermaid) {
+      targetEl.innerHTML = "";
+      if (errEl) {
+        errEl.textContent = "Diagram preview unavailable: Mermaid renderer could not be loaded. Showing raw source.";
+        errEl.classList.remove("hidden");
+      }
+      wrapperEl.setAttribute("data-mermaid-rendered", "unavailable");
+      wrapperEl.setAttribute("data-mermaid-theme", theme);
+      _setMermaidView(wrapperEl, "source");
+      return false;
+    }
 
     _inFlightNodes.add(wrapperEl);
     const renderId = `hugur_mermaid_${++_mermaidSeq}`;
@@ -172,10 +292,12 @@
       }
       wrapperEl.setAttribute("data-mermaid-rendered", "true");
       wrapperEl.setAttribute("data-mermaid-theme", theme);
+      const desiredView = prevState === "true"
+        ? (wrapperEl.getAttribute("data-mermaid-view") || "diagram")
+        : "diagram";
+      _setMermaidView(wrapperEl, desiredView);
       const currentZoom = Number(wrapperEl.getAttribute("data-mermaid-zoom") || "1");
       _applyMermaidZoom(wrapperEl, currentZoom);
-      const desiredView = wrapperEl.getAttribute("data-mermaid-view") || "diagram";
-      _setMermaidView(wrapperEl, desiredView);
       return true;
     } catch (err) {
       _cleanupStrayMermaidErrorNode(renderId);
@@ -183,8 +305,9 @@
         targetEl.innerHTML = "";
       }
       if (errEl) {
-        const msg = err && err.message ? String(err.message).split("\n")[0] : "Invalid Mermaid syntax";
-        errEl.textContent = `Mermaid syntax error — showing raw source (${msg})`;
+        const rawMsg = err && err.message ? String(err.message).split("\n")[0].trim() : "syntax error";
+        const detail = rawMsg.replace(/[:.\s]+$/, "") || "syntax error";
+        errEl.textContent = `Diagram preview unavailable: ${detail}. Showing raw source.`;
         errEl.classList.remove("hidden");
       }
       wrapperEl.setAttribute("data-mermaid-rendered", "error");
@@ -296,11 +419,22 @@
 
     const diagramBtn = targetEl.closest("[data-action='mermaid-view-diagram']");
     if (diagramBtn) {
+      if (diagramBtn.disabled || diagramBtn.getAttribute("aria-disabled") === "true") {
+        return true;
+      }
       const wrapper = diagramBtn.closest(".mermaid-block-wrapper");
       if (wrapper) {
-        _setMermaidView(wrapper, "diagram");
-        if (wrapper.getAttribute("data-mermaid-rendered") === "false") {
+        const state = wrapper.getAttribute("data-mermaid-rendered");
+        if (state === "error" || state === "unavailable") {
+          _syncMermaidControls(wrapper);
+          return true;
+        }
+        if (state === "false") {
           _hydrateMermaidWrapper(wrapper, null);
+          return true;
+        }
+        if (_getRenderedMermaidSvg(wrapper)) {
+          _setMermaidView(wrapper, "diagram");
         }
       }
       return true;
@@ -318,7 +452,7 @@
     const zoomInBtn = targetEl.closest("[data-action='mermaid-zoom-in']");
     if (zoomInBtn) {
       const wrapper = zoomInBtn.closest(".mermaid-block-wrapper");
-      if (wrapper) {
+      if (wrapper && _isMermaidDiagramVisible(wrapper)) {
         const cur = Number(wrapper.getAttribute("data-mermaid-zoom") || "1");
         _applyMermaidZoom(wrapper, cur + 0.1);
       }
@@ -328,7 +462,7 @@
     const zoomOutBtn = targetEl.closest("[data-action='mermaid-zoom-out']");
     if (zoomOutBtn) {
       const wrapper = zoomOutBtn.closest(".mermaid-block-wrapper");
-      if (wrapper) {
+      if (wrapper && _isMermaidDiagramVisible(wrapper)) {
         const cur = Number(wrapper.getAttribute("data-mermaid-zoom") || "1");
         _applyMermaidZoom(wrapper, cur - 0.1);
       }
@@ -338,7 +472,7 @@
     const zoomResetBtn = targetEl.closest("[data-action='mermaid-zoom-reset']");
     if (zoomResetBtn) {
       const wrapper = zoomResetBtn.closest(".mermaid-block-wrapper");
-      if (wrapper) {
+      if (wrapper && _isMermaidDiagramVisible(wrapper)) {
         _applyMermaidZoom(wrapper, 1);
       }
       return true;
