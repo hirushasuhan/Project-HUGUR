@@ -464,9 +464,11 @@
                     </button>
                   </div>
                 </div>
-                <button type="button" id="btn-toggle-branches-drawer" class="btn-toggle-branches" aria-expanded="false" aria-controls="branches-drawer" title="Toggle ConversationDAG Branches Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
-                  <span>Branches (<span id="branches-count-badge">0</span>)</span>
+                <button type="button" id="btn-toggle-branches-drawer" class="btn-toggle-branches" aria-expanded="false" aria-controls="branches-drawer" title="Toggle conversation branches drawer" aria-label="Toggle conversation branches drawer (0 branches)">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
+                  <span class="btn-toggle-branches-text" id="branches-pill-label">Branches</span>
+                  <span class="btn-toggle-branches-sep" aria-hidden="true">·</span>
+                  <span class="btn-toggle-branches-count" id="branches-count-badge">0</span>
                 </button>
                 <button type="button" id="btn-toggle-documents-drawer" class="btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
                   <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
@@ -1102,7 +1104,7 @@
             <div class="branches-drawer-header">
               <div class="branches-drawer-title-group">
                 <h2 class="branches-drawer-title">Branches</h2>
-                <p class="branches-drawer-subtitle" id="branches-drawer-subtitle">ConversationDAG · 0 branches</p>
+                <p class="branches-drawer-subtitle" id="branches-drawer-subtitle">Conversation branches · 0 branches</p>
               </div>
               <button type="button" class="btn-close-branches-drawer" id="btn-close-branches-drawer" title="Close branches drawer" aria-label="Close branches drawer">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>

@@ -8742,10 +8742,31 @@
     color: var(--btn-primary-fg);
   }
 
+  .btn-toggle-branches-text {
+    display: inline-block;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .btn-toggle-branches-sep {
+    opacity: 0.65;
+    flex-shrink: 0;
+  }
+  .btn-toggle-branches-count {
+    flex-shrink: 0;
+  }
+  @media (max-width: 1180px) {
+    .btn-toggle-branches-text {
+      max-width: 96px;
+    }
+  }
+
   .btn-toggle-branches:focus-visible,
   .btn-close-branches-drawer:focus-visible,
   .branches-drawer-list:focus-visible,
-  .branch-card:focus-visible {
+  .branch-card-switch:focus-visible,
+  .branch-card-action-btn:focus-visible {
     outline: 2px solid var(--text-main);
     outline-offset: 2px;
   }
@@ -9686,7 +9707,7 @@
   .branch-card {
     width: 100%;
     text-align: left;
-    padding: 11px 12px;
+    padding: 10px 11px;
     background: var(--bg-base);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
@@ -9703,13 +9724,29 @@
   .branch-card.active {
     background: var(--bg-surface);
     border-color: var(--border-frost);
-    border-left: 2px solid var(--text-main);
+    border-left: 3px solid var(--text-main);
   }
   .branch-card-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
+    min-width: 0;
+  }
+  .branch-card-switch {
+    flex: 1;
+    min-width: 0;
+    min-height: var(--target-min-size, 24px);
+    padding: 2px 0;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-xs);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    text-align: left;
+    color: inherit;
   }
   .branch-card-label {
     font-family: var(--font-mono);
@@ -9719,21 +9756,78 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    min-width: 0;
   }
   .branch-card.active .branch-card-label {
     color: var(--text-main);
   }
-  .branch-status-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: var(--radius-full);
-    background: var(--accent-green);
+  .branch-status-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--radius-xs);
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.4;
     flex-shrink: 0;
   }
+  .branch-card-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .branch-card-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--target-min-size, 24px);
+    height: var(--target-min-size, 24px);
+    min-width: var(--target-min-size, 24px);
+    min-height: var(--target-min-size, 24px);
+    padding: 0;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    color: var(--text-dim);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: color var(--trans-fast), border-color var(--trans-fast), background var(--trans-fast);
+  }
+  .branch-card-action-btn:hover:not(:disabled) {
+    color: var(--text-main);
+    border-color: var(--border-subtle);
+    background: var(--bg-input);
+  }
+  .branch-card-delete:hover:not(:disabled) {
+    color: var(--accent-red, #ef4444);
+    border-color: var(--accent-red, #ef4444);
+  }
+  .branch-card-action-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
   .branch-card-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
     color: var(--text-dim);
+  }
+  .branch-card-lineage {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .branch-card-turns {
+    flex-shrink: 0;
   }
   .branch-card.active .branch-card-meta {
     color: var(--text-muted);

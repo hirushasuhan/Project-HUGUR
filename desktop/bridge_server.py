@@ -18538,6 +18538,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         if path.startswith("/api/sessions/") and "/turns/" in path:
             self._handle_session_turn_patch(path, body)
+        elif path.startswith("/api/sessions/") and "/branches/" in path:
+            self._handle_session_branch_patch(path, body)
         else:
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
@@ -18562,6 +18564,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json(payload, status=status_code)
         elif path.startswith("/api/sessions/") and "/turns/" in path:
             self._handle_session_turn_delete(path)
+        elif path.startswith("/api/sessions/") and "/branches/" in path:
+            self._handle_session_branch_delete(path)
         elif path == "/api/rag/collections":
             q_params = urllib.parse.parse_qs(parsed_url.query)
             col_id = (q_params.get("id", [""])[0] or "").strip()
@@ -18616,12 +18620,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return None, None, None
         if len(raw_parts) == 4 and raw_parts[3] == "dag":
             return session_id, "dag", None
-        if (
-            len(raw_parts) == 5
-            and raw_parts[3] == "branches"
-            and raw_parts[4] in ("switch", "fork")
-        ):
-            return session_id, f"branches/{raw_parts[4]}", None
+        if len(raw_parts) == 5 and raw_parts[3] == "branches":
+            segment = raw_parts[4]
+            if segment in ("switch", "fork"):
+                return session_id, f"branches/{segment}", None
+            if (
+                not segment
+                or ".." in segment
+                or "/" in segment
+                or "\\" in segment
+                or "\x00" in segment
+            ):
+                return None, None, None
+            return session_id, "branches", segment
         if len(raw_parts) == 5 and raw_parts[3] == "turns":
             turn_id = raw_parts[4]
             if (
@@ -18791,6 +18802,74 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _chat_job_manager.invalidate_session_cache(session_id)
             self._send_json(
                 {"success": False, "error": f"Failed to fork branch: {exc}"}, status=500
+            )
+
+    def _handle_session_branch_patch(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, topic_id = self._parse_session_dag_path(path)
+        if not session_id or action != "branches" or not topic_id:
+            self._send_json(
+                {"success": False, "error": "Invalid branch rename path."}, status=400
+            )
+            return
+        raw_label = body.get("label")
+        label = str(raw_label) if raw_label is not None else ""
+        if not label.strip():
+            self._send_json(
+                {"success": False, "error": "Branch label is required."}, status=400
+            )
+            return
+        try:
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(
+                    session_id, persist_if_migrated=False
+                )
+                updated_branch = dag.rename_branch(topic_id, label)
+                _chat_job_manager.persist_session_mutation(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["branch"] = updated_branch.to_dict()
+            self._send_json(resp)
+        except KeyError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json(
+                {"success": False, "error": f"Failed to rename branch: {exc}"},
+                status=500,
+            )
+
+    def _handle_session_branch_delete(self, path: str) -> None:
+        session_id, action, topic_id = self._parse_session_dag_path(path)
+        if not session_id or action != "branches" or not topic_id:
+            self._send_json(
+                {"success": False, "error": "Invalid branch delete path."}, status=400
+            )
+            return
+        try:
+            with _chat_job_manager.get_session_lock(session_id):
+                dag = _chat_job_manager.load_or_migrate_session_dag(
+                    session_id, persist_if_migrated=False
+                )
+                active_after = dag.delete_branch(topic_id)
+                _chat_job_manager.persist_session_mutation(session_id, dag)
+                resp = dag.serialize_tree_response()
+                resp["deleted_topic_id"] = topic_id
+                resp["active_topic_id"] = active_after
+            self._send_json(resp)
+        except KeyError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json({"success": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            _chat_job_manager.invalidate_session_cache(session_id)
+            self._send_json(
+                {"success": False, "error": f"Failed to delete branch: {exc}"},
+                status=500,
             )
 
     def _handle_session_turn_patch(self, path: str, body: Dict[str, Any]) -> None:
