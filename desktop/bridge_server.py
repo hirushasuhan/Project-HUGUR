@@ -17494,6 +17494,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "/poller.js",
             "/rich_render.js",
             "/splash.js",
+            "/sse_stream.js",
             "/theme_init.js",
         ):
             js_file = ui_dir / path.lstrip("/")

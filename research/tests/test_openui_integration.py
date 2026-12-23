@@ -1183,6 +1183,7 @@ const repoRoot = process.argv[1];
 const appSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "app.js"), "utf8");
 const coreSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "markdown_core.js"), "utf8");
 const hostSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "openui_host.js"), "utf8");
+const sseStreamSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "sse_stream.js"), "utf8");
 
 function extractFunction(src, name) {
   const re = new RegExp(`(?:async\\s+)?function\\s+${name}\\s*\\(`);
@@ -1425,6 +1426,7 @@ sandbox.__HugurOpenUI = {
 vm.createContext(sandbox);
 vm.runInContext(coreSource, sandbox);
 vm.runInContext(hostSource, sandbox);
+vm.runInContext(sseStreamSource, sandbox);
 vm.runInContext(extractFunction(appSource, "resetStreamingContainerState"), sandbox);
 vm.runInContext(extractFunction(appSource, "_advanceMarkdownStreamBoundary"), sandbox);
 vm.runInContext(extractFunction(appSource, "_appendHtmlBefore"), sandbox);
