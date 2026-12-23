@@ -49,12 +49,33 @@ COUNCIL_FRAMING_TEMPLATE = (
     "Query:\n{query}\n"
 )
 
+DEFAULT_COUNCIL_MAX_WORKERS = 4
+_MAX_COUNCIL_WORKERS_HARD_CAP = 16
+
 
 class ModelCouncilRunner:
     """Orchestrates multi-model deliberation and produces consensus synthesis."""
 
     def __init__(self, workspace_path: Optional[str] = None):
         self.workspace_path = workspace_path or str(Path.cwd())
+
+    @staticmethod
+    def _resolve_max_workers(max_workers: Optional[int] = None) -> int:
+        """Resolves a bounded positive worker cap from an explicit argument or PAI_COUNCIL_MAX_WORKERS."""
+        raw_val: Optional[int] = None
+        if max_workers is not None:
+            if not isinstance(max_workers, bool) and isinstance(max_workers, int):
+                raw_val = max_workers
+        else:
+            env_val = os.environ.get("PAI_COUNCIL_MAX_WORKERS", "").strip()
+            if env_val:
+                try:
+                    raw_val = int(env_val)
+                except ValueError:
+                    raw_val = None
+        if raw_val is None or raw_val < 1:
+            return DEFAULT_COUNCIL_MAX_WORKERS
+        return min(raw_val, _MAX_COUNCIL_WORKERS_HARD_CAP)
 
     def get_default_models(self, active_model: Optional[str] = None) -> List[str]:
         """Returns the active multi-model council lineup."""
@@ -185,7 +206,8 @@ class ModelCouncilRunner:
             except Exception as exc:
                 return m_name, f"[Execution Error with {m_name}: {exc}]"
 
-        with ThreadPoolExecutor(max_workers=min(4, len(target_models))) as pool:
+        r1_workers = min(self._resolve_max_workers(), len(target_models))
+        with ThreadPoolExecutor(max_workers=r1_workers) as pool:
             for m_name, rep_txt in pool.map(_invoke_one, target_models):
                 responses[m_name] = rep_txt
 
@@ -296,26 +318,34 @@ class ModelCouncilRunner:
         prompt: str,
         responses: Dict[str, str],
         gen_callable: Callable[[str, str], str],
+        max_workers: Optional[int] = None,
     ) -> Tuple[Dict[str, List[Dict[str, str]]], List[Dict[str, Any]]]:
         """Round 2 anonymized debate: each model reviews blinded peer drafts via UPHOLD/REJECT/CONCEDE/MISSED."""
         models = list(responses.keys())
         labels = [f"Reviewer {chr(65 + idx)}" for idx in range(len(models))]
-        rebuttals: Dict[str, List[Dict[str, str]]] = {}
-        contested: List[Dict[str, Any]] = []
+        prompt_clean = prompt.strip()
+        tasks: List[Tuple[str, str]] = []
         for idx, model in enumerate(models):
-            peers = []
-            for p_idx, peer_m in enumerate(models):
-                if p_idx == idx:
-                    continue
-                peers.append(f"=== {labels[p_idx]} ===\n{responses[peer_m][:1400]}")
+            peers = [
+                f"=== {labels[p_idx]} ===\n{responses[peer_m][:1400]}"
+                for p_idx, peer_m in enumerate(models)
+                if p_idx != idx
+            ]
             reb_prompt = (
                 "Round 2 Blind Peer Review: Examine these anonymized peer answers without bias.\n"
                 "Respond with lines starting with UPHOLD:, REJECT:, CONCEDE:, or MISSED: naming concrete technical points.\n\n"
-                f"Query: {prompt.strip()}\n\n" + "\n\n".join(peers)
+                f"Query: {prompt_clean}\n\n" + "\n\n".join(peers)
             )
+            tasks.append((model, reb_prompt))
+
+        def _invoke_rebuttal(
+            task: Tuple[str, str],
+        ) -> Tuple[str, List[Dict[str, str]], List[Dict[str, Any]]]:
+            model_name, reb_prompt_text = task
             try:
-                raw_reb = gen_callable(model, reb_prompt) or ""
+                raw_reb = gen_callable(model_name, reb_prompt_text) or ""
                 entries: List[Dict[str, str]] = []
+                local_contested: List[Dict[str, Any]] = []
                 for m_tag in re.finditer(
                     r"^\s*(UPHOLD|REJECT|CONCEDE|MISSED)\s*[:\-]\s*(.+)$",
                     raw_reb,
@@ -325,13 +355,31 @@ class ModelCouncilRunner:
                     point = m_tag.group(2).strip()[:240]
                     entries.append({"stance": stance, "point": point})
                     if stance in ("REJECT", "MISSED"):
-                        contested.append(
-                            {"reviewer_model": model, "stance": stance, "point": point}
+                        local_contested.append(
+                            {
+                                "reviewer_model": model_name,
+                                "stance": stance,
+                                "point": point,
+                            }
                         )
-                if entries:
-                    rebuttals[model] = entries[:6]
+                return model_name, entries, local_contested
             except Exception:
-                continue
+                return model_name, [], []
+
+        if len(tasks) <= 1:
+            results = [_invoke_rebuttal(task) for task in tasks]
+        else:
+            worker_count = min(self._resolve_max_workers(max_workers), len(tasks))
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                results = list(pool.map(_invoke_rebuttal, tasks))
+
+        rebuttals: Dict[str, List[Dict[str, str]]] = {}
+        contested: List[Dict[str, Any]] = []
+        for model_name, entries, local_contested in results:
+            if entries:
+                rebuttals[model_name] = entries[:6]
+            if local_contested:
+                contested.extend(local_contested)
         return rebuttals, contested[:10]
 
     def _run_pairwise_judge(
@@ -339,13 +387,13 @@ class ModelCouncilRunner:
         prompt: str,
         responses: Dict[str, str],
         judge_fn: Callable[[str, str], str],
+        max_workers: Optional[int] = None,
     ) -> Tuple[Dict[str, float], bool]:
         """
         LLM-as-a-Judge 1-5 rubric scoring with swapped presentation order to mitigate position bias.
         """
         models = list(responses.keys())
-        totals: Dict[str, List[float]] = {m: [] for m in models}
-        used = False
+        tasks: List[Tuple[str, str, str, str]] = []
         for i in range(len(models)):
             for j in range(i + 1, len(models)):
                 ma, mb = models[i], models[j]
@@ -361,24 +409,45 @@ class ModelCouncilRunner:
                         f"=== Candidate A ({order_name}) ===\n{responses[first][:2000]}\n\n"
                         f"=== Candidate B ({order_name}) ===\n{responses[second][:2000]}\n"
                     )
-                    try:
-                        out = judge_fn(first, j_prompt)
-                        ma_score = re.search(
-                            r"SCORE_A\s*=\s*([0-9]+(?:\.[0-9]+)?)", out, re.IGNORECASE
-                        )
-                        mb_score = re.search(
-                            r"SCORE_B\s*=\s*([0-9]+(?:\.[0-9]+)?)", out, re.IGNORECASE
-                        )
-                        if ma_score and mb_score:
-                            totals[first].append(
-                                max(0.0, min(1.0, float(ma_score.group(1)) / 5.0))
-                            )
-                            totals[second].append(
-                                max(0.0, min(1.0, float(mb_score.group(1)) / 5.0))
-                            )
-                            used = True
-                    except Exception:
-                        continue
+                    tasks.append((order_name, first, second, j_prompt))
+
+        def _invoke_judge(
+            task: Tuple[str, str, str, str],
+        ) -> Optional[Tuple[str, float, str, float]]:
+            _, first_m, second_m, j_prompt_text = task
+            try:
+                out = judge_fn(first_m, j_prompt_text)
+                ma_score = re.search(
+                    r"SCORE_A\s*=\s*([0-9]+(?:\.[0-9]+)?)", out, re.IGNORECASE
+                )
+                mb_score = re.search(
+                    r"SCORE_B\s*=\s*([0-9]+(?:\.[0-9]+)?)", out, re.IGNORECASE
+                )
+                if ma_score and mb_score:
+                    score_a = max(0.0, min(1.0, float(ma_score.group(1)) / 5.0))
+                    score_b = max(0.0, min(1.0, float(mb_score.group(1)) / 5.0))
+                    return first_m, score_a, second_m, score_b
+                return None
+            except Exception:
+                return None
+
+        if len(tasks) <= 1:
+            results = [_invoke_judge(task) for task in tasks]
+        else:
+            worker_count = min(self._resolve_max_workers(max_workers), len(tasks))
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                results = list(pool.map(_invoke_judge, tasks))
+
+        totals: Dict[str, List[float]] = {m: [] for m in models}
+        used = False
+        for item in results:
+            if item is None:
+                continue
+            first_m, score_a, second_m, score_b = item
+            totals[first_m].append(score_a)
+            totals[second_m].append(score_b)
+            used = True
+
         scores = {
             m: round(sum(vals) / len(vals), 3) for m, vals in totals.items() if vals
         }

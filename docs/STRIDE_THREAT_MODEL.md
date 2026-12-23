@@ -788,6 +788,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
 
+### T145 — Parallel Model Council Rebuttal & Pairwise Judge Thread Exhaustion and Cross-Thread State Mutation (B1 / B2 / B3)
+
+- **Spoofing:** No new identity, authentication, or model-routing surface is introduced; Round 2 blind peer review preserves anonymized `Reviewer A/B/...` labels and pairwise judging preserves forward/swapped candidate presentation.
+- **Tampering:** Prebuilding immutable `(model, reb_prompt)` and `(order_name, first, second, j_prompt)` task lists before dispatching workers and aggregating `rebuttals`, `contested`, `totals`, and `used` exclusively on the main thread in deterministic `pool.map` order prevents cross-thread state races and preserves exact sequential parity (including `entries[:6]`, `contested[:10]`, and `round(sum(vals) / len(vals), 3)`).
+- **Repudiation:** Deterministic task-order aggregation ensures identical deliberation outputs and judge scores regardless of worker completion timing, while per-task exception isolation prevents one failing model or judge comparison from discarding sibling results.
+- **Information disclosure:** No new network egress, persistent storage, or telemetry fields are added; Round 2 peer prompts continue to truncate peer drafts at 1,400 chars and judge prompts at 2,000 chars without exposing cross-session data.
+- **Denial of service:** Unbounded worker threads across `N` rebuttals or `N * (N - 1)` pairwise judge calls could overwhelm local Ollama servers, cloud API rate limits, or host threads. `ModelCouncilRunner._resolve_max_workers` defaults to `DEFAULT_COUNCIL_MAX_WORKERS = 4`, rejects malformed/non-positive/boolean `PAI_COUNCIL_MAX_WORKERS` values, clamps worker counts to `_MAX_COUNCIL_WORKERS_HARD_CAP = 16`, caps pools to `min(max_workers, len(tasks))`, and skips `ThreadPoolExecutor` creation when `len(tasks) <= 1`.
+- **Elevation of privilege:** No new capabilities, tool grants, or bridge routes are added; Council invocations through `desktop/bridge_server.py` and `research/pai.py` retain existing authentication and workspace policies.
+
+Residual: callers providing custom `generator_fn` or `judge_fn` callables must supply thread-safe functions (matching Round 1), and up to `min(max_workers, len(tasks))` concurrent model or judge invocations may execute simultaneously against local Ollama or cloud providers. Verified by `TestModelCouncilV2` in `research/tests/test_swarm_and_cowork_v2.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
