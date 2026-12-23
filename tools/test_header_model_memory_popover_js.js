@@ -23,6 +23,8 @@ const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
 const MARKDOWN_CORE_PATH = path.join(REPO_ROOT, "desktop", "ui", "markdown_core.js");
 const MARKDOWN_CORE_SRC = fs.readFileSync(MARKDOWN_CORE_PATH, "utf8");
+const KEYBOARD_MENU_HELPER_PATH = path.join(REPO_ROOT, "desktop", "ui", "keyboard_menu_helper.js");
+const KEYBOARD_MENU_HELPER_SRC = fs.readFileSync(KEYBOARD_MENU_HELPER_PATH, "utf8");
 
 function extractSlice(src, startMarker, endMarker) {
   const startIdx = src.indexOf(startMarker);
@@ -230,13 +232,24 @@ class FakeElement {
         return idx < 0;
       }
       const simple = tokens[0];
-      const idMatch = simple.match(/#([A-Za-z0-9_-]+)/);
+      const attrMatches = [...simple.matchAll(/\[([A-Za-z0-9_:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g)];
+      for (const am of attrMatches) {
+        const attrName = am[1];
+        const expectedVal = am[2] !== undefined ? am[2] : (am[3] !== undefined ? am[3] : am[4]);
+        if (expectedVal === undefined) {
+          if (!this.hasAttribute(attrName)) return false;
+        } else if (this.getAttribute(attrName) !== expectedVal) {
+          return false;
+        }
+      }
+      const withoutAttrs = simple.replace(/\[[^\]]*\]/g, "");
+      const idMatch = withoutAttrs.match(/#([A-Za-z0-9_-]+)/);
       if (idMatch && this.id !== idMatch[1]) return false;
-      const classMatches = [...simple.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1]);
+      const classMatches = [...withoutAttrs.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1]);
       for (const cls of classMatches) {
         if (!this.classList.contains(cls)) return false;
       }
-      const tagMatch = simple.match(/^([A-Za-z0-9]+)/);
+      const tagMatch = withoutAttrs.match(/^([A-Za-z0-9]+)/);
       if (tagMatch && this.tagName !== tagMatch[1].toUpperCase()) return false;
       return true;
     });
@@ -313,7 +326,7 @@ function parseSimpleHtml(html, doc) {
   return roots;
 }
 
-function createHarness(fetchImpl) {
+function createHarness(fetchImpl, options = {}) {
   const doc = {
     activeElement: null,
     _listeners: {},
@@ -381,7 +394,7 @@ function createHarness(fetchImpl) {
 
   const modelsCol = new FakeElement("DIV", doc);
   modelsCol.id = "cmd-models-col";
-  modelsCol.setAttribute("role", "listbox");
+  modelsCol.setAttribute("role", "menu");
   menu.appendChild(modelsCol);
 
   const memoryCol = new FakeElement("DIV", doc);
@@ -464,6 +477,7 @@ function createHarness(fetchImpl) {
   const sandbox = {
     console,
     URL,
+    CSS: { escape: (s) => String(s) },
     Event: class Event {
       constructor(type) {
         this.type = type;
@@ -517,6 +531,9 @@ function createHarness(fetchImpl) {
 
   vm.createContext(sandbox);
   vm.runInContext(MARKDOWN_CORE_SRC, sandbox, { filename: MARKDOWN_CORE_PATH });
+  if (options.loadKeyboardMenuHelper) {
+    vm.runInContext(KEYBOARD_MENU_HELPER_SRC, sandbox, { filename: KEYBOARD_MENU_HELPER_PATH });
+  }
   vm.runInContext(
     `${escapeHtmlSrc}\n${dropdownSrc}\n${memorySrc}\n` +
       `this.__exports = { setupCustomModelDropdown, setupMemoryOptimizer, populateModelSelectors, ` +
@@ -757,7 +774,159 @@ async function runTests() {
     assert.equal(h.doc.getElementById("cmd-trigger-mem").textContent, "RAM --");
   }
 
-  console.log("PASS: header model & memory popover behavioral tests (keyboard, active-model, memory, offline/no-model fallback)");
+  // -------------------------------------------------------------------------
+  // 3. ARIA menuitem roles & HugurKeyboardMenu keyboard wiring for menu action buttons
+  // -------------------------------------------------------------------------
+  {
+    const h = createHarness(
+      async (url) => {
+        if (url.includes("/api/system/memory_status")) {
+          return {
+            ok: true,
+            json: async () => ({
+              success: true,
+              avail_ram_mb: 16384,
+              total_ram_mb: 32768,
+              vram_mb: 8192,
+              active_engines: [],
+              top_external_apps: [],
+            }),
+          };
+        }
+        if (url.includes("/api/hardware/model_fit_matrix")) {
+          return { ok: true, json: async () => ({ success: true, profile: "auto_balanced", matrix: [] }) };
+        }
+        return { ok: true, json: async () => ({ success: true }) };
+      },
+      { loadKeyboardMenuHelper: true }
+    );
+
+    const presetDrawerCalls = [];
+    let optimizeModalCalls = 0;
+    const switchTabCalls = [];
+    let compareUiSyncCalls = 0;
+
+    h.sandbox.assistantPresets = [
+      { id: "preset_code", name: "Code Reviewer", base_model: "qwen2.5-coder:7b" },
+    ];
+    h.sandbox.compareMode = true;
+    h.sandbox.compareModels = ["qwen2.5-coder:7b"];
+    h.sandbox.COMPARE_MAX_MODELS = 4;
+    h.sandbox.openPresetEditorDrawer = (preset, opts) => {
+      presetDrawerCalls.push({ preset, opts });
+    };
+    h.sandbox.openMemoryOptimizerModal = () => {
+      optimizeModalCalls += 1;
+    };
+    h.sandbox.switchTab = (tab) => {
+      switchTabCalls.push(tab);
+    };
+    h.sandbox.syncCompareModeUi = () => {
+      compareUiSyncCalls += 1;
+    };
+
+    const localModels = [
+      { name: "qwen2.5-coder:7b", is_active: true },
+      { name: "llama3.2:3b", is_active: false },
+    ];
+    h.api.setAvailableModels(localModels);
+    h.api.setupCustomModelDropdown();
+    h.api.populateModelSelectors(localModels);
+
+    const modelsCol = h.doc.getElementById("cmd-models-col");
+    const trigger = h.doc.getElementById("custom-model-trigger");
+    const menu = h.doc.getElementById("custom-model-menu");
+
+    // Every <button> inside #cmd-models-col must declare role="menuitem" and roving tabindex
+    const allButtonsInMenu = modelsCol.querySelectorAll("button");
+    assert.equal(allButtonsInMenu.length, 6, "Expected 6 action buttons in #cmd-models-col with preset + compare mode");
+    const plainButtons = allButtonsInMenu.filter((b) => b.getAttribute("role") !== "menuitem");
+    assert.equal(plainButtons.length, 0, "No plain <button> without role='menuitem' may exist inside #cmd-models-col");
+
+    // Owned containers #cmd-compare-banner and #cmd-hw-footer must declare role="group" with aria-label
+    const compareBanner = h.doc.getElementById("cmd-compare-banner");
+    assert.ok(compareBanner, "#cmd-compare-banner must be rendered in compare mode");
+    assert.equal(compareBanner.getAttribute("role"), "group");
+    assert.ok((compareBanner.getAttribute("aria-label") || "").trim().length > 0);
+
+    const hwFooter = h.doc.getElementById("cmd-hw-footer");
+    assert.ok(hwFooter, "#cmd-hw-footer must be rendered");
+    assert.equal(hwFooter.getAttribute("role"), "group");
+    assert.ok((hwFooter.getAttribute("aria-label") || "").trim().length > 0);
+
+    // Open menu via click -> active aria-checked="true" model option must receive focus first (not #cmd-new-preset-btn or #cmd-compare-clear-btn)
+    trigger.click();
+    await flushMicrotasks();
+    assert.equal(menu.classList.contains("hidden"), false, "Menu must open on trigger click");
+    assert.equal(
+      h.doc.activeElement.getAttribute("data-value"),
+      "qwen2.5-coder:7b",
+      "Initial focus must land on the active aria-checked='true' model option, not an action button"
+    );
+
+    // Home -> #cmd-compare-clear-btn, ArrowDown -> #cmd-compare-done-btn, ArrowDown -> #cmd-new-preset-btn
+    modelsCol.dispatchEvent({ type: "keydown", key: "Home" });
+    assert.equal(h.doc.activeElement.id, "cmd-compare-clear-btn", "Home must focus #cmd-compare-clear-btn");
+    assert.equal(h.doc.activeElement.getAttribute("tabindex"), "0");
+
+    modelsCol.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+    assert.equal(h.doc.activeElement.id, "cmd-compare-done-btn", "ArrowDown must move to #cmd-compare-done-btn");
+
+    modelsCol.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+    assert.equal(h.doc.activeElement.id, "cmd-new-preset-btn", "ArrowDown must move to #cmd-new-preset-btn");
+
+    // Activate #cmd-new-preset-btn with Enter (must fire once, preventDefault set)
+    const enterNewPreset = { type: "keydown", key: "Enter" };
+    modelsCol.dispatchEvent(enterNewPreset);
+    assert.equal(presetDrawerCalls.length, 1, "Enter on #cmd-new-preset-btn must open preset drawer once");
+    assert.equal(presetDrawerCalls[0].preset, null);
+
+    // ArrowDown -> preset option -> ArrowDown -> .cmd-preset-edit-btn, activate with Space
+    modelsCol.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+    assert.equal(h.doc.activeElement.getAttribute("data-preset-id"), "preset_code");
+    modelsCol.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+    assert.equal(h.doc.activeElement.classList.contains("cmd-preset-edit-btn"), true);
+    modelsCol.dispatchEvent({ type: "keydown", key: " " });
+    assert.equal(presetDrawerCalls.length, 2, "Space on .cmd-preset-edit-btn must open preset drawer once");
+    assert.equal(presetDrawerCalls[1].preset.id, "preset_code");
+
+    // End -> #cmd-footer-models-btn, ArrowUp -> #cmd-footer-optimize-btn
+    modelsCol.dispatchEvent({ type: "keydown", key: "End" });
+    assert.equal(h.doc.activeElement.id, "cmd-footer-models-btn", "End must focus #cmd-footer-models-btn");
+    modelsCol.dispatchEvent({ type: "keydown", key: "ArrowUp" });
+    assert.equal(h.doc.activeElement.id, "cmd-footer-optimize-btn", "ArrowUp must focus #cmd-footer-optimize-btn");
+
+    // Activate #cmd-footer-optimize-btn with Space -> closes menu and opens memory optimizer modal once
+    modelsCol.dispatchEvent({ type: "keydown", key: " " });
+    assert.equal(optimizeModalCalls, 1, "Space on #cmd-footer-optimize-btn must open memory optimizer modal once");
+    assert.equal(menu.classList.contains("hidden"), true, "Activating #cmd-footer-optimize-btn must close popover");
+
+    // Re-open, End -> #cmd-footer-models-btn, activate with Enter -> switches tab to "models" once
+    trigger.click();
+    await flushMicrotasks();
+    modelsCol.dispatchEvent({ type: "keydown", key: "End" });
+    assert.equal(h.doc.activeElement.id, "cmd-footer-models-btn");
+    modelsCol.dispatchEvent({ type: "keydown", key: "Enter" });
+    assert.deepEqual(switchTabCalls, ["models"], "Enter on #cmd-footer-models-btn must switch to models tab once");
+
+    // Re-open, Home -> #cmd-compare-clear-btn, activate with Enter -> clears compareModels and keeps focus
+    trigger.click();
+    await flushMicrotasks();
+    modelsCol.dispatchEvent({ type: "keydown", key: "Home" });
+    assert.equal(h.doc.activeElement.id, "cmd-compare-clear-btn");
+    modelsCol.dispatchEvent({ type: "keydown", key: "Enter" });
+    assert.equal(compareUiSyncCalls, 1, "Enter on #cmd-compare-clear-btn must sync compare UI once");
+    assert.equal(h.sandbox.compareModels.length, 0, "Enter on #cmd-compare-clear-btn must clear compareModels");
+
+    // ArrowDown -> #cmd-compare-done-btn, activate with Space -> closes menu and restores focus to trigger
+    modelsCol.dispatchEvent({ type: "keydown", key: "ArrowDown" });
+    assert.equal(h.doc.activeElement.id, "cmd-compare-done-btn");
+    modelsCol.dispatchEvent({ type: "keydown", key: " " });
+    assert.equal(menu.classList.contains("hidden"), true, "Space on #cmd-compare-done-btn must close popover");
+    assert.equal(h.doc.activeElement, trigger, "Closing via #cmd-compare-done-btn must restore focus to trigger");
+  }
+
+  console.log("PASS: header model & memory popover behavioral tests (keyboard, active-model, memory, offline/no-model fallback, menuitem roles & keyboard wiring)");
 }
 
 runTests().catch((err) => {
