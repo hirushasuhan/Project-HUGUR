@@ -8,6 +8,7 @@ pub mod cli;
 pub mod conformance;
 pub mod ed25519;
 pub mod ingest;
+pub(crate) mod sha256;
 pub mod tier;
 pub mod updater;
 pub mod url_policy;
