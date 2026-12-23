@@ -11,18 +11,195 @@
 (function (global) {
   "use strict";
 
+  const _VENDOR_VERSION = "20261221";
+  const _HLJS_SRC = `assets/vendor/hljs.min.js?v=${_VENDOR_VERSION}`;
+  const _KATEX_CSS_HREF = `assets/vendor/katex.min.css?v=${_VENDOR_VERSION}`;
+  const _KATEX_JS_SRC = `assets/vendor/katex.min.js?v=${_VENDOR_VERSION}`;
+  const _MERMAID_SRC = `assets/vendor/mermaid.min.js?v=${_VENDOR_VERSION}`;
+
   let _mermaidSeq = 0;
   let _lastMermaidTheme = null;
   const _inFlightNodes = new WeakSet();
+  const _inFlightCodeNodes = new WeakSet();
+  const _inFlightMathNodes = new WeakSet();
+
+  let _hljsPromise = null;
+  let _katexCssLoaded = false;
+  let _katexCssPromise = null;
+  let _katexJsPromise = null;
+  let _mermaidPromise = null;
 
   function _getActiveTheme() {
     if (typeof document === "undefined" || !document.documentElement) return "dark";
     return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
   }
 
+  function _getHljs() {
+    const h = global && global.hljs;
+    return h && typeof h.highlight === "function" && typeof h.getLanguage === "function" ? h : null;
+  }
+
+  function _getKatex() {
+    const k = global && global.katex;
+    return k && typeof k.renderToString === "function" ? k : null;
+  }
+
   function _getMermaid() {
     const m = global && global.mermaid;
     return m && typeof m.initialize === "function" && typeof m.render === "function" ? m : null;
+  }
+
+  function _loadScriptOnce(src, vendorKey, isReadyFn, label) {
+    if (isReadyFn()) return Promise.resolve(true);
+    if (typeof document === "undefined" || !document.head) {
+      return Promise.reject(new Error(`Document head unavailable for ${label}`));
+    }
+
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[data-hugur-vendor="${vendorKey}"]`);
+      if (existing) {
+        try {
+          existing.remove();
+        } catch (_) {}
+      }
+      const script = document.createElement("script");
+      script.src = src;
+      script.async = true;
+      script.setAttribute("data-hugur-vendor", vendorKey);
+      script.addEventListener(
+        "load",
+        () => {
+          if (isReadyFn()) {
+            resolve(true);
+          } else {
+            try {
+              script.remove();
+            } catch (_) {}
+            reject(new Error(`${label} loaded without initializing global API`));
+          }
+        },
+        { once: true }
+      );
+      script.addEventListener(
+        "error",
+        () => {
+          try {
+            script.remove();
+          } catch (_) {}
+          reject(new Error(`Failed to load ${label}: ${src}`));
+        },
+        { once: true }
+      );
+      document.head.appendChild(script);
+    });
+  }
+
+  function _ensureHljsLoaded() {
+    if (_getHljs()) return Promise.resolve(true);
+    if (_hljsPromise) return _hljsPromise;
+    _hljsPromise = _loadScriptOnce(_HLJS_SRC, "hljs", () => !!_getHljs(), "Highlight.js").catch((err) => {
+      _hljsPromise = null;
+      throw err;
+    });
+    return _hljsPromise;
+  }
+
+  function _ensureKatexCssLoaded() {
+    if (_katexCssLoaded) return Promise.resolve(true);
+    if (_katexCssPromise) return _katexCssPromise;
+    if (typeof document === "undefined" || !document.head) {
+      return Promise.reject(new Error("Document head unavailable for KaTeX stylesheet"));
+    }
+
+    const existing = document.head.querySelector(
+      'link[rel="stylesheet"][data-hugur-vendor="katex-css"], link[rel="stylesheet"][href*="katex.min.css"]'
+    );
+    if (existing) {
+      if (existing.sheet) {
+        _katexCssLoaded = true;
+        return Promise.resolve(true);
+      }
+      _katexCssPromise = new Promise((resolve, reject) => {
+        existing.addEventListener(
+          "load",
+          () => {
+            _katexCssLoaded = true;
+            resolve(true);
+          },
+          { once: true }
+        );
+        existing.addEventListener(
+          "error",
+          () => {
+            try {
+              existing.remove();
+            } catch (_) {}
+            reject(new Error(`Failed to load KaTeX stylesheet: ${_KATEX_CSS_HREF}`));
+          },
+          { once: true }
+        );
+      }).catch((err) => {
+        _katexCssPromise = null;
+        throw err;
+      });
+      return _katexCssPromise;
+    }
+
+    _katexCssPromise = new Promise((resolve, reject) => {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = _KATEX_CSS_HREF;
+      link.setAttribute("data-hugur-vendor", "katex-css");
+      link.addEventListener(
+        "load",
+        () => {
+          _katexCssLoaded = true;
+          resolve(true);
+        },
+        { once: true }
+      );
+      link.addEventListener(
+        "error",
+        () => {
+          try {
+            link.remove();
+          } catch (_) {}
+          reject(new Error(`Failed to load KaTeX stylesheet: ${_KATEX_CSS_HREF}`));
+        },
+        { once: true }
+      );
+
+      const viewsCssLink = document.head.querySelector('link[rel="stylesheet"][href*="styles/views.css"]');
+      if (viewsCssLink && viewsCssLink.parentNode === document.head) {
+        document.head.insertBefore(link, viewsCssLink);
+      } else {
+        document.head.appendChild(link);
+      }
+    }).catch((err) => {
+      _katexCssPromise = null;
+      throw err;
+    });
+    return _katexCssPromise;
+  }
+
+  function _ensureKatexJsLoaded() {
+    if (_getKatex()) return Promise.resolve(true);
+    if (_katexJsPromise) return _katexJsPromise;
+    _katexJsPromise = _loadScriptOnce(_KATEX_JS_SRC, "katex-js", () => !!_getKatex(), "KaTeX").catch((err) => {
+      _katexJsPromise = null;
+      throw err;
+    });
+    return _katexJsPromise;
+  }
+
+  function _ensureMermaidLoaded() {
+    if (_getMermaid()) return Promise.resolve(true);
+    if (_mermaidPromise) return _mermaidPromise;
+    _mermaidPromise = _loadScriptOnce(_MERMAID_SRC, "mermaid", () => !!_getMermaid(), "Mermaid").catch((err) => {
+      _mermaidPromise = null;
+      throw err;
+    });
+    return _mermaidPromise;
   }
 
   function _ensureMermaidInitialized(theme) {
@@ -149,12 +326,17 @@
     const errEl = wrapperEl.querySelector(".mermaid-error-banner");
     if (!source || !targetEl) return false;
 
-    const mermaid = _ensureMermaidInitialized(theme);
-    if (!mermaid) return false;
-
     _inFlightNodes.add(wrapperEl);
     const renderId = `hugur_mermaid_${++_mermaidSeq}`;
+    let activeTheme = theme;
     try {
+      await _ensureMermaidLoaded();
+      if (wrapperEl.isConnected === false) return false;
+      activeTheme = forceTheme || _getActiveTheme();
+      const mermaid = _ensureMermaidInitialized(activeTheme);
+      if (!mermaid) {
+        throw new Error("Mermaid renderer unavailable");
+      }
       const rendered = await mermaid.render(renderId, source);
       const svgMarkup = typeof rendered === "string" ? rendered : rendered && rendered.svg ? rendered.svg : "";
       if (!svgMarkup) {
@@ -171,7 +353,7 @@
         errEl.classList.add("hidden");
       }
       wrapperEl.setAttribute("data-mermaid-rendered", "true");
-      wrapperEl.setAttribute("data-mermaid-theme", theme);
+      wrapperEl.setAttribute("data-mermaid-theme", activeTheme);
       const currentZoom = Number(wrapperEl.getAttribute("data-mermaid-zoom") || "1");
       _applyMermaidZoom(wrapperEl, currentZoom);
       const desiredView = wrapperEl.getAttribute("data-mermaid-view") || "diagram";
@@ -188,7 +370,7 @@
         errEl.classList.remove("hidden");
       }
       wrapperEl.setAttribute("data-mermaid-rendered", "error");
-      wrapperEl.setAttribute("data-mermaid-theme", theme);
+      wrapperEl.setAttribute("data-mermaid-theme", activeTheme);
       _setMermaidView(wrapperEl, "source");
       return false;
     } finally {
@@ -226,6 +408,186 @@
     }
   }
 
+  function _extractCodeLanguage(codeEl) {
+    if (!codeEl) return "";
+    const cls = typeof codeEl.className === "string" ? codeEl.className : "";
+    const m = cls.match(/\blanguage-([a-zA-Z0-9_\-]+)\b/);
+    if (!m || !m[1]) return "";
+    const lang = m[1].trim();
+    const lower = lang.toLowerCase();
+    if (!lang || lower === "mermaid" || lower === "code") return "";
+    return lang;
+  }
+
+  function _applyHighlightToCodeEl(codeEl, rawLang) {
+    if (!codeEl || codeEl.isConnected === false) return false;
+    if (codeEl.classList && codeEl.classList.contains("hljs")) return true;
+    const core = global && global.HugurMarkdownCore;
+    if (!core || typeof core.highlightCode !== "function") return false;
+    const lang = String(rawLang || _extractCodeLanguage(codeEl) || "").trim();
+    if (!lang || lang.toLowerCase() === "mermaid" || lang.toLowerCase() === "code") return false;
+    const res = core.highlightCode(codeEl.textContent || "", lang);
+    if (res && res.highlighted) {
+      codeEl.innerHTML = res.html;
+      if (codeEl.classList) {
+        codeEl.classList.add("hljs");
+      }
+      if (typeof codeEl.removeAttribute === "function") {
+        codeEl.removeAttribute("data-hljs-checked");
+      }
+      return true;
+    }
+    if (_getHljs() && typeof codeEl.setAttribute === "function") {
+      codeEl.setAttribute("data-hljs-checked", "true");
+    }
+    return false;
+  }
+
+  function _hydrateCodeBlocks(rootEl) {
+    if (!rootEl || typeof document === "undefined") return;
+    const candidates = [];
+    if (rootEl.matches && rootEl.matches('code[class*="language-"]:not(.hljs)')) {
+      candidates.push(rootEl);
+    }
+    if (typeof rootEl.querySelectorAll === "function") {
+      const found = rootEl.querySelectorAll('code[class*="language-"]:not(.hljs)');
+      for (let i = 0; i < found.length; i++) {
+        candidates.push(found[i]);
+      }
+    }
+
+    const targets = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const codeEl = candidates[i];
+      if (!codeEl || _inFlightCodeNodes.has(codeEl)) continue;
+      if (codeEl.closest && codeEl.closest(".mermaid-block-wrapper")) continue;
+      if (typeof codeEl.getAttribute === "function" && codeEl.getAttribute("data-hljs-checked") === "true") continue;
+      const lang = _extractCodeLanguage(codeEl);
+      if (!lang) continue;
+      targets.push({ codeEl, lang });
+    }
+    if (!targets.length) return;
+
+    if (_getHljs()) {
+      for (let i = 0; i < targets.length; i++) {
+        _applyHighlightToCodeEl(targets[i].codeEl, targets[i].lang);
+      }
+      return;
+    }
+
+    for (let i = 0; i < targets.length; i++) {
+      _inFlightCodeNodes.add(targets[i].codeEl);
+    }
+    _ensureHljsLoaded()
+      .then(() => {
+        for (let i = 0; i < targets.length; i++) {
+          _applyHighlightToCodeEl(targets[i].codeEl, targets[i].lang);
+        }
+      })
+      .catch(() => {
+        // Leave escaped monospace code readable on offline / load failure
+      })
+      .finally(() => {
+        for (let i = 0; i < targets.length; i++) {
+          _inFlightCodeNodes.delete(targets[i].codeEl);
+        }
+      });
+  }
+
+  function _renderMathPlaceholderEl(node) {
+    if (!node || node.isConnected === false) return false;
+    const katex = _getKatex();
+    if (!katex) return false;
+    const latex = typeof node.getAttribute === "function" ? (node.getAttribute("data-latex") || "").trim() : "";
+    if (!latex) return false;
+    const displayMode =
+      typeof node.getAttribute === "function" && node.getAttribute("data-math-display") === "true";
+    try {
+      const rendered = katex.renderToString(latex, {
+        displayMode,
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+      node.innerHTML = rendered;
+      if (node.classList) {
+        node.classList.remove("hugur-math-pending");
+      }
+      if (typeof node.removeAttribute === "function") {
+        node.removeAttribute("data-math-pending");
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function _hydrateMathNodes(rootEl) {
+    if (!rootEl || typeof document === "undefined") return;
+    const pending = [];
+    let hasAnyMath = false;
+
+    if (rootEl.matches && rootEl.matches(".hugur-math")) {
+      hasAnyMath = true;
+      if (
+        (typeof rootEl.getAttribute === "function" && rootEl.getAttribute("data-math-pending") === "true") ||
+        (rootEl.classList && rootEl.classList.contains("hugur-math-pending"))
+      ) {
+        pending.push(rootEl);
+      }
+    }
+    if (typeof rootEl.querySelectorAll === "function") {
+      const allMath = rootEl.querySelectorAll(".hugur-math");
+      if (allMath.length > 0) {
+        hasAnyMath = true;
+      }
+      const foundPending = rootEl.querySelectorAll('[data-math-pending="true"], .hugur-math-pending');
+      for (let i = 0; i < foundPending.length; i++) {
+        hasAnyMath = true;
+        if (!pending.includes(foundPending[i])) {
+          pending.push(foundPending[i]);
+        }
+      }
+    }
+
+    if (!hasAnyMath) return;
+
+    const cssPromise = _ensureKatexCssLoaded().catch(() => {});
+
+    const targets = [];
+    for (let i = 0; i < pending.length; i++) {
+      const node = pending[i];
+      if (!node || _inFlightMathNodes.has(node)) continue;
+      targets.push(node);
+    }
+    if (!targets.length) return;
+
+    if (_getKatex()) {
+      for (let i = 0; i < targets.length; i++) {
+        _renderMathPlaceholderEl(targets[i]);
+      }
+      return;
+    }
+
+    for (let i = 0; i < targets.length; i++) {
+      _inFlightMathNodes.add(targets[i]);
+    }
+    Promise.all([cssPromise, _ensureKatexJsLoaded()])
+      .then(() => {
+        for (let i = 0; i < targets.length; i++) {
+          _renderMathPlaceholderEl(targets[i]);
+        }
+      })
+      .catch(() => {
+        // Preserve raw LaTeX placeholder and click-to-copy on offline / load failure
+      })
+      .finally(() => {
+        for (let i = 0; i < targets.length; i++) {
+          _inFlightMathNodes.delete(targets[i]);
+        }
+      });
+  }
+
   function hydrateContainer(rootEl) {
     if (!rootEl || typeof document === "undefined") return;
     _upgradeDeepTreeAccordions(rootEl);
@@ -245,6 +607,9 @@
       if (w.getAttribute("data-mermaid-streaming") === "true") continue;
       _hydrateMermaidWrapper(w, null);
     }
+
+    _hydrateCodeBlocks(rootEl);
+    _hydrateMathNodes(rootEl);
   }
 
   function rehydrateForTheme(rootEl) {
@@ -279,13 +644,21 @@
       return wrapperEl;
     }
 
-    if (core && typeof core.highlightCode === "function") {
-      const res = core.highlightCode(rawCode, lang);
-      if (res && res.highlighted) {
-        codeEl.innerHTML = res.html;
-        if (codeEl.classList) {
-          codeEl.classList.add("hljs");
-        }
+    if (lang && lang.toLowerCase() !== "code" && core && typeof core.highlightCode === "function") {
+      if (_getHljs()) {
+        _applyHighlightToCodeEl(codeEl, lang);
+      } else if (!_inFlightCodeNodes.has(codeEl)) {
+        _inFlightCodeNodes.add(codeEl);
+        _ensureHljsLoaded()
+          .then(() => {
+            _applyHighlightToCodeEl(codeEl, lang);
+          })
+          .catch(() => {
+            // Leave escaped monospace code readable on offline / load failure
+          })
+          .finally(() => {
+            _inFlightCodeNodes.delete(codeEl);
+          });
       }
     }
     return wrapperEl;
@@ -361,6 +734,10 @@
     rehydrateForTheme,
     onStreamingCodeBlockClosed,
     handleActionClick,
+    _ensureHljsLoaded,
+    _ensureKatexCssLoaded,
+    _ensureKatexJsLoaded,
+    _ensureMermaidLoaded,
   };
 
   global.HugurRichRender = RichRender;

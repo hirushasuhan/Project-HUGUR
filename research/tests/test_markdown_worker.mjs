@@ -892,3 +892,423 @@ test("renderStreamingJobPreview performs zero layout reads after DOM writes", ()
   assert.equal(layoutReads, 0, "Zero layout reads allowed during streaming auto-scroll");
   assert.equal(scrollTopWrites, 1, "Sticky messagesList should still auto-scroll");
 });
+
+test("index.html contains zero eager <link> or <script> tags for rich-Markdown vendor bundles", () => {
+  const indexHtml = fs.readFileSync(path.join(UI_DIR, "index.html"), "utf8");
+  const linkHrefs = [...indexHtml.matchAll(/<link\b[^>]*href=["']([^"']+)["']/gi)].map((m) => m[1]);
+  const scriptSrcs = [...indexHtml.matchAll(/<script\b[^>]*src=["']([^"']+)["']/gi)].map((m) => m[1]);
+  const allRefs = [...linkHrefs, ...scriptSrcs];
+
+  for (const forbidden of [
+    "assets/vendor/katex.min.css",
+    "assets/vendor/hljs.min.js",
+    "assets/vendor/katex.min.js",
+    "assets/vendor/mermaid.min.js",
+  ]) {
+    assert.equal(
+      allRefs.some((ref) => ref.includes(forbidden)),
+      false,
+      `desktop/ui/index.html must not eagerly load ${forbidden}`
+    );
+  }
+});
+
+test("markdown_worker.js lazy-loads hljs.min.js and katex.min.js only on first matching content", () => {
+  const importedPaths = [];
+  const posted = [];
+  const workerCtx = {
+    self: null,
+    importScripts(relPath) {
+      importedPaths.push(relPath);
+      const fullPath = path.join(UI_DIR, relPath);
+      const code = fs.readFileSync(fullPath, "utf8");
+      vm.runInContext(code, ctx);
+    },
+    postMessage(msg) {
+      posted.push(msg);
+    },
+    console,
+  };
+  workerCtx.self = workerCtx;
+  const ctx = vm.createContext(workerCtx);
+  vm.runInContext(workerSrc, ctx);
+
+  // Startup only imports markdown_core.js
+  assert.deepEqual(importedPaths, ["markdown_core.js"]);
+
+  // Plain-text, currency-only, OpenUI-only, and Mermaid-only inputs must NOT import hljs or katex
+  const nonVendorInputs = [
+    "Hello **world**! Here is a [link](https://example.com) and `inline code`.",
+    "Pricing is $25 to $50 or $100 or $25-$50 per seat.",
+    "```openui-lang\nroot = Card([])\n```",
+    "```mermaid\ngraph TD\n  A --> B\n```",
+    "```\nplain fenced block without language\n```",
+  ];
+  for (let i = 0; i < nonVendorInputs.length; i++) {
+    workerCtx.onmessage({
+      data: { type: "parse", taskId: `plain-${i}`, gen: i + 1, text: nonVendorInputs[i], isStreaming: false },
+    });
+  }
+  assert.deepEqual(
+    importedPaths,
+    ["markdown_core.js"],
+    "Plain text, currency, OpenUI, and Mermaid inputs must not import hljs.min.js or katex.min.js"
+  );
+
+  // First language code block loads hljs.min.js once (and still not katex.min.js)
+  workerCtx.onmessage({
+    data: { type: "parse", taskId: "code-1", gen: 10, text: "```python\ndef f(x): return x + 1\n```", isStreaming: false },
+  });
+  assert.deepEqual(importedPaths, ["markdown_core.js", "assets/vendor/hljs.min.js"]);
+  const codeHtml = posted[posted.length - 1].result.blocks.join("\n");
+  assert.ok(codeHtml.includes("hljs-keyword"));
+
+  // Second code block does not re-import hljs.min.js
+  workerCtx.onmessage({
+    data: { type: "parse_chunk", taskId: "code-2", gen: 11, text: "```javascript\nconst a = 1;\n```" },
+  });
+  assert.deepEqual(importedPaths, ["markdown_core.js", "assets/vendor/hljs.min.js"]);
+  assert.ok(posted[posted.length - 1].html.includes("hljs-keyword"));
+
+  // First math expression loads katex.min.js once
+  workerCtx.onmessage({
+    data: { type: "parse", taskId: "math-1", gen: 12, text: "Equation: $E = mc^2$", isStreaming: false },
+  });
+  assert.deepEqual(importedPaths, ["markdown_core.js", "assets/vendor/hljs.min.js", "assets/vendor/katex.min.js"]);
+  const mathHtml = posted[posted.length - 1].result.blocks.join("\n");
+  assert.ok(mathHtml.includes('class="katex"'));
+
+  // Subsequent math expression does not re-import katex.min.js
+  workerCtx.onmessage({
+    data: { type: "parse", taskId: "math-2", gen: 13, text: "$$\n\\frac{1}{2}\n$$", isStreaming: false },
+  });
+  assert.deepEqual(importedPaths, ["markdown_core.js", "assets/vendor/hljs.min.js", "assets/vendor/katex.min.js"]);
+});
+
+test("markdown_core.js emits safe math placeholders when global.katex is absent and preserves currency guard", () => {
+  const sandbox = { window: null, console };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(markdownCoreSrc, ctx);
+  const coreNoVendor = sandbox.HugurMarkdownCore;
+
+  const input = [
+    "Inline $E = mc^2$ and \\(a < b\\) and currency $25 to $50 or $100.",
+    "",
+    "$$",
+    "\\frac{1}{2} + <script>alert(1)</script>",
+    "$$",
+  ].join("\n");
+
+  const html = coreNoVendor.formatMarkdown(input);
+  assert.ok(html.includes('data-math-pending="true"'));
+  assert.ok(html.includes('data-math-display="false"'));
+  assert.ok(html.includes('data-math-display="true"'));
+  assert.ok(html.includes('data-action="copy-latex"'));
+  assert.ok(html.includes('data-latex="E = mc^2"'));
+  assert.ok(html.includes('data-latex="a &lt; b"'));
+  assert.ok(html.includes("currency $25 to $50 or $100."));
+  assert.equal(html.includes("<script>"), false, "Raw <script> must be escaped inside math placeholders");
+
+  // Currency-only strings must report hasRenderableMath === false
+  assert.equal(coreNoVendor.hasRenderableMath("Costs $25 to $50 or $100 or $25-$50."), false);
+  assert.equal(coreNoVendor.hasRenderableMath("```js\nconst price = `$x$`;\n```"), false);
+  assert.equal(coreNoVendor.hasRenderableMath("Inline $E = mc^2$"), true);
+  assert.equal(coreNoVendor.hasRenderableMath("$$\n\\alpha + \\beta\n$$"), true);
+});
+
+test("rich_render.js lazy-loads hljs, katex, and mermaid on first use with single-flight dedupe and retry on failure", async () => {
+  const richRenderSrc = fs.readFileSync(path.join(UI_DIR, "rich_render.js"), "utf8");
+  const hljsSrc = fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "hljs.min.js"), "utf8");
+  const katexSrc = fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "katex.min.js"), "utf8");
+
+  function createMiniDomEnv({ failOnceFor = new Set(), mermaidMock = null } = {}) {
+    const createdAssets = [];
+    const headChildren = [];
+    const failedOnce = new Set();
+
+    function makeClassList(initial = []) {
+      const set = new Set(initial);
+      return {
+        add(...cls) {
+          for (const c of cls) set.add(c);
+        },
+        remove(...cls) {
+          for (const c of cls) set.delete(c);
+        },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (set.has(c)) set.delete(c);
+            else set.add(c);
+          } else if (force) {
+            set.add(c);
+          } else {
+            set.delete(c);
+          }
+        },
+        contains(c) {
+          return set.has(c);
+        },
+        toArray() {
+          return Array.from(set);
+        },
+      };
+    }
+
+    function makeElement(tagName) {
+      const listeners = new Map();
+      const attrs = new Map();
+      const el = {
+        tagName: tagName.toUpperCase(),
+        src: "",
+        href: "",
+        rel: "",
+        async: false,
+        parentNode: null,
+        isConnected: true,
+        sheet: null,
+        classList: makeClassList(),
+        setAttribute(k, v) {
+          attrs.set(k, String(v));
+        },
+        getAttribute(k) {
+          return attrs.has(k) ? attrs.get(k) : null;
+        },
+        removeAttribute(k) {
+          attrs.delete(k);
+        },
+        addEventListener(evt, fn) {
+          if (!listeners.has(evt)) listeners.set(evt, []);
+          listeners.get(evt).push(fn);
+        },
+        dispatch(evt) {
+          const fns = (listeners.get(evt) || []).slice();
+          listeners.delete(evt);
+          for (const fn of fns) fn();
+        },
+        remove() {
+          const idx = headChildren.indexOf(el);
+          if (idx !== -1) headChildren.splice(idx, 1);
+          el.parentNode = null;
+        },
+      };
+      return el;
+    }
+
+    const head = {
+      appendChild(el) {
+        el.parentNode = head;
+        headChildren.push(el);
+        scheduleAsset(el);
+        return el;
+      },
+      insertBefore(el) {
+        return head.appendChild(el);
+      },
+      querySelector(sel) {
+        if (sel.includes("katex-css")) {
+          return headChildren.find((c) => c.tagName === "LINK" && c.getAttribute("data-hugur-vendor") === "katex-css") || null;
+        }
+        return null;
+      },
+    };
+
+    const document = {
+      documentElement: { getAttribute: () => "dark" },
+      head,
+      body: { removeChild() {} },
+      getElementById: () => null,
+      querySelector(sel) {
+        const m = sel.match(/script\[data-hugur-vendor="([^"]+)"\]/);
+        if (m) {
+          return headChildren.find((c) => c.tagName === "SCRIPT" && c.getAttribute("data-hugur-vendor") === m[1]) || null;
+        }
+        return null;
+      },
+      createElement: makeElement,
+    };
+
+    const sandbox = { window: null, document, console, Promise, WeakSet, Map, Set, setTimeout };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(markdownCoreSrc, ctx);
+    vm.runInContext(richRenderSrc, ctx);
+
+    function scheduleAsset(el) {
+      const vendorKey = el.getAttribute("data-hugur-vendor");
+      createdAssets.push({ tag: el.tagName, vendorKey, src: el.src || el.href });
+      setTimeout(() => {
+        if (failOnceFor.has(vendorKey) && !failedOnce.has(vendorKey)) {
+          failedOnce.add(vendorKey);
+          el.dispatch("error");
+          return;
+        }
+        if (vendorKey === "hljs") {
+          vm.runInContext(hljsSrc, ctx);
+        } else if (vendorKey === "katex-js") {
+          vm.runInContext(katexSrc, ctx);
+        } else if (vendorKey === "katex-css") {
+          el.sheet = {};
+        } else if (vendorKey === "mermaid") {
+          sandbox.mermaid = mermaidMock;
+        }
+        el.dispatch("load");
+      }, 5);
+    }
+
+    return {
+      sandbox,
+      RichRender: sandbox.HugurRichRender,
+      Core: sandbox.HugurMarkdownCore,
+      createdAssets,
+      makeClassList,
+    };
+  }
+
+  const mermaidInitCalls = [];
+  const mermaidRenderCalls = [];
+  const mockMermaid = {
+    initialize(cfg) {
+      mermaidInitCalls.push(cfg);
+    },
+    async render(id, src) {
+      mermaidRenderCalls.push({ id, src });
+      return { svg: `<svg data-id="${id}"><g>${src}</g></svg>` };
+    },
+  };
+
+  const env = createMiniDomEnv({
+    failOnceFor: new Set(["hljs", "mermaid"]),
+    mermaidMock: mockMermaid,
+  });
+
+  // 1) Highlight.js: first load fails -> promise cleared -> retry succeeds once with deduplication
+  await assert.rejects(() => env.RichRender._ensureHljsLoaded(), /Failed to load Highlight\.js/);
+  const codeEl = {
+    className: "language-python font-mono-target",
+    textContent: "def add(a, b):\n    return a + b",
+    innerHTML: "def add(a, b):\n    return a + b",
+    isConnected: true,
+    classList: env.makeClassList(["language-python", "font-mono-target"]),
+    closest: () => null,
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  const codeContainer = {
+    matches: () => false,
+    querySelectorAll(sel) {
+      if (sel.includes('code[class*="language-"]')) return [codeEl];
+      return [];
+    },
+  };
+  // Concurrent hydrateContainer calls should only inject one hljs script on retry
+  env.RichRender.hydrateContainer(codeContainer);
+  env.RichRender.hydrateContainer(codeContainer);
+  await env.RichRender._ensureHljsLoaded();
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(codeEl.classList.contains("hljs"), true);
+  assert.ok(codeEl.innerHTML.includes("hljs-keyword"));
+  assert.equal(
+    env.createdAssets.filter((a) => a.vendorKey === "hljs").length,
+    2,
+    "Expected 1 failed attempt + 1 deduplicated retry for hljs.min.js"
+  );
+
+  // 2) KaTeX: hydrates placeholder with trust:false and preserves click-to-copy metadata
+  const mathAttrs = new Map([
+    ["data-action", "copy-latex"],
+    ["data-latex", "\\href{javascript:alert(1)}{E = mc^2}"],
+    ["data-math-display", "false"],
+    ["data-math-pending", "true"],
+  ]);
+  const mathNode = {
+    innerHTML: "\\href{javascript:alert(1)}{E = mc^2}",
+    isConnected: true,
+    classList: env.makeClassList(["hugur-math", "hugur-math-inline", "hugur-math-pending"]),
+    getAttribute: (k) => (mathAttrs.has(k) ? mathAttrs.get(k) : null),
+    removeAttribute: (k) => mathAttrs.delete(k),
+    closest(sel) {
+      return sel === "[data-action='copy-latex']" ? mathNode : null;
+    },
+  };
+  const mathContainer = {
+    matches: () => false,
+    querySelectorAll(sel) {
+      if (sel === ".hugur-math" || sel.includes("data-math-pending")) return [mathNode];
+      return [];
+    },
+  };
+  env.RichRender.hydrateContainer(mathContainer);
+  env.RichRender.hydrateContainer(mathContainer);
+  await Promise.all([env.RichRender._ensureKatexCssLoaded(), env.RichRender._ensureKatexJsLoaded()]);
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(mathNode.classList.contains("hugur-math-pending"), false);
+  assert.equal(mathNode.getAttribute("data-math-pending"), null);
+  assert.ok(mathNode.innerHTML.includes('class="katex"'));
+  assert.equal(/<a\b/i.test(mathNode.innerHTML), false, "KaTeX trust:false must block executable anchor injection");
+  assert.equal(env.createdAssets.filter((a) => a.vendorKey === "katex-css").length, 1);
+  assert.equal(env.createdAssets.filter((a) => a.vendorKey === "katex-js").length, 1);
+
+  let copiedLatex = null;
+  assert.equal(env.RichRender.handleActionClick(mathNode, (val) => { copiedLatex = val; }), true);
+  assert.equal(copiedLatex, "\\href{javascript:alert(1)}{E = mc^2}");
+
+  // 3) Mermaid: first load fails cleanly (error banner + source view), retry succeeds with securityLevel: "strict"
+  const mermaidAttrs = new Map([
+    ["data-mermaid-rendered", "false"],
+    ["data-mermaid-view", "diagram"],
+    ["data-mermaid-zoom", "1"],
+  ]);
+  const targetEl = { innerHTML: "", querySelector: () => null };
+  const errEl = { textContent: "", classList: env.makeClassList(["hidden"]) };
+  const diagramView = { classList: env.makeClassList(["hidden"]) };
+  const sourceView = { classList: env.makeClassList([]) };
+  const wrapperEl = {
+    isConnected: true,
+    getAttribute: (k) => (mermaidAttrs.has(k) ? mermaidAttrs.get(k) : null),
+    setAttribute: (k, v) => mermaidAttrs.set(k, String(v)),
+    querySelector(sel) {
+      if (sel === ".mermaid-source-code") return { textContent: "graph TD\n  A --> B" };
+      if (sel === ".mermaid-render-target") return targetEl;
+      if (sel === ".mermaid-error-banner") return errEl;
+      if (sel === ".mermaid-diagram-view") return diagramView;
+      if (sel === ".mermaid-source-view") return sourceView;
+      return null;
+    },
+  };
+  const mermaidContainer = {
+    matches: () => false,
+    querySelectorAll(sel) {
+      if (sel === ".mermaid-block-wrapper") return [wrapperEl];
+      return [];
+    },
+  };
+
+  // First attempt fails (simulated offline) -> clean error banner + source view
+  env.RichRender.hydrateContainer(mermaidContainer);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(wrapperEl.getAttribute("data-mermaid-rendered"), "error");
+  assert.equal(wrapperEl.getAttribute("data-mermaid-view"), "source");
+  assert.equal(errEl.classList.contains("hidden"), false);
+
+  // Retry via theme re-hydration succeeds -> renders SVG with securityLevel: "strict"
+  env.RichRender.rehydrateForTheme(mermaidContainer);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(wrapperEl.getAttribute("data-mermaid-rendered"), "true");
+  assert.ok(targetEl.innerHTML.includes("<svg"));
+  assert.equal(mermaidInitCalls.length, 1);
+  assert.equal(mermaidInitCalls[0].securityLevel, "strict");
+  assert.equal(mermaidInitCalls[0].startOnLoad, false);
+  assert.equal(mermaidRenderCalls.length, 1);
+  assert.equal(
+    env.createdAssets.filter((a) => a.vendorKey === "mermaid").length,
+    2,
+    "Expected 1 failed attempt + 1 successful retry for mermaid.min.js"
+  );
+});
+
