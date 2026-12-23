@@ -63,6 +63,22 @@ updates:
           - "patch"
 
   - package-ecosystem: "npm"
+    directory: "/desktop/rich_bundle"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "javascript"
+    groups:
+      rich-bundle-minor-and-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "npm"
     directory: "/tools/stylelint"
     schedule:
       interval: "weekly"

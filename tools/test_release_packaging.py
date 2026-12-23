@@ -99,6 +99,22 @@ def _create_fake_repo(root: Path) -> None:
         root / "desktop" / "ui" / "assets" / "openui" / "openui-styles.css",
         b".openui{}",
     )
+    _write_bytes(
+        root / "desktop" / "ui" / "assets" / "vendor" / "hljs.min.js",
+        b"window.hljs={};",
+    )
+    _write_bytes(
+        root / "desktop" / "ui" / "assets" / "vendor" / "katex.min.js",
+        b"window.katex={};",
+    )
+    _write_bytes(
+        root / "desktop" / "ui" / "assets" / "vendor" / "katex.min.css",
+        b".katex{}",
+    )
+    _write_bytes(
+        root / "desktop" / "ui" / "assets" / "vendor" / "mermaid.min.js",
+        b"window.mermaid={};",
+    )
 
     # Research modules and all required research JSON data files
     _write_bytes(root / "research" / "hugur.py", b"print('hugur')\n")
@@ -182,6 +198,24 @@ class TestSharedArtifactManifest(unittest.TestCase):
 
         self.assertIn("bin/hugur.cmd", data["forbidden_paths"])
         self.assertIn("bin/pai.cmd", data["forbidden_paths"])
+
+        rich_vendor_assets = data["required_paths"].get("rich_vendor_assets", [])
+        expected_rich_vendor = [
+            "ui/assets/vendor/hljs.min.js",
+            "ui/assets/vendor/katex.min.js",
+            "ui/assets/vendor/katex.min.css",
+            "ui/assets/vendor/mermaid.min.js",
+            "assets/vendor/hljs.min.js",
+            "assets/vendor/katex.min.js",
+            "assets/vendor/katex.min.css",
+            "assets/vendor/mermaid.min.js",
+        ]
+        self.assertEqual(rich_vendor_assets, expected_rich_vendor)
+        for fname in ("hljs.min.js", "katex.min.js", "katex.min.css", "mermaid.min.js"):
+            self.assertTrue(
+                (REPO_ROOT / "desktop" / "ui" / "assets" / "vendor" / fname).is_file(),
+                f"Missing repo vendor asset: desktop/ui/assets/vendor/{fname}",
+            )
 
         # Built-in fallback in updater must remain synchronized with the manifest
         self.assertEqual(
@@ -447,6 +481,33 @@ class TestPackageReleaseFailClosed(unittest.TestCase):
                     )
             self.assertIn("openui-bundle.min.js", str(ctx.exception))
 
+    def test_fails_closed_when_rich_vendor_asset_missing_or_empty(self):
+        for fname in ("hljs.min.js", "katex.min.js", "katex.min.css", "mermaid.min.js"):
+            for mode in ("missing", "empty"):
+                with self.subTest(asset=fname, mode=mode):
+                    with tempfile.TemporaryDirectory() as td:
+                        fake_repo = Path(td) / "repo"
+                        out_dir = Path(td) / "dist"
+                        _create_fake_repo(fake_repo)
+                        target = (
+                            fake_repo / "desktop" / "ui" / "assets" / "vendor" / fname
+                        )
+                        if mode == "missing":
+                            target.unlink()
+                        else:
+                            target.write_bytes(b"")
+
+                        with patch(
+                            "packaging.build_launcher.build_launcher",
+                            side_effect=_fake_build_launcher,
+                        ):
+                            with self.assertRaises(FileNotFoundError) as ctx:
+                                pkg_mod.package_release(
+                                    "1.5.2", "stable", out_dir, repo_root=fake_repo
+                                )
+                        self.assertIn(fname, str(ctx.exception))
+                        self.assertIn("desktop/rich_bundle", str(ctx.exception))
+
     def test_fails_closed_on_native_launcher_compile_error_no_cmd_shim(self):
         with tempfile.TemporaryDirectory() as td:
             fake_repo = Path(td) / "repo"
@@ -577,6 +638,36 @@ class TestVerifyReleaseArchiveNegativeControls(unittest.TestCase):
                     for e in errors
                 ),
                 f"Expected empty artifact error, got: {errors}",
+            )
+
+    def test_rejects_missing_and_empty_rich_vendor_asset(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo, out_dir = self._build_valid_dist(td)
+            zpath = out_dir / "pai-payload-1.5.2-win-x64.zip"
+            _rewrite_zip_with_modification(
+                zpath,
+                drop={"ui/assets/vendor/mermaid.min.js"},
+                replace={"assets/vendor/katex.min.css": b""},
+            )
+            self._update_outer_digests(out_dir)
+
+            errors = ver_mod.verify_release_archives(
+                "1.5.2", out_dir, fake_repo / "packaging" / "release_artifacts.json"
+            )
+            self.assertTrue(
+                any(
+                    "missing required artifact: ui/assets/vendor/mermaid.min.js" in e
+                    for e in errors
+                ),
+                f"Expected missing mermaid.min.js error, got: {errors}",
+            )
+            self.assertTrue(
+                any(
+                    "required artifact is empty (0 bytes): assets/vendor/katex.min.css"
+                    in e
+                    for e in errors
+                ),
+                f"Expected empty katex.min.css error, got: {errors}",
             )
 
     def test_rejects_forbidden_cmd_shims(self):
