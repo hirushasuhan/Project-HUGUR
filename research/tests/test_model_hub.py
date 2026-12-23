@@ -468,6 +468,70 @@ class TestLocalGGUFIndexer(unittest.TestCase):
                 names = [m["name"] for m in indexer.list_indexed_models()]
                 self.assertEqual(names, ["valid-model-Q4_K_M"])
 
+    def test_indexer_shares_bundle_helper_and_skips_incomplete_split_bundles(
+        self,
+    ) -> None:
+        self.assertIs(model_hub.SHARD_RE, local_sidecars.GGUF_SHARD_RE)
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            watch_root = Path(td) / "watch"
+            watch_root.mkdir()
+            complete_dir = watch_root / "complete_bundle"
+            incomplete_dir = watch_root / "incomplete_bundle"
+            complete_dir.mkdir()
+            incomplete_dir.mkdir()
+
+            gguf_bytes = _make_minimal_gguf_bytes(name="SplitModel")
+            c1 = complete_dir / "Llama-3-70B-Q4_K_M-00001-of-00002.gguf"
+            c2 = complete_dir / "Llama-3-70B-Q4_K_M-00002-of-00002.gguf"
+            cmm = complete_dir / "mmproj-Llama-3-70B-f16.gguf"
+            c1.write_bytes(gguf_bytes)
+            c2.write_bytes(gguf_bytes + b"\x00" * 16)
+            cmm.write_bytes(gguf_bytes)
+
+            # Missing shard 2 of 3
+            (incomplete_dir / "Broken-70B-Q4_K_M-00001-of-00003.gguf").write_bytes(
+                gguf_bytes
+            )
+            (incomplete_dir / "Broken-70B-Q4_K_M-00003-of-00003.gguf").write_bytes(
+                gguf_bytes
+            )
+
+            indexer = model_hub.LocalGGUFIndexer()
+            res = indexer.add_watch_folder(str(watch_root), scan_now=True)
+            self.assertTrue(res["success"])
+            indexed = indexer.list_indexed_models(include_fit=False)
+            self.assertEqual(len(indexed), 1)
+            self.assertEqual(indexed[0]["name"], "Llama-3-70B-Q4_K_M")
+            self.assertEqual(indexed[0]["shard_count"], 2)
+            self.assertEqual(
+                indexed[0]["size_bytes"], c1.stat().st_size + c2.stat().st_size
+            )
+            self.assertEqual(Path(indexed[0]["mmproj_path"]).resolve(), cmm.resolve())
+
+            mgr = local_sidecars.SidecarRuntimeManager(
+                storage_root=Path(td) / "empty_storage",
+                external_gguf_roots=[complete_dir, incomplete_dir],
+            )
+            sidecar_models = mgr.list_installed_gguf_models()
+            self.assertEqual(len(sidecar_models), 1)
+            self.assertEqual(sidecar_models[0]["name"], indexed[0]["name"])
+            self.assertEqual(
+                Path(sidecar_models[0]["path"]).resolve(),
+                Path(indexed[0]["path"]).resolve(),
+            )
+            self.assertEqual(
+                sidecar_models[0]["shard_count"], indexed[0]["shard_count"]
+            )
+            self.assertEqual(sidecar_models[0]["size_bytes"], indexed[0]["size_bytes"])
+            self.assertEqual(
+                Path(sidecar_models[0]["mmproj_path"]).resolve(),
+                Path(indexed[0]["mmproj_path"]).resolve(),
+            )
+
     def test_list_indexed_models_include_fit_false_and_state_cache(self) -> None:
         with (
             tempfile.TemporaryDirectory() as td,
