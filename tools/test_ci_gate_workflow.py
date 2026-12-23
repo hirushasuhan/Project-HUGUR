@@ -321,6 +321,29 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
         self.assertIn("tools/test_check_ruleset_drift.py", self.workflow_text)
 
+    def test_pull_request_trigger_includes_label_events(self) -> None:
+        m = re.search(
+            r"^  pull_request:\s*\n(?P<body>(?:    .*\n)+)",
+            self.workflow_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            m, "on.pull_request trigger block missing from windows-ci.yml"
+        )
+        body = m.group("body")
+        types_match = re.search(r"^\s+types:\s*\[([^\]]+)\]", body, flags=re.MULTILINE)
+        self.assertIsNotNone(
+            types_match,
+            "on.pull_request must explicitly declare event types including labeled and unlabeled",
+        )
+        declared_types = [
+            item.strip() for item in types_match.group(1).split(",") if item.strip()
+        ]
+        self.assertEqual(
+            declared_types,
+            ["opened", "synchronize", "reopened", "labeled", "unlabeled"],
+        )
+
     def test_trust_root_guard_runs_from_base_ref_on_pull_requests(self) -> None:
         guard_block = extract_job_block(self.workflow_text, "trust-root-guard")
         self.assertIn(
