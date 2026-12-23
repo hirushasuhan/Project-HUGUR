@@ -5737,10 +5737,16 @@ function renderStructuredOutputValidationStatus(schemaText) {
     editorEl.classList.toggle("invalid", !result.valid);
     editorEl.setAttribute("aria-invalid", String(!result.valid));
   }
+  if (result.valid && typeof clearComposerValidationBanner === "function") {
+    clearComposerValidationBanner("structured_output_invalid");
+  }
   return result;
 }
 
-function ensureStructuredOutputValidBeforeSend(params) {
+function ensureStructuredOutputValidBeforeSend(params, options) {
+  const opts = options && typeof options === "object" ? options : {};
+  const openInspector = opts.openInspector !== false;
+  const silentToast = Boolean(opts.silentToast);
   const p = normalizeChatInferenceParams(params);
   const so = p.structured_output;
   if (!so || !so.enabled || so.mode !== "json_schema") {
@@ -5750,11 +5756,15 @@ function ensureStructuredOutputValidBeforeSend(params) {
   if (check.valid) {
     return { ok: true, params: p };
   }
-  setParamsInspectorOpen(true);
-  renderStructuredOutputValidationStatus(so.schema_text);
-  const editorEl = document.getElementById("chat-param-schema-editor");
-  editorEl?.focus();
-  if (typeof showToast === "function") {
+  if (openInspector) {
+    setParamsInspectorOpen(true);
+    renderStructuredOutputValidationStatus(so.schema_text);
+    const editorEl = document.getElementById("chat-param-schema-editor");
+    editorEl?.focus();
+  } else {
+    renderStructuredOutputValidationStatus(so.schema_text);
+  }
+  if (!silentToast && typeof showToast === "function") {
     showToast("Invalid JSON Schema — fix syntax errors or disable Structured Output before sending.", "error");
   }
   return { ok: false, error: check.message, params: p };
@@ -5781,6 +5791,13 @@ function updateParamsToggleIndicator(params) {
   }
   if (dot) {
     dot.classList.toggle("hidden", !hasOverrides);
+  }
+  const so = params && params.structured_output;
+  if ((!so || !so.enabled || so.mode !== "json_schema") && typeof clearComposerValidationBanner === "function") {
+    clearComposerValidationBanner("structured_output_invalid");
+  }
+  if (typeof syncCompareModeOptionsAndStatusBar === "function") {
+    syncCompareModeOptionsAndStatusBar();
   }
 }
 
@@ -7066,6 +7083,9 @@ function syncPresetFromSession(session, options = {}) {
   }
   updateActivePresetBadge();
   validateActivePresetResources();
+  if (typeof syncCompareModeOptionsAndStatusBar === "function") {
+    syncCompareModeOptionsAndStatusBar();
+  }
   if (!options.skipRepopulate && prevPresetId !== activePresetId && typeof populateModelSelectors === "function") {
     populateModelSelectors(availableModels || []);
   }
@@ -13294,7 +13314,7 @@ async function deleteChatFolder(folderId, options = {}) {
 
 function createNewChatSessionInFolder(folderId, render = true) {
   const folder = getFolderById(folderId);
-  createNewChatSession(false);
+  createNewChatSession(false, { ephemeral: false });
   const newSession = chatSessions.find((s) => s.id === activeSessionId) || chatSessions[0] || null;
   if (!newSession) return null;
   if (folder) {
@@ -15581,11 +15601,6 @@ function setupChat() {
     const prompt = chatInput.value.trim();
     if (!prompt && currentChatAttachments.length === 0 && activeRagCollectionIds.length === 0) return;
 
-    const structuredCheck = ensureStructuredOutputValidBeforeSend(getActiveSessionInferenceParams());
-    if (!structuredCheck.ok) {
-      return;
-    }
-
     // Intercept client-side interactive slash commands
     const lowerPrompt = prompt.toLowerCase();
     if (lowerPrompt === "/clear") {
@@ -15782,6 +15797,14 @@ function setupChat() {
       return;
     }
 
+    const preSendCheck =
+      typeof validateBeforeChatSubmit === "function"
+        ? validateBeforeChatSubmit({ isTeam })
+        : { ok: true };
+    if (!preSendCheck.ok) {
+      return;
+    }
+
     const promptToSend = prompt || "Please analyze and summarize the attached document(s).";
     const sentAttachments = [...currentChatAttachments];
     // Keep pinned document attachments active across turns; clear one-shot images only
@@ -15833,11 +15856,6 @@ function setupChat() {
     renderChatHistorySidebar();
 
     if (compareMode && !isTeam) {
-      if (compareModels.length < COMPARE_MIN_MODELS) {
-        showToast("Select 2 to 4 models in the model picker to compare.", "warning", "Compare Mode");
-        if (typeof openCustomModelMenu === "function") openCustomModelMenu({ focusMode: "initial" });
-        return;
-      }
       await dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord);
       return;
     }
@@ -16219,59 +16237,88 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     pendingJobInfo.responseFormat = activeInfParams.response_format || null;
     const targetSessionObj = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === targetSessionId) : null;
     const isEphemeralSession = Boolean(targetSessionObj && targetSessionObj.ephemeral);
-    const payload = {
-      prompt: promptToSend,
-      model: activeModel,
-      session_id: targetSessionId,
-      project_path: activeProjectPath,
-      is_team_mode: isTeam || trimmedLower.startsWith("/swarm"),
-      is_deep_think: isDeepThink,
-      is_council_mode: isCouncil,
-      pc_control_mode: isPcControl,
-      ui_mode: uiModeVal,
-      client_surface: "desktop_studio",
-      attachments: sentAttachments,
-      temperature: activeInfParams.temperature,
-      top_p: activeInfParams.top_p,
-      max_tokens: activeInfParams.max_tokens,
-      num_ctx: activeInfParams.num_ctx,
-      custom_system_prompt: activeInfParams.custom_system_prompt,
-      response_format: activeInfParams.response_format,
-      collection_ids: [...activeRagCollectionIds],
-    };
-    if (activePresetId) {
-      payload.preset_id = activePresetId;
-      const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
-      if (presetObj) {
-        const defaultParams = typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object" && DEFAULT_CHAT_INFERENCE_PARAMS
-          ? DEFAULT_CHAT_INFERENCE_PARAMS
-          : { temperature: 0.3, top_p: 0.9, max_tokens: null };
-        if (payload.temperature === defaultParams.temperature && presetObj.temperature !== undefined && presetObj.temperature !== null) {
-          payload.temperature = presetObj.temperature;
-        }
-        if (payload.top_p === defaultParams.top_p && presetObj.top_p !== undefined && presetObj.top_p !== null) {
-          payload.top_p = presetObj.top_p;
-        }
-        if ((payload.max_tokens === null || payload.max_tokens === undefined) && presetObj.max_tokens !== undefined && presetObj.max_tokens !== null) {
-          payload.max_tokens = presetObj.max_tokens;
-        }
-      }
-    }
-    if (!omitClientHistory) {
-      payload.history = effectiveHistory;
-    }
-    if (isEphemeralSession) {
-      payload.ephemeral = true;
-    }
-    if (dagOptions.hasExplicitParent) {
-      payload.parent_turn_id = dagOptions.parentTurnId ?? null;
-    }
-    if (dagOptions.topicId) {
-      payload.topic_id = dagOptions.topicId;
-    }
-    if (dagOptions.regenerate) {
-      payload.regenerate = true;
-    }
+    const payload =
+      typeof buildChatSubmitPayload === "function"
+        ? buildChatSubmitPayload({
+            prompt: promptToSend,
+            model: activeModel,
+            sessionId: targetSessionId,
+            projectPath: activeProjectPath,
+            isTeam,
+            compareMode: false,
+            isDeepThink,
+            isCouncil,
+            isPcControl,
+            uiMode: uiModeVal,
+            attachments: sentAttachments,
+            inferenceParams: activeInfParams,
+            collectionIds: [...activeRagCollectionIds],
+            presetId: activePresetId,
+            presetObj: typeof getActivePresetObject === "function" ? getActivePresetObject() : null,
+            includeHistory: !omitClientHistory,
+            history: effectiveHistory,
+            isEphemeral: isEphemeralSession,
+            hasExplicitParent: Boolean(dagOptions.hasExplicitParent),
+            parentTurnId: dagOptions.parentTurnId ?? null,
+            topicId: dagOptions.topicId || "",
+            regenerate: Boolean(dagOptions.regenerate),
+          })
+        : (() => {
+            const fallbackPayload = {
+              prompt: promptToSend,
+              model: activeModel,
+              session_id: targetSessionId,
+              project_path: activeProjectPath,
+              is_team_mode: isTeam || trimmedLower.startsWith("/swarm"),
+              is_deep_think: isDeepThink,
+              is_council_mode: isCouncil,
+              pc_control_mode: isPcControl,
+              ui_mode: uiModeVal,
+              client_surface: "desktop_studio",
+              attachments: sentAttachments,
+              temperature: activeInfParams.temperature,
+              top_p: activeInfParams.top_p,
+              max_tokens: activeInfParams.max_tokens,
+              num_ctx: activeInfParams.num_ctx,
+              custom_system_prompt: activeInfParams.custom_system_prompt,
+              response_format: activeInfParams.response_format,
+              collection_ids: [...activeRagCollectionIds],
+            };
+            if (activePresetId) {
+              fallbackPayload.preset_id = activePresetId;
+              const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+              if (presetObj) {
+                const defaultParams = typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object" && DEFAULT_CHAT_INFERENCE_PARAMS
+                  ? DEFAULT_CHAT_INFERENCE_PARAMS
+                  : { temperature: 0.3, top_p: 0.9, max_tokens: null };
+                if (fallbackPayload.temperature === defaultParams.temperature && presetObj.temperature !== undefined && presetObj.temperature !== null) {
+                  fallbackPayload.temperature = presetObj.temperature;
+                }
+                if (fallbackPayload.top_p === defaultParams.top_p && presetObj.top_p !== undefined && presetObj.top_p !== null) {
+                  fallbackPayload.top_p = presetObj.top_p;
+                }
+                if ((fallbackPayload.max_tokens === null || fallbackPayload.max_tokens === undefined) && presetObj.max_tokens !== undefined && presetObj.max_tokens !== null) {
+                  fallbackPayload.max_tokens = presetObj.max_tokens;
+                }
+              }
+            }
+            if (!omitClientHistory) {
+              fallbackPayload.history = effectiveHistory;
+            }
+            if (isEphemeralSession) {
+              fallbackPayload.ephemeral = true;
+            }
+            if (dagOptions.hasExplicitParent) {
+              fallbackPayload.parent_turn_id = dagOptions.parentTurnId ?? null;
+            }
+            if (dagOptions.topicId) {
+              fallbackPayload.topic_id = dagOptions.topicId;
+            }
+            if (dagOptions.regenerate) {
+              fallbackPayload.regenerate = true;
+            }
+            return fallbackPayload;
+          })();
 
     const serializedPayload = JSON.stringify(payload);
     let isAsync = false;
@@ -32314,6 +32361,9 @@ function syncChatOptionsUI() {
     badge.textContent = String(activeModes.length);
     badge.classList.toggle("hidden", activeModes.length === 0);
   }
+  if (typeof syncCompareModeOptionsAndStatusBar === "function") {
+    syncCompareModeOptionsAndStatusBar();
+  }
 }
 
 function setupChatOptionsPopover() {
@@ -32347,7 +32397,7 @@ function setupChatOptionsPopover() {
     });
   }
 
-  ["chk-deep-think-mode", "chk-chat-council-mode"].forEach((id) => {
+  ["chk-deep-think-mode", "chk-chat-council-mode", "chk-pc-control-mode"].forEach((id) => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener("change", () => syncChatOptionsUI());
@@ -44588,6 +44638,402 @@ function _collectConcreteAvailableModels() {
   return out;
 }
 
+let _activeComposerValidationCode = "";
+let _activeComposerValidationAction = null;
+
+function clearComposerValidationBanner(expectedCode) {
+  if (expectedCode && _activeComposerValidationCode && _activeComposerValidationCode !== expectedCode) {
+    return;
+  }
+  _activeComposerValidationCode = "";
+  _activeComposerValidationAction = null;
+  const banner = document.getElementById("composer-validation-banner");
+  const textEl = document.getElementById("composer-validation-banner-text");
+  const actionBtn = document.getElementById("btn-composer-validation-action");
+  if (banner) {
+    banner.classList.add("hidden");
+    banner.removeAttribute("data-validation-code");
+  }
+  if (textEl) {
+    textEl.textContent = "";
+  }
+  if (actionBtn) {
+    actionBtn.textContent = "";
+    actionBtn.classList.add("hidden");
+  }
+}
+
+function showComposerValidationBanner({ code = "", message = "", actionLabel = "", onAction = null } = {}) {
+  const banner = document.getElementById("composer-validation-banner");
+  const textEl = document.getElementById("composer-validation-banner-text");
+  const actionBtn = document.getElementById("btn-composer-validation-action");
+  const dismissBtn = document.getElementById("btn-composer-validation-dismiss");
+
+  _activeComposerValidationCode = String(code || "");
+  _activeComposerValidationAction = typeof onAction === "function" ? onAction : null;
+
+  if (textEl) {
+    textEl.textContent = String(message || "");
+  }
+  if (actionBtn) {
+    if (!actionBtn._boundValidationAction) {
+      actionBtn._boundValidationAction = true;
+      actionBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (typeof _activeComposerValidationAction === "function") {
+          _activeComposerValidationAction();
+        }
+      });
+    }
+    if (actionLabel && typeof onAction === "function") {
+      actionBtn.textContent = String(actionLabel);
+      actionBtn.classList.remove("hidden");
+    } else {
+      actionBtn.textContent = "";
+      actionBtn.classList.add("hidden");
+    }
+  }
+  if (dismissBtn && !dismissBtn._boundValidationDismiss) {
+    dismissBtn._boundValidationDismiss = true;
+    dismissBtn.addEventListener("click", (e) => {
+      e.preventDefault();
+      clearComposerValidationBanner();
+    });
+  }
+  if (banner) {
+    if (code) {
+      banner.setAttribute("data-validation-code", String(code));
+    } else {
+      banner.removeAttribute("data-validation-code");
+    }
+    banner.classList.remove("hidden");
+  }
+}
+
+function validateBeforeChatSubmit({ isTeam = false } = {}) {
+  const minModels = typeof COMPARE_MIN_MODELS === "number" ? COMPARE_MIN_MODELS : 2;
+  const maxModels = typeof COMPARE_MAX_MODELS === "number" ? COMPARE_MAX_MODELS : 4;
+  if (compareMode && !isTeam) {
+    const selectedCount = Array.isArray(compareModels) ? compareModels.length : 0;
+    if (selectedCount < minModels) {
+      const msg = `Compare Mode requires ${minModels} to ${maxModels} selected models (currently ${selectedCount}).`;
+      showComposerValidationBanner({
+        code: "compare_min_models",
+        message: msg,
+        actionLabel: "Select Models",
+        onAction: () => {
+          if (typeof openCustomModelMenu === "function") {
+            openCustomModelMenu({ focusMode: "initial" });
+          }
+        },
+      });
+      return { ok: false, code: "compare_min_models", message: msg };
+    }
+  }
+
+  const activeInfParams =
+    typeof getActiveSessionInferenceParams === "function"
+      ? getActiveSessionInferenceParams()
+      : null;
+  const structuredGuard =
+    typeof ensureStructuredOutputValidBeforeSend === "function"
+      ? ensureStructuredOutputValidBeforeSend(activeInfParams, {
+          openInspector: false,
+          silentToast: true,
+        })
+      : { ok: true, params: activeInfParams };
+  if (!structuredGuard.ok) {
+    const detail = structuredGuard.error || "Fix syntax errors or disable Structured Output before sending.";
+    const msg = `Invalid JSON Schema: ${detail}`;
+    const schemaText =
+      structuredGuard.params &&
+      structuredGuard.params.structured_output &&
+      typeof structuredGuard.params.structured_output.schema_text === "string"
+        ? structuredGuard.params.structured_output.schema_text
+        : "";
+    showComposerValidationBanner({
+      code: "structured_output_invalid",
+      message: msg,
+      actionLabel: "Fix JSON Schema",
+      onAction: () => {
+        if (typeof setParamsInspectorOpen === "function") {
+          setParamsInspectorOpen(true);
+        }
+        if (typeof renderStructuredOutputValidationStatus === "function") {
+          renderStructuredOutputValidationStatus(schemaText);
+        }
+        const editorEl = document.getElementById("chat-param-schema-editor");
+        editorEl?.focus();
+      },
+    });
+    return { ok: false, code: "structured_output_invalid", message: msg };
+  }
+
+  clearComposerValidationBanner();
+  return { ok: true, activeInfParams };
+}
+
+function buildChatSubmitPayload(options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
+  const promptText = String(opts.prompt ?? "");
+  const trimmedLower = promptText.trim().toLowerCase();
+  const isCompare = Boolean(opts.compareMode);
+  const isTeam = !isCompare && Boolean(opts.isTeam || trimmedLower.startsWith("/swarm"));
+
+  const chkDeepThinkMode = document.getElementById("chk-deep-think-mode");
+  const chkCouncilMode = document.getElementById("chk-chat-council-mode");
+  const chkPcControlMode = document.getElementById("chk-pc-control-mode");
+
+  const resolvedDeepThink =
+    typeof opts.isDeepThink === "boolean"
+      ? opts.isDeepThink
+      : Boolean(
+          (chkDeepThinkMode && chkDeepThinkMode.checked) ||
+            trimmedLower.startsWith("/deep") ||
+            trimmedLower.startsWith("/tot") ||
+            (!isCompare && trimmedLower.startsWith("/swarm"))
+        );
+  const resolvedCouncil = isCompare
+    ? false
+    : typeof opts.isCouncil === "boolean"
+      ? opts.isCouncil
+      : Boolean((chkCouncilMode && chkCouncilMode.checked) || trimmedLower.startsWith("/council"));
+  const resolvedPcControl = isCompare
+    ? false
+    : typeof opts.isPcControl === "boolean"
+      ? opts.isPcControl
+      : Boolean(chkPcControlMode && chkPcControlMode.checked);
+
+  const uiModeSelect = document.getElementById("select-openui-mode");
+  const uiModeVal =
+    opts.uiMode ||
+    (uiModeSelect && uiModeSelect.value) ||
+    (typeof localStorage !== "undefined" && localStorage.getItem("hugur_openui_mode")) ||
+    "auto";
+
+  const activeInfParams =
+    opts.inferenceParams ||
+    (typeof getActiveSessionInferenceParams === "function"
+      ? getActiveSessionInferenceParams()
+      : {
+          temperature: 0.3,
+          top_p: 0.9,
+          max_tokens: null,
+          num_ctx: null,
+          custom_system_prompt: "",
+          response_format: null,
+        });
+
+  const resolvedSessionId = opts.sessionId ?? (typeof activeSessionId !== "undefined" ? activeSessionId : "");
+  const resolvedProjectPath = opts.projectPath ?? (typeof activeProjectPath !== "undefined" ? activeProjectPath : "");
+  const resolvedCollectionIds = Array.isArray(opts.collectionIds)
+    ? [...opts.collectionIds]
+    : typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)
+      ? [...activeRagCollectionIds]
+      : [];
+
+  const payload = {
+    prompt: promptText,
+    model: opts.model ?? (typeof activeModel !== "undefined" ? activeModel : "auto"),
+    session_id: resolvedSessionId,
+    project_path: resolvedProjectPath,
+    is_team_mode: isTeam,
+    is_deep_think: resolvedDeepThink,
+    is_council_mode: resolvedCouncil,
+    pc_control_mode: resolvedPcControl,
+    ui_mode: uiModeVal,
+    client_surface: "desktop_studio",
+    attachments: Array.isArray(opts.attachments) ? opts.attachments : [],
+    temperature: activeInfParams.temperature,
+    top_p: activeInfParams.top_p,
+    max_tokens: activeInfParams.max_tokens,
+    num_ctx: activeInfParams.num_ctx,
+    custom_system_prompt: activeInfParams.custom_system_prompt,
+    response_format: activeInfParams.response_format ?? null,
+    collection_ids: resolvedCollectionIds,
+  };
+
+  if (Array.isArray(opts.models) && opts.models.length > 0) {
+    payload.models = [...opts.models];
+  }
+
+  const resolvedPresetId =
+    opts.presetId !== undefined
+      ? opts.presetId
+      : typeof activePresetId !== "undefined"
+        ? activePresetId
+        : "";
+  if (resolvedPresetId) {
+    payload.preset_id = resolvedPresetId;
+    const presetObj =
+      opts.presetObj !== undefined
+        ? opts.presetObj
+        : typeof getActivePresetObject === "function"
+          ? getActivePresetObject()
+          : null;
+    if (presetObj) {
+      const defaultParams =
+        typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object" && DEFAULT_CHAT_INFERENCE_PARAMS
+          ? DEFAULT_CHAT_INFERENCE_PARAMS
+          : { temperature: 0.3, top_p: 0.9, max_tokens: null };
+      if (
+        payload.temperature === defaultParams.temperature &&
+        presetObj.temperature !== undefined &&
+        presetObj.temperature !== null
+      ) {
+        payload.temperature = presetObj.temperature;
+      }
+      if (
+        payload.top_p === defaultParams.top_p &&
+        presetObj.top_p !== undefined &&
+        presetObj.top_p !== null
+      ) {
+        payload.top_p = presetObj.top_p;
+      }
+      if (
+        (payload.max_tokens === null || payload.max_tokens === undefined) &&
+        presetObj.max_tokens !== undefined &&
+        presetObj.max_tokens !== null
+      ) {
+        payload.max_tokens = presetObj.max_tokens;
+      }
+    }
+  }
+
+  if (opts.includeHistory) {
+    payload.history = Array.isArray(opts.history) ? opts.history : [];
+  }
+
+  const resolvedEphemeral =
+    typeof opts.isEphemeral === "boolean"
+      ? opts.isEphemeral
+      : typeof isTemporarySession === "function"
+        ? isTemporarySession(resolvedSessionId)
+        : false;
+  if (resolvedEphemeral) {
+    payload.ephemeral = true;
+  }
+
+  if (opts.hasExplicitParent) {
+    payload.parent_turn_id = opts.parentTurnId ?? null;
+  }
+  if (opts.topicId) {
+    payload.topic_id = opts.topicId;
+  }
+  if (opts.compareGroupId) {
+    payload.compare_group_id = opts.compareGroupId;
+  }
+  if (opts.regenerate) {
+    payload.regenerate = true;
+  }
+
+  return payload;
+}
+
+function syncCompareModeOptionsAndStatusBar() {
+  const isCompare = Boolean(typeof compareMode !== "undefined" && compareMode);
+  const pausedToggles = [
+    {
+      inputId: "chk-chat-council-mode",
+      labelId: "label-chat-council-mode",
+      pausedTitle: "Model Council is paused while Compare Mode is active.",
+    },
+    {
+      inputId: "chk-pc-control-mode",
+      labelId: "label-pc-control-mode",
+      pausedTitle: "PC Control is paused while Compare Mode is active to prevent concurrent desktop input conflicts.",
+    },
+  ];
+
+  pausedToggles.forEach(({ inputId, labelId, pausedTitle }) => {
+    const input = document.getElementById(inputId);
+    const label = document.getElementById(labelId);
+    if (label && label.dataset && label.dataset.defaultTitle === undefined) {
+      label.dataset.defaultTitle = label.getAttribute("title") || "";
+    }
+    if (input) {
+      input.disabled = isCompare;
+      if (isCompare) {
+        input.setAttribute("aria-disabled", "true");
+      } else {
+        input.removeAttribute("aria-disabled");
+      }
+    }
+    if (label) {
+      label.classList.toggle("is-compare-paused", isCompare);
+      if (isCompare) {
+        label.setAttribute("title", pausedTitle);
+      } else if (label.dataset && label.dataset.defaultTitle !== undefined) {
+        label.setAttribute("title", label.dataset.defaultTitle);
+      }
+    }
+  });
+
+  const statusBar = document.getElementById("composer-compare-status-bar");
+  const statusLabel = document.getElementById("composer-compare-status-label");
+  const chipsEl = document.getElementById("composer-compare-status-chips");
+  if (!statusBar || !chipsEl) return;
+
+  if (!isCompare) {
+    statusBar.classList.add("hidden");
+    chipsEl.textContent = "";
+    return;
+  }
+
+  const selectedCount = Array.isArray(compareModels) ? compareModels.length : 0;
+  const maxModels = typeof COMPARE_MAX_MODELS === "number" ? COMPARE_MAX_MODELS : 4;
+  if (statusLabel) {
+    statusLabel.textContent = `Compare (${selectedCount}/${maxModels})`;
+  }
+
+  chipsEl.textContent = "";
+  const appendChip = (text, variant, titleText) => {
+    const chip = document.createElement("span");
+    chip.className = `composer-compare-chip ${variant}`;
+    chip.textContent = text;
+    if (titleText) {
+      chip.setAttribute("title", titleText);
+    }
+    chipsEl.appendChild(chip);
+  };
+
+  const chkDeepThink = document.getElementById("chk-deep-think-mode");
+  if (chkDeepThink && chkDeepThink.checked) {
+    appendChip("Deep Think · Forwarded", "is-forwarded", "Deep Think is forwarded to each compared model.");
+  }
+
+  const activeInfParams =
+    typeof getActiveSessionInferenceParams === "function"
+      ? getActiveSessionInferenceParams()
+      : null;
+  if (
+    activeInfParams &&
+    (activeInfParams.response_format ||
+      (activeInfParams.structured_output && activeInfParams.structured_output.enabled))
+  ) {
+    appendChip("Structured Output · Forwarded", "is-forwarded", "Structured Output schema/format is forwarded to each compared model.");
+  }
+
+  const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+  if (typeof activePresetId !== "undefined" && activePresetId) {
+    const presetName = presetObj && presetObj.name ? presetObj.name : activePresetId;
+    appendChip(`Preset: ${presetName} · Forwarded`, "is-forwarded", "Active preset and parameter overrides are forwarded to each compared model.");
+  }
+
+  appendChip(
+    "Model Council · Paused",
+    "is-paused",
+    "Model Council is paused while Compare Mode is active."
+  );
+  appendChip(
+    "PC Control · Paused",
+    "is-paused",
+    "PC Control is paused while Compare Mode is active to prevent concurrent desktop input conflicts."
+  );
+
+  statusBar.classList.remove("hidden");
+}
+
 function syncCompareModeUi() {
   const toggleBtn = document.getElementById("btn-compare-mode-toggle");
   const toggleLabel = document.getElementById("compare-mode-toggle-label");
@@ -44605,6 +45051,11 @@ function syncCompareModeUi() {
       toggleLabel.textContent = "Compare";
     }
   }
+  const minModels = typeof COMPARE_MIN_MODELS === "number" ? COMPARE_MIN_MODELS : 2;
+  if (!compareMode || (Array.isArray(compareModels) && compareModels.length >= minModels)) {
+    clearComposerValidationBanner("compare_min_models");
+  }
+  syncCompareModeOptionsAndStatusBar();
   if (typeof updateUnifiedHeaderTrigger === "function") {
     updateUnifiedHeaderTrigger();
   }
@@ -44909,6 +45360,7 @@ function createCompareTurnCardElement({
   topicId,
   sessionId,
   prompt,
+  attachments = [],
   columns,
   selectedTurnId = "",
   mergedCouncilResult = null,
@@ -44931,6 +45383,7 @@ function createCompareTurnCardElement({
     topicId: topicId || "",
     sessionId: sessionId || activeSessionId,
     prompt: prompt || "",
+    attachments: Array.isArray(attachments) ? [...attachments] : [],
     selectedTurnId: selectedTurnId || "",
     activeTabIndex: 0,
     isTabView: false,
@@ -45129,6 +45582,7 @@ async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsg
     topicId: activeDagState?.activeTopicId || "",
     sessionId: targetSessionId,
     prompt: promptToSend,
+    attachments: sentAttachments,
     columns: modelsToCompare.map((m) => ({
       model: m,
       status: "running",
@@ -45146,33 +45600,17 @@ async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsg
     }
   }
 
-  const uiModeSelect = document.getElementById("select-openui-mode");
-  const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
-  const activeInfParams = getActiveSessionInferenceParams();
-  const payload = {
+  const payload = buildChatSubmitPayload({
     prompt: promptToSend,
     model: modelsToCompare[0],
     models: modelsToCompare,
-    history: effectiveHistory,
-    session_id: targetSessionId,
-    project_path: activeProjectPath,
-    is_team_mode: false,
-    is_deep_think: false,
-    is_council_mode: false,
-    pc_control_mode: false,
-    ui_mode: uiModeVal,
-    client_surface: "desktop_studio",
+    sessionId: targetSessionId,
+    projectPath: activeProjectPath,
+    compareMode: true,
     attachments: sentAttachments,
-    temperature: activeInfParams.temperature,
-    top_p: activeInfParams.top_p,
-    max_tokens: activeInfParams.max_tokens,
-    num_ctx: activeInfParams.num_ctx,
-    custom_system_prompt: activeInfParams.custom_system_prompt,
-    collection_ids: [...activeRagCollectionIds],
-  };
-  if (typeof isTemporarySession === "function" && isTemporarySession(targetSessionId)) {
-    payload.ephemeral = true;
-  }
+    includeHistory: true,
+    history: effectiveHistory,
+  });
 
   try {
     const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
@@ -45398,20 +45836,20 @@ async function retryCompareColumn(cardEl, colIdx) {
   col.startTime = Date.now();
   _applyCompareColumnUiState(cardEl, colIdx);
 
-  const payload = {
+  const payload = buildChatSubmitPayload({
     prompt: state.prompt,
     model: col.model,
-    session_id: state.sessionId || activeSessionId,
-    project_path: activeProjectPath,
-    parent_turn_id: state.userTurnId || null,
-    topic_id: state.topicId || "",
-    compare_group_id: state.compareGroupId || "",
+    sessionId: state.sessionId || activeSessionId,
+    projectPath: activeProjectPath,
+    compareMode: true,
+    attachments: Array.isArray(state.attachments) ? state.attachments : [],
+    includeHistory: false,
+    hasExplicitParent: true,
+    parentTurnId: state.userTurnId || null,
+    topicId: state.topicId || "",
+    compareGroupId: state.compareGroupId || "",
     regenerate: Boolean(state.userTurnId),
-    is_council_mode: false,
-  };
-  if (typeof isTemporarySession === "function" && isTemporarySession(payload.session_id)) {
-    payload.ephemeral = true;
-  }
+  });
 
   try {
     const res = await fetch(`${API_BASE}/api/chat/submit`, {

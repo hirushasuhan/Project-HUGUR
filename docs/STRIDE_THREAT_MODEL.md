@@ -788,6 +788,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
 
+### T145 — Concurrent PC Control in Compare Mode, pre-send validation banner XSS, and silent Compare/Folder state divergence (B1/B6/B7)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `POST /api/chat/submit` retains existing loopback `Host`/`Origin` validation, workspace policy checks, and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
+- **Tampering:** Pre-send validation failures (`validateBeforeChatSubmit`) now abort before mutating composer text, one-shot attachments, session history, or DOM state; `#composer-validation-banner` and `#composer-compare-status-bar` render untrusted schema error text and preset names strictly via `textContent` under `script-src 'self'` CSP, preventing DOM injection.
+- **Repudiation:** Active forwarded settings (`Deep Think`, `Structured Output`, `Preset`) and paused modes (`Model Council`, `PC Control`) are surfaced explicitly in `#composer-compare-status-bar` above `#chat-form`, and incompatible Chat Options toggles are disabled with explanatory tooltips while Compare Mode is active; folder chats explicitly persist (`ephemeral: false`) instead of silently disappearing under Temporary Chat by Default.
+- **Information disclosure:** No new HTTP routes, external egress, or telemetry channels are introduced; standalone temporary chats created outside folders continue to honor Temporary Chat by Default (`ephemeral: true`).
+- **Denial of service:** Both `buildChatSubmitPayload` (`desktop/ui/app.js`) and `PAIBridgeHandler._handle_chat_compare_submit` (`desktop/bridge_server.py`) force `is_council_mode` and `pc_control_mode` to `false` for every Compare Mode worker so parallel workers cannot fight over mouse/keyboard automation or spawn nested council fan-out.
+- **Elevation of privilege:** Backend enforcement of `model_body["pc_control_mode"] = False` in `_handle_chat_compare_submit` ensures direct loopback API callers cannot bypass UI toggle disabling to invoke concurrent desktop automation across multiple compare workers; forwarded `preset_id` and `response_format` continue through `_execute_chat_pipeline_sync` with existing preset allowlist and schema bounds (`T141`).
+
+Residual: authenticated local processes holding `X-PAI-Token` can still invoke single-model `POST /api/chat/submit` with `pc_control_mode: true` subject to existing HITL and capability checks (`B1`/`B6`). Verified by `tests/test_chat_validation_compare_folder_persistence.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

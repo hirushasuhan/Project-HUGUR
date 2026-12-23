@@ -29535,6 +29535,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             model_body["topic_id"] = resolved_topic_id
             model_body["compare_group_id"] = compare_group_id
             model_body["is_council_mode"] = False
+            model_body["pc_control_mode"] = False
             if is_ephemeral:
                 model_body["ephemeral"] = True
 
