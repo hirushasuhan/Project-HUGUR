@@ -701,6 +701,22 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
             "mcp_server_names": [],
         }
 
+        presets_store = [dict(xss_preset)]
+        prompts_store = [
+            {
+                "id": "prompt_sec_01",
+                "command": "/review-sec",
+                "title": "Security Review",
+                "description": "Audit code for security flaws",
+                "content": "Audit {{selection}} for security vulnerabilities.",
+                "category": "Engineering",
+                "scope": "global",
+                "tags": [],
+            }
+        ]
+        delete_preset_calls = []
+        delete_prompt_calls = []
+
         class _PresetUIHandler(SimpleHTTPRequestHandler):
             def __init__(self, *args, **kwargs):
                 super().__init__(*args, directory=str(ui_dir), **kwargs)
@@ -719,7 +735,7 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
             def do_GET(self):
                 path = self.path.split("?", 1)[0]
                 if path == "/api/presets":
-                    return self._send_json({"success": True, "presets": [xss_preset]})
+                    return self._send_json({"success": True, "presets": presets_store})
                 if path == "/api/models":
                     return self._send_json(
                         {
@@ -730,7 +746,11 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                     )
                 if path == "/api/prompts":
                     return self._send_json(
-                        {"success": True, "prompts": [], "user_name": "Tester"}
+                        {
+                            "success": True,
+                            "prompts": prompts_store,
+                            "user_name": "Tester",
+                        }
                     )
                 if path == "/api/rag/collections":
                     return self._send_json({"success": True, "collections": []})
@@ -744,10 +764,32 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                     return self._send_json({"success": True})
                 return super().do_GET()
 
+            def do_DELETE(self):
+                path = self.path.split("?", 1)[0]
+                if path.startswith("/api/presets/"):
+                    preset_id = path.split("/api/presets/", 1)[1]
+                    delete_preset_calls.append(preset_id)
+                    presets_store[:] = [
+                        p for p in presets_store if p.get("id") != preset_id
+                    ]
+                    return self._send_json({"success": True})
+                return self._send_json({"success": True})
+
             def do_POST(self):
+                path = self.path.split("?", 1)[0]
                 length = int(self.headers.get("Content-Length", "0") or "0")
-                if length > 0:
-                    self.rfile.read(length)
+                raw_body = self.rfile.read(length) if length > 0 else b""
+                if path == "/api/prompts/delete":
+                    payload = json.loads(raw_body.decode("utf-8") or "{}")
+                    delete_prompt_calls.append(payload)
+                    target_id = payload.get("id")
+                    target_cmd = payload.get("command")
+                    prompts_store[:] = [
+                        t
+                        for t in prompts_store
+                        if t.get("id") != target_id and t.get("command") != target_cmd
+                    ]
+                    return self._send_json({"success": True})
                 return self._send_json({"success": True})
 
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), _PresetUIHandler)
@@ -868,6 +910,182 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                             "el => el.classList.contains('collapsed')"
                         ),
                         "Opening prompts drawer must collapse preset editor drawer",
+                    )
+
+                    # 4. Preset deletion requires confirmation (cancel -> no delete, confirm -> deletes)
+                    if page.locator("#chat-active-preset-badge").evaluate(
+                        "el => el.classList.contains('hidden')"
+                    ):
+                        page.click("#custom-model-trigger")
+                        page.wait_for_selector(
+                            '[data-preset-id="preset_xss_01"]', timeout=5000
+                        )
+                        page.click('[data-preset-id="preset_xss_01"]')
+                        page.wait_for_timeout(150)
+                    page.click("#btn-edit-active-preset")
+                    page.wait_for_timeout(200)
+                    self.assertFalse(
+                        page.locator("#preset-editor-drawer").evaluate(
+                            "el => el.classList.contains('collapsed')"
+                        )
+                    )
+                    page.click("#btn-preset-delete")
+                    page.wait_for_timeout(100)
+                    modal = page.locator("#pai-dialog-modal")
+                    self.assertFalse(
+                        modal.evaluate("el => el.classList.contains('hidden')"),
+                        "Clicking #btn-preset-delete must open confirmation dialog",
+                    )
+                    self.assertEqual(modal.get_attribute("role"), "alertdialog")
+                    self.assertEqual(
+                        page.locator("#pai-dialog-badge").text_content(), "Preset"
+                    )
+                    self.assertIn(
+                        "Auditor",
+                        page.locator("#pai-dialog-title").text_content() or "",
+                    )
+                    self.assertIn(
+                        "Auditor",
+                        page.locator("#pai-dialog-message").text_content() or "",
+                    )
+                    self.assertEqual(
+                        page.locator("#pai-dialog-safety").text_content(),
+                        "This permanently deletes the preset and its system prompt.",
+                    )
+                    self.assertEqual(
+                        page.locator("#pai-dialog-confirm").text_content(),
+                        "Delete Preset",
+                    )
+                    self.assertEqual(
+                        page.evaluate(
+                            "() => document.activeElement && document.activeElement.id"
+                        ),
+                        "pai-dialog-cancel",
+                        "Danger confirmation dialog must focus Cancel by default",
+                    )
+                    self.assertEqual(
+                        page.locator(
+                            "#pai-dialog-modal img, #pai-dialog-modal script"
+                        ).count(),
+                        0,
+                    )
+                    self.assertEqual(
+                        page.evaluate("() => Boolean(window.__presetXss)"), False
+                    )
+
+                    # Cancel keeps drawer open and fires no DELETE request
+                    page.click("#pai-dialog-cancel")
+                    page.wait_for_timeout(100)
+                    self.assertTrue(
+                        modal.evaluate("el => el.classList.contains('hidden')")
+                    )
+                    self.assertEqual(delete_preset_calls, [])
+                    self.assertFalse(
+                        page.locator("#preset-editor-drawer").evaluate(
+                            "el => el.classList.contains('collapsed')"
+                        ),
+                        "Cancelling preset delete must keep preset editor drawer open",
+                    )
+
+                    # Confirm fires DELETE /api/presets/preset_xss_01 and closes drawer
+                    page.click("#btn-preset-delete")
+                    page.wait_for_timeout(100)
+                    page.click("#pai-dialog-confirm")
+                    page.wait_for_timeout(250)
+                    self.assertEqual(delete_preset_calls, ["preset_xss_01"])
+                    self.assertTrue(
+                        page.locator("#preset-editor-drawer").evaluate(
+                            "el => el.classList.contains('collapsed')"
+                        ),
+                        "Confirmed preset delete must close preset editor drawer",
+                    )
+                    self.assertTrue(
+                        page.locator("#chat-active-preset-badge").evaluate(
+                            "el => el.classList.contains('hidden')"
+                        ),
+                        "Confirmed preset delete must clear active preset badge",
+                    )
+
+                    # 5. Prompt template deletion requires confirmation (card & editor delete buttons)
+                    page.click("#btn-toggle-prompts-drawer")
+                    page.wait_for_selector(
+                        'button[aria-label="Delete /review-sec"]', timeout=5000
+                    )
+
+                    # 5a. Card delete button -> cancel sends no delete request
+                    page.click('button[aria-label="Delete /review-sec"]')
+                    page.wait_for_timeout(100)
+                    self.assertFalse(
+                        modal.evaluate("el => el.classList.contains('hidden')"),
+                        "Clicking template card delete must open confirmation dialog",
+                    )
+                    self.assertEqual(modal.get_attribute("role"), "alertdialog")
+                    self.assertEqual(
+                        page.locator("#pai-dialog-badge").text_content(),
+                        "Prompt Template",
+                    )
+                    tpl_msg = page.locator("#pai-dialog-message").text_content() or ""
+                    self.assertIn("/review-sec", tpl_msg)
+                    self.assertIn("global", tpl_msg)
+                    self.assertEqual(
+                        page.locator("#pai-dialog-safety").text_content(),
+                        "This permanently removes the slash command from your library.",
+                    )
+                    self.assertEqual(
+                        page.locator("#pai-dialog-confirm").text_content(),
+                        "Delete Template",
+                    )
+                    self.assertEqual(
+                        page.evaluate(
+                            "() => document.activeElement && document.activeElement.id"
+                        ),
+                        "pai-dialog-cancel",
+                    )
+                    page.click("#pai-dialog-cancel")
+                    page.wait_for_timeout(100)
+                    self.assertTrue(
+                        modal.evaluate("el => el.classList.contains('hidden')")
+                    )
+                    self.assertEqual(delete_prompt_calls, [])
+
+                    # 5b. Editor delete button -> cancel keeps editor open, confirm deletes
+                    page.click('button[aria-label="Edit /review-sec"]')
+                    page.wait_for_timeout(100)
+                    self.assertFalse(
+                        page.locator("#prompt-editor-panel").evaluate(
+                            "el => el.classList.contains('hidden')"
+                        )
+                    )
+                    page.click("#btn-delete-prompt-editing")
+                    page.wait_for_timeout(100)
+                    self.assertFalse(
+                        modal.evaluate("el => el.classList.contains('hidden')")
+                    )
+                    page.click("#pai-dialog-cancel")
+                    page.wait_for_timeout(100)
+                    self.assertEqual(delete_prompt_calls, [])
+                    self.assertFalse(
+                        page.locator("#prompt-editor-panel").evaluate(
+                            "el => el.classList.contains('hidden')"
+                        )
+                    )
+
+                    page.click("#btn-delete-prompt-editing")
+                    page.wait_for_timeout(100)
+                    page.click("#pai-dialog-confirm")
+                    page.wait_for_timeout(250)
+                    self.assertEqual(len(delete_prompt_calls), 1)
+                    self.assertEqual(
+                        delete_prompt_calls[0].get("command"), "/review-sec"
+                    )
+                    self.assertTrue(
+                        page.locator("#prompt-editor-panel").evaluate(
+                            "el => el.classList.contains('hidden')"
+                        )
+                    )
+                    self.assertEqual(
+                        page.locator('button[aria-label="Delete /review-sec"]').count(),
+                        0,
                     )
                 finally:
                     browser.close()

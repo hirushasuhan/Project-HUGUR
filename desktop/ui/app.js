@@ -7547,6 +7547,20 @@ async function deletePresetFromEditor() {
   const editId = (document.getElementById("preset-field-id")?.value || "").trim();
   if (!editId) return;
   const preset = assistantPresets.find((p) => p && p.id === editId);
+  const presetName = (preset?.name || document.getElementById("preset-field-name")?.value || editId).trim() || editId;
+  if (typeof showPaiConfirm === "function") {
+    const ok = await showPaiConfirm({
+      title: `Delete Preset "${presetName}"`,
+      badge: "Preset",
+      badgeTone: "neutral",
+      message: `Delete "${presetName}"? Any active chat using it will return to your default model.`,
+      safety: "This permanently deletes the preset and its system prompt.",
+      confirmText: "Delete Preset",
+      cancelText: "Cancel",
+      danger: true,
+    });
+    if (!ok) return;
+  }
   try {
     const res = await fetch(`${API_BASE}/api/presets/${encodeURIComponent(editId)}`, {
       method: "DELETE",
@@ -46217,6 +46231,21 @@ function closePromptEditor() {
 
 async function deletePromptTemplate(template) {
   if (!template) return;
+  if (typeof showPaiConfirm === "function") {
+    const commandLabel = String(template.command || template.title || template.id || "this template").trim() || "this template";
+    const scopeLabel = template.scope === "workspace" ? "workspace" : "global";
+    const ok = await showPaiConfirm({
+      title: `Delete Prompt Template "${commandLabel}"`,
+      badge: "Prompt Template",
+      badgeTone: "neutral",
+      message: `Delete the ${scopeLabel} prompt template "${commandLabel}"?`,
+      safety: "This permanently removes the slash command from your library.",
+      confirmText: "Delete Template",
+      cancelText: "Cancel",
+      danger: true,
+    });
+    if (!ok) return;
+  }
   try {
     const res = await fetch(`${API_BASE}/api/prompts/delete`, {
       method: "POST",
