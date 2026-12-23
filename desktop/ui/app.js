@@ -1501,6 +1501,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupModalAccessibilityController();
   setupDeveloperLocalServer();
   setupDesktopContextMenu();
+  setupMessageSelectionPopover();
   setupCommandPaletteAndShortcuts();
 
   await checkServerHealth();
@@ -9928,6 +9929,7 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
               openui_state: localMeta.openui_state || null,
               inference_telemetry: localMeta.inference_telemetry || null,
               context_telemetry: localMeta.context_telemetry || null,
+              finish_reason: localMeta.finish_reason || (localMeta.inference_telemetry && localMeta.inference_telemetry.finish_reason) || null,
               structured_output: !!localMeta.structured_output,
               response_format: localMeta.response_format || null,
               sessionMsgRef: localMeta,
@@ -10762,6 +10764,7 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
       rag_meta: active.rag_meta || null,
       inference_telemetry: active.inference_telemetry || null,
       context_telemetry: active.context_telemetry || null,
+      finish_reason: active.finish_reason || (active.inference_telemetry && active.inference_telemetry.finish_reason) || null,
       structured_output: !!active.structured_output,
       response_format: active.response_format || null,
       workflow_worthy: active.workflow_worthy,
@@ -11162,7 +11165,53 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
   if (userRecord) ensureMessageId(userRecord);
 
   let storedRecord = assistantRecord;
-  if (options && options.isRegenerate) {
+  if (options && options.isContinue) {
+    let targetIdx = -1;
+    if (options.targetMsgRef) {
+      targetIdx = session.messages.indexOf(options.targetMsgRef);
+    }
+    if (targetIdx === -1 && options.targetMsgId) {
+      targetIdx = session.messages.findIndex(m => m && m.id === options.targetMsgId);
+    }
+    if (targetIdx === -1 && assistantRecord.turn_id) {
+      targetIdx = session.messages.findIndex(m => m && m.role === "assistant" && m.turn_id === assistantRecord.turn_id);
+    }
+    if (targetIdx !== -1) {
+      const existing = session.messages[targetIdx];
+      existing.text = assistantRecord.text;
+      existing.timestamp = assistantRecord.timestamp;
+      existing.finish_reason = assistantRecord.finish_reason || null;
+      if (assistantRecord.inference_telemetry) {
+        existing.inference_telemetry = assistantRecord.inference_telemetry;
+      }
+      if (assistantRecord.context_telemetry) {
+        existing.context_telemetry = assistantRecord.context_telemetry;
+      }
+      if (assistantRecord.turn_id) {
+        existing.turn_id = assistantRecord.turn_id;
+      }
+      delete existing.stopped;
+      delete existing.aborted;
+      delete existing.status;
+      delete existing.errorText;
+      if (Array.isArray(existing.versions) && existing.versions.length > 0) {
+        const vIdx = typeof existing.activeVersionIndex === "number"
+          ? Math.max(0, Math.min(existing.activeVersionIndex, existing.versions.length - 1))
+          : existing.versions.length - 1;
+        existing.versions[vIdx] = {
+          ...existing.versions[vIdx],
+          text: existing.text,
+          finish_reason: existing.finish_reason,
+          inference_telemetry: existing.inference_telemetry || existing.versions[vIdx].inference_telemetry || null,
+          timestamp: existing.timestamp,
+        };
+      }
+      storedRecord = existing;
+    } else {
+      session.messages.push(assistantRecord);
+      storedRecord = assistantRecord;
+    }
+  } else if (options && options.isRegenerate) {
     let targetIdx = -1;
     if (options.targetMsgRef) {
       targetIdx = session.messages.indexOf(options.targetMsgRef);
@@ -16018,6 +16067,61 @@ function continueFromPartialResponse(partialText, originalPrompt = "") {
   }
 }
 
+function continueAssistantMessageInPlace(msgEl, existingText = "", extra = {}) {
+  if (isSessionGenerating(activeSessionId)) {
+    showToast("A response is already generating in this conversation", "info");
+    return;
+  }
+  const turnId = (
+    (msgEl && typeof msgEl.getAttribute === "function" && msgEl.getAttribute("data-turn-id")) ||
+    (extra && extra.turnMeta && extra.turnMeta.turn_id) ||
+    (extra && extra.sessionMsgRef && extra.sessionMsgRef.turn_id) ||
+    ""
+  ).trim();
+  const promptForFallback = (extra && extra.userPrompt) || lastSentPrompt || "";
+  const rawExisting = (
+    (msgEl && typeof msgEl.getAttribute === "function" && msgEl.getAttribute("data-raw-content")) ||
+    String(existingText || "")
+  );
+
+  // Fall back to separate continuation prompt when no persisted turn ID exists (unsaved local draft)
+  if (!turnId || !msgEl || !msgEl.id) {
+    continueFromPartialResponse(rawExisting, promptForFallback);
+    return;
+  }
+
+  // Disable continue button immediately to prevent overlapping clicks
+  const continueBtns = msgEl.querySelectorAll(".btn-continue-msg");
+  continueBtns.forEach((btn) => { btn.disabled = true; });
+
+  const body = msgEl.querySelector(".msg-body");
+  if (body) {
+    body.innerHTML = `
+      <div class="stream-live-content"></div>
+      <div class="loading-status-line">
+        <span class="status-spinner"></span>
+        <span class="status-note-text">Continuing response in place...</span>
+      </div>
+    `;
+    const liveBox = body.querySelector(".stream-live-content");
+    if (liveBox && rawExisting) {
+      renderHybridContentIntoContainer(liveBox, rawExisting, { isStreaming: true });
+    }
+  }
+  if (typeof msgEl.setAttribute === "function") {
+    msgEl.setAttribute("aria-busy", "true");
+  }
+
+  dispatchChatRequest(promptForFallback || "Continue", msgEl.id, [], null, false, {
+    isContinue: true,
+    continueTurnId: turnId,
+    continuePrefix: rawExisting,
+    targetSessionId: (extra && extra.sessionId) || activeSessionId,
+    targetMsgRef: (extra && extra.sessionMsgRef) || null,
+    targetMsgId: (msgEl.dataset && msgEl.dataset.sessionMsgId) || (extra && extra.sessionMsgId) || "",
+  });
+}
+
 function renderGenerationStopped(id, userPrompt = "", opts = {}) {
   if (messagesList && typeof messagesList.setAttribute === "function") {
     messagesList.setAttribute("aria-busy", "false");
@@ -16091,7 +16195,24 @@ function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 
   const btnContinue = noticeBar.querySelector(".btn-continue-msg");
   if (btnContinue) {
-    btnContinue.addEventListener("click", () => continueFromPartialResponse(partialText, promptForRetry));
+    btnContinue.addEventListener("click", () => {
+      const turnId = (
+        msg.getAttribute("data-turn-id") ||
+        (opts && opts.turnMeta && opts.turnMeta.turn_id) ||
+        (opts && opts.sessionMsgRef && opts.sessionMsgRef.turn_id) ||
+        ""
+      ).trim();
+      if (turnId) {
+        continueAssistantMessageInPlace(msg, partialText, {
+          turnMeta: opts && opts.turnMeta ? opts.turnMeta : null,
+          sessionMsgRef: (opts && opts.sessionMsgRef) || null,
+          sessionMsgId: (msg.dataset && msg.dataset.sessionMsgId) || (opts && opts.sessionMsgId) || "",
+          userPrompt: promptForRetry,
+        });
+      } else {
+        continueFromPartialResponse(partialText, promptForRetry);
+      }
+    });
   }
 
   const btnRegen = noticeBar.querySelector(".btn-regenerate-msg");
@@ -16128,14 +16249,20 @@ function hasPersistedBackendDagContext(targetSessionId, dagOptions = {}) {
 async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, options = {}) {
   const opts = (options && typeof options === "object") ? options : {};
   const regenContext = opts.isRegenerate ? opts : null;
+  const continueContext = opts.isContinue ? opts : null;
   const dagOptions = opts;
-  const targetSessionId = (regenContext && regenContext.targetSessionId) || activeSessionId;
+  const targetSessionId = (continueContext && continueContext.targetSessionId) || (regenContext && regenContext.targetSessionId) || activeSessionId;
   const isRegenerate = !!(regenContext && regenContext.isRegenerate);
-  const saveOpts = isRegenerate ? {
+  const isContinue = !!(continueContext && continueContext.isContinue && continueContext.continueTurnId);
+  const saveOpts = isContinue ? {
+    isContinue: true,
+    targetMsgRef: continueContext.targetMsgRef || null,
+    targetMsgId: continueContext.targetMsgId || "",
+  } : (isRegenerate ? {
     isRegenerate: true,
     targetMsgRef: regenContext.targetMsgRef || null,
     targetMsgId: regenContext.targetMsgId || "",
-  } : {};
+  } : {});
   const jobAbortController = new AbortController();
   const pendingKey = `pending_${botMsgId}`;
 
@@ -16149,11 +16276,14 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     userMsgRecord,
     isTeam,
     isRegenerate,
-    targetMsgRef: regenContext?.targetMsgRef || null,
-    targetMsgId: regenContext?.targetMsgId || "",
+    isContinue,
+    continueTurnId: isContinue ? continueContext.continueTurnId : "",
+    continuePrefix: isContinue ? String(continueContext.continuePrefix || "") : "",
+    targetMsgRef: (continueContext?.targetMsgRef || regenContext?.targetMsgRef) || null,
+    targetMsgId: (continueContext?.targetMsgId || regenContext?.targetMsgId) || "",
     abortController: jobAbortController,
-    lastPhase: "Submitting request...",
-    streamText: "",
+    lastPhase: isContinue ? "Continuing response in place..." : "Submitting request...",
+    streamText: isContinue ? String(continueContext.continuePrefix || "") : "",
     streamThink: "",
     streamOffset: 0,
     startTime: Date.now(),
@@ -16271,6 +16401,9 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     }
     if (dagOptions.regenerate) {
       payload.regenerate = true;
+    }
+    if (isContinue && continueContext.continueTurnId) {
+      payload.continue_turn_id = continueContext.continueTurnId;
     }
 
     const serializedPayload = JSON.stringify(payload);
@@ -17674,6 +17807,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     task_id: taskId,
     inference_telemetry: res.inference_telemetry || null,
     context_telemetry: res.context_telemetry || null,
+    finish_reason: res.finish_reason || (res.inference_telemetry && res.inference_telemetry.finish_reason) || null,
     structured_output: Boolean(res.structured_output || jobInfo.structuredOutputActive),
     response_format: res.response_format || jobInfo.responseFormat || null,
     turn_id: res.assistant_turn_id || undefined,
@@ -17690,12 +17824,17 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     res.dag_active_path.length > 0 &&
     !isSessionGenerating(jobInfo.targetSessionId);
 
-  const saveOpts = jobInfo.isRegenerate ? {
+  const saveOpts = jobInfo.isContinue ? {
+    isContinue: true,
+    targetMsgRef: jobInfo.targetMsgRef || null,
+    targetMsgId: jobInfo.targetMsgId || "",
+    skipSave: willSyncDag,
+  } : (jobInfo.isRegenerate ? {
     isRegenerate: true,
     targetMsgRef: jobInfo.targetMsgRef || null,
     targetMsgId: jobInfo.targetMsgId || "",
     skipSave: willSyncDag,
-  } : { skipSave: willSyncDag };
+  } : { skipSave: willSyncDag });
   const storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord, saveOpts);
 
   if (activeSessionId === jobInfo.targetSessionId) {
@@ -17714,7 +17853,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     } else {
       renderAssistantSessionRecord(jobInfo.botMsgId, storedRecord, {
         sessionId: jobInfo.targetSessionId,
-        preserveScroll: !!jobInfo.isRegenerate,
+        preserveScroll: !!(jobInfo.isRegenerate || jobInfo.isContinue),
         turnMeta: assistantTurnMeta,
       });
       if (res.is_team && activeProjectPath) {
@@ -19531,10 +19670,32 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   const telemetryHtml = telemetryView
     ? `<span class="msg-footer-telemetry" title="${escapeHtml(telemetryView.tooltip)}">${escapeHtml(telemetryView.text)}</span>`
     : "";
+  const finishReason = String(
+    (extra && (extra.finish_reason || (extra.inference_telemetry && extra.inference_telemetry.finish_reason))) || ""
+  ).trim().toLowerCase();
+  const isTruncated = finishReason === "length";
+  const allAssistantMsgs = messagesList
+    ? Array.from(messagesList.querySelectorAll(".message.assistant"))
+    : [];
+  const isLatestAssistant =
+    allAssistantMsgs.length === 0 ||
+    allAssistantMsgs[allAssistantMsgs.length - 1] === msg ||
+    !msg.isConnected;
+  const showContinueBtn = isLatestAssistant && Boolean(String(text || "").trim());
+  const sessionBusy = typeof isSessionGenerating === "function" && isSessionGenerating((extra && extra.sessionId) || activeSessionId);
+  const truncationNoticeHtml = isTruncated
+    ? `<span class="msg-truncation-notice" role="status">Truncated at token limit</span>`
+    : "";
   html += `
-    <div class="msg-footer-actions${versionSwitcherHtml ? " has-version-switcher" : ""}">
+    <div class="msg-footer-actions${versionSwitcherHtml ? " has-version-switcher" : ""}${isTruncated ? " has-truncation-notice" : ""}">
       ${versionSwitcherHtml}
+      ${truncationNoticeHtml}
       <div class="msg-footer-right msg-footer-btn-group">
+        ${showContinueBtn ? `
+          <button type="button" class="btn-msg-action btn-continue-msg${isTruncated ? " is-truncated" : ""}" title="${isTruncated ? "Continue truncated response in place" : "Continue assistant response in place"}"${sessionBusy ? " disabled" : ""}>
+            <span>Continue</span>
+          </button>
+        ` : ""}
         <button type="button" class="btn-msg-action btn-copy-msg" title="Copy response to clipboard">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
           <span>Copy</span>
@@ -19730,6 +19891,24 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
         btnEnablePc.disabled = false;
       }
     });
+  }
+
+  const btnContinue = body.querySelector(".btn-continue-msg");
+  if (btnContinue) {
+    btnContinue.addEventListener("click", () => {
+      continueAssistantMessageInPlace(msg, text, {
+        ...extra,
+        userPrompt: promptForRetry,
+      });
+    });
+  }
+  if (isLatestAssistant && allAssistantMsgs.length > 1) {
+    for (let i = 0; i < allAssistantMsgs.length - 1; i++) {
+      const prevMsg = allAssistantMsgs[i];
+      if (!prevMsg || prevMsg === msg) continue;
+      prevMsg.querySelectorAll(".msg-footer-actions .btn-continue-msg").forEach((el) => el.remove());
+      prevMsg.querySelectorAll(".msg-footer-actions .msg-truncation-notice").forEach((el) => el.remove());
+    }
   }
 
   const btnCopy = body.querySelector(".btn-copy-msg");
@@ -38166,11 +38345,185 @@ function regeneratePrompt(promptOrTarget, targetOpts = {}) {
 // 12. Native Desktop Context Menu & Browser Action Interception
 let executeWebSearch = null; // Bound by setupWebSearch
 
+function formatSelectionAsBlockquote(rawText) {
+  const normalized = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return "";
+  return normalized
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line}` : ">"))
+    .join("\n");
+}
+
+function insertQuoteIntoChatInput(selectedText, mode = "ask") {
+  const quoteBlock = formatSelectionAsBlockquote(selectedText);
+  if (!quoteBlock) return false;
+  if (typeof switchTab === "function") {
+    switchTab("chat");
+  }
+  const inputEl = chatInput || document.getElementById("chat-input");
+  if (!inputEl) return false;
+
+  const existingDraft = String(inputEl.value || "");
+  const trimmedDraft = existingDraft.trim();
+  let nextValue = "";
+  if (mode === "explain") {
+    nextValue = trimmedDraft
+      ? `${quoteBlock}\n\nExplain this:\n${existingDraft}`
+      : `${quoteBlock}\n\nExplain this in detail.`;
+  } else {
+    nextValue = trimmedDraft
+      ? `${quoteBlock}\n\n${existingDraft}`
+      : `${quoteBlock}\n\n`;
+  }
+
+  inputEl.value = nextValue;
+  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+  inputEl.focus();
+  if (typeof inputEl.setSelectionRange === "function") {
+    const endPos = inputEl.value.length;
+    inputEl.setSelectionRange(endPos, endPos);
+  }
+  return true;
+}
+
+function setupMessageSelectionPopover() {
+  const popover = document.getElementById("msg-selection-popover");
+  const btnAsk = document.getElementById("btn-sel-popover-ask");
+  const btnExplain = document.getElementById("btn-sel-popover-explain");
+  if (!popover) return;
+
+  let currentSelectionText = "";
+
+  function hidePopover() {
+    if (!popover.classList.contains("hidden")) {
+      popover.classList.add("hidden");
+    }
+    currentSelectionText = "";
+  }
+
+  function isEditableOrExcludedNode(node) {
+    const el = node && node.nodeType === 1 ? node : node?.parentElement;
+    if (!el || typeof el.closest !== "function") return true;
+    if (el.closest("input, textarea, [contenteditable='true'], .msg-footer-actions, .code-copy-btn, .btn-copy-code, button, #msg-selection-popover")) {
+      return true;
+    }
+    return false;
+  }
+
+  function updatePopoverFromSelection() {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      hidePopover();
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      hidePopover();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const commonEl = range.commonAncestorContainer.nodeType === 1
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement;
+    if (!commonEl || typeof commonEl.closest !== "function") {
+      hidePopover();
+      return;
+    }
+    const msgBody = commonEl.closest(".message .msg-body");
+    if (!msgBody || isEditableOrExcludedNode(range.startContainer) || isEditableOrExcludedNode(range.endContainer)) {
+      hidePopover();
+      return;
+    }
+
+    const rect = range.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      hidePopover();
+      return;
+    }
+
+    currentSelectionText = text;
+    popover.classList.remove("hidden");
+
+    const popW = popover.offsetWidth || 152;
+    const popH = popover.offsetHeight || 36;
+    const margin = 8;
+    const viewportW = window.innerWidth || 1280;
+    const viewportH = window.innerHeight || 720;
+
+    let left = rect.left + (rect.width / 2) - (popW / 2);
+    let top = rect.top - popH - 8;
+    if (top < margin) {
+      top = rect.bottom + 8;
+    }
+    left = Math.max(margin, Math.min(left, viewportW - popW - margin));
+    top = Math.max(margin, Math.min(top, viewportH - popH - margin));
+
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+  }
+
+  document.addEventListener("mouseup", (e) => {
+    if (popover.contains(e.target)) return;
+    setTimeout(updatePopoverFromSelection, 0);
+  });
+
+  document.addEventListener("keyup", (e) => {
+    if (e.key === "Escape") {
+      hidePopover();
+      return;
+    }
+    if (popover.contains(e.target)) return;
+    updatePopoverFromSelection();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !popover.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      hidePopover();
+    }
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    if (!popover.contains(e.target)) {
+      hidePopover();
+    }
+  });
+
+  const msgContainer = messagesList || document.getElementById("messages-list");
+  if (msgContainer) {
+    msgContainer.addEventListener("scroll", hidePopover, { passive: true });
+  }
+  window.addEventListener("scroll", hidePopover, { passive: true });
+  window.addEventListener("resize", hidePopover);
+  window.addEventListener("blur", hidePopover);
+
+  btnAsk?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const quoted = currentSelectionText || (window.getSelection ? window.getSelection().toString().trim() : "");
+    hidePopover();
+    window.getSelection?.()?.removeAllRanges();
+    insertQuoteIntoChatInput(quoted, "ask");
+  });
+
+  btnExplain?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const quoted = currentSelectionText || (window.getSelection ? window.getSelection().toString().trim() : "");
+    hidePopover();
+    window.getSelection?.()?.removeAllRanges();
+    insertQuoteIntoChatInput(quoted, "explain");
+  });
+}
+
 function setupDesktopContextMenu() {
   const ctxMenu = document.getElementById("desktop-context-menu");
   const ctxCopy = document.getElementById("ctx-copy");
   const ctxCut = document.getElementById("ctx-cut");
   const ctxPaste = document.getElementById("ctx-paste");
+  const ctxQuoteChat = document.getElementById("ctx-quote-chat");
+  const ctxExplainSelection = document.getElementById("ctx-explain-selection");
   const ctxWebSearch = document.getElementById("ctx-web-search");
   const ctxSearchDivider = document.getElementById("ctx-search-divider");
   const ctxSelectAll = document.getElementById("ctx-select-all");
@@ -38230,6 +38583,8 @@ function setupDesktopContextMenu() {
     if (ctxCopy) ctxCopy.disabled = !activeSelectedText && !isEditable;
 
     if (activeSelectedText) {
+      if (ctxQuoteChat) ctxQuoteChat.style.display = "flex";
+      if (ctxExplainSelection) ctxExplainSelection.style.display = "flex";
       if (ctxWebSearch) {
         ctxWebSearch.style.display = "flex";
         const shortQ = activeSelectedText.length > 20 ? activeSelectedText.slice(0, 18) + "..." : activeSelectedText;
@@ -38238,6 +38593,8 @@ function setupDesktopContextMenu() {
       }
       if (ctxSearchDivider) ctxSearchDivider.style.display = "block";
     } else {
+      if (ctxQuoteChat) ctxQuoteChat.style.display = "none";
+      if (ctxExplainSelection) ctxExplainSelection.style.display = "none";
       if (ctxWebSearch) ctxWebSearch.style.display = "none";
       if (ctxSearchDivider) ctxSearchDivider.style.display = "none";
     }
@@ -38351,6 +38708,20 @@ function setupDesktopContextMenu() {
       } catch (err) {
         showToast("Please press Ctrl+V to paste into field", "info");
       }
+    }
+  });
+
+  ctxQuoteChat?.addEventListener("click", () => {
+    hideContextMenu({ restoreFocus: false });
+    if (activeSelectedText) {
+      insertQuoteIntoChatInput(activeSelectedText, "ask");
+    }
+  });
+
+  ctxExplainSelection?.addEventListener("click", () => {
+    hideContextMenu({ restoreFocus: false });
+    if (activeSelectedText) {
+      insertQuoteIntoChatInput(activeSelectedText, "explain");
     }
   });
 
@@ -42912,6 +43283,7 @@ function hasOpenOverlayForEscape() {
   if (isElementVisibleOverlay(document.getElementById("custom-model-menu"))) return true;
   if (isElementVisibleOverlay(document.getElementById("engine-health-popover"))) return true;
   if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("msg-selection-popover"))) return true;
   if (isElementVisibleOverlay(document.getElementById("clarification-dock"))) return true;
   const secDrawer = document.getElementById("security-verification-drawer");
   if (secDrawer && !secDrawer.classList.contains("collapsed")) return true;

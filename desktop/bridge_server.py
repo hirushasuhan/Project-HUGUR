@@ -3114,6 +3114,21 @@ class ChatJobManager:
         """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
         _atomic_io_mod.atomic_write_json(target, payload, indent=2, ensure_ascii=False)
 
+    def has_active_job_for_session(self, session_id: str) -> bool:
+        """Return True if any running/queued chat job is currently active for session_id."""
+        sid = str(session_id or "").strip()
+        if not sid:
+            return False
+        with self.lock:
+            for job in self.jobs.values():
+                if job.get("session_id") == sid and job.get("status") in (
+                    "running",
+                    "queued",
+                    "pending",
+                ):
+                    return True
+        return False
+
     def register_job(
         self,
         task_id: str,
@@ -3125,6 +3140,7 @@ class ChatJobManager:
         compare_group_id: str = "",
         shared_user_turn_id: str = "",
         ephemeral: bool = False,
+        continue_turn_id: str = "",
     ) -> Dict[str, Any]:
         with self.lock:
             self._abort_events[task_id] = threading.Event()
@@ -3135,6 +3151,7 @@ class ChatJobManager:
                 "model": model,
                 "compare_group_id": str(compare_group_id or "").strip(),
                 "shared_user_turn_id": str(shared_user_turn_id or "").strip(),
+                "continue_turn_id": str(continue_turn_id or "").strip(),
                 "ephemeral": bool(ephemeral),
                 "status": "running",
                 "phase": "Grounding and reasoning in background...",
@@ -13419,6 +13436,9 @@ def _execute_local_ollama_query(
                 if isinstance(metrics_out, dict):
                     metrics_out["engine"] = "llama.cpp"
                     metrics_out["model"] = model_name
+                    metrics_out["finish_reason"] = (
+                        str(res_c.get("finish_reason") or "stop").strip().lower()
+                    )
                 return True, str(res_c.get("content") or "")
             err_detail = (
                 str(res_c.get("error") or "llama-server structured output failed")
@@ -13426,7 +13446,7 @@ def _execute_local_ollama_query(
                 else str(res_c or "llama-server structured output failed")
             )
             return False, err_detail
-        return active_sc.query_llama_cpp(
+        ok_lc, text_lc = active_sc.query_llama_cpp(
             prompt=prompt,
             model_name=model_name,
             temperature=safe_temp,
@@ -13440,6 +13460,33 @@ def _execute_local_ollama_query(
             mmproj_path=mm_path,
             top_p=safe_top_p,
         )
+        if (
+            ok_lc
+            and isinstance(metrics_out, dict)
+            and not metrics_out.get("finish_reason")
+        ):
+            usage_m = (
+                metrics_out.get("usage")
+                if isinstance(metrics_out.get("usage"), dict)
+                else {}
+            )
+            timings_m = (
+                metrics_out.get("timings")
+                if isinstance(metrics_out.get("timings"), dict)
+                else {}
+            )
+            comp_n = _safe_nonneg_int(usage_m.get("completion_tokens"))
+            if comp_n is None:
+                comp_n = _safe_nonneg_int(timings_m.get("predicted_n"))
+            if (
+                comp_n is not None
+                and llama_max_tokens > 0
+                and comp_n >= llama_max_tokens
+            ):
+                metrics_out["finish_reason"] = "length"
+            else:
+                metrics_out["finish_reason"] = "stop"
+        return ok_lc, text_lc
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     ollama_online = False
     try:
@@ -13560,6 +13607,14 @@ def _execute_local_ollama_query(
                         for mk in _OLLAMA_METRIC_KEYS:
                             if mk in done_obj and done_obj[mk] is not None:
                                 metrics_out[mk] = done_obj[mk]
+                        raw_done_reason = (
+                            str(done_obj.get("done_reason") or "").strip().lower()
+                        )
+                        if raw_done_reason:
+                            metrics_out["done_reason"] = raw_done_reason
+                        metrics_out["finish_reason"] = (
+                            "length" if raw_done_reason == "length" else "stop"
+                        )
                     return True, "".join(chunks)
                 d = json.loads(resp.read().decode("utf-8"))
                 if isinstance(metrics_out, dict):
@@ -13572,6 +13627,12 @@ def _execute_local_ollama_query(
                     for mk in _OLLAMA_METRIC_KEYS:
                         if mk in d and d[mk] is not None:
                             metrics_out[mk] = d[mk]
+                    raw_done_reason = str(d.get("done_reason") or "").strip().lower()
+                    if raw_done_reason:
+                        metrics_out["done_reason"] = raw_done_reason
+                    metrics_out["finish_reason"] = (
+                        "length" if raw_done_reason == "length" else "stop"
+                    )
                 return True, d.get("response", "")
         except urllib.error.HTTPError as exc:
             err_detail = ""
@@ -14708,7 +14769,7 @@ def _normalize_inference_telemetry(
     ):
         return None
 
-    return {
+    result: Dict[str, Any] = {
         "tokens_per_sec": tokens_per_sec,
         "ttft_ms": ttft_ms,
         "prompt_tokens": prompt_tokens,
@@ -14718,6 +14779,10 @@ def _normalize_inference_telemetry(
         "engine": resolved_engine or "unknown",
         "model": resolved_model,
     }
+    raw_finish_reason = str(raw.get("finish_reason") or "").strip().lower()
+    if raw_finish_reason:
+        result["finish_reason"] = raw_finish_reason
+    return result
 
 
 def run_local_model_fusion(
@@ -28980,11 +29045,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             model=actual_model_used,
             engine=inferred_engine,
         )
+        raw_finish_reason = (
+            str(local_metrics.get("finish_reason") or "").strip().lower()
+            if "local_metrics" in locals() and isinstance(local_metrics, dict)
+            else ""
+        )
+        resolved_finish_reason = (
+            raw_finish_reason
+            if raw_finish_reason in ("stop", "length", "tool_calls")
+            else "stop"
+        )
 
         return {
             "success": True,
             "response": reply_text,
             "thinking": think_text,
+            "finish_reason": resolved_finish_reason,
             "deep_think_used": bool(is_deep_think),
             "thought_graph_mermaid": deep_graph_mermaid
             if "deep_graph_mermaid" in locals()
@@ -29312,7 +29388,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _ACTIVE_CHAT_SSE_CLIENTS = max(0, _ACTIVE_CHAT_SSE_CLIENTS - 1)
 
     def _handle_chat_submit(self, body: Dict[str, Any]) -> None:
-        """Submit a background chat job (single model or 2-4 model compare) and return task_id(s) immediately."""
+        """Submit a background chat job (single model, in-place continue, or 2-4 model compare) and return task_id(s) immediately."""
         raw_models = body.get("models")
         if raw_models is not None:
             self._handle_chat_compare_submit(body, raw_models)
@@ -29322,10 +29398,85 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         session_id = body.get("session_id") or (
             "session_" + str(int(time.time() * 1000))
         )
-        prompt = body.get("prompt", "").strip()
+        prompt = str(body.get("prompt") or "").strip()
         model = body.get("model") or get_current_model()
         compare_group_id = str(body.get("compare_group_id") or "").strip()
         is_ephemeral = _is_ephemeral_request(body)
+        continue_turn_id = str(body.get("continue_turn_id") or "").strip()
+
+        existing_turn_text = ""
+        continue_parent_user_turn_id: Optional[str] = None
+        continue_topic_id = ""
+        pipeline_body: Dict[str, Any] = dict(body)
+
+        if continue_turn_id:
+            if (
+                len(continue_turn_id) > 128
+                or ".." in continue_turn_id
+                or "/" in continue_turn_id
+                or "\\" in continue_turn_id
+                or "\x00" in continue_turn_id
+            ):
+                self._send_json(
+                    {"success": False, "error": "Invalid continue_turn_id."},
+                    status=400,
+                )
+                return
+            if _chat_job_manager.has_active_job_for_session(session_id):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "A response is already generating for this conversation.",
+                    },
+                    status=409,
+                )
+                return
+            try:
+                with _chat_job_manager.get_session_lock(session_id):
+                    dag = _chat_job_manager.load_or_migrate_session_dag(
+                        session_id, persist_if_migrated=False
+                    )
+                    target_turn = dag.turns.get(continue_turn_id)
+            except Exception as exc:
+                self._send_json(
+                    {"success": False, "error": f"Failed to load session turn: {exc}"},
+                    status=400,
+                )
+                return
+            if target_turn is None:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": f"Assistant turn not found: {continue_turn_id}",
+                    },
+                    status=404,
+                )
+                return
+            if getattr(target_turn, "role", "") != "assistant":
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "continue_turn_id must reference an assistant turn.",
+                    },
+                    status=400,
+                )
+                return
+            existing_turn_text = str(getattr(target_turn, "content", "") or "")
+            continue_parent_user_turn_id = getattr(target_turn, "parent_turn_id", None)
+            continue_topic_id = str(getattr(target_turn, "topic_id", "") or "")
+            tail_excerpt = existing_turn_text[-1600:]
+            continuation_instruction = (
+                "Continue your previous assistant response seamlessly from the exact point "
+                "where it stopped. Do not repeat any text that was already written, and do "
+                "not add any preamble.\n\n"
+                f"Existing response ending:\n{tail_excerpt}"
+            )
+            pipeline_body["prompt"] = continuation_instruction
+            pipeline_body["parent_turn_id"] = continue_turn_id
+            if continue_topic_id:
+                pipeline_body["topic_id"] = continue_topic_id
+            if not prompt:
+                prompt = "Continue"
 
         user_rec = {
             "role": "user",
@@ -29340,6 +29491,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             user_rec,
             compare_group_id=compare_group_id,
             ephemeral=is_ephemeral,
+            continue_turn_id=continue_turn_id,
         )
 
         handler_self = self
@@ -29351,9 +29503,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 if cur_job and cur_job.get("status") == "aborted":
                     return
                 _chat_job_manager.update_job(
-                    task_id, phase="Gathering sources & reasoning in background..."
+                    task_id,
+                    phase=(
+                        "Continuing response in place..."
+                        if continue_turn_id
+                        else "Gathering sources & reasoning in background..."
+                    ),
                 )
-                res = handler_self._execute_chat_pipeline_sync(body, task_id=task_id)
+                res = handler_self._execute_chat_pipeline_sync(
+                    pipeline_body, task_id=task_id
+                )
                 cur_job = _chat_job_manager.get_job(task_id)
                 if cur_job and cur_job.get("status") == "aborted":
                     return
@@ -29366,7 +29525,50 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         res["compare_telemetry"] = _extract_compare_telemetry(
                             res, elapsed_ms
                         )
-                    if not is_ephemeral:
+                    if not res.get("finish_reason"):
+                        inf_tel = res.get("inference_telemetry")
+                        tel_reason = (
+                            str(inf_tel.get("finish_reason") or "").strip().lower()
+                            if isinstance(inf_tel, dict)
+                            else ""
+                        )
+                        res["finish_reason"] = (
+                            tel_reason
+                            if tel_reason in ("stop", "length", "tool_calls")
+                            else "stop"
+                        )
+                    if continue_turn_id:
+                        appended_text = str(res.get("response") or "")
+                        combined_text = existing_turn_text + appended_text
+                        res["response"] = combined_text
+                        res["continuation_delta"] = appended_text
+                        res["continued_turn_id"] = continue_turn_id
+                        res["assistant_turn_id"] = continue_turn_id
+                        if continue_parent_user_turn_id:
+                            res["user_turn_id"] = continue_parent_user_turn_id
+                        if not is_ephemeral:
+                            with _chat_job_manager.get_session_lock(session_id):
+                                dag = _chat_job_manager.load_or_migrate_session_dag(
+                                    session_id, persist_if_migrated=False
+                                )
+                                dag.edit_turn_in_place(continue_turn_id, combined_text)
+                                _chat_job_manager.persist_session_mutation(
+                                    session_id, dag
+                                )
+                                tree_snap = dag.serialize_tree_response(
+                                    include_turns=False
+                                )
+                                res["dag_active_path"] = tree_snap.get(
+                                    "active_path", []
+                                )
+                                res["topic_routing"] = {
+                                    "decision": "same_topic",
+                                    "topic_id": continue_topic_id
+                                    or dag.active_topic_id
+                                    or "",
+                                    "branches": tree_snap.get("branches", []),
+                                }
+                    elif not is_ephemeral:
                         _persist_chat_turn_and_enrich(
                             session_id,
                             body,
