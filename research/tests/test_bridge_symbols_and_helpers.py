@@ -33,7 +33,6 @@ import urllib.request
 from dataclasses import dataclass, field
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
 from unittest.mock import MagicMock, patch
 
 try:
@@ -56,7 +55,7 @@ from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E4
 
 BRIDGE_SERVER_PATH = REPO_ROOT / "desktop" / "bridge_server.py"
 
-_BUILTIN_NAMES: Set[str] = set(dir(builtins)) | {
+_BUILTIN_NAMES: set[str] = set(dir(builtins)) | {
     "__annotations__",
     "__builtins__",
     "__cached__",
@@ -72,15 +71,15 @@ _BUILTIN_NAMES: Set[str] = set(dir(builtins)) | {
 
 def find_undefined_globals(
     source: str, filename: str = "<string>"
-) -> List[Tuple[str, str]]:
+) -> list[tuple[str, str]]:
     """Return ``(scope_name, symbol_name)`` pairs for undefined global references (F821)."""
     root_table = symtable.symtable(source, filename, "exec")
-    module_defined: Set[str] = set(_BUILTIN_NAMES)
+    module_defined: set[str] = set(_BUILTIN_NAMES)
     for sym in root_table.get_symbols():
         if sym.is_assigned() or sym.is_imported() or sym.is_namespace():
             module_defined.add(sym.get_name())
 
-    undefined: List[Tuple[str, str]] = []
+    undefined: list[tuple[str, str]] = []
 
     def _walk(table: symtable.SymbolTable, scope_path: str) -> None:
         for sym in table.get_symbols():
@@ -103,11 +102,11 @@ def find_undefined_globals(
 
 def _collect_local_access_lines(
     func_node: ast.AST,
-    target_locals: Set[str],
-) -> Tuple[Dict[str, int], Dict[str, int]]:
+    target_locals: set[str],
+) -> tuple[dict[str, int], dict[str, int]]:
     """Collect earliest Load and Store/Def line numbers for ``target_locals`` inside ``func_node``."""
-    first_load: Dict[str, int] = {}
-    first_bind: Dict[str, int] = {}
+    first_load: dict[str, int] = {}
+    first_bind: dict[str, int] = {}
 
     def _record_load(name: str, lineno: int) -> None:
         if name in target_locals and (
@@ -182,17 +181,17 @@ def _collect_local_access_lines(
 
 def find_shadowed_unbound_locals(
     source: str, filename: str = "<string>"
-) -> List[Tuple[str, str, int, int]]:
+) -> list[tuple[str, str, int, int]]:
     """Return ``(func_name, var_name, load_line, bind_line)`` for shadowed locals read before binding (F823)."""
     tree = ast.parse(source, filename=filename)
     root_table = symtable.symtable(source, filename, "exec")
-    module_defined: Set[str] = set(_BUILTIN_NAMES)
+    module_defined: set[str] = set(_BUILTIN_NAMES)
     for sym in root_table.get_symbols():
         if sym.is_assigned() or sym.is_imported() or sym.is_namespace():
             module_defined.add(sym.get_name())
 
     # Map (name, lineno) -> Function symtable for fast lookup
-    func_tables: Dict[Tuple[str, int], symtable.SymbolTable] = {}
+    func_tables: dict[tuple[str, int], symtable.SymbolTable] = {}
 
     def _index_tables(table: symtable.SymbolTable) -> None:
         if table.get_type() == "function":
@@ -202,14 +201,14 @@ def find_shadowed_unbound_locals(
 
     _index_tables(root_table)
 
-    findings: List[Tuple[str, str, int, int]] = []
+    findings: list[tuple[str, str, int, int]] = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         tbl = func_tables.get((node.name, node.lineno))
         if tbl is None:
             continue
-        shadowed_locals: Set[str] = set()
+        shadowed_locals: set[str] = set()
         for sym in tbl.get_symbols():
             if (
                 sym.is_local()
@@ -437,15 +436,15 @@ class TestRestoredBridgeHelpers(unittest.TestCase):
 class _DummyCouncilResult:
     synthesis: str = "Synthesized council verdict."
     formatted_markdown: str = "### Council Verdict\nSynthesized council verdict."
-    models: List[str] = field(default_factory=lambda: ["model-a", "model-b"])
-    agreements: List[str] = field(default_factory=lambda: ["Point A"])
-    disagreements: List[str] = field(default_factory=list)
+    models: list[str] = field(default_factory=lambda: ["model-a", "model-b"])
+    agreements: list[str] = field(default_factory=lambda: ["Point A"])
+    disagreements: list[str] = field(default_factory=list)
 
 
 @dataclass
 class _DummyAffected:
-    files: List[str] = field(default_factory=lambda: ["app.py"])
-    impacted_nodes: List[str] = field(default_factory=lambda: ["fn_a"])
+    files: list[str] = field(default_factory=lambda: ["app.py"])
+    impacted_nodes: list[str] = field(default_factory=lambda: ["fn_a"])
 
 
 @dataclass
@@ -470,7 +469,7 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
 
-    def _post_json(self, path: str, payload: dict) -> Tuple[int, dict]:
+    def _post_json(self, path: str, payload: dict) -> tuple[int, dict]:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base_url}{path}",

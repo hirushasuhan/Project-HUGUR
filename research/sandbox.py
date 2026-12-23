@@ -10,7 +10,6 @@ Fails closed if the platform boundary cannot be created or verified.
 
 import os
 import sys
-from typing import Optional, Tuple
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
@@ -42,9 +41,9 @@ else:
 def get_sandbox(
     memory_mb: float = 512.0,
     timeout_sec: float = 5.0,
-    scratch_dir: Optional[str] = None,
+    scratch_dir: str | None = None,
     max_output_bytes: int = 65536,
-    extra_writable_dirs: Optional[list] = None,
+    extra_writable_dirs: list | None = None,
     max_processes: int = 1,
 ):
     """Returns the platform-specific sandbox instance."""
@@ -62,7 +61,7 @@ def get_sandbox(
     )
 
 
-def probe_system_boundary() -> Tuple[bool, str]:
+def probe_system_boundary() -> tuple[bool, str]:
     """
     Executes live behavioural capability probe on the current host system.
     Returns (True, message) if boundary containment is verified, or (False, reason) if probe fails.

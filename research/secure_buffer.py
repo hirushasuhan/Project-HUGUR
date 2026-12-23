@@ -14,7 +14,6 @@ minimises such copies; the Rust core (Phase 3, `zeroize` crate) removes the prob
 from __future__ import annotations
 
 import ctypes
-from typing import Optional, Union
 
 
 class BufferOverflow(Exception):
@@ -24,9 +23,9 @@ class BufferOverflow(Exception):
 class SecureBuffer:
     def __init__(
         self,
-        data: Union[bytes, str, None] = None,
+        data: bytes | str | None = None,
         label: str = "buffer",
-        capacity: Optional[int] = None,
+        capacity: int | None = None,
     ):
         self.label = label
         self.capacity = capacity
@@ -36,7 +35,7 @@ class SecureBuffer:
         if data is not None:
             self.write(data)
 
-    def write(self, data: Union[bytes, str]) -> None:
+    def write(self, data: bytes | str) -> None:
         if self._wiped:
             raise ValueError("SecureBuffer already wiped")
         raw = data.encode("utf-8") if isinstance(data, str) else bytes(data)

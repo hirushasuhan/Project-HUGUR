@@ -21,9 +21,10 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any
 
 try:
     from research import ingest
@@ -81,22 +82,22 @@ class ThoughtNode:
     node_type: str = "thought"  # root | thought | branch | critique | evidence | revision | synthesis | action | stall
     role: str = "reasoner"
     branch_id: str = "main"
-    parent_ids: List[str] = field(default_factory=list)
-    children_ids: List[str] = field(default_factory=list)
+    parent_ids: list[str] = field(default_factory=list)
+    children_ids: list[str] = field(default_factory=list)
     confidence: float = 0.7
     verdict: str = "PENDING"  # PENDING | CONFIRMED | REFUTED
-    citations: List[str] = field(default_factory=list)
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    citations: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
     topic_id: str = "main"
-    code_node_ids: List[str] = field(default_factory=list)
-    community_ids: List[int] = field(default_factory=list)
+    code_node_ids: list[str] = field(default_factory=list)
+    community_ids: list[int] = field(default_factory=list)
     edge_confidence: str = "INFERRED"
-    ticket_id: Optional[str] = None
+    ticket_id: str | None = None
     milestone_collapsed: bool = False
-    artifact_hashes: Dict[str, str] = field(default_factory=dict)
+    artifact_hashes: dict[str, str] = field(default_factory=dict)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Serializes the ThoughtNode to a JSON-compatible dictionary."""
         return asdict(self)
 
@@ -106,15 +107,15 @@ class ThoughtGraph:
 
     def __init__(
         self,
-        graph_id: Optional[str] = None,
+        graph_id: str | None = None,
         goal: str = "",
-        storage_dir: Optional[Path] = None,
+        storage_dir: Path | None = None,
     ):
         self.graph_id = graph_id or f"got_{uuid.uuid4().hex[:10]}"
         self.goal = _sanitize_text(goal, "goal") if goal else ""
         self.storage_dir = storage_dir or (Path.home() / ".pai" / "cowork" / "graphs")
-        self.nodes: Dict[str, ThoughtNode] = {}
-        self.root_id: Optional[str] = None
+        self.nodes: dict[str, ThoughtNode] = {}
+        self.root_id: str | None = None
         self._lock = threading.RLock()
         if self.goal:
             self.add_node(
@@ -132,18 +133,18 @@ class ThoughtGraph:
         node_type: str = "thought",
         role: str = "reasoner",
         branch_id: str = "main",
-        parent_ids: Optional[Sequence[str]] = None,
+        parent_ids: Sequence[str] | None = None,
         confidence: float = 0.7,
         verdict: str = "PENDING",
-        citations: Optional[Sequence[str]] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        node_id: Optional[str] = None,
+        citations: Sequence[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        node_id: str | None = None,
         topic_id: str = "main",
-        code_node_ids: Optional[Sequence[str]] = None,
-        community_ids: Optional[Sequence[int]] = None,
+        code_node_ids: Sequence[str] | None = None,
+        community_ids: Sequence[int] | None = None,
         edge_confidence: str = "INFERRED",
-        ticket_id: Optional[str] = None,
-        artifact_hashes: Optional[Dict[str, str]] = None,
+        ticket_id: str | None = None,
+        artifact_hashes: dict[str, str] | None = None,
     ) -> ThoughtNode:
         """Adds a sanitized node to the graph and links parent/child edges."""
         clean_content = _sanitize_text(content, f"node:{node_type}")
@@ -207,8 +208,8 @@ class ThoughtGraph:
                 return False
             # Reject cycles: if parent_id is reachable from child_id, adding
             # parent_id -> child_id would create a directed cycle in the DAG.
-            stack: List[str] = list(c.children_ids)
-            visited: Set[str] = {child_id}
+            stack: list[str] = list(c.children_ids)
+            visited: set[str] = {child_id}
             while stack:
                 curr_id = stack.pop()
                 if curr_id == parent_id:
@@ -226,7 +227,7 @@ class ThoughtGraph:
             return True
 
     def update_node_verdict(
-        self, node_id: str, verdict: str, confidence: Optional[float] = None
+        self, node_id: str, verdict: str, confidence: float | None = None
     ) -> bool:
         with self._lock:
             node = self.nodes.get(node_id)
@@ -248,7 +249,7 @@ class ThoughtGraph:
                 return ""
             docs = list(self.nodes.values())
             q_tokens = [t.lower() for t in _TOKEN_RE.findall(query or "")]
-            doc_tokens: Dict[str, List[str]] = {
+            doc_tokens: dict[str, list[str]] = {
                 n.node_id: [
                     t.lower()
                     for t in _TOKEN_RE.findall(f"{n.role} {n.node_type} {n.content}")
@@ -265,7 +266,7 @@ class ThoughtGraph:
 
             n_docs = len(docs)
             k1, b = 1.5, 0.75
-            scores: Dict[str, float] = {}
+            scores: dict[str, float] = {}
             for node in docs:
                 toks = doc_tokens[node.node_id]
                 tf = Counter(toks)
@@ -308,7 +309,7 @@ class ThoughtGraph:
             ranked = sorted(
                 docs, key=lambda n: propagated.get(n.node_id, 0.0), reverse=True
             )[:top_k]
-            lines: List[str] = []
+            lines: list[str] = []
             used = 0
             for n in ranked:
                 cite_str = (
@@ -322,7 +323,7 @@ class ThoughtGraph:
             return "\n".join(lines)
 
     # ------------------------------------------------------------------ Serialization & Mermaid
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "graph_id": self.graph_id,
@@ -333,7 +334,7 @@ class ThoughtGraph:
 
     @classmethod
     def from_dict(
-        cls, data: Dict[str, Any], storage_dir: Optional[Path] = None
+        cls, data: dict[str, Any], storage_dir: Path | None = None
     ) -> "ThoughtGraph":
         g = cls(graph_id=data.get("graph_id"), goal="", storage_dir=storage_dir)
         g.goal = _sanitize_text(data.get("goal", ""), "goal")
@@ -343,7 +344,7 @@ class ThoughtGraph:
             g.nodes[node.node_id] = node
         return g
 
-    def save(self, filename: Optional[str] = None) -> Path:
+    def save(self, filename: str | None = None) -> Path:
         """Atomically persists the ThoughtGraph under storage_dir."""
         with self._lock:
             self.storage_dir.mkdir(parents=True, exist_ok=True)
@@ -392,9 +393,9 @@ class ThoughtGraph:
         branch_id: str,
         summary_text: str,
         *,
-        code_node_ids: Optional[Sequence[str]] = None,
-        ticket_id: Optional[str] = None,
-        artifact_hashes: Optional[Dict[str, str]] = None,
+        code_node_ids: Sequence[str] | None = None,
+        ticket_id: str | None = None,
+        artifact_hashes: dict[str, str] | None = None,
     ) -> ThoughtNode:
         """Collapses finished branch steps into a compact milestone node without deleting raw history."""
         with self._lock:
@@ -403,7 +404,7 @@ class ThoughtGraph:
                 for n in self.nodes.values()
                 if n.branch_id == branch_id and n.node_type != "root"
             ]
-            collected_codes: List[str] = list(code_node_ids or [])
+            collected_codes: list[str] = list(code_node_ids or [])
             for n in branch_nodes:
                 if n.verdict not in ("REFUTED", "PRUNED"):
                     n.milestone_collapsed = True
@@ -433,7 +434,7 @@ class ThoughtGraph:
     ) -> str:
         """Builds a compact working-memory snapshot for long-horizon task resume."""
         with self._lock:
-            keep: List[ThoughtNode] = []
+            keep: list[ThoughtNode] = []
             if self.root_id and self.root_id in self.nodes:
                 keep.append(self.nodes[self.root_id])
             milestones = [n for n in self.nodes.values() if n.node_type == "milestone"]
@@ -465,14 +466,12 @@ class ThoughtGraph:
 class SubconsciousBlackboard:
     """Shared concurrent cognitive memory (amor71/thinking-agents pattern) with secret/taint safety."""
 
-    def __init__(
-        self, session_id: Optional[str] = None, storage_dir: Optional[Path] = None
-    ):
+    def __init__(self, session_id: str | None = None, storage_dir: Path | None = None):
         self.session_id = session_id or f"bb_{uuid.uuid4().hex[:8]}"
         self.storage_dir = storage_dir or (
             Path.home() / ".pai" / "cowork" / "subconscious"
         )
-        self._entries: List[Dict[str, Any]] = []
+        self._entries: list[dict[str, Any]] = []
         self._lock = threading.RLock()
 
     def post(
@@ -481,8 +480,8 @@ class SubconsciousBlackboard:
         topic: str,
         insight: str,
         confidence: float = 0.7,
-        citations: Optional[Sequence[str]] = None,
-    ) -> Dict[str, Any]:
+        citations: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
         """Posts a verified/defanged discovery onto the shared blackboard."""
         clean_insight = _sanitize_text(insight, f"blackboard:{author}")
         clean_topic = _sanitize_text(topic, "blackboard_topic")[:80]
@@ -503,8 +502,8 @@ class SubconsciousBlackboard:
         return entry
 
     def query(
-        self, topic_filter: Optional[str] = None, limit: int = 12
-    ) -> List[Dict[str, Any]]:
+        self, topic_filter: str | None = None, limit: int = 12
+    ) -> list[dict[str, Any]]:
         with self._lock:
             items = list(self._entries)
             if topic_filter:
@@ -520,7 +519,7 @@ class SubconsciousBlackboard:
         entries = self.query(limit=15)
         if not entries:
             return ""
-        lines: List[str] = []
+        lines: list[str] = []
         total = 0
         for e in entries:
             line = f"- [{e['author']} | {e['topic']} | conf={e['confidence']:.2f}] {e['insight']}"

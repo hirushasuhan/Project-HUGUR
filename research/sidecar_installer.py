@@ -28,8 +28,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 try:
     from research import ingest, local_sidecars, net_guard
@@ -61,7 +62,7 @@ MIN_LLAMA_CPP_BUILD = 11556
 _WIN_STATUS_DLL_NOT_FOUND = (-1073741515, 3221225781, -1073741502, 3221225794)
 
 
-def validate_safe_storage_path(raw_path: Optional[str | Path]) -> Optional[Path]:
+def validate_safe_storage_path(raw_path: str | Path | None) -> Path | None:
     """Validates a custom model storage directory, blocking UNC paths, ADS, control chars, and symlinks."""
     if raw_path is None:
         return None
@@ -95,7 +96,7 @@ class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
     def __init__(self) -> None:
         super().__init__(allow_private=False, max_redirections=5)
 
-    def _validate_target(self, url: str) -> Optional[List[str]]:
+    def _validate_target(self, url: str) -> list[str] | None:
         validated_ips = super()._validate_target(url)
         if not _is_allowed_provision_host(url):
             raise net_guard.UrlRejected(
@@ -105,8 +106,8 @@ class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
 
     def _should_strip_headers(
         self,
-        orig_origin: Tuple[str, str, int],
-        next_origin: Tuple[str, str, int],
+        orig_origin: tuple[str, str, int],
+        next_origin: tuple[str, str, int],
     ) -> bool:
         next_host = next_origin[1]
         if next_origin[0] == "https" and (
@@ -117,7 +118,7 @@ class _SafeProvisionRedirectHandler(net_guard.GuardedRedirectHandler):
 
 
 def _validated_open(
-    url: str, headers: Optional[Dict[str, str]] = None, timeout: float = 30.0
+    url: str, headers: dict[str, str] | None = None, timeout: float = 30.0
 ):
     validation_result = net_guard.validate_url(url, allow_private=False)
     if not _is_allowed_provision_host(url):
@@ -137,8 +138,8 @@ def _validated_open(
 
 
 def _select_cudart_asset(
-    assets: List[Dict[str, Any]], main_asset_name: str
-) -> Optional[Dict[str, str]]:
+    assets: list[dict[str, Any]], main_asset_name: str
+) -> dict[str, str] | None:
     """Finds matching Windows x64 CUDA runtime redistributable zip (`cudart-*`) for a CUDA binary."""
     m_low = (main_asset_name or "").lower()
     if "cuda" not in m_low:
@@ -173,8 +174,8 @@ def _select_cudart_asset(
 
 
 def _select_release_asset(
-    assets: List[Dict[str, Any]], gpu_backend: str, runtime: str
-) -> Optional[Dict[str, str]]:
+    assets: list[dict[str, Any]], gpu_backend: str, runtime: str
+) -> dict[str, str] | None:
     """Selects best matching Windows x64 ZIP asset (CUDA -> Vulkan -> CPU/AVX2)."""
     win_zips = [
         a
@@ -236,7 +237,7 @@ def _find_latest_binary_release(
     gpu_backend: str,
     runtime: str,
     min_build: int = 0,
-) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, str]], Optional[str]]:
+) -> tuple[dict[str, Any] | None, dict[str, str] | None, str | None]:
     """Queries GitHub releases list to find newest release with Windows x64 binary archives."""
     api_url = f"https://api.github.com/repos/{repo}/releases?per_page=15"
     with _validated_open(
@@ -294,13 +295,13 @@ def _verify_binary_runnable(exe_path: Path) -> bool:
 
 def _safe_extract_zip(
     zip_path: Path, dest_dir: Path, overwrite: bool = False
-) -> List[Path]:
+) -> list[Path]:
     """Safely extracts a runtime archive rejecting zip-slip traversal, symlinks, and oversized payloads."""
     if dest_dir.exists() and ingest._is_symlink_or_reparse(str(dest_dir)):
         raise ValueError(f"Symlink/reparse destination directory blocked: {dest_dir}")
     dest_resolved = dest_dir.resolve()
     dest_resolved.mkdir(parents=True, exist_ok=True)
-    extracted: List[Path] = []
+    extracted: list[Path] = []
     total_unpacked = 0
 
     with zipfile.ZipFile(zip_path, "r") as zf:
@@ -363,10 +364,10 @@ def _safe_extract_zip(
 def _stream_download_resumable(
     url: str,
     dest_file: Path,
-    progress_cb: Optional[Callable[[str, int, int], None]] = None,
+    progress_cb: Callable[[str, int, int], None] | None = None,
     status_prefix: str = "Downloading",
-    headers: Optional[Dict[str, str]] = None,
-    abort_event: Optional[threading.Event] = None,
+    headers: dict[str, str] | None = None,
+    abort_event: threading.Event | None = None,
     expected_sha256: str = "",
     max_retries: int = 4,
 ) -> Path:
@@ -525,13 +526,13 @@ def _clean_stale_runtime_files(dest_dir: Path) -> None:
 
 
 def _install_release_bundle(
-    rel_data: Dict[str, Any],
-    asset: Dict[str, str],
+    rel_data: dict[str, Any],
+    asset: dict[str, str],
     dest_dir: Path,
-    progress_cb: Optional[Callable[[str, int, int], None]],
-    abort_event: Optional[threading.Event],
+    progress_cb: Callable[[str, int, int], None] | None,
+    abort_event: threading.Event | None,
     overwrite: bool = True,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Downloads & extracts runtime zip (+ cudart if CUDA DLLs needed), verifying exe startup."""
     zip_path = dest_dir / asset["name"]
     if progress_cb:
@@ -589,10 +590,10 @@ def _install_release_bundle(
 
 def ensure_sidecar_binary(
     runtime: str,
-    progress_cb: Optional[Callable[[str, int, int], None]] = None,
-    offline_check_fn: Optional[Callable[[], bool]] = None,
-    abort_event: Optional[threading.Event] = None,
-) -> Tuple[bool, str]:
+    progress_cb: Callable[[str, int, int], None] | None = None,
+    offline_check_fn: Callable[[], bool] | None = None,
+    abort_event: threading.Event | None = None,
+) -> tuple[bool, str]:
     """Auto-downloads and verifies healthy `llama-server.exe` or `sd-cli.exe` into ~/.pai/bin/."""
     is_ternary = runtime == "llama.cpp-ternary"
     is_llama = runtime in ("llama.cpp", "llama.cpp-ternary")
@@ -684,12 +685,12 @@ def ensure_sidecar_binary(
 
 def provision_runtime_and_model(
     model_tag: str,
-    storage_path: Optional[str] = None,
-    progress_cb: Optional[Callable[[str, int, int], None]] = None,
-    offline_check_fn: Optional[Callable[[], bool]] = None,
-    hf_token: Optional[str] = None,
-    abort_event: Optional[threading.Event] = None,
-) -> Tuple[bool, str]:
+    storage_path: str | None = None,
+    progress_cb: Callable[[str, int, int], None] | None = None,
+    offline_check_fn: Callable[[], bool] | None = None,
+    hf_token: str | None = None,
+    abort_event: threading.Event | None = None,
+) -> tuple[bool, str]:
     """End-to-end Plug-and-Play Provisioner (Path Safety -> Gate 1 -> Sidecar Binary -> Weights -> Manifest)."""
     spec = local_sidecars.get_model_spec(model_tag)
     if not spec:
@@ -746,7 +747,7 @@ def provision_runtime_and_model(
         int(float(spec.get("size_gb") or 0.0) * (1024**3)), 10 * 1024 * 1024
     )
     prior_bytes = 0
-    file_hashes: Dict[str, str] = {}
+    file_hashes: dict[str, str] = {}
 
     for idx, f_spec in enumerate(files, start=1):
         if abort_event is not None and abort_event.is_set():

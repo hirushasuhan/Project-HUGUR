@@ -18,9 +18,10 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 if __package__ == "research":
     from research import ingest
@@ -87,7 +88,7 @@ class _TrackedList(list):
     def __init__(
         self,
         iterable: Sequence[Any] = (),
-        on_mutate: Optional[Callable[[], None]] = None,
+        on_mutate: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(iterable)
         self._on_mutate = on_mutate
@@ -158,7 +159,7 @@ class _TrackedDict(dict):
     def __init__(
         self,
         mapping: Any = (),
-        on_mutate: Optional[Callable[[], None]] = None,
+        on_mutate: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(mapping)
         self._on_mutate = on_mutate
@@ -186,7 +187,7 @@ class _TrackedDict(dict):
             self._notify()
         return res
 
-    def popitem(self) -> Tuple[Any, Any]:
+    def popitem(self) -> tuple[Any, Any]:
         res = super().popitem()
         self._notify()
         return res
@@ -286,19 +287,19 @@ class _RecordMap(dict):
 @dataclass
 class ChatTurnNode:
     turn_id: str
-    parent_turn_id: Optional[str]
+    parent_turn_id: str | None
     topic_id: str
     role: str  # "user" | "assistant"
     content: str
     distilled_conclusion: str = ""
-    key_entities: List[str] = field(default_factory=list)
-    touched_files: List[str] = field(default_factory=list)
+    key_entities: list[str] = field(default_factory=list)
+    touched_files: list[str] = field(default_factory=list)
     created_at: float = field(default_factory=time.time)
-    updated_at: Optional[float] = None
+    updated_at: float | None = None
     edited: bool = False
     model: str = ""
     compare_group_id: str = ""
-    compare_telemetry: Optional[Dict[str, Any]] = None
+    compare_telemetry: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_dirty", True)
@@ -309,8 +310,8 @@ class ChatTurnNode:
 
     def _attach_dag(
         self,
-        dag: Optional["ConversationDAG"],
-        key: Optional[str] = None,
+        dag: "ConversationDAG" | None,
+        key: str | None = None,
         *,
         is_branch: bool = False,
     ) -> None:
@@ -329,7 +330,7 @@ class ChatTurnNode:
             object.__setattr__(owner, "_cached_serialized_path", None)
 
     def _mark_clean(
-        self, compact_json: Optional[str] = None, digest: Optional[str] = None
+        self, compact_json: str | None = None, digest: str | None = None
     ) -> None:
         object.__setattr__(self, "_dirty", False)
         if compact_json is not None:
@@ -348,8 +349,8 @@ class ChatTurnNode:
         object.__setattr__(self, name, value)
         self._mark_dirty()
 
-    def to_dict(self) -> Dict[str, Any]:
-        out: Dict[str, Any] = {
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
             "turn_id": self.turn_id,
             "parent_turn_id": self.parent_turn_id,
             "topic_id": self.topic_id,
@@ -376,16 +377,16 @@ class TopicBranch:
     topic_id: str
     label: str
     status: str = "active"  # "active" | "dormant" | "archived"
-    parent_topic_id: Optional[str] = None
+    parent_topic_id: str | None = None
     domain: str = "general_knowledge"
-    centroid_terms: List[str] = field(default_factory=list)
-    turn_ids: List[str] = field(default_factory=list)
+    centroid_terms: list[str] = field(default_factory=list)
+    turn_ids: list[str] = field(default_factory=list)
     branch_summary: str = ""
     uses_workspace: bool = False
     last_active_at: float = field(default_factory=time.time)
-    root_turn_id: Optional[str] = None
-    active_leaf_turn_id: Optional[str] = None
-    selected_children: Dict[str, str] = field(default_factory=dict)
+    root_turn_id: str | None = None
+    active_leaf_turn_id: str | None = None
+    selected_children: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_dirty", True)
@@ -400,8 +401,8 @@ class TopicBranch:
 
     def _attach_dag(
         self,
-        dag: Optional["ConversationDAG"],
-        key: Optional[str] = None,
+        dag: "ConversationDAG" | None,
+        key: str | None = None,
         *,
         is_branch: bool = True,
     ) -> None:
@@ -427,8 +428,8 @@ class TopicBranch:
 
     def _mark_clean(
         self,
-        compact_json: Optional[str] = None,
-        digest: Optional[str] = None,
+        compact_json: str | None = None,
+        digest: str | None = None,
         *,
         wal_base_persisted: bool = True,
     ) -> None:
@@ -466,7 +467,7 @@ class TopicBranch:
         object.__setattr__(self, name, value)
         self._mark_dirty(preserve_wal_base=False)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "topic_id": self.topic_id,
             "label": self.label,
@@ -501,15 +502,15 @@ class ConversationDAG:
         object.__setattr__(self, "_meta_dirty", True)
         object.__setattr__(self, "_cached_serialized_path", None)
         self.session_id: str = clean_sid
-        self.active_topic_id: Optional[str] = None
-        self.branches: Dict[str, TopicBranch] = _RecordMap(self, is_branch=True)
-        self.turns: Dict[str, ChatTurnNode] = _RecordMap(self, is_branch=False)
+        self.active_topic_id: str | None = None
+        self.branches: dict[str, TopicBranch] = _RecordMap(self, is_branch=True)
+        self.turns: dict[str, ChatTurnNode] = _RecordMap(self, is_branch=False)
         self._last_timestamp: float = 0.0
-        self._children_by_parent: Dict[str, List[str]] = {}
-        self._turn_order: Dict[str, int] = {}
+        self._children_by_parent: dict[str, list[str]] = {}
+        self._turn_order: dict[str, int] = {}
         self._turn_order_counter: int = 0
-        self._verified_turn_digests: Dict[str, str] = {}
-        self._verified_branch_digests: Dict[str, str] = {}
+        self._verified_turn_digests: dict[str, str] = {}
+        self._verified_branch_digests: dict[str, str] = {}
 
     def __setattr__(self, name: str, value: Any) -> None:
         object.__setattr__(self, name, value)
@@ -531,15 +532,15 @@ class ConversationDAG:
         self._last_timestamp = now
         return now
 
-    def _turn_order_map(self) -> Dict[str, int]:
+    def _turn_order_map(self) -> dict[str, int]:
         """Returns insertion-order indices for turns to break equal-timestamp ties deterministically."""
         return dict(self._turn_order)
 
     @staticmethod
-    def _parent_key(parent_turn_id: Optional[str]) -> str:
+    def _parent_key(parent_turn_id: str | None) -> str:
         return parent_turn_id if parent_turn_id else _ROOT_PARENT_KEY
 
-    def _index_turn(self, turn_id: str, parent_turn_id: Optional[str]) -> None:
+    def _index_turn(self, turn_id: str, parent_turn_id: str | None) -> None:
         """Registers a turn in the parent->children and monotonic insertion-order indexes."""
         if turn_id not in self._turn_order:
             self._turn_order[turn_id] = self._turn_order_counter
@@ -569,12 +570,12 @@ class ConversationDAG:
         for t in self.turns.values():
             t._mark_clean()
 
-    def get_active_branch(self) -> Optional[TopicBranch]:
+    def get_active_branch(self) -> TopicBranch | None:
         if self.active_topic_id and self.active_topic_id in self.branches:
             return self.branches[self.active_topic_id]
         return None
 
-    def get_dormant_branches(self) -> List[TopicBranch]:
+    def get_dormant_branches(self) -> list[TopicBranch]:
         return [
             b
             for tid, b in self.branches.items()
@@ -585,11 +586,11 @@ class ConversationDAG:
         self,
         label: str,
         domain: str = "general_knowledge",
-        parent_topic_id: Optional[str] = None,
+        parent_topic_id: str | None = None,
         uses_workspace: bool = False,
-        centroid_terms: Optional[Sequence[str]] = None,
+        centroid_terms: Sequence[str] | None = None,
         activate: bool = True,
-        root_turn_id: Optional[str] = None,
+        root_turn_id: str | None = None,
     ) -> TopicBranch:
         safe_label = (
             _sanitize_text_for_dag(label or "General Topic", max_len=120)
@@ -617,7 +618,7 @@ class ConversationDAG:
             self.active_topic_id = tid
         return branch
 
-    def switch_active_branch(self, topic_id: str) -> Optional[TopicBranch]:
+    def switch_active_branch(self, topic_id: str) -> TopicBranch | None:
         if topic_id not in self.branches:
             return None
         if (
@@ -639,13 +640,13 @@ class ConversationDAG:
             self._sync_branch_path(target)
         return target
 
-    def get_path_to_turn(self, turn_id: Optional[str]) -> List[ChatTurnNode]:
+    def get_path_to_turn(self, turn_id: str | None) -> list[ChatTurnNode]:
         """Returns the ancestor chain [root, ..., turn_id] with cycle protection."""
         if not turn_id or turn_id not in self.turns:
             return []
-        path: List[ChatTurnNode] = []
+        path: list[ChatTurnNode] = []
         visited = set()
-        cur_id: Optional[str] = turn_id
+        cur_id: str | None = turn_id
         while cur_id and cur_id in self.turns and cur_id not in visited:
             visited.add(cur_id)
             node = self.turns[cur_id]
@@ -654,7 +655,7 @@ class ConversationDAG:
         path.reverse()
         return path
 
-    def _sync_branch_path(self, branch: TopicBranch) -> List[ChatTurnNode]:
+    def _sync_branch_path(self, branch: TopicBranch) -> list[ChatTurnNode]:
         """Keeps branch.turn_ids aligned with the branch's active leaf path without dirtying unchanged branches."""
         if branch.active_leaf_turn_id and branch.active_leaf_turn_id in self.turns:
             if branch.__dict__.get("_path_synced", False):
@@ -684,7 +685,7 @@ class ConversationDAG:
         object.__setattr__(branch, "_path_synced", True)
         return valid_nodes
 
-    def get_active_path(self, topic_id: Optional[str] = None) -> List[ChatTurnNode]:
+    def get_active_path(self, topic_id: str | None = None) -> list[ChatTurnNode]:
         tid = topic_id or self.active_topic_id
         if not tid or tid not in self.branches:
             return []
@@ -699,15 +700,15 @@ class ConversationDAG:
             )
 
     def get_siblings(
-        self, turn_id: str, topic_id: Optional[str] = None
-    ) -> List[ChatTurnNode]:
+        self, turn_id: str, topic_id: str | None = None
+    ) -> list[ChatTurnNode]:
         """Returns ordered sibling turns sharing the same parent_turn_id and role."""
         node = self.turns.get(turn_id)
         if node is None:
             return []
         parent_id = node.parent_turn_id
         parent_key = self._parent_key(parent_id)
-        siblings: List[ChatTurnNode] = []
+        siblings: list[ChatTurnNode] = []
         for cid in self._children_by_parent.get(parent_key, ()):
             candidate = self.turns.get(cid)
             if (
@@ -726,10 +727,10 @@ class ConversationDAG:
         return siblings
 
     def _children_of(
-        self, parent_turn_id: Optional[str], prefer_topic_id: Optional[str] = None
-    ) -> List[ChatTurnNode]:
+        self, parent_turn_id: str | None, prefer_topic_id: str | None = None
+    ) -> list[ChatTurnNode]:
         parent_key = self._parent_key(parent_turn_id)
-        children: List[ChatTurnNode] = []
+        children: list[ChatTurnNode] = []
         for cid in self._children_by_parent.get(parent_key, ()):
             t = self.turns.get(cid)
             if (
@@ -770,8 +771,8 @@ class ConversationDAG:
         return False
 
     def switch_to_turn(
-        self, turn_id: str, topic_id: Optional[str] = None
-    ) -> List[ChatTurnNode]:
+        self, turn_id: str, topic_id: str | None = None
+    ) -> list[ChatTurnNode]:
         """Switches the active branch path to include `turn_id` and descends to its remembered/latest leaf."""
         target = self.turns.get(turn_id)
         if target is None:
@@ -805,7 +806,7 @@ class ConversationDAG:
         visited = {n.turn_id for n in ancestors}
         while True:
             preferred_child_id = branch.selected_children.get(cur.turn_id)
-            next_node: Optional[ChatTurnNode] = None
+            next_node: ChatTurnNode | None = None
             if preferred_child_id and preferred_child_id in self.turns:
                 cand = self.turns[preferred_child_id]
                 if cand.parent_turn_id == cur.turn_id and cand.turn_id not in visited:
@@ -831,7 +832,7 @@ class ConversationDAG:
     def fork_from_turn(
         self,
         turn_id: str,
-        label: Optional[str] = None,
+        label: str | None = None,
         activate: bool = True,
     ) -> TopicBranch:
         """Creates a new named TopicBranch rooted at `turn_id`, preserving its ancestor path."""
@@ -897,7 +898,7 @@ class ConversationDAG:
                 branch.branch_summary = safe_content[:220]
         return turn
 
-    def delete_turn(self, turn_id: str) -> Optional[str]:
+    def delete_turn(self, turn_id: str) -> str | None:
         """Deletes a single turn and re-parents its direct children to the deleted turn's parent."""
         turn = self.turns.get(turn_id)
         if turn is None:
@@ -912,7 +913,7 @@ class ConversationDAG:
             parent_children[:] = [cid for cid in parent_children if cid != turn_id]
 
         child_ids = self._children_by_parent.pop(turn_id, [])
-        reparented_children: List[ChatTurnNode] = []
+        reparented_children: list[ChatTurnNode] = []
         for cid in child_ids:
             candidate = self.turns.get(cid)
             if candidate is not None and candidate.parent_turn_id == turn_id:
@@ -995,13 +996,13 @@ class ConversationDAG:
         role: str,
         content: str,
         distilled_conclusion: str = "",
-        touched_files: Optional[Sequence[str]] = None,
-        key_entities: Optional[Sequence[str]] = None,
-        uses_workspace: Optional[bool] = None,
+        touched_files: Sequence[str] | None = None,
+        key_entities: Sequence[str] | None = None,
+        uses_workspace: bool | None = None,
         parent_turn_id: Any = _UNSET,
         model: str = "",
         compare_group_id: str = "",
-        compare_telemetry: Optional[Dict[str, Any]] = None,
+        compare_telemetry: dict[str, Any] | None = None,
         select_as_active: bool = True,
     ) -> ChatTurnNode:
         role_norm = "user" if str(role).lower() == "user" else "assistant"
@@ -1122,12 +1123,12 @@ class ConversationDAG:
         return turn
 
     def get_branch_history(
-        self, topic_id: Optional[str] = None, max_turns: int = 16
-    ) -> List[Dict[str, str]]:
+        self, topic_id: str | None = None, max_turns: int = 16
+    ) -> list[dict[str, str]]:
         path = self.get_active_path(topic_id=topic_id)
         if not path:
             return []
-        out: List[Dict[str, str]] = []
+        out: list[dict[str, str]] = []
         for node in path[-max(1, max_turns) :]:
             if node and node.content:
                 out.append({"role": node.role, "content": node.content})
@@ -1135,11 +1136,11 @@ class ConversationDAG:
 
     def get_history_for_parent(
         self,
-        parent_turn_id: Optional[str],
+        parent_turn_id: str | None,
         *,
         include_parent: bool = True,
         max_turns: int = 16,
-    ) -> List[Dict[str, str]]:
+    ) -> list[dict[str, str]]:
         """Builds model history along the ancestor chain up to `parent_turn_id`."""
         if not parent_turn_id or parent_turn_id not in self.turns:
             return []
@@ -1152,8 +1153,8 @@ class ConversationDAG:
             if node.content
         ]
 
-    def list_branch_cards(self) -> List[Dict[str, Any]]:
-        cards: List[Dict[str, Any]] = []
+    def list_branch_cards(self) -> list[dict[str, Any]]:
+        cards: list[dict[str, Any]] = []
         for tid, b in sorted(
             self.branches.items(), key=lambda kv: kv[1].last_active_at, reverse=True
         ):
@@ -1178,7 +1179,7 @@ class ConversationDAG:
             )
         return cards
 
-    def serialize_tree_response(self, *, include_turns: bool = False) -> Dict[str, Any]:
+    def serialize_tree_response(self, *, include_turns: bool = False) -> dict[str, Any]:
         """Serializes the active path with sibling metadata and branch cards for the UI."""
         cached_path = self.__dict__.get("_cached_serialized_path")
         active_tid = self.active_topic_id
@@ -1208,7 +1209,7 @@ class ConversationDAG:
                 object.__setattr__(
                     self, "_cached_serialized_path", (active_tid, list(serialized_path))
                 )
-        out: Dict[str, Any] = {
+        out: dict[str, Any] = {
             "success": True,
             "session_id": self.session_id,
             "active_topic_id": active_tid,
@@ -1225,7 +1226,7 @@ class ConversationDAG:
     def from_legacy_messages(
         cls,
         session_id: str,
-        messages: Sequence[Dict[str, Any]],
+        messages: Sequence[dict[str, Any]],
         title: str = "",
     ) -> "ConversationDAG":
         """Lazily migrates a legacy flat session message list into a ConversationDAG."""
@@ -1268,7 +1269,7 @@ class ConversationDAG:
                 continue
         return dag
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "version": 2,
             "session_id": self.session_id,
@@ -1279,7 +1280,7 @@ class ConversationDAG:
 
     @classmethod
     def from_dict(
-        cls, payload: Dict[str, Any], session_id: str = "default"
+        cls, payload: dict[str, Any], session_id: str = "default"
     ) -> "ConversationDAG":
         dag = cls(session_id=str(payload.get("session_id") or session_id))
         dag.active_topic_id = payload.get("active_topic_id")
@@ -1374,10 +1375,10 @@ class ConversationDAG:
 
     def _collect_and_screen_dirty_records(
         self, *, allow_branch_patches: bool = False
-    ) -> Tuple[
-        List[Tuple[str, str, str]],
-        List[Tuple[str, str]],
-        List[Tuple[str, str, str]],
+    ) -> tuple[
+        list[tuple[str, str, str]],
+        list[tuple[str, str]],
+        list[tuple[str, str, str]],
     ]:
         """Screens metadata plus dirty/unverified branches and turns fail-closed (T48).
 
@@ -1391,8 +1392,8 @@ class ConversationDAG:
         if meta_hit:
             raise ValueError(f"Blocked secret-bearing DAG write ({meta_hit}).")
 
-        staged_branches: List[Tuple[str, str, str]] = []
-        staged_branch_patches: List[Tuple[str, str]] = []
+        staged_branches: list[tuple[str, str, str]] = []
+        staged_branch_patches: list[tuple[str, str]] = []
         for tid in list(self._dirty_branch_ids):
             branch = self.branches.get(tid)
             if branch is None:
@@ -1440,7 +1441,7 @@ class ConversationDAG:
                     )
             staged_branches.append((tid, b_json, b_digest))
 
-        staged_turns: List[Tuple[str, str, str]] = []
+        staged_turns: list[tuple[str, str, str]] = []
         for tid in list(self._dirty_turn_ids):
             turn = self.turns.get(tid)
             if turn is None:
@@ -1461,9 +1462,9 @@ class ConversationDAG:
 
     def _commit_staged_clean(
         self,
-        staged_branches: Sequence[Tuple[str, str, str]],
-        staged_turns: Sequence[Tuple[str, str, str]],
-        staged_branch_patches: Sequence[Tuple[str, str]] = (),
+        staged_branches: Sequence[tuple[str, str, str]],
+        staged_turns: Sequence[tuple[str, str, str]],
+        staged_branch_patches: Sequence[tuple[str, str]] = (),
     ) -> None:
         for tid, b_json, b_digest in staged_branches:
             branch = self.branches.get(tid)
@@ -1493,10 +1494,10 @@ class ConversationDAG:
         self,
         sessions_dir: Path,
         *,
-        flat_records: Optional[Dict[str, Dict[str, Any]]] = None,
-        title: Optional[str] = None,
-        updated_at: Optional[str] = None,
-    ) -> Tuple[Path, int]:
+        flat_records: dict[str, dict[str, Any]] | None = None,
+        title: str | None = None,
+        updated_at: str | None = None,
+    ) -> tuple[Path, int]:
         """Appends one secret-screened O(1) JSONL delta entry to `{session_id}_dag.wal.jsonl`."""
         raw_sessions_dir = Path(sessions_dir)
         if ingest._is_symlink_or_reparse(str(raw_sessions_dir)):
@@ -1515,7 +1516,7 @@ class ConversationDAG:
             staged_turns,
         ) = self._collect_and_screen_dirty_records(allow_branch_patches=True)
 
-        parts: List[str] = [
+        parts: list[str] = [
             f'"v":1,"session_id":{json.dumps(self.session_id, ensure_ascii=False)}',
             f'"active_topic_id":{json.dumps(self.active_topic_id, ensure_ascii=False)}',
         ]
@@ -1595,7 +1596,7 @@ class ConversationDAG:
         staged_branch_map = {tid: b_json for tid, b_json, _ in staged_branches}
         staged_turn_map = {tid: t_json for tid, t_json, _ in staged_turns}
 
-        branch_entries: List[Tuple[str, str]] = []
+        branch_entries: list[tuple[str, str]] = []
         for tid, branch in self.branches.items():
             b_json = staged_branch_map.get(tid)
             if b_json is None:
@@ -1605,7 +1606,7 @@ class ConversationDAG:
                     branch._mark_clean(b_json)
             branch_entries.append((tid, b_json))
 
-        turn_entries: List[Tuple[str, str]] = []
+        turn_entries: list[tuple[str, str]] = []
         for tid, turn in self.turns.items():
             t_json = staged_turn_map.get(tid)
             if t_json is None:
@@ -1669,9 +1670,9 @@ class ConversationDAG:
 
     def _apply_wal_entry(
         self,
-        entry: Dict[str, Any],
-        flat_records_out: Optional[Dict[str, Dict[str, Any]]] = None,
-        wal_meta_out: Optional[Dict[str, Any]] = None,
+        entry: dict[str, Any],
+        flat_records_out: dict[str, dict[str, Any]] | None = None,
+        wal_meta_out: dict[str, Any] | None = None,
     ) -> None:
         """Applies one parsed WAL delta entry onto this DAG in place."""
         max_ts = self._last_timestamp
@@ -1899,7 +1900,7 @@ class ConversationDAG:
         session_id: str,
         *,
         max_wal_bytes: int = MAX_WAL_REPLAY_BYTES,
-    ) -> Tuple["ConversationDAG", Dict[str, Dict[str, Any]], Dict[str, Any], int, int]:
+    ) -> tuple["ConversationDAG", dict[str, dict[str, Any]], dict[str, Any], int, int]:
         """Loads `{session_id}_dag.json` and replays `{session_id}_dag.wal.jsonl`.
 
         Returns `(dag, wal_flat_records, wal_meta, wal_entry_count, wal_byte_size)`.
@@ -1927,8 +1928,8 @@ class ConversationDAG:
             except Exception:
                 dag = cls(session_id=clean_sid)
 
-        flat_records: Dict[str, Dict[str, Any]] = {}
-        wal_meta: Dict[str, Any] = {}
+        flat_records: dict[str, dict[str, Any]] = {}
+        wal_meta: dict[str, Any] = {}
         wal_entries = 0
         wal_bytes = 0
 
@@ -1940,7 +1941,7 @@ class ConversationDAG:
         if wal is not None and wal.is_file():
             try:
                 cap = max(1, int(max_wal_bytes))
-                raw_bytes: Optional[bytes] = None
+                raw_bytes: bytes | None = None
                 with open(wal, "rb") as fh:
                     st_size = os.fstat(fh.fileno()).st_size
                     if st_size > cap:

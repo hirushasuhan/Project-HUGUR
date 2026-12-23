@@ -13,8 +13,9 @@ Also guards `get_project_codebase_context()` and project-scoped skills via
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any
 
 if __package__ == "research":
     from research import ingest
@@ -76,7 +77,7 @@ _EXPLICIT_WORKSPACE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_DOMAIN_LEXICONS: Dict[str, Set[str]] = {
+_DOMAIN_LEXICONS: dict[str, set[str]] = {
     "software_dev": {
         "python",
         "javascript",
@@ -239,7 +240,7 @@ _DOMAIN_LEXICONS: Dict[str, Set[str]] = {
     },
 }
 
-_ROUTER_STOPWORDS: Set[str] = _COREF_FILLER | {
+_ROUTER_STOPWORDS: set[str] = _COREF_FILLER | {
     "please",
     "help",
     "need",
@@ -280,10 +281,10 @@ _ROUTER_STOPWORDS: Set[str] = _COREF_FILLER | {
 }
 
 
-def _tokenize_topic_terms(text: str) -> List[str]:
+def _tokenize_topic_terms(text: str) -> list[str]:
     raw_tokens = re.findall(r"[A-Za-z0-9_.\-/]{2,}", (text or "").strip())
-    out: List[str] = []
-    seen: Set[str] = set()
+    out: list[str] = []
+    seen: set[str] = set()
     for tok in raw_tokens:
         clean = tok.strip(".,!?;:\"'()[]").lower()
         if len(clean) < 2 or clean in _ROUTER_STOPWORDS:
@@ -393,7 +394,7 @@ def should_attach_workspace(
     query: str,
     decision: str,
     has_project: bool = False,
-    graph_symbols: Optional[Sequence[str]] = None,
+    graph_symbols: Sequence[str] | None = None,
     branch_uses_workspace: bool = False,
 ) -> bool:
     """Decides whether mounted IDE workspace files belong in this turn's prompt."""
@@ -451,12 +452,12 @@ class TopicRoutingDecision:
     target_topic_id: str
     target_topic_label: str
     similarity_active: float
-    best_dormant_id: Optional[str]
+    best_dormant_id: str | None
     similarity_dormant: float
     attach_workspace: bool
     attach_project_skills: bool
     coref: CoreferenceResolution
-    isolated_history: List[Dict[str, str]] = field(default_factory=list)
+    isolated_history: list[dict[str, str]] = field(default_factory=list)
     soft_anchor_text: str = ""
     aligned_search_query: str = ""
     reason: str = ""
@@ -468,10 +469,10 @@ def _safe_spawn_branch(
     label: str,
     fallback_label: str,
     domain: str = "general_knowledge",
-    parent_topic_id: Optional[str] = None,
+    parent_topic_id: str | None = None,
     uses_workspace: bool = False,
-    centroid_terms: Optional[Sequence[str]] = None,
-    source_text: Optional[str] = None,
+    centroid_terms: Sequence[str] | None = None,
+    source_text: str | None = None,
 ) -> TopicBranch:
     """Spawns a branch for internal routing, falling back to a static label on T48 secret hits."""
     if source_text and ingest.scan_secret_content(source_text):
@@ -504,7 +505,7 @@ def _safe_spawn_branch(
 
 
 def build_dag_from_legacy_history(
-    history: Sequence[Dict[str, Any]],
+    history: Sequence[dict[str, Any]],
     session_id: str = "legacy",
 ) -> ConversationDAG:
     """Segments a flat message array deterministically into TopicBranches on the fly."""
@@ -512,7 +513,7 @@ def build_dag_from_legacy_history(
     if not history or not isinstance(history, (list, tuple)):
         return dag
 
-    valid_msgs: List[Dict[str, str]] = []
+    valid_msgs: list[dict[str, str]] = []
     for item in history:
         if isinstance(item, dict):
             role = item.get("role") or ("user" if item.get("is_user") else "assistant")
@@ -603,12 +604,12 @@ class SemanticTopicRouter:
         self,
         query: str,
         *,
-        dag: Optional[ConversationDAG] = None,
-        parent_turn_id: Optional[str] = None,
-        topic_id: Optional[str] = None,
-        history: Optional[Sequence[Dict[str, str]]] = None,
+        dag: ConversationDAG | None = None,
+        parent_turn_id: str | None = None,
+        topic_id: str | None = None,
+        history: Sequence[dict[str, str]] | None = None,
         has_project: bool = False,
-        graph_symbols: Optional[Sequence[str]] = None,
+        graph_symbols: Sequence[str] | None = None,
     ) -> TopicRoutingDecision:
         """Builds a validated TopicRoutingDecision for explicit parent_turn_id / topic_id continuations."""
         clean_q = (query or "").strip()
@@ -661,11 +662,11 @@ class SemanticTopicRouter:
         self,
         query: str,
         *,
-        dag: Optional[ConversationDAG] = None,
-        legacy_history: Optional[Sequence[Dict[str, Any]]] = None,
+        dag: ConversationDAG | None = None,
+        legacy_history: Sequence[dict[str, Any]] | None = None,
         has_project: bool = False,
-        graph_symbols: Optional[Sequence[str]] = None,
-    ) -> Tuple[TopicRoutingDecision, ConversationDAG]:
+        graph_symbols: Sequence[str] | None = None,
+    ) -> tuple[TopicRoutingDecision, ConversationDAG]:
         clean_q = (query or "").strip()
         if dag is not None:
             if dag.branches or not legacy_history:
@@ -722,7 +723,7 @@ class SemanticTopicRouter:
         )
 
         # Check all dormant branches for explicit/semantic resumption
-        best_dormant: Optional[TopicBranch] = None
+        best_dormant: TopicBranch | None = None
         best_dormant_sim = 0.0
         for db in working_dag.get_dormant_branches():
             d_hist = working_dag.get_branch_history(db.topic_id, max_turns=12)
@@ -803,7 +804,7 @@ class SemanticTopicRouter:
         # 2. Same topic continuation (coreference, explicit conversation recall, or semantic continuity)
         is_memory_recall = bool(_MEMORY_RECALL_RE.search(clean_q))
         if is_memory_recall:
-            recalled_hist: List[Dict[str, str]] = []
+            recalled_hist: list[dict[str, str]] = []
             if legacy_history:
                 for item in legacy_history[-16:]:
                     if isinstance(item, dict):

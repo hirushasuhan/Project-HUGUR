@@ -29,8 +29,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -108,9 +109,7 @@ from verify_loop import (
 logger = logging.getLogger("pai.core_bridge")
 
 
-def _env_first(
-    primary: str, legacy: str, default: Optional[str] = None
-) -> Optional[str]:
+def _env_first(primary: str, legacy: str, default: str | None = None) -> str | None:
     val = os.environ.get(primary)
     if val is not None and val != "":
         return val
@@ -135,7 +134,7 @@ HUGUR_SHADOW_COMPARE = PAI_SHADOW_COMPARE
 
 _FALLBACK_WARNING_EMITTED = False
 
-_BRIDGE_ATTR_NAMES: Tuple[str, ...] = (
+_BRIDGE_ATTR_NAMES: tuple[str, ...] = (
     "PAI_USE_RUST_CORE",
     "PAI_RUST_FALLBACK_PYTHON",
     "PAI_SHADOW_COMPARE",
@@ -144,7 +143,7 @@ _BRIDGE_ATTR_NAMES: Tuple[str, ...] = (
     "HUGUR_SHADOW_COMPARE",
 )
 
-_BRIDGE_ENV_NAMES: Tuple[str, ...] = (
+_BRIDGE_ENV_NAMES: tuple[str, ...] = (
     "PAI_USE_RUST_CORE",
     "HUGUR_USE_RUST_CORE",
     "PAI_RUST_FALLBACK_PYTHON",
@@ -159,10 +158,10 @@ _BRIDGE_ENV_NAMES: Tuple[str, ...] = (
 @contextlib.contextmanager
 def scoped_bridge_flags(
     *,
-    use_rust_core: Optional[bool] = None,
-    fallback_python: Optional[bool] = None,
-    shadow_compare: Optional[bool] = None,
-    require_rust_core: Optional[bool] = None,
+    use_rust_core: bool | None = None,
+    fallback_python: bool | None = None,
+    shadow_compare: bool | None = None,
+    require_rust_core: bool | None = None,
 ) -> Iterator[None]:
     """
     Context manager that saves and restores bridge module flags
@@ -343,10 +342,10 @@ except ImportError:
     except ImportError:
         _pai_core_ext = None
 
-_CORE_BIN_CACHE: Optional[str] = None
-_CORE_BIN_HASH_CACHE: Optional[Tuple[str, int, int, int, int, int, str]] = None
+_CORE_BIN_CACHE: str | None = None
+_CORE_BIN_HASH_CACHE: tuple[str, int, int, int, int, int, str] | None = None
 _CORE_BIN_NOT_FOUND: bool = False
-_DISCREPANCY_LOG_PATH_CACHE: Dict[Tuple[Optional[str], Optional[str], str], Path] = {}
+_DISCREPANCY_LOG_PATH_CACHE: dict[tuple[str | None, str | None, str], Path] = {}
 
 
 def _invalidate_discrepancy_log_path_cache() -> None:
@@ -386,7 +385,7 @@ def reset_core_binary_cache() -> None:
         _pai_core_ext.reset_native_ext_cache()
 
 
-def get_core_binary_hash() -> Optional[str]:
+def get_core_binary_hash() -> str | None:
     """Computes and caches the SHA-256 digest of the active pai-core binary (Finding AX)."""
     try:
         bin_path = find_core_binary()
@@ -397,7 +396,7 @@ def get_core_binary_hash() -> Optional[str]:
     return None
 
 
-_SHADOW_DISCREPANCIES: List[Dict[str, Any]] = []
+_SHADOW_DISCREPANCIES: list[dict[str, Any]] = []
 _SHADOW_COMPARISONS_COUNT: int = 0
 _LOG_WRITE_FAILURES_COUNT: int = 0
 
@@ -405,16 +404,16 @@ _LOG_WRITE_FAILURES_COUNT: int = 0
 _CURRENT_TELEMETRY_SOURCE: str = "unknown"
 
 # Calibrated evaluation window quotas (Findings AN & AQ)
-REQUIRED_CLI_OP_QUOTAS: Dict[str, int] = {
+REQUIRED_CLI_OP_QUOTAS: dict[str, int] = {
     "ingest_file": 250,
     "ingest_folder": 100,
     "verify_verdict_frame": 25,
 }
-REQUIRED_DISTINCT_INPUTS: Dict[str, int] = {
+REQUIRED_DISTINCT_INPUTS: dict[str, int] = {
     "ingest_file": 50,
     "ingest_folder": 20,
 }
-REQUIRED_DISTINCT_CLI_INPUTS: Dict[str, int] = REQUIRED_DISTINCT_INPUTS
+REQUIRED_DISTINCT_CLI_INPUTS: dict[str, int] = REQUIRED_DISTINCT_INPUTS
 REQUIRED_TOTAL_CLI_COMPARISONS: int = 1000
 REQUIRED_WINDOW_SECONDS: float = 7.0 * 86400.0  # 604,800 seconds (7 full days)
 
@@ -494,7 +493,7 @@ class BridgeProtocolError(CoreBridgeUnavailableError):
     pass
 
 
-def _get_write_failure_marker_paths(log_path: Optional[Path] = None) -> List[Path]:
+def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
     """
     Returns candidate paths for the durable shadow write-failure marker file (Findings AL & AO).
     Derives marker filename from the active log path's resolved hash so that different logs
@@ -514,7 +513,7 @@ def _get_write_failure_marker_paths(log_path: Optional[Path] = None) -> List[Pat
     log_hash = hashlib.sha256(str(resolved_log).encode("utf-8")).hexdigest()[:16]
     marker_name = f"shadow_log_write_failure_{log_hash}.marker"
 
-    candidates: List[Path] = []
+    candidates: list[Path] = []
     custom = os.environ.get("PAI_SHADOW_MARKER")
     if custom:
         candidates.append(Path(custom))
@@ -539,7 +538,7 @@ def _get_write_failure_marker_paths(log_path: Optional[Path] = None) -> List[Pat
     except Exception:
         pass
 
-    dedup: List[Path] = []
+    dedup: list[Path] = []
     seen = set()
     for p in candidates:
         try:
@@ -666,12 +665,12 @@ def record_shadow_discrepancy(op: str, detail: str, **extra: Any) -> None:
     logger.warning("[SHADOW DISCREPANCY] op=%s source=%s: %s", op, src, detail)
 
 
-def get_shadow_stats() -> Tuple[int, int, List[Dict[str, Any]]]:
+def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
     """
     Returns (comparisons_count, discrepancies_count, list_of_discrepancies).
     """
     comparisons = 0
-    discrepancies: List[Dict[str, Any]] = []
+    discrepancies: list[dict[str, Any]] = []
     try:
         log_file = _get_discrepancy_log_path()
         if log_file.exists() and log_file.is_file():
@@ -696,7 +695,7 @@ def get_shadow_stats() -> Tuple[int, int, List[Dict[str, Any]]]:
         logger.warning("Failed to read shadow discrepancies log: %s", e)
 
     # Incorporate durable write failure markers as discrepancies (Finding AL)
-    marker_discrepancies: List[Dict[str, Any]] = []
+    marker_discrepancies: list[dict[str, Any]] = []
     for marker_path in _get_write_failure_marker_paths():
         try:
             if marker_path.exists() and marker_path.is_file():
@@ -724,7 +723,7 @@ def get_shadow_stats() -> Tuple[int, int, List[Dict[str, Any]]]:
     return comparisons, len(discrepancies), discrepancies
 
 
-def get_shadow_discrepancies() -> List[Dict[str, Any]]:
+def get_shadow_discrepancies() -> list[dict[str, Any]]:
     """Returns all recorded shadow discrepancies from the persistent log file."""
     _, _, disc = get_shadow_stats()
     return disc
@@ -736,13 +735,13 @@ def get_shadow_discrepancy_count() -> int:
     return count
 
 
-def _format_iso(ts: Optional[float]) -> Optional[str]:
+def _format_iso(ts: float | None) -> str | None:
     if ts is None:
         return None
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
-def get_shadow_telemetry_summary() -> Dict[str, Any]:
+def get_shadow_telemetry_summary() -> dict[str, Any]:
     """
     Returns aggregated shadow telemetry summary:
     - total_comparisons
@@ -763,24 +762,24 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
     total_comparisons = 0
     total_discrepancies = 0
     corrupt_lines = 0
-    first_ts: Optional[float] = None
-    last_ts: Optional[float] = None
-    first_cli_ts: Optional[float] = None
-    last_cli_ts: Optional[float] = None
+    first_ts: float | None = None
+    last_ts: float | None = None
+    first_cli_ts: float | None = None
+    last_cli_ts: float | None = None
     cli_comparisons = 0
     cli_discrepancies = 0
     driver_comparisons = 0
-    distinct_digests: Set[str] = set()
-    distinct_inputs_by_op: Dict[str, Set[str]] = {}
-    binary_hashes: Set[str] = set()
+    distinct_digests: set[str] = set()
+    distinct_inputs_by_op: dict[str, set[str]] = {}
+    binary_hashes: set[str] = set()
 
-    ops: Dict[str, Dict[str, Any]] = {}
-    cli_ops: Dict[str, Dict[str, Any]] = {}
-    sources: Dict[str, Dict[str, int]] = {}
+    ops: dict[str, dict[str, Any]] = {}
+    cli_ops: dict[str, dict[str, Any]] = {}
+    sources: dict[str, dict[str, int]] = {}
 
     def _ensure_op(
-        target_dict: Dict[str, Dict[str, Any]], op_name: str
-    ) -> Dict[str, Any]:
+        target_dict: dict[str, dict[str, Any]], op_name: str
+    ) -> dict[str, Any]:
         if op_name not in target_dict:
             target_dict[op_name] = {
                 "comparisons": 0,
@@ -792,7 +791,7 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
             }
         return target_dict[op_name]
 
-    def _ensure_source(src_name: str) -> Dict[str, int]:
+    def _ensure_source(src_name: str) -> dict[str, int]:
         if src_name not in sources:
             sources[src_name] = {"comparisons": 0, "discrepancies": 0}
         return sources[src_name]
@@ -919,8 +918,8 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
 
     # Check durable write failure markers on disk (Findings AL & AO)
     durable_failures = 0
-    first_marker_path: Optional[str] = None
-    first_marker_entry: Optional[Dict[str, Any]] = None
+    first_marker_path: str | None = None
+    first_marker_entry: dict[str, Any] | None = None
 
     for marker_path in _get_write_failure_marker_paths():
         try:
@@ -1021,7 +1020,7 @@ def get_shadow_telemetry_summary() -> Dict[str, Any]:
     }
 
 
-def archive_shadow_log() -> Optional[Path]:
+def archive_shadow_log() -> Path | None:
     """
     Archives the persistent shadow comparison/discrepancy log file by renaming it
     to a timestamped backup, zeroing in-memory counters, and removing durable markers.
@@ -1078,7 +1077,7 @@ def archive_shadow_log() -> Optional[Path]:
     return None
 
 
-def clear_shadow_log() -> Optional[Path]:
+def clear_shadow_log() -> Path | None:
     """Archives the persistent shadow log file and resets in-memory counters."""
     return archive_shadow_log()
 
@@ -1112,7 +1111,7 @@ def compute_repo_vectors_hash() -> str:
     return h.hexdigest()
 
 
-def check_handshake(binary_path: str) -> Dict[str, Any]:
+def check_handshake(binary_path: str) -> dict[str, Any]:
     """
     Performs handshake with pai-core binary, verifying protocol, platform,
     vector count, and compiled vector set hash.
@@ -1249,7 +1248,7 @@ def find_core_binary() -> str:
             )
 
     # 2. Repository build locations (prefer hugur-core, fallback to pai-core)
-    candidates: List[Path] = []
+    candidates: list[Path] = []
     for target_dir in ("release", "debug"):
         for bname in bin_names:
             candidates.append(root_dir / "core" / "target" / target_dir / bname)
@@ -1307,21 +1306,20 @@ class _BridgeWorker:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._proc: Optional[subprocess.Popen] = None
-        self._binary: Optional[str] = None
-        self._resp_queue: Optional[
-            queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]
-        ] = None
-        self._reader_thread: Optional[threading.Thread] = None
-        self._write_queue: Optional[
-            queue.Queue[
-                Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]
-            ]
-        ] = None
-        self._writer_thread: Optional[threading.Thread] = None
+        self._proc: subprocess.Popen | None = None
+        self._binary: str | None = None
+        self._resp_queue: queue.Queue[tuple[bytes | None, Exception | None]] | None = (
+            None
+        )
+        self._reader_thread: threading.Thread | None = None
+        self._write_queue: (
+            queue.Queue[tuple[bytes, threading.Event, list[Exception | None]] | None]
+            | None
+        ) = None
+        self._writer_thread: threading.Thread | None = None
 
     @property
-    def pid(self) -> Optional[int]:
+    def pid(self) -> int | None:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
                 return self._proc.pid
@@ -1330,7 +1328,7 @@ class _BridgeWorker:
     @staticmethod
     def _writer_loop(
         stdin_pipe: Any,
-        write_queue: "queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]]",
+        write_queue: "queue.Queue[tuple[bytes, threading.Event, list[Exception | None]] | None]",
     ) -> None:
         while True:
             item = write_queue.get()
@@ -1357,7 +1355,7 @@ class _BridgeWorker:
     @staticmethod
     def _reader_loop(
         stdout_pipe: Any,
-        resp_queue: "queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]",
+        resp_queue: "queue.Queue[tuple[bytes | None, Exception | None]]",
     ) -> None:
         buf = bytearray()
         try:
@@ -1513,9 +1511,7 @@ class _BridgeWorker:
                 f"pai-core bridge failed to spawn worker: {exc}"
             ) from exc
 
-        resp_queue: queue.Queue[Tuple[Optional[bytes], Optional[Exception]]] = (
-            queue.Queue()
-        )
+        resp_queue: queue.Queue[tuple[bytes | None, Exception | None]] = queue.Queue()
         reader_thread = threading.Thread(
             target=self._reader_loop,
             args=(proc.stdout, resp_queue),
@@ -1523,7 +1519,7 @@ class _BridgeWorker:
             daemon=True,
         )
         write_queue: queue.Queue[
-            Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]
+            tuple[bytes, threading.Event, list[Exception | None]] | None
         ] = queue.Queue(maxsize=1)
         writer_thread = threading.Thread(
             target=self._writer_loop,
@@ -1542,7 +1538,7 @@ class _BridgeWorker:
 
     def request(
         self, binary: str, req_bytes: bytes, op: str, timeout: float = 10.0
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         with self._lock:
             deadline = time.monotonic() + timeout
 
@@ -1593,7 +1589,7 @@ class _BridgeWorker:
 
             frame = req_bytes + b"\n"
             done_event = threading.Event()
-            err_box: List[Optional[Exception]] = [None]
+            err_box: list[Exception | None] = [None]
 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -1690,7 +1686,7 @@ def _shutdown_bridge_worker() -> None:
     _BRIDGE_WORKER.close()
 
 
-def get_bridge_worker_pid() -> Optional[int]:
+def get_bridge_worker_pid() -> int | None:
     """Returns the active persistent bridge worker PID, or None if not running."""
     return _BRIDGE_WORKER.pid
 
@@ -1725,7 +1721,7 @@ def _parse_bridge_response(resp: Any) -> Any:
     return resp.get("result")
 
 
-def _get_native_ext(binary_path: Optional[str] = None) -> Any:
+def _get_native_ext(binary_path: str | None = None) -> Any:
     """Returns the verified in-process NativeCoreExt instance if available, else None."""
     if _pai_core_ext is None:
         return None
@@ -1739,8 +1735,8 @@ def _get_native_ext(binary_path: Optional[str] = None) -> Any:
 
 
 def _try_native_fast_path(
-    ext: Any, op: str, kwargs: Dict[str, Any]
-) -> Tuple[bool, Any]:
+    ext: Any, op: str, kwargs: dict[str, Any]
+) -> tuple[bool, Any]:
     """
     Dispatches lightweight policy primitives directly through zero-JSON C-ABI entrypoints
     when `kwargs` exactly match the strict schema. Any unknown/invalid kwargs fall through
@@ -1903,14 +1899,14 @@ def is_junk_dir(dirname: str) -> bool:
     return res
 
 
-def scan_secret_content(text: str, file_path: Optional[str] = None) -> Optional[str]:
+def scan_secret_content(text: str, file_path: str | None = None) -> str | None:
     if not is_rust_core_enabled():
         return py_scan_secret_content(text, file_path=file_path)
     if _has_lone_surrogates(text) or (
         file_path is not None and _is_invalid_filename(file_path)
     ):
         return py_scan_secret_content(text, file_path=file_path)
-    kwargs: Dict[str, Any] = {"text": text}
+    kwargs: dict[str, Any] = {"text": text}
     if file_path is not None:
         kwargs["file_path"] = file_path
     res = call_core_bridge("scan_secret_content", **kwargs)
@@ -1974,10 +1970,10 @@ def sanitize_header(header: str) -> str:
     return res
 
 
-def defang_envelope_markers(text: str, nonce: Optional[str] = None) -> str:
+def defang_envelope_markers(text: str, nonce: str | None = None) -> str:
     if not is_rust_core_enabled():
         return py_defang_envelope_markers(text, nonce=nonce)
-    kwargs: Dict[str, Any] = {"text": text}
+    kwargs: dict[str, Any] = {"text": text}
     if nonce is not None:
         kwargs["nonce"] = nonce
     res = call_core_bridge("defang_envelope_markers", **kwargs)
@@ -1989,11 +1985,11 @@ def defang_envelope_markers(text: str, nonce: Optional[str] = None) -> str:
 
 
 def wrap_untrusted_envelope(
-    content: str, header: Optional[str] = None, nonce: str = ""
+    content: str, header: str | None = None, nonce: str = ""
 ) -> str:
     if not is_rust_core_enabled():
         return py_wrap_untrusted_envelope(content, header=header, nonce=nonce)
-    kwargs: Dict[str, Any] = {"content": content, "nonce": nonce}
+    kwargs: dict[str, Any] = {"content": content, "nonce": nonce}
     if header is not None:
         kwargs["header"] = header
     res = call_core_bridge("wrap_untrusted_envelope", **kwargs)
@@ -2004,7 +2000,7 @@ def wrap_untrusted_envelope(
     return res
 
 
-def get_ingest_limits() -> Dict[str, Any]:
+def get_ingest_limits() -> dict[str, Any]:
     if not is_rust_core_enabled():
         return py_get_ingest_limits()
     res = call_core_bridge("get_ingest_limits")
@@ -2039,7 +2035,7 @@ def decode_envelope_json(raw_json: str) -> Any:
     return py_decode_value(envelope)
 
 
-def _validate_verdict_result_shape(res: Any) -> Dict[str, Any]:
+def _validate_verdict_result_shape(res: Any) -> dict[str, Any]:
     """Validates the exact closed schema and value types of VerificationResult."""
     if not isinstance(res, dict):
         raise TypeError(f"verdict result must be a dict, got {type(res).__name__}")
@@ -2074,11 +2070,11 @@ def verify_verdict_frame(
     comb_out: str,
     parent_nonce: str,
     parent_hmac_key: str,
-    expected_test_ids: Tuple[str, ...] = (),
+    expected_test_ids: tuple[str, ...] = (),
     exit_code: int = 0,
     res_status: str = "ok",
-    expected_test_hash: Optional[str] = None,
-) -> Dict[str, Any]:
+    expected_test_hash: str | None = None,
+) -> dict[str, Any]:
     """
     Verifies an authenticated verdict frame.
     When PAI_USE_RUST_CORE is active:
@@ -2097,7 +2093,7 @@ def verify_verdict_frame(
             expected_test_hash=expected_test_hash,
         )
 
-    bridge_kwargs: Dict[str, Any] = {
+    bridge_kwargs: dict[str, Any] = {
         "comb_out": comb_out,
         "parent_nonce": parent_nonce,
         "parent_hmac_key": parent_hmac_key,
@@ -2122,7 +2118,7 @@ def verify_verdict_frame(
         expected_test_hash=expected_test_hash,
     )
 
-    content_digest: Optional[str] = None
+    content_digest: str | None = None
     try:
         content_digest = hashlib.sha256(comb_out.encode("utf-8")).hexdigest()
     except Exception as exc:
@@ -2172,8 +2168,8 @@ def verify_verdict_frame(
 
 
 def extract_example_assertions(
-    prompt: str, entry_point: Optional[str] = None
-) -> List[str]:
+    prompt: str, entry_point: str | None = None
+) -> list[str]:
     """
     Extracts canonical assertions from example docstring section.
     When PAI_USE_RUST_CORE is active:
@@ -2186,7 +2182,7 @@ def extract_example_assertions(
     if not is_rust_core_enabled():
         return py_extract_example_assertions(prompt, entry_point=entry_point)
 
-    kwargs: Dict[str, Any] = {"prompt": prompt}
+    kwargs: dict[str, Any] = {"prompt": prompt}
     if entry_point is not None:
         kwargs["entry_point"] = entry_point
 
@@ -2194,7 +2190,7 @@ def extract_example_assertions(
         raw_stmts = call_core_bridge("extract_example_assertions", **kwargs)
         if not isinstance(raw_stmts, list):
             return []
-        verified_stmts: List[str] = []
+        verified_stmts: list[str] = []
         for s in raw_stmts:
             if not isinstance(s, str):
                 continue
@@ -2250,7 +2246,7 @@ def extract_example_assertions(
             continue
 
     if not any(s.startswith("assert ") for s in verified_stmts):
-        rust_final: List[str] = []
+        rust_final: list[str] = []
     else:
         rust_final = verified_stmts
 
@@ -2338,8 +2334,8 @@ def verify_release(
     trust_config_json: str,
     expected_product: str = "pai-core",
     check_rollback: bool = True,
-    highest_seen_version: Optional[str] = None,
-) -> Dict[str, Any]:
+    highest_seen_version: str | None = None,
+) -> dict[str, Any]:
     """
     Verifies a release directory via pai-core bridge.
     Raises UpdateRejected on verification failure.
@@ -2362,11 +2358,11 @@ def verify_release(
 
 def ingest_file(
     file_path: str,
-    root_path: Optional[str] = None,
+    root_path: str | None = None,
     max_file_size: int = DEFAULT_MAX_FILE_SIZE,
     max_line_length: int = DEFAULT_MAX_LINE_LENGTH,
-    deny_patterns: Tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
-) -> Tuple[Optional[IngestedItem], Optional[IngestionRejection]]:
+    deny_patterns: tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
+) -> tuple[IngestedItem | None, IngestionRejection | None]:
     """
     Safely ingests a single file.
     When PAI_USE_RUST_CORE is active (and fallback not forced), Rust core is authoritative.
@@ -2405,7 +2401,7 @@ def ingest_file(
 
     find_core_binary()
 
-    bridge_kwargs: Dict[str, Any] = {
+    bridge_kwargs: dict[str, Any] = {
         "file_path": f_str,
         "max_file_size": max_file_size,
         "max_line_length": max_line_length,
@@ -2432,7 +2428,7 @@ def ingest_file(
         raise BridgeProtocolError(f"Bridge invocation exception: {exc}") from exc
 
     if is_shadow_compare_enabled():
-        content_digest: Optional[str] = None
+        content_digest: str | None = None
         if (
             rust_item is not None
             and isinstance(rust_item.sha256, str)
@@ -2482,8 +2478,8 @@ def ingest_folder(
     max_file_count: int = DEFAULT_MAX_FILE_COUNT,
     max_depth: int = DEFAULT_MAX_DEPTH,
     max_line_length: int = DEFAULT_MAX_LINE_LENGTH,
-    deny_patterns: Tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
-    junk_patterns: Tuple[str, ...] = DEFAULT_JUNK_DIR_PATTERNS,
+    deny_patterns: tuple[str, ...] = DEFAULT_SECRET_DENY_PATTERNS,
+    junk_patterns: tuple[str, ...] = DEFAULT_JUNK_DIR_PATTERNS,
     include_junk: bool = False,
     max_rejections_per_reason: int = DEFAULT_MAX_REJECTIONS_PER_REASON,
     max_total_rejections: int = DEFAULT_MAX_TOTAL_REJECTIONS,
@@ -2525,7 +2521,7 @@ def ingest_folder(
 
     find_core_binary()
 
-    bridge_kwargs: Dict[str, Any] = {
+    bridge_kwargs: dict[str, Any] = {
         "folder_path": str(folder_path),
         "max_file_size": max_file_size,
         "max_total_bytes": max_total_bytes,
@@ -2568,7 +2564,7 @@ def ingest_folder(
         raise BridgeProtocolError(f"Bridge invocation exception: {exc}") from exc
 
     if is_shadow_compare_enabled():
-        content_digest: Optional[str] = None
+        content_digest: str | None = None
         try:
             h = hashlib.sha256()
             for it in sorted(rust_items, key=lambda x: x.path):

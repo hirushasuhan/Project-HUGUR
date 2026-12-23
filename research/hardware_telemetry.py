@@ -24,7 +24,7 @@ import os
 import sys
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -87,12 +87,10 @@ class HardwareBudget:
     allow_speculation: bool  # Whether multi-branch reasoning is permitted
     thread_pool_limit: int  # Concurrency limit
     throttle_warning: str  # Human-readable explanation
-    reasons: List[str] = field(
+    reasons: list[str] = field(
         default_factory=list
     )  # Machine-readable downgrade reasons
-    avail_ram_mb: Optional[float] = (
-        None  # Telemetry available RAM for model sizing checks
-    )
+    avail_ram_mb: float | None = None  # Telemetry available RAM for model sizing checks
 
 
 class HardwareTelemetry:
@@ -101,10 +99,10 @@ class HardwareTelemetry:
         self.is_linux = sys.platform.startswith("linux")
         self.cpu_count = os.cpu_count() or 1
         self.cpu_sample_ms = cpu_sample_ms
-        self._prev_cpu: Optional[Tuple[int, int]] = None  # (idle, total)
+        self._prev_cpu: tuple[int, int] | None = None  # (idle, total)
 
     # ------------------------------------------------------------------ public
-    def get_system_snapshot(self) -> Dict[str, Any]:
+    def get_system_snapshot(self) -> dict[str, Any]:
         """Queries the OS for current hardware resource statistics."""
         total_b, avail_b, load_pct, source = self._read_memory()
         cpu_load = self._read_cpu_load()
@@ -129,7 +127,7 @@ class HardwareTelemetry:
         }
 
     @staticmethod
-    def to_ipc_dict(snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    def to_ipc_dict(snapshot: dict[str, Any]) -> dict[str, Any]:
         """JSON-serialisable form of a snapshot - the Phase 2 named-pipe message."""
         out = dict(snapshot)
         out["budget"] = asdict(snapshot["budget"])
@@ -138,13 +136,13 @@ class HardwareTelemetry:
     # ----------------------------------------------------------------- policy
     def _calculate_budget(
         self,
-        avail_ram_mb: Optional[float],
-        load_pct: Optional[float],
-        cpu_load_pct: Optional[float] = None,
-        battery: Optional[Dict[str, Any]] = None,
+        avail_ram_mb: float | None,
+        load_pct: float | None,
+        cpu_load_pct: float | None = None,
+        battery: dict[str, Any] | None = None,
     ) -> HardwareBudget:
         """Dynamically adapts the engine's compute parameters based on host resources."""
-        reasons: List[str] = []
+        reasons: list[str] = []
 
         avail_finite = _is_finite_number(avail_ram_mb)
         load_finite = _is_finite_number(load_pct)
@@ -216,7 +214,7 @@ class HardwareTelemetry:
         return TIER_ORDER[min(TIER_ORDER.index(tier) + 1, len(TIER_ORDER) - 1)]
 
     # ------------------------------------------------------------ memory reads
-    def _read_memory(self) -> Tuple[Optional[int], Optional[int], Optional[int], str]:
+    def _read_memory(self) -> tuple[int | None, int | None, int | None, str]:
         """Returns (total_bytes, avail_bytes, load_pct, source)."""
         try:
             if self.is_windows:
@@ -234,7 +232,7 @@ class HardwareTelemetry:
             return None, None, None, "unavailable"
 
     @staticmethod
-    def _win_memory() -> Tuple[int, int, int]:
+    def _win_memory() -> tuple[int, int, int]:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
         kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MEMORYSTATUSEX)]
         kernel32.GlobalMemoryStatusEx.restype = ctypes.c_int
@@ -245,8 +243,8 @@ class HardwareTelemetry:
         return int(stat.ullTotalPhys), int(stat.ullAvailPhys), int(stat.dwMemoryLoad)
 
     @staticmethod
-    def _linux_memory() -> Tuple[int, int, int]:
-        info: Dict[str, int] = {}
+    def _linux_memory() -> tuple[int, int, int]:
+        info: dict[str, int] = {}
         with open("/proc/meminfo", encoding="ascii") as f:
             for line in f:
                 key, _, rest = line.partition(":")
@@ -259,7 +257,7 @@ class HardwareTelemetry:
         return total, avail, load
 
     # --------------------------------------------------------------- cpu reads
-    def _cpu_times(self) -> Optional[Tuple[int, int]]:
+    def _cpu_times(self) -> tuple[int, int] | None:
         """Returns cumulative (idle, total) counters, or None if unsupported."""
         try:
             if self.is_windows:
@@ -289,7 +287,7 @@ class HardwareTelemetry:
             return None
         return None
 
-    def _read_cpu_load(self) -> Optional[float]:
+    def _read_cpu_load(self) -> float | None:
         cur = self._cpu_times()
         if cur is None:
             try:
@@ -315,7 +313,7 @@ class HardwareTelemetry:
         return round(max(0.0, min(100.0, (1 - d_idle / d_total) * 100)), 1)
 
     # ------------------------------------------------------------ battery read
-    def _read_battery(self) -> Optional[Dict[str, Any]]:
+    def _read_battery(self) -> dict[str, Any] | None:
         try:
             if self.is_windows:
                 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
@@ -356,7 +354,7 @@ class HardwareTelemetry:
         return None
 
 
-def format_snapshot(snap: Dict[str, Any]) -> str:
+def format_snapshot(snap: dict[str, Any]) -> str:
     b: HardwareBudget = snap["budget"]
 
     def na(v, unit=""):

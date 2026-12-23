@@ -19,7 +19,6 @@ import zlib
 from collections import Counter
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from typing import List, Tuple
 
 # Tags whose content is never visible prose.
 _SKIP_TAGS = {
@@ -64,7 +63,7 @@ _BLOCK_TAGS = {
 }
 
 # (flag name, pattern) - heuristics, not a guarantee. See docs/THREAT_MODEL.md (T3).
-INJECTION_PATTERNS: List[Tuple[str, "re.Pattern[str]"]] = [
+INJECTION_PATTERNS: list[tuple[str, "re.Pattern[str]"]] = [
     (
         "ignore-previous-instructions",
         re.compile(
@@ -118,7 +117,7 @@ class VerifiedPayload:
     original_size_bytes: int
     cleaned_size_bytes: int
     rejection_reason: str = ""
-    injection_flags: Tuple[str, ...] = ()
+    injection_flags: tuple[str, ...] = ()
     truncated: bool = False
     source: str = ""
 
@@ -126,7 +125,7 @@ class VerifiedPayload:
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.parts: List[str] = []
+        self.parts: list[str] = []
         self._skip_depth = 0
 
     def handle_starttag(self, tag, attrs):
@@ -238,10 +237,10 @@ class DataVerifier:
         return _NL.sub("\n\n", text).strip()
 
     @staticmethod
-    def _scan_injection(text: str) -> List[str]:
+    def _scan_injection(text: str) -> list[str]:
         return [name for name, pat in INJECTION_PATTERNS if pat.search(text)]
 
-    def _compute_quality_score(self, text: str) -> Tuple[float, str]:
+    def _compute_quality_score(self, text: str) -> tuple[float, str]:
         """Heuristic quality score from letter density, entropy, compressibility and length."""
         if len(text) < self.min_chars:
             return 0.1, "Payload too brief to extract meaningful factual reasoning."

@@ -15,9 +15,10 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any
 
 try:
     from research import ingest
@@ -125,7 +126,7 @@ def _scrub_json_obj(obj: Any, depth: int = 0) -> Any:
 class TraceSpan:
     trace_id: str
     span_id: str
-    parent_span_id: Optional[str] = None
+    parent_span_id: str | None = None
     name: str = "agent.run"
     span_type: str = "entry_point"  # entry_point | workflow | llm_call | tool | retrieval | desktop_action
     capability_id: str = "chat.general"
@@ -134,27 +135,27 @@ class TraceSpan:
     status: str = "ok"  # ok | error
     started_at: float = 0.0
     duration_s: float = 0.0
-    model_id: Optional[str] = None
-    provider: Optional[str] = None
-    input_tokens: Optional[int] = None
-    output_tokens: Optional[int] = None
-    cost_usd: Optional[float] = None
-    finish_reason: Optional[str] = None
+    model_id: str | None = None
+    provider: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+    finish_reason: str | None = None
     intent: str = ""
     input_redacted: str = ""
     output_redacted: str = ""
-    tool_name: Optional[str] = None
-    tool_args: Optional[Dict[str, Any]] = None
-    tool_result: Optional[str] = None
-    expectations: List[Dict[str, Any]] = field(default_factory=list)
-    reference_trajectory: List[str] = field(default_factory=list)
-    checkpoints: List[str] = field(default_factory=list)
-    eval_attributes: Dict[str, Any] = field(default_factory=dict)
+    tool_name: str | None = None
+    tool_args: dict[str, Any] | None = None
+    tool_result: str | None = None
+    expectations: list[dict[str, Any]] = field(default_factory=list)
+    reference_trajectory: list[str] = field(default_factory=list)
+    checkpoints: list[str] = field(default_factory=list)
+    eval_attributes: dict[str, Any] = field(default_factory=dict)
 
-    def to_otel_record(self) -> Dict[str, Any]:
+    def to_otel_record(self) -> dict[str, Any]:
         """Serializes the span with both Overmind fields and OTel GenAI attributes."""
         base = asdict(self)
-        otel_attrs: Dict[str, Any] = {
+        otel_attrs: dict[str, Any] = {
             "gen_ai.operation.name": self.span_type,
             "gen_ai.agent.id": self.capability_id,
             "gen_ai.conversation.id": self.conversation_id or None,
@@ -176,18 +177,18 @@ class TraceSpan:
 class TraceCollector:
     """Thread-safe local JSONL trace sink storing secret-screened spans."""
 
-    def __init__(self, traces_dir: Optional[Path] = None):
+    def __init__(self, traces_dir: Path | None = None):
         self.traces_dir = traces_dir or _get_traces_dir()
         self.traces_dir.mkdir(parents=True, exist_ok=True)
         self._index_lock = threading.Lock()
-        self._index_cache: Dict[str, Dict[str, Any]] = {}
+        self._index_cache: dict[str, dict[str, Any]] = {}
 
     @staticmethod
     def _index_path_for(jsonl_path: Path) -> Path:
         return jsonl_path.with_suffix(".idx")
 
     @staticmethod
-    def _empty_index(file_size: int, mtime_ns: int) -> Dict[str, Any]:
+    def _empty_index(file_size: int, mtime_ns: int) -> dict[str, Any]:
         return {
             "file_size": file_size,
             "mtime_ns": mtime_ns,
@@ -198,7 +199,7 @@ class TraceCollector:
 
     @staticmethod
     def _add_index_entry(
-        idx: Dict[str, Any],
+        idx: dict[str, Any],
         offset: int,
         length: int,
         trace_id: str,
@@ -232,7 +233,7 @@ class TraceCollector:
 
     def _load_index_from_disk(
         self, idx_path: Path, expected_size: int, expected_mtime_ns: int
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         if ingest._is_symlink_or_reparse(str(idx_path)) or not idx_path.is_file():
             return None
         try:
@@ -248,8 +249,8 @@ class TraceCollector:
         cap_map = idx["capability_id"]
         conv_map = idx["conversation_id"]
         has_pct = "%" in text
-        last_size: Optional[int] = None
-        last_mtime_ns: Optional[int] = None
+        last_size: int | None = None
+        last_mtime_ns: int | None = None
 
         for raw in lines[1:]:
             if not raw:
@@ -326,7 +327,7 @@ class TraceCollector:
         idx_path: Path,
         file_size: int,
         mtime_ns: int,
-        records: List[Tuple[int, int, str, str, str]],
+        records: list[tuple[int, int, str, str, str]],
     ) -> None:
         if ingest._is_symlink_or_reparse(str(idx_path)):
             return
@@ -363,7 +364,7 @@ class TraceCollector:
             except OSError:
                 pass
 
-    def _rebuild_index(self, jsonl_path: Path) -> Optional[Dict[str, Any]]:
+    def _rebuild_index(self, jsonl_path: Path) -> dict[str, Any] | None:
         if ingest._is_symlink_or_reparse(str(jsonl_path)):
             return None
         try:
@@ -372,7 +373,7 @@ class TraceCollector:
             return None
 
         idx = self._empty_index(st_before.st_size, st_before.st_mtime_ns)
-        records: List[Tuple[int, int, str, str, str]] = []
+        records: list[tuple[int, int, str, str, str]] = []
         try:
             with jsonl_path.open("rb") as fh:
                 while True:
@@ -410,7 +411,7 @@ class TraceCollector:
             self._index_cache[key] = idx
         return idx
 
-    def _get_or_build_index(self, jsonl_path: Path) -> Optional[Dict[str, Any]]:
+    def _get_or_build_index(self, jsonl_path: Path) -> dict[str, Any] | None:
         if ingest._is_symlink_or_reparse(str(jsonl_path)):
             return None
         try:
@@ -440,12 +441,12 @@ class TraceCollector:
         self,
         out_file: Path,
         prev_size: int,
-        prev_mtime_ns: Optional[int],
+        prev_mtime_ns: int | None,
         offset: int,
         length: int,
         new_size: int,
         new_mtime_ns: int,
-        record: Dict[str, Any],
+        record: dict[str, Any],
     ) -> None:
         """Incrementally updates the per-day offset index under _TRACE_WRITE_LOCK."""
         idx_path = self._index_path_for(out_file)
@@ -506,13 +507,13 @@ class TraceCollector:
         self._rebuild_index(out_file)
 
     @staticmethod
-    def new_ids() -> Dict[str, str]:
+    def new_ids() -> dict[str, str]:
         return {
             "trace_id": uuid.uuid4().hex[:24],
             "span_id": uuid.uuid4().hex[:16],
         }
 
-    def record_span(self, span: TraceSpan) -> Dict[str, Any]:
+    def record_span(self, span: TraceSpan) -> dict[str, Any]:
         """Scrubs all text/tool fields (T51) and appends to daily JSONL trace file."""
         clean = TraceSpan(
             trace_id=_scrub_span_text(span.trace_id or uuid.uuid4().hex[:24], 64),
@@ -582,7 +583,7 @@ class TraceCollector:
         with _TRACE_WRITE_LOCK:
             if not ingest._is_symlink_or_reparse(str(out_file)):
                 prev_size = 0
-                prev_mtime_ns: Optional[int] = None
+                prev_mtime_ns: int | None = None
                 try:
                     prev_st = out_file.stat()
                     prev_size = prev_st.st_size
@@ -612,7 +613,7 @@ class TraceCollector:
 
     @staticmethod
     def _matches_filters(
-        rec: Dict[str, Any], cap_f: str, tr_f: str, conv_f: str
+        rec: dict[str, Any], cap_f: str, tr_f: str, conv_f: str
     ) -> bool:
         if cap_f and str(rec.get("capability_id") or "").lower() != cap_f:
             return False
@@ -625,14 +626,14 @@ class TraceCollector:
     def _query_file_indexed(
         self,
         f: Path,
-        idx: Dict[str, Any],
+        idx: dict[str, Any],
         cap_f: str,
         tr_f: str,
         conv_f: str,
         remaining: int,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Seeks directly to indexed byte offsets for matching lines in reverse order."""
-        candidate_lists: List[List[Tuple[int, int]]] = []
+        candidate_lists: list[list[tuple[int, int]]] = []
         if tr_f:
             candidate_lists.append(idx["trace_id"].get(tr_f, []))
         if cap_f:
@@ -654,7 +655,7 @@ class TraceCollector:
                     return []
             positions = sorted(common, key=lambda p: p[0])
 
-        matched: List[Dict[str, Any]] = []
+        matched: list[dict[str, Any]] = []
         try:
             with f.open("rb") as fh:
                 for offset, length in reversed(positions):
@@ -687,14 +688,14 @@ class TraceCollector:
         capability_id: str = "",
         trace_id: str = "",
         conversation_id: str = "",
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Reads recent spans in reverse chronological order without crossing symlinked files."""
         if limit <= 0:
             return []
         files = sorted(
             self.traces_dir.glob("*.jsonl"), key=lambda p: p.name, reverse=True
         )
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         cap_f = capability_id.strip().lower()
         tr_f = trace_id.strip()
         conv_f = conversation_id.strip()
@@ -734,7 +735,7 @@ class TraceCollector:
         limit: int = 60,
         capability_id: str = "",
         conversation_id: str = "",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Returns compact count/error/latest-capability summary without full span payloads."""
         spans = self.query_recent_spans(
             limit=limit,
@@ -765,7 +766,7 @@ class TraceCollector:
             "latest_started_at": latest.get("started_at"),
         }
 
-    def get_trace_spans(self, trace_id: str) -> List[Dict[str, Any]]:
+    def get_trace_spans(self, trace_id: str) -> list[dict[str, Any]]:
         """Returns all spans of a single trace sorted chronologically by started_at."""
         if not trace_id.strip():
             return []

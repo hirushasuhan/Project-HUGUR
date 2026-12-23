@@ -36,8 +36,9 @@ import secrets
 import shutil
 import stat
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 # Ensure research root is on path
 _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -79,7 +80,7 @@ class TestSyntaxError(ValueError):
 
 
 # 11-member diverse stub family for rigorous vacuity testing
-STUB_FAMILY: List[Tuple[str, str]] = [
+STUB_FAMILY: list[tuple[str, str]] = [
     ("None", "return None"),
     ("0", "return 0"),
     ("1", "return 1"),
@@ -104,9 +105,9 @@ class FrozenTestSuite:
     test_code: str
     test_hash: str
     source: str  # "user" or "model"
-    target_symbols: Tuple[str, ...] = field(default_factory=tuple)
+    target_symbols: tuple[str, ...] = field(default_factory=tuple)
     assertion_count: int = 0
-    expected_test_ids: Tuple[str, ...] = field(default_factory=tuple)
+    expected_test_ids: tuple[str, ...] = field(default_factory=tuple)
 
     @classmethod
     def create(cls, test_code: str, source: str = "model") -> FrozenTestSuite:
@@ -155,9 +156,9 @@ class FrozenTestSuite:
             ast.fix_missing_locations(tree)
             clean_code = ast.unparse(tree)
 
-        symbols: Set[str] = set()
+        symbols: set[str] = set()
         assertions = 0
-        expected_ids: List[str] = []
+        expected_ids: list[str] = []
         has_module_assert = False
 
         for node in tree.body:
@@ -231,7 +232,7 @@ class StubProbeResult:
 
     passed: bool  # True = non-vacuous (failed with AssertionError across stubs); False = vacuous/invalid
     detail: str
-    failing_stub: Optional[str] = None
+    failing_stub: str | None = None
     stdout: str = ""
     stderr: str = ""
 
@@ -247,7 +248,7 @@ class TestExecutionResult:
     executed: int
     failed: int
     errors: int
-    failures: List[Dict[str, Any]]
+    failures: list[dict[str, Any]]
     stdout: str
     stderr: str
     detail: str
@@ -261,7 +262,7 @@ class RepairIteration:
     iteration: int
     solution_code: str
     test_result: TestExecutionResult
-    repair_prompt: Optional[str] = None
+    repair_prompt: str | None = None
     wall_time_sec: float = 0.0
 
 
@@ -271,7 +272,7 @@ class RepairLoopResult:
 
     success: bool
     final_solution: str
-    iterations: List[RepairIteration]
+    iterations: list[RepairIteration]
     total_repairs: int
     frozen_suite: FrozenTestSuite
     pass_at_1_zero_shot: bool
@@ -279,7 +280,7 @@ class RepairLoopResult:
     detail: str
 
 
-def generate_stub_code(symbols: Tuple[str, ...], stub_name: str, stub_body: str) -> str:
+def generate_stub_code(symbols: tuple[str, ...], stub_name: str, stub_body: str) -> str:
     """
     Generates a trivial wrong solution stub returning the specified stub value or raising exception.
     """
@@ -308,7 +309,7 @@ def generate_stub_code(symbols: Tuple[str, ...], stub_name: str, stub_body: str)
     return "\n".join(lines)
 
 
-_FORBIDDEN_EXAMPLE_NAMES: Set[str] = {
+_FORBIDDEN_EXAMPLE_NAMES: set[str] = {
     "open",
     "eval",
     "exec",
@@ -348,9 +349,9 @@ _FORBIDDEN_EXAMPLE_NAMES: Set[str] = {
 }
 
 
-def _split_code_and_comment(text: str) -> Tuple[str, str]:
+def _split_code_and_comment(text: str) -> tuple[str, str]:
     """Splits a line/block into (code_part, comment_part), respecting string quotes."""
-    in_quote: Optional[str] = None
+    in_quote: str | None = None
     escaped = False
     for idx, ch in enumerate(text):
         if escaped:
@@ -391,7 +392,7 @@ def _is_valid_example_identifier(s: str) -> bool:
 
 def _is_safe_literal(
     node: ast.AST,
-    allowed_vars: Optional[Set[str]] = None,
+    allowed_vars: set[str] | None = None,
     allow_inexact_floats: bool = True,
     depth: int = 0,
 ) -> bool:
@@ -483,7 +484,7 @@ def _is_safe_literal(
     return False
 
 
-def _is_safe_numeric_literal(node: ast.AST, allowed_vars: Set[str]) -> bool:
+def _is_safe_numeric_literal(node: ast.AST, allowed_vars: set[str]) -> bool:
     """
     Returns True only if node is a safe numeric literal (int in [MIN_INT64, MAX_INT64] or finite float,
     but NOT bool, and NOT containers, strings, bytes, or None). For variables in allowed_vars,
@@ -518,7 +519,7 @@ def _is_safe_numeric_literal(node: ast.AST, allowed_vars: Set[str]) -> bool:
 
 
 def _is_safe_entry_call(
-    node: ast.AST, entry_point: str, allowed_vars: Set[str]
+    node: ast.AST, entry_point: str, allowed_vars: set[str]
 ) -> bool:
     """
     Returns True only if `node` is a direct call `entry_point(...)` where every
@@ -555,7 +556,7 @@ def _is_safe_entry_call(
     return True
 
 
-def _infer_entry_point(prompt: str, section: str) -> Optional[str]:
+def _infer_entry_point(prompt: str, section: str) -> str | None:
     marker = "Example:" if "Example:" in prompt else "Examples:"
     header = prompt.split(marker, 1)[0] if marker in prompt else prompt
     for pat in (
@@ -587,8 +588,8 @@ def _infer_entry_point(prompt: str, section: str) -> Optional[str]:
 
 def extract_example_assertions(
     prompt: str,
-    entry_point: Optional[str] = None,
-) -> List[str]:
+    entry_point: str | None = None,
+) -> list[str]:
     """
     Deterministically extracts canonical example statements and assertions from a task prompt's
     `Example:` or `Examples:` docstring section (H1) using a strict AST allow-list:
@@ -620,7 +621,7 @@ def extract_example_assertions(
         return []
 
     lines = section.splitlines()
-    example_lines: List[str] = []
+    example_lines: list[str] = []
     for line in lines:
         stripped = line.strip()
         if not stripped:
@@ -634,8 +635,8 @@ def extract_example_assertions(
             break
         example_lines.append(stripped)
 
-    blocks: List[str] = []
-    current_block: List[str] = []
+    blocks: list[str] = []
+    current_block: list[str] = []
     for line in example_lines:
         if current_block:
             joined = " ".join(current_block)
@@ -652,8 +653,8 @@ def extract_example_assertions(
     if current_block:
         blocks.append(" ".join(current_block))
 
-    statements: List[str] = []
-    allowed_vars: Set[str] = set()
+    statements: list[str] = []
+    allowed_vars: set[str] = set()
 
     def _try_append(stmt: str) -> bool:
         if len(statements) >= MAX_EXTRACTED_STATEMENTS:
@@ -854,8 +855,8 @@ def extract_example_assertions(
 
 def append_canonical_example_tests(
     test_code: str,
-    task_prompt: Optional[str] = None,
-    entry_point: Optional[str] = None,
+    task_prompt: str | None = None,
+    entry_point: str | None = None,
 ) -> str:
     """
     Appends non-droppable canonical example assertions (`test_pai_canonical_examples`)
@@ -909,7 +910,7 @@ def append_canonical_example_tests(
 
 
 def format_authenticated_verdict_frame(
-    verdict_payload: Dict[str, Any], hmac_key: str
+    verdict_payload: dict[str, Any], hmac_key: str
 ) -> str:
     """
     Signs a verdict payload dictionary using HMAC-SHA256 over canonical sorted-keys JSON
@@ -945,10 +946,10 @@ def _parse_verdict_json_int(int_str: str) -> int:
     return val
 
 
-def _reject_duplicate_verdict_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+def _reject_duplicate_verdict_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(pairs) > MAX_COLLECTION_LENGTH:
         raise ValueError("Verdict JSON object exceeds maximum collection length")
-    res: Dict[str, Any] = {}
+    res: dict[str, Any] = {}
     for k, v in pairs:
         k.encode("utf-8")
         if k in res:
@@ -960,7 +961,7 @@ def _reject_duplicate_verdict_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[st
 def _validate_verdict_json_structure(root: Any) -> None:
     if type(root) is not dict:
         raise ValueError("Verdict payload must be a JSON object")
-    stack: List[Tuple[Any, int]] = [(root, 0)]
+    stack: list[tuple[Any, int]] = [(root, 0)]
     node_count = 0
     while stack:
         node, depth = stack.pop()
@@ -1041,11 +1042,11 @@ def verify_verdict_frame(
     comb_out: str,
     parent_nonce: str,
     parent_hmac_key: str,
-    expected_test_ids: Tuple[str, ...] = (),
+    expected_test_ids: tuple[str, ...] = (),
     exit_code: int = 0,
     res_status: str = "ok",
-    expected_test_hash: Optional[str] = None,
-) -> Dict[str, Any]:
+    expected_test_hash: str | None = None,
+) -> dict[str, Any]:
     """
     Verifies a driver stdout stream containing an authenticated verdict frame (ADR-011 H2/H3):
     1. Enforces stream size <= MAX_VERDICT_STREAM_BYTES (1 MiB) and strictly 1
@@ -1199,7 +1200,7 @@ def verify_verdict_frame(
         }
 
     executed_ids = verdict_data.get("executed_test_ids", [])
-    error_type: Optional[str] = None
+    error_type: str | None = None
 
     if expected_test_ids and set(executed_ids) != set(expected_test_ids):
         status_val = "ERROR"
@@ -1274,9 +1275,9 @@ class VerifyLoop:
 
     def prepare_test_suite(
         self,
-        user_tests_path: Optional[str] = None,
-        model_test_code: Optional[str] = None,
-        task_prompt: Optional[str] = None,
+        user_tests_path: str | None = None,
+        model_test_code: str | None = None,
+        task_prompt: str | None = None,
     ) -> FrozenTestSuite:
         """
         Prepares and freezes the test suite.
@@ -2083,7 +2084,7 @@ else:
                         )
 
             # Exactly one verdict frame is present: extract payload
-            verdict_data: Dict[str, Any] = {}
+            verdict_data: dict[str, Any] = {}
             try:
                 payload = (
                     comb_out.split("---PAI_VERDICT_START---", 1)[1]
@@ -2278,10 +2279,9 @@ else:
         self,
         initial_solution_code: str,
         frozen_suite: FrozenTestSuite,
-        repair_generator_fn: Optional[
-            Callable[[str, TestExecutionResult, FrozenTestSuite], str]
-        ] = None,
-        max_repairs: Optional[int] = None,
+        repair_generator_fn: Callable[[str, TestExecutionResult, FrozenTestSuite], str]
+        | None = None,
+        max_repairs: int | None = None,
     ) -> RepairLoopResult:
         """
         Executes bounded repair state machine (max 3 repairs / ADR-011 v2.1).
@@ -2289,7 +2289,7 @@ else:
         Computes pass@1_zero_shot and pass@1_repair3.
         """
         limit = max(1, min(self.max_repairs if max_repairs is None else max_repairs, 3))
-        iterations: List[RepairIteration] = []
+        iterations: list[RepairIteration] = []
 
         # Iteration 0: Initial solution evaluation
         current_solution = initial_solution_code
@@ -2520,7 +2520,7 @@ def stage_artifacts(
     solution_code: str,
     test_code: str,
     overwrite: bool = False,
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """
     Race-free safe staging of verified artifacts (M2b Section 3.7 / ADR-011 v2.1).
     - Strictly rejects symlinks in out_dir and destination files.

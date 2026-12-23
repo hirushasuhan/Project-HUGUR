@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -36,8 +36,8 @@ class _MockMCPTransport(mcp_client.MCPTransport):
         self.called: list[tuple[str, dict]] = []
 
     def send_request(
-        self, method: str, params: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+        self, method: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         params = params or {}
         if method == "initialize":
             return {
@@ -905,7 +905,7 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
             token = "test-bridge-token-mcp"
 
             def _req(
-                port: int, method: str, path: str, body: Optional[Dict[str, Any]] = None
+                port: int, method: str, path: str, body: dict[str, Any] | None = None
             ):
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
                 headers = {
