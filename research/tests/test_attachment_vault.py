@@ -47,11 +47,13 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import (  # noqa: E402
+    _MAX_PDF_CMAP_RANGE_SPAN,
     MAX_PDF_TOTAL_DECOMP_BYTES,
     SAFE_THUMBNAIL_MIME_TYPES,
     AttachmentVault,
     VaultSecurityError,
     _parse_pdf_structured,
+    _parse_tounicode_cmap,
     parse_document_full,
     verify_mime_and_magic,
 )
@@ -552,6 +554,140 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
                 bridge_server._extract_pdf_text_structured(
                     b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000
                 )
+
+    def test_pdf_tounicode_cmap_identity_h_octal_and_bfrange(self):
+        """Pure-Python PDF parser decodes Canva-style Identity-H octal/hex CID streams via /ToUnicode CMaps."""
+        cmap_bfchar = zlib.compress(
+            b"/CIDInit /ProcSet findresource begin\n"
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"4 beginbfchar\n"
+            b"<0001> <0043>\n"  # C
+            b"<0002> <0056>\n"  # V
+            b"<0003> <0020>\n"  # space
+            b"<0004> <004F>\n"  # O
+            b"endbfchar\n"
+            b"endcmap\n",
+            level=9,
+        )
+        cmap_bfrange = zlib.compress(
+            b"/CIDInit /ProcSet findresource begin\n"
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"1 beginbfrange\n"
+            b"<0001> <0003> <0041>\n"  # A, B, C
+            b"<0010> <0011> [<0058> <0059>]\n"  # X, Y
+            b"endbfrange\n"
+            b"endcmap\n",
+            level=9,
+        )
+        # Uses lowercase /f0, /f1 font names, Tm line breaks, octal escapes, and hex strings
+        content_stream = zlib.compress(
+            b"BT\n"
+            b"/f0 12 Tf\n"
+            b"1 0 0 1 40 700 Tm\n"
+            b"[(\\000\\001\\000\\002\\000\\003\\000\\004)] TJ\n"
+            b"/f1 12 Tf\n"
+            b"1 0 0 1 40 680 Tm\n"
+            b"<00010002000300100011> Tj\n"
+            b"ET\n",
+            level=9,
+        )
+        pdf_bytes = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n"
+            b"2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n"
+            b"3 0 obj\n<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents 9 0 R>>\nendobj\n"
+            b"4 0 obj\n<</Font<</f0 5 0 R/f1 7 0 R>>>>\nendobj\n"
+            b"5 0 obj\n<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 6 0 R>>\nendobj\n"
+            b"6 0 obj\n<</Length "
+            + str(len(cmap_bfchar)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + cmap_bfchar
+            + b"\nendstream\nendobj\n"
+            b"7 0 obj\n<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 8 0 R>>\nendobj\n"
+            b"8 0 obj\n<</Length "
+            + str(len(cmap_bfrange)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + cmap_bfrange
+            + b"\nendstream\nendobj\n"
+            b"9 0 obj\n<</Length "
+            + str(len(content_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + content_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            text, sections, pages = _parse_pdf_structured(pdf_bytes)
+            self.assertEqual(pages, 1)
+            self.assertEqual(len(sections), 1)
+            self.assertIn("CV O", text)
+            self.assertIn("ABCXY", text)
+            self.assertNotIn(r"\000", text)
+            self.assertNotIn("\x00", text)
+
+            # bridge_server fallback must produce the exact same decoded text
+            with patch.object(
+                bridge_server, "_extract_pdf_text_structured", return_value=None
+            ):
+                res = bridge_server.parse_uploaded_file_content("canva.pdf", pdf_bytes)
+            self.assertTrue(res["success"])
+            self.assertIn("CV O", res["content"])
+            self.assertIn("ABCXY", res["content"])
+            self.assertNotIn(r"\000", res["content"])
+
+    def test_negative_control_pdf_unmapped_cid_glyphs_not_indexed_as_garbage(self):
+        """PDF with Identity-H octal CID codes and no /ToUnicode CMap must not emit literal \\000 garbage."""
+        content_stream = zlib.compress(
+            b"BT /f0 12 Tf 1 0 0 1 40 700 Tm (\\000\\001\\000\\002\\000\\003\\000\\004) Tj ET\n",
+            level=9,
+        )
+        pdf_bytes = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Page/Resources<</Font<</f0 2 0 R>>>>/Contents 3 0 R>>\nendobj\n"
+            b"2 0 obj\n<</Type/Font/Subtype/Type0/Encoding/Identity-H>>\nendobj\n"
+            b"3 0 obj\n<</Length "
+            + str(len(content_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + content_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            text, sections, _pages = _parse_pdf_structured(pdf_bytes)
+        self.assertEqual(text, "")
+        self.assertEqual(sections, [])
+
+    def test_negative_control_pdf_tounicode_bomb_and_bfrange_span_capped(self):
+        """Oversized /ToUnicode CMap stream raises VaultSecurityError and huge bfrange spans stay capped."""
+        bomb_cmap = zlib.compress(
+            b" " * (64 * 1024) + b"beginbfchar endbfchar", level=9
+        )
+        content_stream = zlib.compress(b"BT /f0 12 Tf (hi) Tj ET\n", level=9)
+        pdf_bytes = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Page/Resources<</Font<</f0 2 0 R>>>>/Contents 4 0 R>>\nendobj\n"
+            b"2 0 obj\n<</Type/Font/Subtype/Type0/ToUnicode 3 0 R>>\nendobj\n"
+            b"3 0 obj\n<</Length "
+            + str(len(bomb_cmap)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + bomb_cmap
+            + b"\nendstream\nendobj\n"
+            b"4 0 obj\n<</Length "
+            + str(len(content_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + content_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(pdf_bytes, max_decomp_bytes=4096)
+
+        # Wide bfrange must be capped at _MAX_PDF_CMAP_RANGE_SPAN
+        huge_cmap = b"1 beginbfrange\n<0000> <FFFF> <0041>\nendbfrange\n"
+        mapping, widths = _parse_tounicode_cmap(huge_cmap)
+        self.assertEqual(len(mapping), _MAX_PDF_CMAP_RANGE_SPAN)
+        self.assertEqual(widths, (2,))
 
     def test_session_deletion_and_clear_all_removes_vault_files(self):
         png_bytes = _make_valid_png_bytes()
