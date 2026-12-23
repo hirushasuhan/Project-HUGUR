@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Compare-job cancellation DAG duplication & concurrent worker persistence race (B1/B7)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `POST /api/chat/submit` and `POST /api/chat/stop` retain existing `B1` loopback `Host`/`Origin` and `X-PAI-Token`/`X-HUGUR-Token` enforcement.
+- **Tampering:** `ChatJobManager.cancel_job` (`desktop/bridge_server.py`) reads `shared_user_turn_id` and `compare_group_id` under `self.lock` and persists non-ephemeral compare cancellations outside `self.lock` via `save_compare_sibling_turn(..., select_if_first=True)` rather than `save_turn_to_session_disk`, avoiding duplicate user turns and preserving parent-child DAG lineage (while thinking-only or missing-parent cancellations return `{}` without creating orphaned user turns); `_compare_worker` gates `save_compare_sibling_turn`, `update_job(status="completed")`, and `"done"` event emission on `claim_turn_persistence(tid_w)` under `ChatJobManager.lock`, preventing a concurrent cancel and finishing worker from writing two assistant turns for the same compare job.
+- **Repudiation:** Cancelled compare replies retain `stopped=True`, `aborted=True`, `task_id`, `model`, and `compare_group_id` metadata on the persisted sibling turn, and losing the `claim_turn_persistence` race suppresses conflicting `"done"` events after `"aborted"` is recorded.
+- **Information disclosure:** Ephemeral compare jobs remain gated by `not job.get("ephemeral")` in `cancel_job` and `if is_ephemeral:` in `_compare_worker`, keeping temporary transcripts off disk (`T136`), and persisted sibling content continues to pass through `ConversationDAG` secret screening (`T48`).
+- **Denial of service:** Disk writes in `cancel_job` remain outside `ChatJobManager.lock` so per-session file I/O does not block other job state updates or SSE consumers; bounding each compare job to at most one persisted assistant sibling avoids unbounded duplicate DAG/WAL growth under repeated stop races.
+- **Elevation of privilege:** No new routes, workspace overrides, or privileges are introduced; single-model jobs (`shared_user_turn_id == ""`) keep existing `save_turn_to_session_disk` behavior.
+
+Residual: an in-flight compare job whose worker finishes and claims persistence immediately before `POST /api/chat/stop` acquires `ChatJobManager.lock` completes normally (`cancel_job` returns `False`), and in-memory `ChatJobManager.jobs` state does not survive a full bridge server restart (`B1`/`B7`). Verified by `TestCompareCancelJobPersistence` and `TestBridgeCompareHttpApi.test_compare_worker_and_cancel_job_race_persists_single_assistant_turn` in `research/tests/test_multi_model_compare.py`.
 
 ## 4. Feature-Change Sync Protocol
 
