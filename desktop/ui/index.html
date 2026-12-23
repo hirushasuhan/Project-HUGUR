@@ -433,75 +433,106 @@
             <div class="chat-container">
               <!-- Chat Header Bar (History Toggle & Session Info) -->
               <div class="chat-header-bar">
-                <button type="button" class="btn-toggle-history" id="btn-toggle-chat-history" aria-expanded="true" aria-controls="chat-history-sidebar" title="Toggle Chat History Sidebar" aria-label="Toggle Chat History Sidebar">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
-                  <span>History</span>
-                </button>
-                <div class="chat-session-indicator" id="chat-session-indicator">
-                  <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
-                  <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
-                </div>
-                <button type="button" id="btn-toggle-temp-chat" class="btn-toggle-temp-chat" aria-pressed="false" aria-label="Toggle Temporary Chat mode" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
-                  <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                    <path d="M9 10h.01"></path>
-                    <path d="M15 10h.01"></path>
-                    <path d="M12 2a8 8 0 0 0-8 8v12l3-3 2.5 2.5L12 19l2.5 2.5L17 19l3 3V10a8 8 0 0 0-8-8z"></path>
-                  </svg>
-                  <span>Temp Chat</span>
-                </button>
-                <div class="chat-header-export-wrap" id="chat-header-export-wrap">
-                  <button type="button" class="btn-chat-header-export" id="btn-export-current-chat" title="Export current conversation" aria-label="Export current conversation" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-header-export-menu">
-                    <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                    <span>Export</span>
-                    <svg class="btn-chevron-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                <div class="chat-header-left">
+                  <button type="button" class="btn-toggle-history" id="btn-toggle-chat-history" aria-expanded="true" aria-controls="chat-history-sidebar" title="Toggle Chat History Sidebar" aria-label="Toggle Chat History Sidebar">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
+                    <span>History</span>
                   </button>
-                  <div class="chat-export-menu hidden" id="chat-header-export-menu" role="menu" aria-label="Export format">
-                    <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem" aria-label="Export as Markdown">
-                      <span>Export as Markdown (.md)</span>
-                    </button>
-                    <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem" aria-label="Export as JSON">
-                      <span>Export as JSON (.json)</span>
-                    </button>
+                  <div class="chat-session-indicator" id="chat-session-indicator">
+                    <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
+                    <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
                   </div>
                 </div>
-                <button type="button" id="btn-toggle-branches-drawer" class="btn-toggle-branches" aria-expanded="false" aria-controls="branches-drawer" title="Toggle ConversationDAG Branches Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
-                  <span>Branches (<span id="branches-count-badge">0</span>)</span>
-                </button>
-                <button type="button" id="btn-toggle-documents-drawer" class="btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
-                  <span>Docs (<span id="documents-active-count-badge">0</span>)</span>
-                </button>
-                <button type="button" id="btn-toggle-preview-drawer" class="btn-toggle-branches btn-toggle-preview" aria-expanded="false" aria-controls="artifact-preview-drawer" title="Toggle Sandboxed HTML/SVG Preview Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
-                  <span>Preview (<span id="preview-count-badge">0</span>)</span>
-                </button>
-                <button type="button" id="btn-toggle-prompts-drawer" class="btn-toggle-branches btn-toggle-prompts" aria-expanded="false" aria-controls="prompts-drawer" title="Toggle Prompt Templates Drawer">
-                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
-                  <span>Prompts (<span id="prompts-count-badge">0</span>)</span>
-                </button>
-                <button type="button" id="btn-new-preset-header" class="btn-new-preset-header" aria-expanded="false" aria-controls="preset-editor-drawer" title="Create a new Custom Assistant Preset">
-                  <span>+ New Preset</span>
-                </button>
-                <div id="chat-active-preset-badge" class="chat-active-preset-badge hidden" title="Active Custom Assistant Preset">
-                  <span class="chat-preset-badge-dot" aria-hidden="true"></span>
-                  <button type="button" id="btn-edit-active-preset" class="chat-preset-badge-trigger" title="Edit active assistant preset" aria-label="Edit active assistant preset">
-                    <span id="chat-engine-badge-text"></span>
-                  </button>
-                  <button type="button" id="btn-clear-active-preset" class="chat-preset-badge-clear" title="Clear active preset and return to standard routing" aria-label="Clear active assistant preset">
-                    <span aria-hidden="true">&times;</span>
-                  </button>
-                </div>
                 <div class="chat-header-actions flex-center-gap">
-                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-expanded="false" aria-pressed="false" aria-controls="chat-params-inspector" title="Toggle per-chat Inference Parameters Inspector">
-                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
-                    <span>Params</span>
-                    <span class="params-active-dot hidden" id="params-active-dot" aria-hidden="true"></span>
-                  </button>
+                  <div id="chat-active-preset-badge" class="chat-active-preset-badge hidden" title="Active Custom Assistant Preset">
+                    <span class="chat-preset-badge-dot" aria-hidden="true"></span>
+                    <button type="button" id="btn-edit-active-preset" class="chat-preset-badge-trigger" title="Edit active assistant preset" aria-label="Edit active assistant preset">
+                      <span id="chat-engine-badge-text"></span>
+                    </button>
+                    <button type="button" id="btn-clear-active-preset" class="chat-preset-badge-clear" title="Clear active preset and return to standard routing" aria-label="Clear active assistant preset">
+                      <span aria-hidden="true">&times;</span>
+                    </button>
+                  </div>
                   <button type="button" id="btn-pc-abort" class="btn-pc-abort hidden" title="Emergency Stop PC Automation">
                     <span>Stop PC</span>
                   </button>
                   <div class="chat-active-mode-chips" id="chat-active-mode-chips" aria-label="Active chat modes"></div>
+                  <div class="chat-tools-wrapper" id="chat-tools-wrapper">
+                    <button type="button" id="btn-chat-tools" class="btn-chat-tools" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-tools-menu" aria-label="Open workspace tools and drawers" title="Open workspace drawers, presets, and export tools">
+                      <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+                      <span class="chat-header-btn-label">Tools</span>
+                      <span class="chat-tools-badge hidden" id="chat-tools-badge">0</span>
+                      <svg class="btn-chevron-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                    </button>
+
+                    <div id="chat-tools-menu" class="chat-tools-menu hidden" role="dialog" aria-label="Chat Tools" aria-hidden="true" inert>
+                      <div class="chat-tools-section">
+                        <div class="chat-options-section-title">Drawers</div>
+                        <button type="button" id="btn-toggle-branches-drawer" class="chat-tools-menu-item btn-toggle-branches" aria-expanded="false" aria-controls="branches-drawer" title="Toggle ConversationDAG Branches Drawer">
+                          <span class="chat-tools-item-main">
+                            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
+                            <span>Branches</span>
+                          </span>
+                          <span class="chat-tools-item-badge" id="branches-count-badge">0</span>
+                        </button>
+                        <button type="button" id="btn-toggle-documents-drawer" class="chat-tools-menu-item btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
+                          <span class="chat-tools-item-main">
+                            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
+                            <span>Docs</span>
+                          </span>
+                          <span class="chat-tools-item-badge" id="documents-active-count-badge">0</span>
+                        </button>
+                        <button type="button" id="btn-toggle-preview-drawer" class="chat-tools-menu-item btn-toggle-branches btn-toggle-preview" aria-expanded="false" aria-controls="artifact-preview-drawer" title="Toggle Sandboxed HTML/SVG Preview Drawer">
+                          <span class="chat-tools-item-main">
+                            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                            <span>Preview</span>
+                          </span>
+                          <span class="chat-tools-item-badge" id="preview-count-badge">0</span>
+                        </button>
+                        <button type="button" id="btn-toggle-prompts-drawer" class="chat-tools-menu-item btn-toggle-branches btn-toggle-prompts" aria-expanded="false" aria-controls="prompts-drawer" title="Toggle Prompt Templates Drawer">
+                          <span class="chat-tools-item-main">
+                            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+                            <span>Prompts</span>
+                          </span>
+                          <span class="chat-tools-item-badge" id="prompts-count-badge">0</span>
+                        </button>
+                      </div>
+
+                      <div class="chat-options-divider"></div>
+
+                      <div class="chat-tools-section">
+                        <div class="chat-options-section-title">Actions</div>
+                        <button type="button" id="btn-new-preset-header" class="chat-tools-menu-item btn-new-preset-header" aria-expanded="false" aria-controls="preset-editor-drawer" title="Create a new Custom Assistant Preset">
+                          <span class="chat-tools-item-main">
+                            <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M5 20a7 7 0 0 1 14 0"></path></svg>
+                            <span>+ New Preset</span>
+                          </span>
+                        </button>
+                        <div class="chat-header-export-wrap" id="chat-header-export-wrap">
+                          <button type="button" class="chat-tools-menu-item btn-chat-header-export" id="btn-export-current-chat" title="Export current conversation" aria-label="Export current conversation" aria-haspopup="menu" aria-expanded="false" aria-controls="chat-header-export-menu">
+                            <span class="chat-tools-item-main">
+                              <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                              <span>Export</span>
+                            </span>
+                            <svg class="btn-chevron-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                          </button>
+                          <div class="chat-export-menu hidden" id="chat-header-export-menu" role="menu" aria-label="Export format">
+                            <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem" aria-label="Export as Markdown">
+                              <span>Export as Markdown (.md)</span>
+                            </button>
+                            <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem" aria-label="Export as JSON">
+                              <span>Export as JSON (.json)</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-expanded="false" aria-pressed="false" aria-controls="chat-params-inspector" aria-label="Toggle per-chat Inference Parameters Inspector" title="Toggle per-chat Inference Parameters Inspector">
+                    <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+                    <span class="chat-header-btn-label">Params</span>
+                    <span class="params-active-dot hidden" id="params-active-dot" aria-hidden="true"></span>
+                  </button>
                   <div class="chat-options-wrapper" id="chat-options-wrapper">
                     <button type="button" id="btn-chat-options" class="btn-chat-options" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-options-popover" title="Configure chat grounding, reasoning, output, and session options">
                       <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="7" rx="3.5"></rect><circle cx="8" cy="7.5" r="1.5" fill="currentColor"></circle><rect x="2" y="13" width="20" height="7" rx="3.5"></rect><circle cx="16" cy="16.5" r="1.5" fill="currentColor"></circle></svg>
@@ -577,8 +608,12 @@
                       <!-- Group 4: Session -->
                       <div class="chat-options-section">
                         <div class="chat-options-section-title">Session</div>
+                        <button type="button" id="btn-toggle-temp-chat" class="chat-opt-toggle-btn" aria-pressed="false" aria-label="Toggle Temporary Chat mode" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
+                          <span class="chat-opt-label">Temp Chat</span>
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </button>
                         <button type="button" id="btn-distill-chat-session" class="btn-chat-opt-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
-                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                           <span>Distill Skill</span>
                         </button>
                       </div>

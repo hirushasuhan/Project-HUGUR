@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Chat header overflow, focus-scroll UI shear, hidden-menu focus exposure, and ephemeral mode visibility (B1)
+
+- **Spoofing:** Packing 10 non-wrapping controls into `.chat-header-bar` collapsed `#current-chat-title` and clipped `Params`/`Chat Options` off-screen, obscuring active session identity and mode controls. Consolidating secondary actions into `#chat-tools-menu`, reserving `>= 180px` for `.chat-session-indicator` / `#current-chat-title`, and surfacing an active `Temp Chat` pill in `#chat-active-mode-chips` keeps conversation identity and ephemeral session state visible across 1024px–1440px desktop viewports.
+- **Tampering:** No new DOM HTML sinks, inline `on*` handlers, or CSP relaxations are introduced; `#chat-tools-badge` and `#chat-active-mode-chips` write strictly via `textContent`/`createElement` under `script-src 'self'` CSP, and existing drawer `aria-controls` and export filename sanitization remain unchanged.
+- **Repudiation:** Moving `#btn-toggle-temp-chat` into `#chat-options-popover` preserves `aria-pressed`, the `#temporary-chat-banner`, and `Ctrl+Shift+'` shortcut while adding a visible removable `Temp Chat` chip in `#chat-active-mode-chips` so ephemeral non-persisted sessions remain explicit.
+- **Information disclosure:** No new HTTP routes, Tauri commands, or local storage keys are added; `#chat-tools-menu` and `#chat-options-popover` remain client-side UI disclosures over existing authenticated `B1` APIs.
+- **Denial of service:** Replacing `overflow: hidden` with `overflow: clip` on `.chat-container`, clamping floating `#chat-tools-menu` and `#chat-options-popover` coordinates inside the visible viewport (`positionHeaderFloatingPopover`), and collapsing `Tools`/`Params` labels at narrow widths (`<= 1024px` or when a right drawer narrows the chat column) prevents browser focus scrolling from shearing the chat pane under `#chat-history-sidebar` or stranding controls off-screen.
+- **Elevation of privilege:** Registering `#chat-tools-menu` with `DisclosureOverlayController` (`inert`/`aria-hidden`, outside-click/Escape dismissal, and `restoreFocusFallback: "#btn-chat-tools"` on moved drawers plus focus fallback in `closePresetEditorDrawer` and `artifact_preview_host.js`) prevents collapsed menu items from exposing hidden interactive controls or interfering with higher-priority confirmation modals.
+
+Residual: `overflow: clip` and `inert` enforcement rely on modern Chromium/WebView2 rendering engines, and direct loopback callers holding `X-PAI-Token` remain governed by existing `B1` bridge route policies. Verified by `tests/test_focused_chat_header_tools_menu.py`, `tests/test_desktop_disclosure_overlay_a11y.py`, `tests/test_desktop_target_size_a11y.py`, `tests/test_prompt_templates_ui.py`, `tests/test_desktop_documents_drawer.py`, and `research/tests/test_assistant_presets.py`.
 
 ## 4. Feature-Change Sync Protocol
 

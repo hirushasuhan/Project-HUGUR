@@ -282,7 +282,10 @@ class TestDesktopDocumentsDrawerBehavior(unittest.TestCase):
         cls.page.goto(
             f"http://127.0.0.1:{cls.port}/index.html", wait_until="domcontentloaded"
         )
-        cls.page.wait_for_selector("#btn-toggle-documents-drawer", timeout=15000)
+        cls.page.wait_for_selector("#btn-chat-tools", timeout=15000)
+        cls.page.wait_for_selector(
+            "#btn-toggle-documents-drawer", state="attached", timeout=15000
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:
