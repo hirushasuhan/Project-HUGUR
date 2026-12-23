@@ -52,45 +52,81 @@ def _validate_api_base(api_base: str) -> str:
     return api_base.rstrip("/")
 
 
-def _github_get_json(url: str, token: str, timeout: int = 20) -> Any:
-    """Perform a strictly read-only HTTPS GET request to the GitHub REST API."""
+def _parse_repo(repo: str) -> tuple[str, str]:
+    """Validate and split a GitHub repository identifier in 'owner/repo' format."""
+    parts = [p for p in repo.strip().split("/") if p]
+    if len(parts) != 2:
+        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
+    return parts[0], parts[1]
+
+
+def _github_request_json(
+    method: str,
+    url: str,
+    token: str,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 20,
+    allow_404: bool = False,
+    allow_empty_body: bool = False,
+    user_agent: str = "Project-HUGUR-Ruleset-Drift-Audit",
+) -> tuple[int, Any]:
+    """Perform an HTTPS GitHub REST API request with strict host/scheme validation."""
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or parsed.hostname not in ALLOWED_API_HOSTS:
         raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
 
-    req = urllib.request.Request(
-        url,
-        method="GET",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Project-HUGUR-Ruleset-Drift-Audit",
-        },
-    )
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": user_agent,
+    }
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            status = getattr(resp, "status", 200)
             raw = resp.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
+        if allow_404 and exc.code == 404:
+            return 404, None
         detail = ""
         try:
             detail = exc.read().decode("utf-8", errors="replace")[:300]
         except Exception:
             detail = ""
         raise RuntimeError(
-            f"GitHub API GET {parsed.path} failed with HTTP {exc.code}: {detail}"
+            f"GitHub API {method} {parsed.path} failed with HTTP {exc.code}: {detail}"
         ) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(
-            f"GitHub API GET {parsed.path} network error: {exc.reason}"
+            f"GitHub API {method} {parsed.path} network error: {exc.reason}"
         ) from exc
 
+    if allow_empty_body and not raw.strip():
+        return status, None
     try:
-        return json.loads(raw)
+        return status, json.loads(raw)
     except json.JSONDecodeError as exc:
         raise RuntimeError(
-            f"GitHub API GET {parsed.path} returned malformed JSON: {exc}"
+            f"GitHub API {method} {parsed.path} returned malformed JSON: {exc}"
         ) from exc
+
+
+def _github_get_json(url: str, token: str, timeout: int = 20) -> Any:
+    """Perform a strictly read-only HTTPS GET request to the GitHub REST API."""
+    _, data = _github_request_json(
+        "GET",
+        url,
+        token=token,
+        timeout=timeout,
+        allow_empty_body=False,
+    )
+    return data
 
 
 def fetch_live_rulesets(
@@ -100,10 +136,7 @@ def fetch_live_rulesets(
     timeout: int = 20,
 ) -> list[dict[str, Any]]:
     """Fetch full branch ruleset definitions from GitHub (read-only)."""
-    parts = [p for p in repo.strip().split("/") if p]
-    if len(parts) != 2:
-        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
-    owner, name = parts
+    owner, name = _parse_repo(repo)
     base = _validate_api_base(api_base)
 
     list_url = (
@@ -149,55 +182,24 @@ def fetch_legacy_branch_protection(
     returns the parsed JSON dict when legacy protection is active (HTTP 200),
     and raises ``RuntimeError`` on any other HTTP, network, or JSON error.
     """
-    parts = [p for p in repo.strip().split("/") if p]
-    if len(parts) != 2:
-        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
-    owner, name = parts
+    owner, name = _parse_repo(repo)
     base = _validate_api_base(api_base)
     url = (
         f"{base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}"
         f"/branches/{urllib.parse.quote(branch)}/protection"
     )
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_API_HOSTS:
-        raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
-
-    req = urllib.request.Request(
+    status, data = _github_request_json(
+        "GET",
         url,
-        method="GET",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Project-HUGUR-Ruleset-Drift-Audit",
-        },
+        token=token,
+        timeout=timeout,
+        allow_404=True,
+        allow_empty_body=False,
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-            raw = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return None
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            detail = ""
-        raise RuntimeError(
-            f"GitHub API GET {parsed.path} failed with HTTP {exc.code}: {detail}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"GitHub API GET {parsed.path} network error: {exc.reason}"
-        ) from exc
-
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"GitHub API GET {parsed.path} returned malformed JSON: {exc}"
-        ) from exc
+    if status == 404:
+        return None
     if not isinstance(data, dict):
+        parsed = urllib.parse.urlparse(url)
         raise RuntimeError(
             f"Expected object from {parsed.path}, got {type(data).__name__}"
         )
