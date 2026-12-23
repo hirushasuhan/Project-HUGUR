@@ -5581,7 +5581,7 @@ def _resolve_gguf_model_metadata(model_name: str) -> Tuple[Optional[Path], float
             "_resolve_gguf_model_metadata installed lookup suppressed", exc_info=True
         )
     try:
-        for entry in _gguf_indexer.list_indexed_models():
+        for entry in _gguf_indexer.list_indexed_models(include_fit=False):
             if _model_names_match(str(entry.get("name") or ""), clean):
                 p = Path(str(entry.get("path") or ""))
                 sz = float(entry.get("size_gb") or 0.0)
@@ -11017,10 +11017,14 @@ def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
     return info
 
 
-def _persist_external_gguf_root(target_root: Path) -> Tuple[bool, str]:
+def _persist_external_gguf_root(
+    target_root: Path, *, hw_snapshot: Optional[Dict[str, Any]] = None
+) -> Tuple[bool, str]:
     """Persists target_root in LocalGGUFIndexer (~/.pai/gguf_index.json) and invalidates the local models cache."""
     try:
-        wf_res = _gguf_indexer.add_watch_folder(str(target_root), scan_now=True)
+        wf_res = _gguf_indexer.add_watch_folder(
+            str(target_root), scan_now=True, hw_snapshot=hw_snapshot
+        )
     except OSError as exc:
         return (
             False,
@@ -11058,7 +11062,7 @@ def import_external_gguf_path(
 
     snap = None
     try:
-        snap = _hardware_deep_probe_mod.get_deep_hardware_snapshot(cpu_sample_ms=10)
+        snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
     except Exception:
         snap = None
 
@@ -11142,7 +11146,7 @@ def import_external_gguf_path(
             "rejected": rejected,
         }
 
-    ok_persist, err_persist = _persist_external_gguf_root(target_root)
+    ok_persist, err_persist = _persist_external_gguf_root(target_root, hw_snapshot=snap)
     if not ok_persist:
         return 500, {
             "success": False,
@@ -11377,7 +11381,7 @@ def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
 
     snap = None
     try:
-        snap = _hardware_deep_probe_mod.get_deep_hardware_snapshot(cpu_sample_ms=10)
+        snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
     except Exception:
         snap = None
 
@@ -18122,12 +18126,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 lim = int(query_params.get("limit", ["24"])[0])
             except ValueError:
                 lim = 24
+            snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
             res = _model_hub_mod.search_models(
                 query=q,
                 registry=reg,
                 capability=cap,
                 fits_hardware=fits_hw,
                 limit=lim,
+                hw_snapshot=snap,
                 internet_enabled_fn=is_internet_enabled,
                 force_refresh=force_refresh,
             )
@@ -18138,19 +18144,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 or query_params.get("model_id", [""])[0].strip()
             )
             reg = query_params.get("registry", ["huggingface"])[0].strip().lower()
+            snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
             res = _model_hub_mod.get_model_detail(
                 mid,
                 registry=reg,
+                hw_snapshot=snap,
                 internet_enabled_fn=is_internet_enabled,
             )
             self._send_json(res, status=200 if res.get("success") else 400)
         elif path == "/api/hub/watch_folders":
+            snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
             self._send_json(
                 {
                     "success": True,
                     "watch_folders": _gguf_indexer.list_watch_folders(),
                     "detected_folders": _model_hub_mod.detect_known_external_folders(),
-                    "models": _gguf_indexer.list_indexed_models(),
+                    "models": _gguf_indexer.list_indexed_models(hw_snapshot=snap),
                 }
             )
         elif path == "/api/hub/queue":
@@ -19584,8 +19593,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if action == "add":
                 folder_p = str(body.get("path") or "").strip()
                 label = str(body.get("label") or "").strip()
+                snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
                 res = _gguf_indexer.add_watch_folder(
-                    folder_p, label=label, scan_now=True
+                    folder_p, label=label, scan_now=True, hw_snapshot=snap
                 )
                 if res.get("success"):
                     invalidate_local_models_cache()
@@ -19616,7 +19626,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             folders = (
                 body.get("folders") if isinstance(body.get("folders"), list) else None
             )
-            res = _gguf_indexer.reindex(folders=folders, force=force)
+            snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
+            res = _gguf_indexer.reindex(folders=folders, force=force, hw_snapshot=snap)
             invalidate_local_models_cache()
             self._send_json(res)
         elif path == "/api/hub/queue":
