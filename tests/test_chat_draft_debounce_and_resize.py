@@ -296,22 +296,28 @@ if (scenario === "debounce_500_keystrokes_200kb") {
   });
   ctx.loadChatDrafts();
 
+  // Typing burst: first keystroke persists on leading edge, second is debounced
+  ctx.setChatDraft("s1", "u");
   ctx.setChatDraft("s1", "unsaved edit");
   const pendingBeforeClear = timers.activeCount();
+  const callsBeforeClear = storage._calls.length;
   ctx.clearChatDraft("s1");
   const pendingAfterClear = timers.activeCount();
   const callsAfterClear = storage._calls.length;
   const afterClearMap = JSON.parse(storage.getItem("pai_chat_drafts"));
 
-  // Case where user backspaces to empty (debounced) then clearChatDraft is called before timer fires
+  // Case where user types then backspaces to empty (debounced) then clearChatDraft is called before timer fires
+  ctx.setChatDraft("s2", "k");
   ctx.setChatDraft("s2", "");
   const pendingAfterEmpty = timers.activeCount();
+  const callsBeforeSecondClear = storage._calls.length;
   ctx.clearChatDraft("s2");
   const pendingAfterSecondClear = timers.activeCount();
   const callsAfterSecondClear = storage._calls.length;
   const afterSecondClearMap = JSON.parse(storage.getItem("pai_chat_drafts"));
 
   // clearAllChatDrafts while timer pending
+  ctx.setChatDraft("s3", "p");
   ctx.setChatDraft("s3", "pending draft");
   ctx.clearAllChatDrafts();
   const pendingAfterClearAll = timers.activeCount();
@@ -325,10 +331,12 @@ if (scenario === "debounce_500_keystrokes_200kb") {
   output = {
     pendingBeforeClear,
     pendingAfterClear,
+    callsBeforeClear,
     callsAfterClear,
     afterClearMap,
     pendingAfterEmpty,
     pendingAfterSecondClear,
+    callsBeforeSecondClear,
     callsAfterSecondClear,
     afterSecondClearMap,
     pendingAfterClearAll,
@@ -350,7 +358,8 @@ if (scenario === "debounce_500_keystrokes_200kb") {
   const draftWriteCount = () =>
     storage._calls.filter((c) => c.key === "pai_chat_drafts").length;
 
-  // Simulate user typing into s1 (debounce pending)
+  // Simulate user typing a burst into s1 (first write on leading edge, second debounced)
+  ctx.setChatDraft("s1", "d");
   ctx.setChatDraft("s1", chatInput.value);
   const callsBeforeNew = draftWriteCount();
   const timersBeforeNew = timers.activeCount();
@@ -361,9 +370,10 @@ if (scenario === "debounce_500_keystrokes_200kb") {
   const timersAfterNew = timers.activeCount();
   const persistedAfterNew = JSON.parse(storage.getItem("pai_chat_drafts"));
 
-  // Now type into the newly created session and immediately switch to s2
+  // Now type a burst into the newly created session and immediately switch to s2
   const newSessionId = ctx.activeSessionId;
   chatInput.value = "draft before switch";
+  ctx.setChatDraft(newSessionId, "d");
   ctx.setChatDraft(newSessionId, chatInput.value);
   const callsBeforeSwitch = draftWriteCount();
   const timersBeforeSwitch = timers.activeCount();
@@ -400,30 +410,39 @@ if (scenario === "debounce_500_keystrokes_200kb") {
   mockDocument.dispatch("visibilitychange");
   const callsWhenClean = storage._calls.length;
 
-  // 2. Dirty draft flushed on pagehide
+  // 2. Dirty debounced draft flushed on pagehide
+  ctx.setChatDraft("s1", "p");
   ctx.setChatDraft("s1", "pagehide draft");
+  const callsBeforePagehide = storage._calls.length;
   mockWindow.dispatch("pagehide");
   const afterPagehide = {
+    callsBefore: callsBeforePagehide,
     calls: storage._calls.length,
     timers: timers.activeCount(),
     stored: JSON.parse(storage.getItem("pai_chat_drafts")),
   };
 
-  // 3. Dirty draft flushed on beforeunload
+  // 3. Dirty debounced draft flushed on beforeunload
+  ctx.setChatDraft("s1", "b");
   ctx.setChatDraft("s1", "beforeunload draft");
+  const callsBeforeUnload = storage._calls.length;
   mockWindow.dispatch("beforeunload");
   const afterBeforeunload = {
+    callsBefore: callsBeforeUnload,
     calls: storage._calls.length,
     timers: timers.activeCount(),
     stored: JSON.parse(storage.getItem("pai_chat_drafts")),
   };
 
   // 4. visibilitychange when visible does NOT flush; when hidden DOES flush
+  ctx.setChatDraft("s1", "v");
   ctx.setChatDraft("s1", "visibility draft");
+  const callsBeforeVisible = storage._calls.length;
   mockDocument.hidden = false;
   mockDocument.visibilityState = "visible";
   mockDocument.dispatch("visibilitychange");
   const afterVisibleEvent = {
+    callsBefore: callsBeforeVisible,
     calls: storage._calls.length,
     timers: timers.activeCount(),
   };
@@ -548,27 +567,30 @@ class TestChatDraftDebounceAndResize(unittest.TestCase):
         res = _run_scenario("debounce_500_keystrokes_200kb")
         self.assertGreaterEqual(res["initialBytes"], 200_000)
         self.assertTrue(res["syncReadMatches"])
-        self.assertEqual(res["callsBeforeTimer"], 0)
+        # Leading edge persists on first keystroke; keystrokes 2..500 coalesce to 1 trailing write
+        self.assertEqual(res["callsBeforeTimer"], 1)
         self.assertEqual(res["activeTimersBeforeFire"], 1)
         self.assertGreaterEqual(res["delays"][0], 300)
         self.assertLessEqual(res["delays"][0], 500)
-        self.assertEqual(res["callsAfterTimer"], 1)
+        self.assertEqual(res["callsAfterTimer"], 2)
         self.assertEqual(res["activeTimersAfterFire"], 0)
         self.assertEqual(res["persistedActiveLen"], 500)
         self.assertEqual(res["persistedSessionCount"], 41)
         reduction = 1.0 - (res["totalBytesSerialized"] / res["unDebouncedApproxBytes"])
-        self.assertGreater(reduction, 0.95)
+        self.assertGreater(reduction, 0.99)
 
     def test_clear_and_clear_all_cancel_timer_and_flush_immediately(self):
         res = _run_scenario("clear_and_clear_all_flush_immediately")
         self.assertEqual(res["pendingBeforeClear"], 1)
         self.assertEqual(res["pendingAfterClear"], 0)
-        self.assertEqual(res["callsAfterClear"], 1)
+        self.assertEqual(res["callsAfterClear"], res["callsBeforeClear"] + 1)
         self.assertEqual(res["afterClearMap"], {"s2": "keep"})
 
         self.assertEqual(res["pendingAfterEmpty"], 1)
         self.assertEqual(res["pendingAfterSecondClear"], 0)
-        self.assertEqual(res["callsAfterSecondClear"], 2)
+        self.assertEqual(
+            res["callsAfterSecondClear"], res["callsBeforeSecondClear"] + 1
+        )
         self.assertEqual(res["afterSecondClearMap"], {})
 
         self.assertEqual(res["pendingAfterClearAll"], 0)
@@ -577,15 +599,15 @@ class TestChatDraftDebounceAndResize(unittest.TestCase):
 
     def test_session_transitions_flush_dirty_drafts_immediately(self):
         res = _run_scenario("session_transitions_flush_immediately")
-        self.assertEqual(res["callsBeforeNew"], 0)
+        self.assertEqual(res["callsBeforeNew"], 1)
         self.assertEqual(res["timersBeforeNew"], 1)
-        self.assertEqual(res["callsAfterNew"], 1)
+        self.assertEqual(res["callsAfterNew"], 2)
         self.assertEqual(res["timersAfterNew"], 0)
         self.assertEqual(res["persistedAfterNew"], {"s1": "draft before new session"})
 
-        self.assertEqual(res["callsBeforeSwitch"], 1)
+        self.assertEqual(res["callsBeforeSwitch"], 3)
         self.assertEqual(res["timersBeforeSwitch"], 1)
-        self.assertEqual(res["callsAfterSwitch"], 2)
+        self.assertEqual(res["callsAfterSwitch"], 4)
         self.assertEqual(res["timersAfterSwitch"], 0)
         self.assertEqual(
             res["persistedAfterSwitch"],
@@ -599,20 +621,29 @@ class TestChatDraftDebounceAndResize(unittest.TestCase):
         res = _run_scenario("lifecycle_events_flush_immediately")
         self.assertEqual(res["callsWhenClean"], 0)
 
-        self.assertEqual(res["afterPagehide"]["calls"], 1)
+        self.assertEqual(
+            res["afterPagehide"]["calls"], res["afterPagehide"]["callsBefore"] + 1
+        )
         self.assertEqual(res["afterPagehide"]["timers"], 0)
         self.assertEqual(res["afterPagehide"]["stored"], {"s1": "pagehide draft"})
 
-        self.assertEqual(res["afterBeforeunload"]["calls"], 2)
+        self.assertEqual(
+            res["afterBeforeunload"]["calls"],
+            res["afterBeforeunload"]["callsBefore"] + 1,
+        )
         self.assertEqual(res["afterBeforeunload"]["timers"], 0)
         self.assertEqual(
             res["afterBeforeunload"]["stored"], {"s1": "beforeunload draft"}
         )
 
-        self.assertEqual(res["afterVisibleEvent"]["calls"], 2)
+        self.assertEqual(
+            res["afterVisibleEvent"]["calls"], res["afterVisibleEvent"]["callsBefore"]
+        )
         self.assertEqual(res["afterVisibleEvent"]["timers"], 1)
 
-        self.assertEqual(res["afterHiddenEvent"]["calls"], 3)
+        self.assertEqual(
+            res["afterHiddenEvent"]["calls"], res["afterVisibleEvent"]["calls"] + 1
+        )
         self.assertEqual(res["afterHiddenEvent"]["timers"], 0)
         self.assertEqual(res["afterHiddenEvent"]["stored"], {"s1": "visibility draft"})
         self.assertGreaterEqual(res["flushDirtyCalls"], 2)

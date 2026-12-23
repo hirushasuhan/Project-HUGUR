@@ -3451,8 +3451,10 @@ function saveChatDrafts() {
 }
 
 function scheduleSaveChatDrafts() {
-  chatDraftsDirty = true;
-  if (chatDraftsSaveTimer !== null) {
+  if (chatDraftsSaveTimer === null) {
+    saveChatDrafts();
+  } else {
+    chatDraftsDirty = true;
     clearTimeout(chatDraftsSaveTimer);
   }
   chatDraftsSaveTimer = setTimeout(() => {
@@ -8932,11 +8934,11 @@ function initChatHistory() {
   if (!chatHistoryLifecycleBound) {
     chatHistoryLifecycleBound = true;
     window.addEventListener("pagehide", () => {
-      flushChatDrafts();
+      if (typeof flushChatDrafts === "function") flushChatDrafts();
       chatHistoryStore.flushDirty();
     });
     window.addEventListener("beforeunload", (event) => {
-      flushChatDrafts();
+      if (typeof flushChatDrafts === "function") flushChatDrafts();
       chatHistoryStore.flushDirty();
       if (typeof projectEditorState !== "undefined" && projectEditorState && projectEditorState.isDirty) {
         if (event && typeof event.preventDefault === "function") {
@@ -8949,7 +8951,7 @@ function initChatHistory() {
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden" || document.hidden) {
-        flushChatDrafts();
+        if (typeof flushChatDrafts === "function") flushChatDrafts();
       }
     });
   }
@@ -10481,7 +10483,7 @@ function createNewChatSession(render = true) {
   if (activeSessionId && chatInput && !activeIsTemp) {
     setChatDraft(activeSessionId, chatInput.value);
   }
-  flushChatDrafts();
+  if (typeof flushChatDrafts === "function") flushChatDrafts();
   const newId = (isEphemeral ? "temp_session_" : "session_") + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
   const defaultTitle = isEphemeral ? "Temporary Chat" : "New Conversation";
   const newSession = {
@@ -10979,7 +10981,7 @@ async function switchChatSession(id) {
   if (activeSessionId && chatInput && !activeIsTemp) {
     setChatDraft(activeSessionId, chatInput.value);
   }
-  flushChatDrafts();
+  if (typeof flushChatDrafts === "function") flushChatDrafts();
   activeSessionId = id;
   if (!session.ephemeral) {
     try {
