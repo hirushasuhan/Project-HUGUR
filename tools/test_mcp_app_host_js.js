@@ -879,6 +879,91 @@ runTest("DOMParser primary path falls back to strict default policy on CRLF cspH
   passed += 1;
   console.log("ok - ui://hugur/eval-replay-matrix renders trajectories, paired eval rows, and collapsed raw JSON");
 
+  // 5. Accessible raw JSON disclosure helper reuse & keyboard scroll region attributes (T145)
+  function assertAccessibleRawJsonPre(preNode, expectedLabel, contextName) {
+    assert.ok(preNode && preNode.tagName === "PRE", `${contextName}: expected <pre> element`);
+    const classes = String(preNode.className || "").split(/\s+/).filter(Boolean);
+    assert.ok(
+      classes.includes("hw-fit-meta") && classes.includes("a11y-scroll-region"),
+      `${contextName}: <pre> must include hw-fit-meta and a11y-scroll-region (got "${preNode.className}")`
+    );
+    assert.equal(preNode._attrs.tabindex, "0", `${contextName}: <pre> must set tabindex="0"`);
+    assert.equal(preNode._attrs.role, "region", `${contextName}: <pre> must set role="region"`);
+    const ariaLabel = String(preNode._attrs["aria-label"] || "").trim();
+    assert.ok(ariaLabel.length > 0, `${contextName}: <pre> must have non-empty aria-label`);
+    if (expectedLabel !== undefined) {
+      assert.equal(ariaLabel, expectedLabel, `${contextName}: unexpected aria-label`);
+    }
+  }
+
+  // 5a. _createRawJsonSection defaults and optional ariaLabel / initialText
+  const defaultRaw = strictHost._createRawJsonSection();
+  assertAccessibleRawJsonPre(defaultRaw.pre, "Raw Payload JSON", "_createRawJsonSection default");
+  assert.equal(defaultRaw.pre.textContent, "{}", "_createRawJsonSection default initial text must be {}");
+
+  const blankRaw = strictHost._createRawJsonSection("   ", "   ", "");
+  assertAccessibleRawJsonPre(blankRaw.pre, "Raw Payload JSON", "_createRawJsonSection blank fallback");
+  assert.equal(blankRaw.pre.textContent, "", "_createRawJsonSection explicit empty initialText must be preserved");
+
+  const customRaw = strictHost._createRawJsonSection("View raw JSON", "Custom Region JSON", "{\"ok\":true}");
+  assertAccessibleRawJsonPre(customRaw.pre, "Custom Region JSON", "_createRawJsonSection custom");
+  assert.equal(customRaw.pre.textContent, "{\"ok\":true}");
+
+  // 5b. _ensureHardwareInspectorView active runtime slots <pre>
+  assertAccessibleRawJsonPre(
+    slotPre,
+    "Active model runtime slots raw JSON",
+    "_ensureHardwareInspectorView slotsPre"
+  );
+
+  // 5c. _buildRawJsonDisclosure delegates to _createRawJsonSection
+  const builtDisclosure = strictHost._buildRawJsonDisclosure(
+    { servers: [{ name: "fs", status: "ok" }] },
+    "View raw JSON"
+  );
+  let builtPre = null;
+  walkTree(builtDisclosure, (node) => {
+    if (node.tagName === "PRE") builtPre = node;
+  });
+  assertAccessibleRawJsonPre(builtPre, "View raw JSON", "_buildRawJsonDisclosure");
+  assert.ok(
+    builtPre.textContent.includes('"name": "fs"'),
+    "_buildRawJsonDisclosure must populate formatted JSON textContent"
+  );
+
+  const builtUndefined = strictHost._buildRawJsonDisclosure(undefined);
+  let builtUndefPre = null;
+  walkTree(builtUndefined, (node) => {
+    if (node.tagName === "PRE") builtUndefPre = node;
+  });
+  assertAccessibleRawJsonPre(builtUndefPre, "View raw JSON", "_buildRawJsonDisclosure undefined data");
+  assert.equal(builtUndefPre.textContent, "", "_buildRawJsonDisclosure undefined data must produce empty string");
+
+  // 5d. _renderBuiltinJsonPane for known URI (ui://hugur/mcp-status) and hostile URI
+  const mcpStatusContainer = makeStrictFakeEl("div");
+  strictHost._viewCache = null;
+  strictHost._renderBuiltinJsonPane(mcpStatusContainer, "ui://hugur/mcp-status", {
+    connected: 2,
+    servers: ["filesystem", "github"],
+  });
+  let mcpStatusPre = null;
+  walkTree(mcpStatusContainer, (node) => {
+    if (node.tagName === "PRE") mcpStatusPre = node;
+  });
+  assertAccessibleRawJsonPre(
+    mcpStatusPre,
+    "Connected Tool Server Status raw JSON",
+    "_renderBuiltinJsonPane ui://hugur/mcp-status"
+  );
+  assertAccessibleRawJsonPre(
+    preEl,
+    undefined,
+    "_renderBuiltinJsonPane hostile URI"
+  );
+
+  passed += 1;
+  console.log("ok - T145: all MCP raw JSON disclosure paths emit accessible scroll-region attributes");
+
   console.log(`\nSUCCESS: ${passed} JavaScript MCP App Host CSP tests passed.`);
 })().catch((err) => {
   console.error(err);
