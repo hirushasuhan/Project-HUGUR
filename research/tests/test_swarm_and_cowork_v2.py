@@ -6,16 +6,25 @@ Unit and Negative-Control Tests for Upgraded Swarm, Model Council & Cowork Engin
   checkpoint resume, pause/cancel, and objective quality gate (cowork.py)
 """
 
+import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 RESEARCH_DIR = Path(__file__).resolve().parents[1]
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
-from council import ModelCouncilRunner  # noqa: E402
+import council  # noqa: E402
+from council import (  # noqa: E402
+    _MAX_COUNCIL_WORKERS_HARD_CAP,
+    DEFAULT_COUNCIL_MAX_WORKERS,
+    ModelCouncilRunner,
+)
 from cowork import CoworkOrchestrator, StuckDetectorWatchdog  # noqa: E402
 from multi_agent import MultiAgentTeam  # noqa: E402
 from thought_graph import ThoughtGraph  # noqa: E402
@@ -57,6 +66,196 @@ class TestModelCouncilV2(unittest.TestCase):
         )
         self.assertTrue(all("Deep Deliberation Protocol" in p for _, p in seen_prompts))
         self.assertGreaterEqual(len(res.agreements), 2)
+
+    def test_rebuttal_and_judge_run_concurrently_with_barrier(self) -> None:
+        runner = ModelCouncilRunner()
+        responses = {
+            "model-a": "Use parameterized queries and connection pools.",
+            "model-b": "Enforce strict schema validation and query timeouts.",
+        }
+
+        reb_barrier = threading.Barrier(2, timeout=2.0)
+
+        def concurrent_rebuttal_gen(model: str, prompt: str) -> str:
+            reb_barrier.wait()
+            return (
+                f"UPHOLD: {model} verified peer.\nMISSED: {model} noted audit logging."
+            )
+
+        rebuttals, contested = runner._run_anonymous_rebuttal(
+            "Harden DB access", responses, concurrent_rebuttal_gen
+        )
+        self.assertEqual(list(rebuttals.keys()), ["model-a", "model-b"])
+        self.assertEqual(len(contested), 2)
+
+        judge_barrier = threading.Barrier(2, timeout=2.0)
+
+        def concurrent_judge(model: str, j_prompt: str) -> str:
+            judge_barrier.wait()
+            if "Candidate A (forward)" in j_prompt:
+                return "SCORE_A=4.6 SCORE_B=4.0"
+            return "SCORE_A=4.0 SCORE_B=4.6"
+
+        scores, used = runner._run_pairwise_judge(
+            "Harden DB access", responses, concurrent_judge
+        )
+        self.assertTrue(used)
+        self.assertEqual(scores["model-a"], 0.92)
+        self.assertEqual(scores["model-b"], 0.8)
+
+    def test_parallel_rebuttal_and_judge_deterministic_parity(self) -> None:
+        runner = ModelCouncilRunner()
+
+        for n_models in (2, 3, 4):
+            models = [f"m{i}" for i in range(n_models)]
+            responses = {
+                m: f"Response from {m}: enforce timeouts, pooling, and input checks."
+                for m in models
+            }
+
+            def staggered_rebuttal(model: str, prompt: str) -> str:
+                idx = int(model[1:])
+                # Reverse completion order so later models finish earlier under concurrency
+                time.sleep(0.015 * (len(models) - idx))
+                lines = [
+                    f"UPHOLD: {model} point 1",
+                    f"REJECT: {model} reject 1",
+                    f"MISSED: {model} missed 1",
+                    f"CONCEDE: {model} concede 1",
+                    f"REJECT: {model} reject 2",
+                    f"MISSED: {model} missed 2",
+                    f"UPHOLD: {model} point 7 beyond slice",
+                    f"REJECT: {model} reject 3 beyond entry cap",
+                ]
+                return "\n".join(lines)
+
+            def staggered_judge(first_model: str, j_prompt: str) -> str:
+                idx = int(first_model[1:])
+                is_swapped = "Candidate A (swapped)" in j_prompt
+                time.sleep(0.008 * ((len(models) - idx) + (0 if is_swapped else 1)))
+                score_a = 3.2 + 0.3 * idx + (0.1 if is_swapped else 0.0)
+                score_b = 4.9 - 0.25 * idx
+                return f"SCORE_A={score_a:.2f} SCORE_B={score_b:.2f}"
+
+            seq_reb, seq_contested = runner._run_anonymous_rebuttal(
+                "Parity query", responses, staggered_rebuttal, max_workers=1
+            )
+            par_reb, par_contested = runner._run_anonymous_rebuttal(
+                "Parity query", responses, staggered_rebuttal, max_workers=4
+            )
+            self.assertEqual(list(par_reb.keys()), list(seq_reb.keys()))
+            self.assertEqual(par_reb, seq_reb)
+            self.assertEqual(par_contested, seq_contested)
+            self.assertLessEqual(len(par_contested), 10)
+            for entries in par_reb.values():
+                self.assertEqual(len(entries), 6)
+
+            seq_scores, seq_used = runner._run_pairwise_judge(
+                "Parity query", responses, staggered_judge, max_workers=1
+            )
+            par_scores, par_used = runner._run_pairwise_judge(
+                "Parity query", responses, staggered_judge, max_workers=4
+            )
+            self.assertEqual(par_used, seq_used)
+            self.assertTrue(par_used)
+            self.assertEqual(par_scores, seq_scores)
+
+    def test_rebuttal_and_judge_error_isolation(self) -> None:
+        runner = ModelCouncilRunner()
+        responses = {
+            "m0": "Draft zero with bounded queues.",
+            "m1": "Draft one with exponential backoff.",
+            "m2": "Draft two with circuit breakers.",
+        }
+
+        def failing_rebuttal(model: str, prompt: str) -> str:
+            if model == "m1":
+                raise RuntimeError("simulated model timeout")
+            return f"UPHOLD: {model} solid.\nMISSED: {model} retry jitter."
+
+        rebuttals, contested = runner._run_anonymous_rebuttal(
+            "Fault tolerance", responses, failing_rebuttal
+        )
+        self.assertEqual(list(rebuttals.keys()), ["m0", "m2"])
+        self.assertNotIn("m1", rebuttals)
+        self.assertEqual(len(contested), 2)
+
+        def failing_judge(first_model: str, j_prompt: str) -> str:
+            if first_model == "m0" and "Candidate A (forward)" in j_prompt:
+                raise RuntimeError("simulated judge failure")
+            return "SCORE_A=4.5 SCORE_B=3.5"
+
+        scores, used = runner._run_pairwise_judge(
+            "Fault tolerance", responses, failing_judge
+        )
+        self.assertTrue(used)
+        self.assertEqual(set(scores.keys()), {"m0", "m1", "m2"})
+
+    def test_council_max_workers_bounds_and_single_task_skip(self) -> None:
+        runner = ModelCouncilRunner()
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PAI_COUNCIL_MAX_WORKERS", None)
+            self.assertEqual(runner._resolve_max_workers(), DEFAULT_COUNCIL_MAX_WORKERS)
+        for bad_val in ("", "abc", "0", "-5"):
+            with patch.dict(os.environ, {"PAI_COUNCIL_MAX_WORKERS": bad_val}):
+                self.assertEqual(
+                    runner._resolve_max_workers(), DEFAULT_COUNCIL_MAX_WORKERS
+                )
+        with patch.dict(os.environ, {"PAI_COUNCIL_MAX_WORKERS": "999"}):
+            self.assertEqual(
+                runner._resolve_max_workers(), _MAX_COUNCIL_WORKERS_HARD_CAP
+            )
+        self.assertEqual(runner._resolve_max_workers(True), DEFAULT_COUNCIL_MAX_WORKERS)
+        self.assertEqual(runner._resolve_max_workers(0), DEFAULT_COUNCIL_MAX_WORKERS)
+        self.assertEqual(
+            runner._resolve_max_workers(999), _MAX_COUNCIL_WORKERS_HARD_CAP
+        )
+
+        # Peak concurrency must stay <= explicit max_workers=2
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+        responses = {f"m{i}": f"Answer {i}" for i in range(4)}
+
+        def tracked_rebuttal(model: str, prompt: str) -> str:
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            try:
+                time.sleep(0.03)
+                return f"UPHOLD: {model} ok."
+            finally:
+                with lock:
+                    active -= 1
+
+        runner._run_anonymous_rebuttal(
+            "Cap check", responses, tracked_rebuttal, max_workers=2
+        )
+        self.assertLessEqual(peak, 2)
+        self.assertEqual(active, 0)
+
+        # Single-task (<= 1) path must not spawn ThreadPoolExecutor
+        with patch.object(
+            council,
+            "ThreadPoolExecutor",
+            side_effect=AssertionError("ThreadPoolExecutor should not be spawned"),
+        ):
+            reb, cont = runner._run_anonymous_rebuttal(
+                "Single model",
+                {"only": "Solo draft"},
+                lambda m, p: "UPHOLD: solo ok.",
+            )
+            self.assertIn("only", reb)
+            self.assertEqual(cont, [])
+
+            scores, used = runner._run_pairwise_judge(
+                "Single model",
+                {"only": "Solo draft"},
+                lambda m, p: "SCORE_A=5.0 SCORE_B=5.0",
+            )
+            self.assertEqual(scores, {})
+            self.assertFalse(used)
 
 
 class TestMultiAgentTeamV2(unittest.TestCase):
