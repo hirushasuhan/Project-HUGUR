@@ -5,6 +5,7 @@ on:
     branches: [ master, main, build-stage ]
   pull_request:
     branches: [ master, main, build-stage ]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_call:
     inputs:
       release_version:

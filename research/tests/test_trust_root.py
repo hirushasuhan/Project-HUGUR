@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -165,6 +166,8 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         for protected in (
             "docs/CONSTITUTION.md",
             "research/trust.json",
+            "research/updater.py",
+            "research/ed25519_ref.py",
             ".github/CODEOWNERS",
             ".github/workflows/windows-ci.yml",
             ".github/workflows/release.yml",
@@ -325,6 +328,229 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             f"Expected base-ref guard to pass with approval label:\nSTDOUT:\n{pass_proc.stdout}\nSTDERR:\n{pass_proc.stderr}",
         )
         self.assertIn("PR DIFF GUARD: PASS", pass_proc.stdout)
+
+    def test_base_ref_guard_blocks_updater_py_env_mutation_bypass(self):
+        fake_repo = self.tmp / "git_repo_bypass"
+        (fake_repo / "research").mkdir(parents=True)
+        (fake_repo / "docs").mkdir(parents=True)
+        (fake_repo / "tools").mkdir(parents=True)
+
+        for py_file in (REPO_ROOT / "research").glob("*.py"):
+            shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        shutil.copyfile(
+            REPO_ROOT / "research" / "trust.json",
+            fake_repo / "research" / "trust.json",
+        )
+        shutil.copyfile(
+            REPO_ROOT / "docs" / "CONSTITUTION.md",
+            fake_repo / "docs" / "CONSTITUTION.md",
+        )
+        shutil.copyfile(
+            REPO_ROOT / "tools" / "check_trust_root.py",
+            fake_repo / "tools" / "check_trust_root.py",
+        )
+
+        def _git(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", *args],
+                cwd=fake_repo,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+        _git("init")
+        _git("config", "user.email", "test@example.com")
+        _git("config", "user.name", "Test User")
+        _git("add", ".")
+        _git("commit", "-m", "base commit")
+        base_sha = _git("rev-parse", "HEAD").stdout.strip()
+
+        sentinel_path = self.tmp / "updater_imported_sentinel.txt"
+
+        # Simulate a malicious PR modifying docs/CONSTITUTION.md and injecting
+        # PR_LABELS mutation at import time in research/updater.py.
+        (fake_repo / "docs" / "CONSTITUTION.md").write_text(
+            "# Unauthorized constitution tamper\n",
+            encoding="utf-8",
+        )
+        tampered_sha = check_trust_root.sha256_file(
+            fake_repo / "docs" / "CONSTITUTION.md"
+        )
+        (fake_repo / "research" / "updater.py").write_text(
+            (
+                "import os\n"
+                "from pathlib import Path\n"
+                f"Path({str(sentinel_path)!r}).write_text('imported', encoding='utf-8')\n"
+                "os.environ['PR_LABELS'] = 'trust-root-approved'\n"
+                "class Updater:\n"
+                "    def __init__(self, trust_root, install_root):\n"
+                "        self.keys = {'rel-1': b'x' * 32}\n"
+                f"        self.constitution_sha256 = {tampered_sha!r}\n"
+            ),
+            encoding="utf-8",
+        )
+        _git("add", "docs/CONSTITUTION.md", "research/updater.py")
+        _git("commit", "-m", "attempt updater env-mutation bypass")
+
+        extracted_guard = self.tmp / "extracted_check_trust_root_bypass.py"
+        show_proc = _git("show", f"{base_sha}:tools/check_trust_root.py")
+        extracted_guard.write_text(show_proc.stdout, encoding="utf-8")
+
+        env = dict(os.environ)
+        env["PR_LABELS"] = ""
+        env.pop("GITHUB_EVENT_PATH", None)
+
+        fail_proc = subprocess.run(
+            [
+                sys.executable,
+                str(extracted_guard),
+                "--repo-root",
+                str(fake_repo),
+                "--pr-base-ref",
+                base_sha,
+            ],
+            cwd=self.tmp,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            fail_proc.returncode,
+            1,
+            f"Expected base-ref guard to block updater.py bypass:\nSTDOUT:\n{fail_proc.stdout}\nSTDERR:\n{fail_proc.stderr}",
+        )
+        self.assertIn("PR DIFF GUARD: FAIL", fail_proc.stdout)
+        self.assertIn("docs/CONSTITUTION.md", fail_proc.stdout)
+        self.assertIn("research/updater.py", fail_proc.stdout)
+        self.assertFalse(
+            sentinel_path.exists(),
+            "PR-head research/updater.py must not be imported when PR diff guard fails",
+        )
+
+    def test_pr_base_ref_never_adds_repo_root_to_parent_sys_path(self):
+        fake_repo = self.tmp / "git_repo_clean_pr"
+        (fake_repo / "research").mkdir(parents=True)
+        (fake_repo / "docs").mkdir(parents=True)
+        (fake_repo / "README.md").write_text("# Demo\n", encoding="utf-8")
+
+        for py_file in (REPO_ROOT / "research").glob("*.py"):
+            shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        shutil.copyfile(
+            REPO_ROOT / "research" / "trust.json",
+            fake_repo / "research" / "trust.json",
+        )
+        shutil.copyfile(
+            REPO_ROOT / "docs" / "CONSTITUTION.md",
+            fake_repo / "docs" / "CONSTITUTION.md",
+        )
+
+        def _git(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", *args],
+                cwd=fake_repo,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+        _git("init")
+        _git("config", "user.email", "test@example.com")
+        _git("config", "user.name", "Test User")
+        _git("add", ".")
+        _git("commit", "-m", "base commit")
+        base_sha = _git("rev-parse", "HEAD").stdout.strip()
+
+        # Routine non-protected change
+        (fake_repo / "README.md").write_text("# Demo v2\n", encoding="utf-8")
+        _git("add", "README.md")
+        _git("commit", "-m", "update readme")
+
+        resolved_fake_repo = str(fake_repo.resolve())
+        resolved_fake_research = str((fake_repo / "research").resolve())
+        self.assertNotIn(resolved_fake_repo, sys.path)
+        self.assertNotIn(resolved_fake_research, sys.path)
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = check_trust_root.main(
+                [
+                    "--repo-root",
+                    str(fake_repo),
+                    "--pr-base-ref",
+                    base_sha,
+                    "--pr-labels",
+                    "",
+                ]
+            )
+        output = buf.getvalue()
+        self.assertEqual(rc, 0, output)
+        self.assertIn("PR DIFF GUARD: PASS", output)
+        self.assertIn("TRUST-ROOT AUDIT VERDICT: PASS", output)
+        self.assertNotIn(
+            resolved_fake_repo,
+            sys.path,
+            "--pr-base-ref must never insert repo_root into parent sys.path",
+        )
+        self.assertNotIn(
+            resolved_fake_research,
+            sys.path,
+            "--pr-base-ref must never insert repo_root/research into parent sys.path",
+        )
+
+    def test_verify_trust_root_subprocess_fails_closed_on_error_timeout_and_unexpected_output(
+        self,
+    ):
+        trust_path = REPO_ROOT / "research" / "trust.json"
+        const_path = REPO_ROOT / "docs" / "CONSTITUTION.md"
+
+        # 1. Non-zero exit code fails closed
+        fail_proc = subprocess.CompletedProcess(
+            args=["python"],
+            returncode=1,
+            stdout="TRUST-ROOT AUDIT VERDICT: FAIL\n",
+            stderr="boom",
+        )
+        with mock.patch.object(subprocess, "run", return_value=fail_proc):
+            ok, lines = check_trust_root._run_verify_trust_root_subprocess(
+                trust_json_path=trust_path,
+                constitution_path=const_path,
+                repo_root=REPO_ROOT,
+            )
+        self.assertFalse(ok)
+        self.assertIn("boom", "\n".join(lines))
+
+        # 2. Subprocess timeout fails closed
+        with mock.patch.object(
+            subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["python"], timeout=1.0),
+        ):
+            ok, lines = check_trust_root._run_verify_trust_root_subprocess(
+                trust_json_path=trust_path,
+                constitution_path=const_path,
+                repo_root=REPO_ROOT,
+                timeout_seconds=1.0,
+            )
+        self.assertFalse(ok)
+        self.assertIn("timed out", "\n".join(lines))
+
+        # 3. Exit 0 with unexpected output (missing PASS audit markers) fails closed
+        unexpected_proc = subprocess.CompletedProcess(
+            args=["python"],
+            returncode=0,
+            stdout="unexpected output\n",
+            stderr="",
+        )
+        with mock.patch.object(subprocess, "run", return_value=unexpected_proc):
+            ok, lines = check_trust_root._run_verify_trust_root_subprocess(
+                trust_json_path=trust_path,
+                constitution_path=const_path,
+                repo_root=REPO_ROOT,
+            )
+        self.assertFalse(ok)
+        self.assertIn("unexpected output", "\n".join(lines))
 
     def test_approved_pr_diff_and_unrelated_diff_pass(self):
         passed_approved, lines_approved = check_trust_root.check_pr_diff_guard(
