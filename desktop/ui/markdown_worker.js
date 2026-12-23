@@ -7,13 +7,48 @@
  */
 "use strict";
 
-try {
-  importScripts("assets/vendor/hljs.min.js");
-} catch (_) {}
-try {
-  importScripts("assets/vendor/katex.min.js");
-} catch (_) {}
 importScripts("markdown_core.js");
+
+let _workerHljsLoaded = false;
+let _workerKatexLoaded = false;
+
+function _hasFencedCodeDelimiter(text) {
+  if (!text || text.indexOf("```") === -1) return false;
+  const matches = text.match(/```([a-zA-Z0-9_\-]+)/g);
+  if (!matches) return false;
+  for (let i = 0; i < matches.length; i++) {
+    const lang = matches[i].slice(3).toLowerCase();
+    if (lang && lang !== "mermaid" && lang !== "openui" && lang !== "openui-lang") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function _ensureWorkerVendors(text, core) {
+  if (!text) return;
+  if (!_workerHljsLoaded && _hasFencedCodeDelimiter(text)) {
+    try {
+      importScripts("assets/vendor/hljs.min.js");
+      if (self.hljs && typeof self.hljs.highlight === "function") {
+        _workerHljsLoaded = true;
+      }
+    } catch (_) {}
+  }
+  if (
+    !_workerKatexLoaded &&
+    core &&
+    typeof core.hasRenderableMath === "function" &&
+    core.hasRenderableMath(text)
+  ) {
+    try {
+      importScripts("assets/vendor/katex.min.js");
+      if (self.katex && typeof self.katex.renderToString === "function") {
+        _workerKatexLoaded = true;
+      }
+    } catch (_) {}
+  }
+}
 
 self.onmessage = function (ev) {
   const msg = ev && ev.data ? ev.data : null;
@@ -34,8 +69,11 @@ self.onmessage = function (ev) {
       return;
     }
 
+    const inputText = msg.text || "";
+    _ensureWorkerVendors(inputText, core);
+
     if (msg.type === "parse_chunk") {
-      const html = core.formatMarkdown(msg.text || "");
+      const html = core.formatMarkdown(inputText);
       self.postMessage({
         type: "parsed_chunk",
         taskId,
@@ -45,7 +83,7 @@ self.onmessage = function (ev) {
       return;
     }
 
-    const result = core.parseStreamingPayload(msg.text || "", !!msg.isStreaming);
+    const result = core.parseStreamingPayload(inputText, !!msg.isStreaming);
     self.postMessage({
       type: "parsed",
       taskId,
