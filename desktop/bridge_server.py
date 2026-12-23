@@ -6469,6 +6469,7 @@ BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
     ("GET", "/api/presets/", _WORKSPACE_FREE_POLICY),
     ("PUT", "/api/presets/", _WORKSPACE_FREE_POLICY),
     ("DELETE", "/api/presets/", _WORKSPACE_FREE_POLICY),
+    ("GET", "/api/local-server/logs/", _WORKSPACE_FREE_POLICY),
 )
 
 
@@ -18430,6 +18431,24 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     include_headers=include_headers,
                 )
             )
+        elif path.startswith("/api/local-server/logs/"):
+            raw_log_id = path[len("/api/local-server/logs/") :].strip()
+            if not re.fullmatch(r"[1-9][0-9]{0,12}", raw_log_id):
+                self._send_json(
+                    {"success": False, "error": "Invalid log id."}, status=400
+                )
+            else:
+                detail = _openai_local_server.get_log_detail(int(raw_log_id))
+                if detail is None:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Log entry not found: {raw_log_id}",
+                        },
+                        status=404,
+                    )
+                else:
+                    self._send_json({"success": True, "log": detail})
         elif path == "/api/rag/collections":
             self._send_json(
                 {
@@ -30160,6 +30179,24 @@ def _start_parent_watchdog(
 
 _OPENAI_DEFAULT_PORT = 1234
 _OPENAI_LOG_BUFFER_MAX = 500
+_OPENAI_PAYLOAD_CACHE_MAX = 100
+_OPENAI_PAYLOAD_MAX_BYTES = 65536
+_OPENAI_BEARER_SECRET_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{4,}")
+_OPENAI_HUGUR_KEY_RE = re.compile(r"sk-hugur-[A-Za-z0-9_-]+")
+_OPENAI_DATA_URI_BASE64_RE = re.compile(
+    r"^data:([a-zA-Z0-9.+/-]+);base64,(.+)$", re.DOTALL
+)
+_OPENAI_LARGE_BASE64_RE = re.compile(r"^[A-Za-z0-9+/=_-]{4096,}$")
+_OPENAI_SENSITIVE_FIELD_KEYS = frozenset(
+    {
+        "authorization",
+        "api_key",
+        "apikey",
+        "x-api-key",
+        "x-pai-token",
+        "x-hugur-token",
+    }
+)
 _OPENAI_HTTP_STATUS_TEXT = {
     200: "200 OK",
     204: "204 No Content",
@@ -30206,8 +30243,77 @@ def _redact_openai_request_headers(headers: Any) -> Dict[str, str]:
             else:
                 redacted[key] = "[REDACTED]"
         else:
-            redacted[key] = str(val)[:256]
+            redacted[key] = _scrub_openai_secrets_in_text(str(val)[:256])
     return redacted
+
+
+def _scrub_openai_secrets_in_text(text: str) -> str:
+    """Scrub Bearer tokens and sk-hugur- keys from arbitrary text."""
+    if not text:
+        return text
+    cleaned = _OPENAI_BEARER_SECRET_RE.sub("Bearer [REDACTED]", text)
+    cleaned = _OPENAI_HUGUR_KEY_RE.sub("sk-hugur-[REDACTED]", cleaned)
+    return cleaned
+
+
+def _sanitize_openai_payload_value(value: Any, _depth: int = 0) -> Any:
+    """Recursively redact secrets and replace base64/binary blobs with size placeholders."""
+    if _depth >= 24:
+        return "[max depth reached]"
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        m = _OPENAI_DATA_URI_BASE64_RE.match(value.strip())
+        if m:
+            mime = m.group(1)
+            b64_body = m.group(2)
+            raw_len = len(b64_body.encode("utf-8", errors="ignore"))
+            return f"[base64 {mime} omitted: {raw_len:,} bytes]"
+        if len(value) >= 4096 and _OPENAI_LARGE_BASE64_RE.match(value):
+            return f"[base64 data omitted: {len(value):,} bytes]"
+        return _scrub_openai_secrets_in_text(value)
+    if isinstance(value, dict):
+        out: Dict[str, Any] = {}
+        for k, v in value.items():
+            key_str = str(k)
+            if key_str.strip().lower() in _OPENAI_SENSITIVE_FIELD_KEYS:
+                if isinstance(v, str) and v.strip().lower().startswith("bearer "):
+                    out[key_str] = "Bearer [REDACTED]"
+                else:
+                    out[key_str] = "[REDACTED]"
+            else:
+                out[key_str] = _sanitize_openai_payload_value(v, _depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_openai_payload_value(item, _depth + 1) for item in value]
+    return _scrub_openai_secrets_in_text(str(value))
+
+
+def _sanitize_and_bound_openai_payload(
+    payload: Any,
+    max_bytes: int = _OPENAI_PAYLOAD_MAX_BYTES,
+    force_truncated: bool = False,
+) -> Tuple[Any, bool, int]:
+    """Sanitize an OpenAI payload and enforce a hard UTF-8 byte cap."""
+    if payload is None:
+        return None, bool(force_truncated), 0
+    sanitized = _sanitize_openai_payload_value(payload)
+    try:
+        encoded = json.dumps(sanitized, ensure_ascii=False).encode("utf-8")
+    except (TypeError, ValueError):
+        fallback_text = _scrub_openai_secrets_in_text(str(sanitized))
+        encoded = fallback_text.encode("utf-8", errors="ignore")
+        sanitized = fallback_text
+    raw_bytes = len(encoded)
+    cap = max(256, int(max_bytes))
+    if raw_bytes <= cap:
+        return sanitized, bool(force_truncated), raw_bytes
+    preview = encoded[:cap].decode("utf-8", errors="ignore")
+    return (
+        f"{preview}\n... [truncated at {cap:,} bytes; original {raw_bytes:,} bytes]",
+        True,
+        raw_bytes,
+    )
 
 
 def _format_openai_messages_to_prompt(messages: List[Dict[str, Any]]) -> str:
@@ -30722,6 +30828,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 status=200,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 headers=self.headers,
+                response_payload=models_payload,
             )
             self._send_openai_json(models_payload, status=200)
             return
@@ -31013,7 +31120,12 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             status=200,
             latency_ms=(time.perf_counter() - started) * 1000.0,
             token_estimate=total_tokens,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=0,
+            total_tokens=total_tokens,
             headers=self.headers,
+            request_payload=body,
+            response_payload=resp_payload,
         )
         self._send_openai_json(resp_payload, status=200)
 
@@ -31022,6 +31134,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         messages = body.get("messages")
         if not model_name:
             msg = "Missing required parameter: 'model'."
+            err_body = {
+                "error": {
+                    "message": msg,
+                    "type": "invalid_request_error",
+                    "param": "model",
+                    "code": "missing_model",
+                }
+            }
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -31029,11 +31149,21 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error=msg,
                 headers=self.headers,
+                request_payload=body,
+                response_payload=err_body,
             )
             self._send_openai_error(400, msg, param="model", code="missing_model")
             return
         if not isinstance(messages, list) or len(messages) == 0:
             msg = "Missing or invalid required parameter: 'messages' must be a non-empty list."
+            err_body = {
+                "error": {
+                    "message": msg,
+                    "type": "invalid_request_error",
+                    "param": "messages",
+                    "code": "invalid_messages",
+                }
+            }
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -31042,6 +31172,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error=msg,
                 headers=self.headers,
+                request_payload=body,
+                response_payload=err_body,
             )
             self._send_openai_error(400, msg, param="messages", code="invalid_messages")
             return
@@ -31057,6 +31189,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 if "image_url" in msg.lower()
                 else "invalid_messages"
             )
+            err_body = {
+                "error": {
+                    "message": msg,
+                    "type": "invalid_request_error",
+                    "param": "messages",
+                    "code": err_code,
+                }
+            }
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -31065,6 +31205,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 error=msg[:240],
                 headers=self.headers,
+                request_payload=body,
+                response_payload=err_body,
             )
             self._send_openai_error(400, msg, param="messages", code=err_code)
             return
@@ -31179,6 +31321,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 tool_choice=tool_choice,
                 response_format=response_format,
                 include_usage=include_usage,
+                request_body=body,
             )
             return
 
@@ -31240,6 +31383,16 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     else 502
                 )
             )
+            err_type = "server_error" if status_code >= 500 else "invalid_request_error"
+            err_code = "model_not_found" if status_code == 404 else "backend_error"
+            err_payload = {
+                "error": {
+                    "message": err_msg,
+                    "type": err_type,
+                    "param": None,
+                    "code": err_code,
+                }
+            }
             self._owner.record_log(
                 method="POST",
                 path="/v1/chat/completions",
@@ -31248,16 +31401,19 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 status=status_code,
                 latency_ms=(time.perf_counter() - started) * 1000.0,
                 token_estimate=est_prompt_tokens,
+                prompt_tokens=est_prompt_tokens,
+                completion_tokens=0,
+                total_tokens=est_prompt_tokens,
                 error=err_msg[:240],
                 headers=self.headers,
+                request_payload=body,
+                response_payload=err_payload,
             )
             self._send_openai_error(
                 status_code,
                 err_msg,
-                err_type="server_error"
-                if status_code >= 500
-                else "invalid_request_error",
-                code="model_not_found" if status_code == 404 else "backend_error",
+                err_type=err_type,
+                code=err_code,
             )
             return
 
@@ -31311,7 +31467,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             status=200,
             latency_ms=(time.perf_counter() - started) * 1000.0,
             token_estimate=total_tokens,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            finish_reason=finish_reason,
+            tool_call_count=len(tool_calls),
             headers=self.headers,
+            request_payload=body,
+            response_payload=resp_payload,
         )
         self._send_openai_json(resp_payload, status=200)
 
@@ -31337,10 +31500,20 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         tool_choice: Optional[Any] = None,
         response_format: Optional[Dict[str, Any]] = None,
         include_usage: bool = False,
+        request_body: Optional[Dict[str, Any]] = None,
     ) -> None:
         disconnected = [False]
         emitted_chars = [0]
         emitted_tool_calls = [False]
+        payload_byte_cap = max(
+            256,
+            int(getattr(self._owner, "_payload_max_bytes", _OPENAI_PAYLOAD_MAX_BYTES)),
+        )
+        acc_content_parts: List[str] = []
+        acc_content_bytes = [0]
+        acc_tool_calls: Dict[int, Dict[str, Any]] = {}
+        acc_tool_bytes = [0]
+        stream_truncated = [False]
 
         def _write_sse_chunk(chunk_obj: Dict[str, Any]) -> None:
             if disconnected[0]:
@@ -31390,6 +31563,20 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             if not tok or disconnected[0]:
                 return
             emitted_chars[0] += len(tok)
+            if acc_content_bytes[0] < payload_byte_cap:
+                tok_bytes = tok.encode("utf-8", errors="ignore")
+                remaining = payload_byte_cap - acc_content_bytes[0]
+                if len(tok_bytes) <= remaining:
+                    acc_content_parts.append(tok)
+                    acc_content_bytes[0] += len(tok_bytes)
+                else:
+                    acc_content_parts.append(
+                        tok_bytes[:remaining].decode("utf-8", errors="ignore")
+                    )
+                    acc_content_bytes[0] = payload_byte_cap
+                    stream_truncated[0] = True
+            else:
+                stream_truncated[0] = True
             _write_sse_chunk(
                 {
                     "id": completion_id,
@@ -31415,6 +31602,46 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             tc_deltas = delta_obj.get("tool_calls")
             if isinstance(tc_deltas, list) and tc_deltas:
                 emitted_tool_calls[0] = True
+                for pos, tc_delta in enumerate(tc_deltas):
+                    if not isinstance(tc_delta, dict):
+                        continue
+                    raw_idx = tc_delta.get("index", pos)
+                    try:
+                        tc_idx = int(raw_idx)
+                    except (TypeError, ValueError):
+                        tc_idx = pos
+                    slot = acc_tool_calls.get(tc_idx)
+                    if slot is None:
+                        slot = {
+                            "id": "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        }
+                        acc_tool_calls[tc_idx] = slot
+                    if isinstance(tc_delta.get("id"), str) and tc_delta["id"]:
+                        slot["id"] = tc_delta["id"]
+                    if isinstance(tc_delta.get("type"), str) and tc_delta["type"]:
+                        slot["type"] = tc_delta["type"]
+                    fn_delta = tc_delta.get("function")
+                    if isinstance(fn_delta, dict):
+                        if isinstance(fn_delta.get("name"), str) and fn_delta["name"]:
+                            slot["function"]["name"] += fn_delta["name"]
+                        args_chunk = fn_delta.get("arguments")
+                        if isinstance(args_chunk, str) and args_chunk:
+                            if acc_tool_bytes[0] < payload_byte_cap:
+                                chunk_b = args_chunk.encode("utf-8", errors="ignore")
+                                rem = payload_byte_cap - acc_tool_bytes[0]
+                                if len(chunk_b) <= rem:
+                                    slot["function"]["arguments"] += args_chunk
+                                    acc_tool_bytes[0] += len(chunk_b)
+                                else:
+                                    slot["function"]["arguments"] += chunk_b[
+                                        :rem
+                                    ].decode("utf-8", errors="ignore")
+                                    acc_tool_bytes[0] = payload_byte_cap
+                                    stream_truncated[0] = True
+                            else:
+                                stream_truncated[0] = True
                 _write_sse_chunk(
                     {
                         "id": completion_id,
@@ -31528,6 +31755,51 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             final_total_tokens = final_prompt_tokens + final_completion_tokens
 
+        reconstructed_tool_calls: List[Dict[str, Any]] = []
+        if acc_tool_calls:
+            for tc_idx in sorted(acc_tool_calls.keys()):
+                reconstructed_tool_calls.append(acc_tool_calls[tc_idx])
+        elif ok and isinstance(res_obj.get("tool_calls"), list):
+            reconstructed_tool_calls = list(res_obj.get("tool_calls") or [])
+
+        if ok:
+            acc_text = "".join(acc_content_parts)
+            stream_assistant_msg: Dict[str, Any] = {
+                "role": "assistant",
+                "content": acc_text
+                if acc_text
+                else (None if reconstructed_tool_calls else ""),
+            }
+            if reconstructed_tool_calls:
+                stream_assistant_msg["tool_calls"] = reconstructed_tool_calls
+            stream_resp_payload: Dict[str, Any] = {
+                "id": completion_id,
+                "object": "chat.completion",
+                "created": created_ts,
+                "model": model_name,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": stream_assistant_msg,
+                        "finish_reason": finish_reason,
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": final_prompt_tokens,
+                    "completion_tokens": final_completion_tokens,
+                    "total_tokens": final_total_tokens,
+                },
+            }
+        else:
+            stream_resp_payload = {
+                "error": {
+                    "message": err_msg,
+                    "type": "server_error",
+                    "param": None,
+                    "code": "backend_error",
+                }
+            }
+
         self._owner.record_log(
             method="POST",
             path="/v1/chat/completions",
@@ -31536,8 +31808,16 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             status=200 if ok else int(res_obj.get("status") or 502),
             latency_ms=(time.perf_counter() - started) * 1000.0,
             token_estimate=final_total_tokens,
+            prompt_tokens=final_prompt_tokens,
+            completion_tokens=final_completion_tokens,
+            total_tokens=final_total_tokens,
+            finish_reason=finish_reason if ok else "",
+            tool_call_count=len(reconstructed_tool_calls),
             error=err_msg[:240] if err_msg else "",
             headers=self.headers,
+            request_payload=request_body,
+            response_payload=stream_resp_payload,
+            response_truncated_hint=stream_truncated[0],
         )
 
         if not disconnected[0]:
@@ -31587,13 +31867,21 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
 class OpenAILocalServer:
     """Lifecycle-managed loopback OpenAI-compatible HTTP server (127.0.0.1)."""
 
-    def __init__(self, config_path: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        config_path: Optional[Path] = None,
+        payload_cache_max: int = _OPENAI_PAYLOAD_CACHE_MAX,
+        payload_max_bytes: int = _OPENAI_PAYLOAD_MAX_BYTES,
+    ) -> None:
         self._lock = threading.Lock()
         self._logs_lock = threading.Lock()
         self._config_path = config_path or (
             Path.home() / ".pai" / "local_server_config.json"
         )
         self._logs: deque = deque(maxlen=_OPENAI_LOG_BUFFER_MAX)
+        self._payloads: OrderedDict[int, Dict[str, Any]] = OrderedDict()
+        self._payload_cache_max: int = max(1, int(payload_cache_max))
+        self._payload_max_bytes: int = max(256, int(payload_max_bytes))
         self._log_seq: int = 0
         self._cleared_at_seq: int = 0
         self._httpd: Optional[_LoopbackOpenAIHTTPServer] = None
@@ -31728,11 +32016,50 @@ class OpenAILocalServer:
         token_estimate: int = 0,
         error: str = "",
         headers: Any = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: Optional[int] = None,
+        finish_reason: str = "",
+        tool_call_count: int = 0,
+        request_payload: Any = None,
+        response_payload: Any = None,
+        response_truncated_hint: bool = False,
     ) -> Dict[str, Any]:
+        p_tokens = max(0, int(prompt_tokens or 0))
+        c_tokens = max(0, int(completion_tokens or 0))
+        if total_tokens is not None:
+            t_tokens = max(0, int(total_tokens))
+        elif p_tokens > 0 or c_tokens > 0:
+            t_tokens = p_tokens + c_tokens
+        else:
+            t_tokens = max(0, int(token_estimate or 0))
+        est_tokens = max(0, int(token_estimate or t_tokens))
+
+        has_payload = request_payload is not None or response_payload is not None
+        payload_record: Optional[Dict[str, Any]] = None
+        if has_payload:
+            req_val, req_trunc, req_bytes = _sanitize_and_bound_openai_payload(
+                request_payload, max_bytes=self._payload_max_bytes
+            )
+            resp_val, resp_trunc, resp_bytes = _sanitize_and_bound_openai_payload(
+                response_payload,
+                max_bytes=self._payload_max_bytes,
+                force_truncated=response_truncated_hint,
+            )
+            payload_record = {
+                "request_payload": req_val,
+                "response_payload": resp_val,
+                "request_truncated": req_trunc,
+                "response_truncated": resp_trunc,
+                "request_bytes": req_bytes,
+                "response_bytes": resp_bytes,
+            }
+
         with self._logs_lock:
             self._log_seq += 1
+            entry_id = self._log_seq
             entry = {
-                "id": self._log_seq,
+                "id": entry_id,
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "time_display": time.strftime("%H:%M:%S"),
                 "method": method,
@@ -31742,12 +32069,51 @@ class OpenAILocalServer:
                 "status": int(status),
                 "status_text": _OPENAI_HTTP_STATUS_TEXT.get(int(status), str(status)),
                 "latency_ms": round(max(0.0, float(latency_ms)), 1),
-                "token_estimate": max(0, int(token_estimate)),
-                "error": error or "",
+                "token_estimate": est_tokens,
+                "prompt_tokens": p_tokens,
+                "completion_tokens": c_tokens,
+                "total_tokens": t_tokens,
+                "finish_reason": str(finish_reason or ""),
+                "tool_call_count": max(0, int(tool_call_count or 0)),
+                "has_payload": has_payload,
+                "error": _scrub_openai_secrets_in_text(error or ""),
                 "headers": _redact_openai_request_headers(headers),
             }
             self._logs.append(entry)
+            if payload_record is not None:
+                self._payloads[entry_id] = payload_record
+                self._payloads.move_to_end(entry_id)
+                while len(self._payloads) > self._payload_cache_max:
+                    self._payloads.popitem(last=False)
             return entry
+
+    def get_log_detail(self, log_id: int) -> Optional[Dict[str, Any]]:
+        """Return full metadata, redacted headers, and cached payloads for a single log ID."""
+        target_id = int(log_id)
+        with self._logs_lock:
+            entry = next((e for e in self._logs if e["id"] == target_id), None)
+            if entry is None:
+                return None
+            detail = dict(entry)
+            cached = self._payloads.get(target_id)
+            if cached is not None:
+                self._payloads.move_to_end(target_id)
+                detail["payload_evicted"] = False
+                detail["request_payload"] = cached["request_payload"]
+                detail["response_payload"] = cached["response_payload"]
+                detail["request_truncated"] = cached["request_truncated"]
+                detail["response_truncated"] = cached["response_truncated"]
+                detail["request_bytes"] = cached["request_bytes"]
+                detail["response_bytes"] = cached["response_bytes"]
+            else:
+                detail["payload_evicted"] = bool(entry.get("has_payload", False))
+                detail["request_payload"] = None
+                detail["response_payload"] = None
+                detail["request_truncated"] = False
+                detail["response_truncated"] = False
+                detail["request_bytes"] = 0
+                detail["response_bytes"] = 0
+            return detail
 
     def get_logs(
         self,
@@ -31806,6 +32172,7 @@ class OpenAILocalServer:
     def clear_logs(self) -> Dict[str, Any]:
         with self._logs_lock:
             self._logs.clear()
+            self._payloads.clear()
             self._cleared_at_seq = self._log_seq
         return {"success": True, "total": 0}
 

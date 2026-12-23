@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — OpenAI local server payload store memory exhaustion, secret leakage & inspector DOM injection (B1/B1b)
+
+- **Spoofing:** `GET /api/local-server/logs/<id>` is exposed exclusively on the internal loopback bridge (`PAIBridgeHandler`, never on the isolated `OpenAILocalServer` listener) and enforces `_validate_request()` (loopback `Host`/`Origin`) and per-launch `X-PAI-Token`/`X-HUGUR-Token` authentication (`403` when missing or invalid).
+- **Tampering:** `<id>` path parameters are strictly validated against `^[1-9][0-9]{0,12}$` (`400` on traversal or non-numeric inputs); the Request Inspector drawer (`#dev-request-inspector` in `desktop/ui/app.js`) renders all endpoint metadata, headers, tool schemas, and payloads strictly via `textContent` (no `innerHTML` sinks) and coordinates with `RightDrawerCoordinator`.
+- **Repudiation:** Both non-streaming and streaming `/v1/chat/completions` requests (including tool calls and 4xx/5xx error responses) record token splits (`prompt_tokens`, `completion_tokens`, `total_tokens`), `finish_reason`, `tool_call_count`, and `has_payload`; evicted entries return an explicit `payload_evicted: true` flag and oversized payloads return explicit `request_truncated` / `response_truncated` indicators rather than silently dropping data.
+- **Information disclosure:** `_redact_openai_request_headers` redacts `Authorization` headers, `_sanitize_openai_payload_value` and `_scrub_openai_secrets_in_text` scrub Bearer tokens, `sk-hugur-` keys, and sensitive field keys before storing payloads in memory, base64 image data URIs and large base64 blobs are replaced with byte-size placeholders, `GET /api/local-server/logs` continues to omit full payload bodies, and `Copy JSON` / `Copy as cURL` scrub secrets and emit a placeholder `Bearer <YOUR_HUGUR_API_KEY>` token.
+- **Denial of service:** `OpenAILocalServer._payloads` is bounded to `_OPENAI_PAYLOAD_CACHE_MAX = 100` entries with LRU eviction under `self._logs_lock` and `_OPENAI_PAYLOAD_MAX_BYTES = 65536` (64 KiB) per payload; streaming accumulation in `_handle_streaming_completion` enforces the byte cap incrementally during token/tool-call delta streaming, and `POST /api/local-server/logs/clear` empties both `self._logs` and `self._payloads`.
+- **Elevation of privilege:** `("GET", "/api/local-server/logs/", _WORKSPACE_FREE_POLICY)` is registered in `BRIDGE_API_WORKSPACE_PREFIX_POLICIES` and remains read-only; the isolated `OpenAILocalServer` listener stays pinned to `127.0.0.1` (Threat T21) and never exposes `/api/*` routes.
+
+Residual: sanitized prompt and completion payloads for up to 100 recent local requests remain in process memory until evicted or cleared via `POST /api/local-server/logs/clear`, so any local caller already holding `X-PAI-Token` can read them (`B1`); custom non-standard secret formats embedded in prompt text outside `Bearer`, `sk-hugur-`, and sensitive key names are not automatically detected. Verified by `tests/test_openai_payload_inspector.py`.
 
 ## 4. Feature-Change Sync Protocol
 
