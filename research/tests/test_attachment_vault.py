@@ -45,6 +45,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
+import desktop.attachment_vault as attachment_vault  # noqa: E402
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import (  # noqa: E402
     _MAX_PDF_CMAP_RANGE_SPAN,
@@ -52,6 +53,7 @@ from desktop.attachment_vault import (  # noqa: E402
     SAFE_THUMBNAIL_MIME_TYPES,
     AttachmentVault,
     VaultSecurityError,
+    _extract_pdf_text_structured,
     _parse_pdf_structured,
     _parse_tounicode_cmap,
     parse_document_full,
@@ -551,9 +553,138 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
                 _parse_pdf_structured(b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000)
 
             with self.assertRaises(VaultSecurityError):
-                bridge_server._extract_pdf_text_structured(
-                    b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000
+                _extract_pdf_text_structured(b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000)
+
+    def test_pdf_multi_library_fallback_and_caps_in_attachment_vault(self):
+        """_extract_pdf_text_structured tries pypdf, PyPDF2, fitz, and pdfplumber and enforces caps on each."""
+        import types
+
+        class _FitzPage:
+            def __init__(self, text: str):
+                self._text = text
+
+            def get_text(self, mode: str = "text") -> str:
+                return self._text
+
+        class _FitzDoc:
+            def __init__(self, pages):
+                self._pages = pages
+                self.closed = False
+
+            def __iter__(self):
+                return iter(self._pages)
+
+            def close(self):
+                self.closed = True
+
+        fitz_doc = _FitzDoc([_FitzPage("Fitz Page One"), _FitzPage("Fitz Page Two")])
+        fake_fitz = types.ModuleType("fitz")
+        fake_fitz.open = lambda stream=None, filetype=None: fitz_doc  # type: ignore[attr-defined]
+
+        with patch.dict(
+            sys.modules,
+            {"pypdf": None, "PyPDF2": None, "fitz": fake_fitz, "pdfplumber": None},
+        ):
+            text, sections, pages = _parse_pdf_structured(b"%PDF-1.4\n%%EOF")
+            self.assertEqual(pages, 2)
+            self.assertEqual(len(sections), 2)
+            self.assertIn("Fitz Page One", text)
+            self.assertIn("Fitz Page Two", text)
+            self.assertTrue(fitz_doc.closed)
+
+            # Page cap negative control on fitz path
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(b"%PDF-1.4\n%%EOF", max_streams=1)
+
+        class _PlumberPage:
+            def __init__(self, text: str):
+                self._text = text
+
+            def extract_text(self) -> str:
+                return self._text
+
+        class _PlumberPdf:
+            def __init__(self, pages):
+                self.pages = pages
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        fake_plumber = types.ModuleType("pdfplumber")
+        fake_plumber.open = lambda _stream: _PlumberPdf(  # type: ignore[attr-defined]
+            [_PlumberPage("Plumber Extracted")]
+        )
+
+        with patch.dict(
+            sys.modules,
+            {"pypdf": None, "PyPDF2": None, "fitz": None, "pdfplumber": fake_plumber},
+        ):
+            res = bridge_server.parse_uploaded_file_content(
+                "doc.pdf", b"%PDF-1.4\n%%EOF"
+            )
+            self.assertTrue(res["success"])
+            self.assertIn("Plumber Extracted", res["content"])
+            self.assertEqual(res["page_count"], 1)
+
+    def test_xlsx_numeric_sorting_inlinestr_and_doc_xls_parity(self):
+        """Both parse_document_full and parse_uploaded_file_content sort sheets numerically, read inlineStr, and handle .doc/.xls."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            # Add sheet10 before sheet2 to verify numeric sorting
+            for idx in (1, 10, 2, 3, 4):
+                xml = (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<sheetData>"
+                    f'<row r="1"><c r="A1" t="inlineStr"><is><t>INLINE_SHEET_{idx}</t></is></c></row>'
+                    "</sheetData>"
+                    "</worksheet>"
                 )
+                z.writestr(f"xl/worksheets/sheet{idx}.xml", xml.encode("utf-8"))
+        xlsx_bytes = buf.getvalue()
+
+        # Full vault parse reads all 5 sheets in numeric order
+        full = parse_document_full("workbook.xlsx", xlsx_bytes)
+        self.assertEqual(full["total_sheets"], 5)
+        self.assertEqual(full["parsed_sheets"], 5)
+        self.assertEqual(full["sheet_count"], 5)
+        self.assertIn("INLINE_SHEET_10", full["text"])
+        self.assertLess(
+            full["text"].index("INLINE_SHEET_2"),
+            full["text"].index("INLINE_SHEET_10"),
+        )
+
+        # Bridge parse caps at 3 sheets in numeric order (sheets 1, 2, 3 — NOT sheet 10)
+        bridge_res = bridge_server.parse_uploaded_file_content(
+            "workbook.xlsx", xlsx_bytes
+        )
+        self.assertTrue(bridge_res["success"])
+        self.assertTrue(bridge_res["truncated"])
+        self.assertEqual(bridge_res["total_sheets"], 5)
+        self.assertEqual(bridge_res["parsed_sheets"], 3)
+        self.assertEqual(bridge_res["sheet_count"], 5)
+        self.assertIn(
+            "Parsed 3 of 5 sheets (limit: 3)", bridge_res["truncation_reason"]
+        )
+        self.assertIn("INLINE_SHEET_1", bridge_res["content"])
+        self.assertIn("INLINE_SHEET_2", bridge_res["content"])
+        self.assertIn("INLINE_SHEET_3", bridge_res["content"])
+        self.assertNotIn("INLINE_SHEET_10", bridge_res["content"])
+
+        # .doc and .xls fallback paths extract printable ASCII safely on non-ZIP legacy blobs
+        doc_parsed = parse_document_full(
+            "legacy.doc", b"\xd0\xcf\x11\xe0Legacy Doc Body Text\x00\x00"
+        )
+        self.assertIn("Legacy Doc Body Text", doc_parsed["text"])
+        xls_parsed = parse_document_full(
+            "legacy.xls", b"\xd0\xcf\x11\xe0Legacy Xls Cell Value\x00\x00"
+        )
+        self.assertIn("Legacy Xls Cell Value", xls_parsed["text"])
+        self.assertIsNone(xls_parsed["total_sheets"])
+        self.assertIsNone(xls_parsed["parsed_sheets"])
 
     def test_pdf_tounicode_cmap_identity_h_octal_and_bfrange(self):
         """Pure-Python PDF parser decodes Canva-style Identity-H octal/hex CID streams via /ToUnicode CMaps."""
@@ -627,7 +758,7 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
 
             # bridge_server fallback must produce the exact same decoded text
             with patch.object(
-                bridge_server, "_extract_pdf_text_structured", return_value=None
+                attachment_vault, "_extract_pdf_text_structured", return_value=None
             ):
                 res = bridge_server.parse_uploaded_file_content("canva.pdf", pdf_bytes)
             self.assertTrue(res["success"])

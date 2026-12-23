@@ -1119,17 +1119,11 @@ try:
         IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
     )
     from desktop.attachment_vault import (
-        MAX_PDF_STREAM_COUNT as _VAULT_MAX_PDF_STREAM_COUNT,
-    )
-    from desktop.attachment_vault import (
         SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
     )
     from desktop.attachment_vault import (
         VaultSecurityError,
         get_attachment_vault,
-    )
-    from desktop.attachment_vault import (
-        _parse_pdf_structured as _vault_parse_pdf_structured,
     )
     from desktop.attachment_vault import (
         estimate_tokens as _vault_estimate_tokens,
@@ -1144,18 +1138,12 @@ except ImportError:
     from attachment_vault import (  # type: ignore
         IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
     )
-    from attachment_vault import (
-        MAX_PDF_STREAM_COUNT as _VAULT_MAX_PDF_STREAM_COUNT,
-    )
     from attachment_vault import (  # type: ignore
         SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
     )
     from attachment_vault import (  # type: ignore
         VaultSecurityError,
         get_attachment_vault,
-    )
-    from attachment_vault import (  # type: ignore
-        _parse_pdf_structured as _vault_parse_pdf_structured,
     )
     from attachment_vault import (  # type: ignore
         estimate_tokens as _vault_estimate_tokens,
@@ -12077,39 +12065,6 @@ def _open_native_folder_dialog_result(
     return platform_ops.FolderDialogResult(cancelled=True)
 
 
-def _read_zip_member_bounded(
-    z,
-    member_name: str,
-    max_bytes: int,
-    chunk_size: int = 65536,
-) -> bytes:
-    """Read a ZIP member via bounded chunked streaming so spoofed file_size headers cannot bypass caps."""
-    if max_bytes < 0:
-        raise ValueError(
-            f"Uncompressed ZIP budget exhausted before reading '{member_name}'"
-        )
-    info = z.getinfo(member_name)
-    if info.file_size > max_bytes:
-        raise ValueError(
-            f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
-        )
-
-    chunks = []
-    total = 0
-    with z.open(member_name, "r") as src:
-        while True:
-            chunk = src.read(chunk_size)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(
-                    f"Decompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
-                )
-            chunks.append(chunk)
-    return b"".join(chunks)
-
-
 def _image_mime_type(ext: str) -> str:
     clean = (ext or "").lower().lstrip(".")
     mapping = {
@@ -12217,105 +12172,7 @@ def _estimate_text_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4)
 
 
-def _extract_pdf_text_structured(
-    raw_bytes: bytes,
-    max_decomp_bytes: int = _MAX_DECOMPRESSED_ARCHIVE_BYTES,
-    max_pages: int = _VAULT_MAX_PDF_STREAM_COUNT,
-) -> Optional[str]:
-    """Try structured PDF parsers (pypdf, PyPDF2, fitz/PyMuPDF, pdfplumber) within cumulative bounds."""
-    import io
-
-    # 1. pypdf / PyPDF2
-    for mod_name in ("pypdf", "PyPDF2"):
-        try:
-            mod = __import__(mod_name)
-            reader_cls = getattr(mod, "PdfReader", None)
-            if reader_cls is not None:
-                reader = reader_cls(io.BytesIO(raw_bytes))
-                pages = []
-                total_chars = 0
-                for idx, page in enumerate(getattr(reader, "pages", []), start=1):
-                    if idx > max_pages:
-                        raise VaultSecurityError(
-                            f"PDF page count exceeds maximum allowed limit of {max_pages}."
-                        )
-                    extracted = (page.extract_text() or "").strip()
-                    total_chars += len(extracted)
-                    if total_chars > max_decomp_bytes:
-                        raise VaultSecurityError(
-                            f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
-                        )
-                    if extracted:
-                        pages.append(extracted)
-                if pages:
-                    return "\n\n".join(pages)
-        except VaultSecurityError:
-            raise
-        except Exception:
-            _log.debug(
-                "_extract_pdf_text_structured: %s unavailable or failed",
-                mod_name,
-                exc_info=True,
-            )
-    # 2. PyMuPDF (fitz)
-    try:
-        fitz = __import__("fitz")
-        doc = fitz.open(stream=raw_bytes, filetype="pdf")
-        try:
-            pages = []
-            total_chars = 0
-            for idx, page in enumerate(doc, start=1):
-                if idx > max_pages:
-                    raise VaultSecurityError(
-                        f"PDF page count exceeds maximum allowed limit of {max_pages}."
-                    )
-                extracted = (page.get_text("text") or "").strip()
-                total_chars += len(extracted)
-                if total_chars > max_decomp_bytes:
-                    raise VaultSecurityError(
-                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
-                    )
-                if extracted:
-                    pages.append(extracted)
-            if pages:
-                return "\n\n".join(pages)
-        finally:
-            doc.close()
-    except VaultSecurityError:
-        raise
-    except Exception:
-        _log.debug(
-            "_extract_pdf_text_structured: fitz unavailable or failed", exc_info=True
-        )
-    # 3. pdfplumber
-    try:
-        pdfplumber = __import__("pdfplumber")
-        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
-            pages = []
-            total_chars = 0
-            for idx, page in enumerate(pdf.pages, start=1):
-                if idx > max_pages:
-                    raise VaultSecurityError(
-                        f"PDF page count exceeds maximum allowed limit of {max_pages}."
-                    )
-                extracted = (page.extract_text() or "").strip()
-                total_chars += len(extracted)
-                if total_chars > max_decomp_bytes:
-                    raise VaultSecurityError(
-                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
-                    )
-                if extracted:
-                    pages.append(extracted)
-            if pages:
-                return "\n\n".join(pages)
-    except VaultSecurityError:
-        raise
-    except Exception:
-        _log.debug(
-            "_extract_pdf_text_structured: pdfplumber unavailable or failed",
-            exc_info=True,
-        )
-    return None
+_BRIDGE_MAX_XLSX_SHEETS = 3
 
 
 def parse_uploaded_file_content(
@@ -12325,9 +12182,7 @@ def parse_uploaded_file_content(
 ) -> Dict[str, Any]:
     """Extract readable text from txt, md, pdf, docx, xlsx, csv, images, and code files."""
     import base64
-    import io
     import os
-    import xml.etree.ElementTree as ET
 
     ext = os.path.splitext(filename)[1].lower().lstrip(".")
     text = ""
@@ -12338,157 +12193,8 @@ def parse_uploaded_file_content(
     page_count = 0
 
     try:
-        # 1. Plain text, markdown, CSV, JSON, code files
-        if ext in (
-            "txt",
-            "md",
-            "csv",
-            "json",
-            "py",
-            "js",
-            "ts",
-            "html",
-            "css",
-            "xml",
-            "yaml",
-            "yml",
-            "sh",
-            "bat",
-            "log",
-        ):
-            try:
-                text = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                text = raw_bytes.decode("latin-1", errors="replace")
-
-        # 2. Word documents (.docx, .doc)
-        elif ext in ("docx", "doc"):
-            try:
-                _MAX_DECOMP = 10 * 1024 * 1024
-                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
-                    if "word/document.xml" in z.namelist():
-                        xml_bytes = _read_zip_member_bounded(
-                            z, "word/document.xml", _MAX_DECOMP
-                        )
-                        tree = ET.fromstring(xml_bytes)
-                        paras = []
-                        for p in tree.iter():
-                            if p.tag.endswith("p"):
-                                p_text = "".join(
-                                    node.text
-                                    for node in p.iter()
-                                    if node.text and node.tag.endswith("t")
-                                )
-                                if p_text.strip():
-                                    paras.append(p_text.strip())
-                        text = "\n\n".join(paras)
-            except Exception:
-                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
-                text = "\n".join(
-                    r.decode("latin-1", errors="ignore")
-                    for r in runs
-                    if not r.startswith(rb"PK")
-                )
-
-        # 3. Excel Spreadsheets (.xlsx, .xls)
-        elif ext in ("xlsx", "xls"):
-            try:
-                _MAX_DECOMP = 10 * 1024 * 1024
-                _MAX_SHEETS = 3
-                remaining_budget = _MAX_DECOMP
-                with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
-                    shared_strings = []
-                    if "xl/sharedStrings.xml" in z.namelist():
-                        ss_bytes = _read_zip_member_bounded(
-                            z, "xl/sharedStrings.xml", remaining_budget
-                        )
-                        remaining_budget -= len(ss_bytes)
-                        stree = ET.fromstring(ss_bytes)
-                        for si in stree.iter():
-                            if si.tag.endswith("si"):
-                                item_text = "".join(
-                                    t.text
-                                    for t in si.iter()
-                                    if t.tag.endswith("t") and t.text
-                                )
-                                shared_strings.append(item_text.strip())
-
-                    sheets = sorted(
-                        n
-                        for n in z.namelist()
-                        if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")
-                    )
-                    total_sheets = len(sheets)
-                    parsed_count = 0
-                    skipped_large = 0
-                    sheet_rows = []
-                    for sheet_name in sheets[:_MAX_SHEETS]:  # read up to 3 sheets
-                        sheet_bytes = _read_zip_member_bounded(
-                            z, sheet_name, remaining_budget
-                        )
-                        remaining_budget -= len(sheet_bytes)
-                        parsed_count += 1
-                        stree = ET.fromstring(sheet_bytes)
-                        for row in stree.iter():
-                            if row.tag.endswith("row"):
-                                cols = []
-                                for c in row.iter():
-                                    if c.tag.endswith("c"):
-                                        t_attr = c.attrib.get("t")
-                                        val = "".join(
-                                            node.text
-                                            for node in c.iter()
-                                            if node.tag.endswith("v") and node.text
-                                        ).strip()
-                                        if (
-                                            t_attr == "s"
-                                            and val.isdigit()
-                                            and int(val) < len(shared_strings)
-                                        ):
-                                            cols.append(shared_strings[int(val)])
-                                        elif val:
-                                            cols.append(val)
-                                if cols:
-                                    sheet_rows.append(" | ".join(cols))
-                    parsed_sheets = parsed_count
-                    if total_sheets > _MAX_SHEETS:
-                        truncated = True
-                        truncation_reasons.append(
-                            f"Parsed {parsed_sheets} of {total_sheets} sheets (limit: {_MAX_SHEETS})"
-                        )
-                    if skipped_large > 0:
-                        truncated = True
-                        truncation_reasons.append(
-                            f"Skipped {skipped_large} oversized worksheet(s) exceeding 10 MiB"
-                        )
-                    text = "\n".join(sheet_rows)
-            except Exception:
-                runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
-                text = "\n".join(
-                    r.decode("latin-1", errors="ignore")
-                    for r in runs
-                    if not r.startswith(rb"PK")
-                )
-
-        # 4. PDF Documents (.pdf) — structured parser first, unified pure-Python /ToUnicode CMap fallback
-        elif ext == "pdf":
-            page_count = max(1, len(re.findall(rb"/Type\s*/Page\b", raw_bytes)))
-            structured_text = _extract_pdf_text_structured(raw_bytes)
-            if structured_text is not None:
-                text = structured_text
-            else:
-                # Reuse attachment_vault's pure-Python CMap + bounded-decompression parser
-                # (skip pypdf here since _extract_pdf_text_structured already checked it)
-                pdf_text, _pdf_sections, parsed_pages = _vault_parse_pdf_structured(
-                    raw_bytes,
-                    max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
-                    max_streams=_VAULT_MAX_PDF_STREAM_COUNT,
-                )
-                text = pdf_text
-                page_count = max(page_count, parsed_pages)
-
-        # 5. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision
-        elif ext in _VAULT_IMAGE_EXTENSIONS:
+        # 1. Image Files (.png, .jpg, .jpeg, .webp, .gif, .bmp) for Multimodal Vision
+        if ext in _VAULT_IMAGE_EXTENSIONS:
             if not is_vision_model_installed():
                 return {
                     "success": False,
@@ -12534,14 +12240,27 @@ def parse_uploaded_file_content(
                 "image_base64": b64_img,
                 "preview": f"[Attached Image: {filename} - {round(len(raw_bytes) / 1024, 1)} KB]",
             }
-        else:
-            parsed = _vault_parse_document_full(
-                filename,
-                raw_bytes,
-                max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
+
+        # 2. All document formats delegate to desktop.attachment_vault.parse_document_full
+        parsed = _vault_parse_document_full(
+            filename,
+            raw_bytes,
+            max_decomp_bytes=_MAX_DECOMPRESSED_ARCHIVE_BYTES,
+            max_sheets=_BRIDGE_MAX_XLSX_SHEETS if ext in ("xlsx", "xls") else None,
+        )
+        text = parsed["text"]
+        page_count = int(parsed.get("page_count") or 0)
+        total_sheets = parsed.get("total_sheets")
+        parsed_sheets = parsed.get("parsed_sheets")
+        if (
+            total_sheets is not None
+            and parsed_sheets is not None
+            and total_sheets > parsed_sheets
+        ):
+            truncated = True
+            truncation_reasons.append(
+                f"Parsed {parsed_sheets} of {total_sheets} sheets (limit: {_BRIDGE_MAX_XLSX_SHEETS})"
             )
-            text = parsed["text"]
-            page_count = int(parsed.get("page_count") or 0)
     except VaultSecurityError as e:
         return {"success": False, "error": str(e)}
     except Exception as e:
