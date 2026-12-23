@@ -29921,7 +29921,7 @@ function getNavigableCustomModelItems() {
   const modelsCol = document.getElementById("cmd-models-col") || document.getElementById("custom-model-menu");
   if (!modelsCol) return [];
   const items = [];
-  modelsCol.querySelectorAll(".cmd-option, .cmd-provider-row").forEach((el) => {
+  modelsCol.querySelectorAll('.cmd-option, .cmd-provider-row, [role="menuitem"]').forEach((el) => {
     const sub = el.closest(".cmd-submenu");
     if (sub) {
       const provItem = sub.closest(".cmd-provider-item");
@@ -29936,7 +29936,7 @@ function focusCustomModelItem(targetEl) {
   if (!targetEl || typeof targetEl.focus !== "function") return;
   const modelsCol = document.getElementById("cmd-models-col") || document.getElementById("custom-model-menu");
   if (modelsCol) {
-    modelsCol.querySelectorAll(".cmd-option.is-kb-focused, .cmd-provider-row.is-kb-focused").forEach((el) => {
+    modelsCol.querySelectorAll('.cmd-option.is-kb-focused, .cmd-provider-row.is-kb-focused, [role="menuitem"].is-kb-focused').forEach((el) => {
       el.classList.remove("is-kb-focused");
     });
   }
@@ -29969,6 +29969,12 @@ function activateCustomModelOption(optEl) {
   if (!optEl) return;
   if (optEl.classList.contains("is-offline-disabled") || optEl.getAttribute("aria-disabled") === "true") {
     showToast("Cloud model is disabled in complete Offline Air-Gap mode. Enable Internet to use this model.", "warning", "Offline Mode");
+    return;
+  }
+  if (String(optEl.tagName || "").toUpperCase() === "BUTTON" && optEl.getAttribute("role") === "menuitem") {
+    if (!optEl.disabled && typeof optEl.click === "function") {
+      optEl.click();
+    }
     return;
   }
   const presetId = optEl.getAttribute("data-preset-id");
@@ -30009,7 +30015,7 @@ function setupCustomModelDropdown() {
     customModelMenuController = window.HugurKeyboardMenu.createCompositeMenuController({
       trigger,
       menu: modelsCol,
-      itemSelector: '.cmd-option, .cmd-provider-row',
+      itemSelector: '.cmd-option, .cmd-provider-row, [role="menuitem"]',
       submenuTriggerSelector: '.cmd-provider-row[aria-haspopup="menu"]',
       submenuContainerSelector: '.cmd-provider-item',
       submenuSelector: '.cmd-submenu[role="menu"]',
@@ -30092,7 +30098,7 @@ function setupCustomModelDropdown() {
         return;
       }
       // Let native select/button in the memory column handle its own keys
-      if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") {
+      if (tag === "SELECT" || tag === "INPUT" || (tag === "BUTTON" && e.target.getAttribute("role") !== "menuitem")) {
         return;
       }
       const items = getNavigableCustomModelItems();
@@ -30128,6 +30134,10 @@ function setupCustomModelDropdown() {
             const firstSubOpt = provItem.querySelector(".cmd-submenu .cmd-option");
             if (firstSubOpt) focusCustomModelItem(firstSubOpt);
           }
+        } else if (focused && String(focused.tagName || "").toUpperCase() === "BUTTON" && focused.getAttribute("role") === "menuitem") {
+          e.preventDefault();
+          e.stopPropagation();
+          activateCustomModelOption(focused);
         }
       }
     });
@@ -30445,12 +30455,15 @@ function populateModelSelectors(models) {
   const menuWasOpen = Boolean(menuEl && !menuEl.classList.contains("hidden") && !menuEl.hasAttribute("hidden"));
   let focusedOptionValue = null;
   let focusedProviderId = null;
+  let focusedMenuItemId = null;
   if (menuWasOpen && modelsColEl && document.activeElement && modelsColEl.contains(document.activeElement)) {
     if (document.activeElement.classList && document.activeElement.classList.contains("cmd-option")) {
       focusedOptionValue = document.activeElement.getAttribute("data-value");
     } else if (document.activeElement.classList && document.activeElement.classList.contains("cmd-provider-row")) {
       const prov = document.activeElement.closest(".cmd-provider-item");
       focusedProviderId = prov ? prov.getAttribute("data-provider-id") : null;
+    } else if (document.activeElement.getAttribute && document.activeElement.getAttribute("role") === "menuitem" && document.activeElement.id) {
+      focusedMenuItemId = document.activeElement.id;
     }
   }
   if (modelsColEl) modelsColEl.innerHTML = "";
@@ -30704,7 +30717,7 @@ function populateModelSelectors(models) {
     localHtml += `</div>`;
     headerModelSelect.appendChild(grpLocal);
   } else {
-    localHtml = `<div class="cmd-group"><div class="cmd-group-title">Local Installed Models (Ollama)</div><div class="cmd-empty-local-hint" id="cmd-no-local-models-hint">No local models installed — using Auto routing fallback.</div></div>`;
+    localHtml = `<div class="cmd-group" role="group" aria-label="Local Installed Models (Ollama)"><div class="cmd-group-title" aria-hidden="true">Local Installed Models (Ollama)</div><div class="cmd-empty-local-hint" id="cmd-no-local-models-hint">No local models installed — using Auto routing fallback.</div></div>`;
   }
 
   // 0. Custom Assistants Group (Top of #custom-model-menu)
@@ -30712,7 +30725,7 @@ function populateModelSelectors(models) {
     ? assistantPresets
     : [];
   const activePresetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
-  let presetsHtml = `<div class="cmd-group" role="group" aria-label="Custom Assistants"><div class="cmd-group-header-row"><div class="cmd-group-title" aria-hidden="true">Custom Assistants</div><button type="button" class="cmd-new-preset-btn" id="cmd-new-preset-btn">+ New Preset</button></div>`;
+  let presetsHtml = `<div class="cmd-group" role="group" aria-label="Custom Assistants"><div class="cmd-group-header-row"><div class="cmd-group-title" aria-hidden="true">Custom Assistants</div><button type="button" class="cmd-new-preset-btn" id="cmd-new-preset-btn" role="menuitem" tabindex="-1">+ New Preset</button></div>`;
   if (presetsList.length > 0) {
     presetsList.forEach((p) => {
       const isPresetAct = Boolean(activePresetObj && activePresetObj.id === p.id);
@@ -30726,7 +30739,7 @@ function populateModelSelectors(models) {
             </div>
             ${isPresetAct ? '<svg class="cmd-check-icon" aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>' : ""}
           </div>
-          <button type="button" class="cmd-preset-edit-btn" data-edit-preset-id="${escapeHtml(p.id)}" aria-label="Edit preset ${escapeHtml(p.name)}">Edit</button>
+          <button type="button" class="cmd-preset-edit-btn" data-edit-preset-id="${escapeHtml(p.id)}" role="menuitem" tabindex="-1" aria-label="Edit preset ${escapeHtml(p.name)}">Edit</button>
         </div>
       `;
     });
@@ -30743,11 +30756,11 @@ function populateModelSelectors(models) {
     const maxCompareModels = typeof COMPARE_MAX_MODELS !== "undefined" ? COMPARE_MAX_MODELS : 4;
     if (isCompareActive) {
       fullMenuHtml += `
-        <div class="cmd-compare-banner" id="cmd-compare-banner">
+        <div class="cmd-compare-banner" id="cmd-compare-banner" role="group" aria-label="Compare Mode Actions">
           <span class="cmd-compare-banner-title">Compare (${activeCompareModels.length}/${maxCompareModels})</span>
           <div class="cmd-compare-banner-actions">
-            <button type="button" class="cmd-compare-banner-btn" id="cmd-compare-clear-btn">Clear</button>
-            <button type="button" class="cmd-compare-banner-btn is-primary" id="cmd-compare-done-btn">Done</button>
+            <button type="button" class="cmd-compare-banner-btn" id="cmd-compare-clear-btn" role="menuitem" tabindex="-1">Clear</button>
+            <button type="button" class="cmd-compare-banner-btn is-primary" id="cmd-compare-done-btn" role="menuitem" tabindex="-1">Done</button>
           </div>
         </div>
       `;
@@ -30767,14 +30780,14 @@ function populateModelSelectors(models) {
       ? formatLiveMemorySummary()
       : "";
     fullMenuHtml += `
-      <div class="cmd-hw-footer" id="cmd-hw-footer">
+      <div class="cmd-hw-footer" id="cmd-hw-footer" role="group" aria-label="Hardware and Model Actions">
         <div class="cmd-hw-footer-status">
           <span>KV: ${escapeHtml(footerProfileLabel)}</span>
           <span>${escapeHtml(footerMemSummary)}</span>
         </div>
         <div class="cmd-hw-footer-actions">
-          <button type="button" class="cmd-hw-footer-btn" id="cmd-footer-optimize-btn">Optimize Memory</button>
-          <button type="button" class="cmd-hw-footer-btn" id="cmd-footer-models-btn">Model Manager</button>
+          <button type="button" class="cmd-hw-footer-btn" id="cmd-footer-optimize-btn" role="menuitem" tabindex="-1">Optimize Memory</button>
+          <button type="button" class="cmd-hw-footer-btn" id="cmd-footer-models-btn" role="menuitem" tabindex="-1">Model Manager</button>
         </div>
       </div>
     `;
@@ -30915,7 +30928,7 @@ function populateModelSelectors(models) {
       customModelMenuController.syncRovingTabindex();
     }
 
-    if (menuWasOpen && (focusedOptionValue || focusedProviderId)) {
+    if (menuWasOpen && (focusedOptionValue || focusedProviderId || focusedMenuItemId)) {
       let restoreEl = null;
       if (focusedOptionValue) {
         modelsColEl.querySelectorAll(".cmd-option").forEach((el) => {
@@ -30929,6 +30942,8 @@ function populateModelSelectors(models) {
             restoreEl = item.querySelector(".cmd-provider-row");
           }
         });
+      } else if (focusedMenuItemId) {
+        restoreEl = modelsColEl.querySelector(`#${focusedMenuItemId}`);
       }
       if (restoreEl && typeof restoreEl.focus === "function") {
         restoreEl.focus();

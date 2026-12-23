@@ -788,6 +788,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
 
+### T145 — Model selector menu ARIA structural mismatch & keyboard-inaccessible action buttons (B1)
+
+- **Spoofing:** No new identity, authentication, or bridge route surface is introduced; `#cmd-models-col` action controls invoke existing authenticated Studio drawers, tabs, and local UI state handlers on `B1`.
+- **Tampering:** All six dynamically injected buttons inside `#cmd-models-col` (`#cmd-new-preset-btn`, `.cmd-preset-edit-btn`, `#cmd-compare-clear-btn`, `#cmd-compare-done-btn`, `#cmd-footer-optimize-btn`, and `#cmd-footer-models-btn`) now declare `role="menuitem"` and `tabindex="-1"`, and `#cmd-compare-banner`, `#cmd-hw-footer`, and the empty local-models fallback group declare `role="group"` with `aria-label`; preset names in `aria-label` continue to be sanitized via `escapeHtml()` under `script-src 'self'` CSP.
+- **Repudiation:** Keyboard activation of `<button role="menuitem">` via `Enter` or `Space` is handled once via `activateCustomModelOption()` (`optEl.click()`) after `HugurKeyboardMenu` calls `e.preventDefault()`, preventing duplicate click invocations or silent no-ops.
+- **Information disclosure:** No new API requests, telemetry, or DOM data exposure are introduced; assistive technologies now receive accurate `menuitem` and `group` semantics for `#cmd-models-col` (`role="menu"`).
+- **Denial of service:** Expanding `itemSelector` in `customModelMenuController` and helper queries (`getNavigableCustomModelItems`, `focusCustomModelItem`) to include `[role="menuitem"]` ensures keyboard-only users are not locked out of preset creation/editing, compare actions, or hardware footer actions while preserving `findPreferredItem` initial focus on the active `aria-checked="true"` model option and leaving `#cmd-memory-col` Tab traversal intact.
+- **Elevation of privilege:** No new backend permissions or capability changes; preset editor, memory optimizer, and model manager actions retain their existing `B1` bridge token and workspace checks.
+
+Residual: future interactive controls added to `#cmd-models-col` must explicitly declare `role="menuitem"` (or `menuitemradio`/`menuitemcheckbox`) and `tabindex="-1"` to maintain ARIA required-children compliance. Verified by `tools/test_header_model_memory_popover_js.js` and `desktop/scripts/test_header_model_memory_popover.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
