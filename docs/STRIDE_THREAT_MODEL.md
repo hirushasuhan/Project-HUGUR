@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Bulk MCP parallel connect/probe worker exhaustion, client-map races & vault-scope bypass (B1 / B5 / B6)
+
+- **Spoofing:** No new authentication surface or route is introduced; `POST /api/mcp/config_json`, `POST /api/mcp/probe`, and `POST /api/mcp/import` retain existing `B1` `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and explicit `confirm: true` HTTP `403` gates.
+- **Tampering:** In `POST /api/mcp/import`, entry validation, `_mcp_vault.set_secret(...)` vaulting, and `by_name` construction complete sequentially before any concurrent connect worker starts, preventing concurrent writes to `mcp_vault.json`; `connect_server_configs` and `/api/mcp/import` deduplicate duplicate server names to the final entry so workers cannot race on `self._clients[name]` or `MCPRegistry._servers[name]`, while final registry swaps remain protected by `self._lock` and `MCPRegistry._lock`.
+- **Repudiation:** Output ordering and per-server error structures are preserved deterministically by input index across all three endpoints, and `save_mcp_servers` timing remains unchanged.
+- **Information disclosure:** Pre-call `validate_server_vault_scopes` checks execute sequentially before dispatching any probe workers, and any `PermissionError` raised inside `probe_server_configs` immediately cancels pending futures, shuts down the pool cleanly (`wait=False, cancel_futures=True`), and propagates to return HTTP `403` without leaking secret values.
+- **Denial of service:** Worker concurrency is strictly bounded to `min(MAX_BATCH_WORKERS, len(targets))` (`MAX_BATCH_WORKERS = 8`, matching `MCPRegistry.MAX_REFRESH_WORKERS`), `POST /api/mcp/probe` retains its 10-server request cap and 15-second per-probe timeout with bounded overall wait and future cancellation, and per-server failures are isolated so one unreachable server cannot stall or abort healthy servers.
+- **Elevation of privilege:** No new privilege or confirmation bypass is introduced; read-only/lockdown probe policies, vault ownership scopes (`T68`), and command/URL allowlist validation remain enforced identically per server.
+
+Residual: up to `8` user-approved STDIO/HTTP MCP servers may initialize concurrently during bulk import, apply, or probe operations, and user-approved STDIO binaries continue to execute with the local OS user's privileges (`T68`). Verified by `TestMCPStudioBridgeEndpoints` and `TestMCPHubBatchHelpers` in `research/tests/test_mcp_studio_config.py`.
 
 ## 4. Feature-Change Sync Protocol
 

@@ -21096,21 +21096,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             connect_changed = bool(body.get("connect_changed", True))
             if connect_changed:
                 changed_names = list(diff["added"]) + list(diff["modified"])
+                changed_targets: List[Tuple[str, Dict[str, Any]]] = []
                 for srv_name in changed_names:
                     srv_cfg = new_by_name.get(srv_name)
                     if not srv_cfg or not srv_cfg.get("enabled", True):
                         continue
-                    try:
-                        reconnect_results[srv_name] = _mcp_hub.connect_server_config(
-                            srv_cfg,
-                            confirm_fn=lambda _req: True,
-                            allow_unpinned=True,
-                        )
-                    except Exception as exc:
-                        reconnect_results[srv_name] = {
-                            "connected": False,
-                            "error": str(exc),
-                        }
+                    changed_targets.append((srv_name, srv_cfg))
+                if changed_targets:
+                    batch_results = _mcp_hub.connect_server_configs(
+                        [cfg for _name, cfg in changed_targets],
+                        confirm_fn=lambda _req: True,
+                        allow_unpinned=True,
+                    )
+                    for (srv_name, _cfg), res in zip(changed_targets, batch_results):
+                        if res.get("connected"):
+                            reconnect_results[srv_name] = res
+                        else:
+                            reconnect_results[srv_name] = {
+                                "connected": False,
+                                "error": str(res.get("error") or ""),
+                            }
 
             self._send_json(
                 {
@@ -21198,34 +21203,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             status=403,
                         )
                         return
-                for cfg, overrides in probe_targets:
+                if probe_targets:
                     try:
-                        p_res = _mcp_hub.probe_server_config(
-                            cfg,
-                            secret_overrides=overrides,
+                        probed = _mcp_hub.probe_server_configs(
+                            probe_targets,
                             confirm_fn=lambda _req: True,
                             allow_unpinned=True,
                             timeout_sec=15.0,
                         )
-                        p_res["transport"] = cfg.get("transport", "stdio")
-                        results.append(p_res)
                     except PermissionError as exc:
                         self._send_json(
                             {"success": False, "error": str(exc)},
                             status=403,
                         )
                         return
-                    except Exception as exc:
-                        results.append(
-                            {
-                                "name": cfg.get("name", ""),
-                                "transport": cfg.get("transport", "stdio"),
-                                "ok": False,
-                                "tools_count": 0,
-                                "tools": [],
-                                "error": str(exc),
-                            }
-                        )
+                    for (cfg, _overrides), p_res in zip(probe_targets, probed):
+                        p_res["transport"] = cfg.get("transport", "stdio")
+                        results.append(p_res)
                 any_ok = any(r.get("ok") for r in results)
                 self._send_json(
                     {
@@ -21318,33 +21312,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         return
                 probe_results: List[Dict[str, Any]] = []
-                for srv_cfg in target_servers:
-                    s_name = str(srv_cfg.get("name") or "")
+                if target_servers:
                     try:
-                        res = _mcp_hub.probe_server_config(
-                            srv_cfg,
+                        probe_results = _mcp_hub.probe_server_configs(
+                            target_servers,
                             confirm_fn=lambda _req: True,
                             allow_unpinned=True,
                             timeout_sec=15.0,
                         )
-                        probe_results.append(res)
                     except PermissionError as exc:
                         self._send_json(
                             {"success": False, "error": str(exc)},
                             status=403,
                         )
                         return
-                    except Exception as exc:
-                        probe_results.append(
-                            {
-                                "name": s_name,
-                                "transport": str(srv_cfg.get("transport") or "stdio"),
-                                "ok": False,
-                                "tools_count": 0,
-                                "tools": [],
-                                "error": str(exc),
-                            }
-                        )
                 self._send_json(
                     {
                         "success": True,
@@ -21567,6 +21548,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             import_results: List[Dict[str, Any]] = []
             imported_count = 0
             connected_count = 0
+            valid_entries: List[Tuple[int, str, Dict[str, Any]]] = []
+            final_idx_by_name: Dict[str, int] = {}
 
             for item in parsed:
                 name = str(item.get("name") or "").strip()
@@ -21650,30 +21633,48 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 by_name[name] = entry
                 imported_count += 1
 
-                live_info: Dict[str, Any] = {"connected": False}
-                if connect_now:
-                    try:
-                        live_info = _mcp_hub.connect_server_config(
-                            entry, confirm_fn=lambda _req: True, allow_unpinned=True
-                        )
-                        if live_info.get("connected"):
-                            connected_count += 1
-                    except Exception as exc:
-                        live_info = {"connected": False, "error": str(exc)}
-
+                result_idx = len(import_results)
                 import_results.append(
                     {
                         "name": name,
                         "transport": entry["transport"],
                         "saved": True,
-                        "connected": bool(live_info.get("connected")),
-                        "tools_count": int(live_info.get("tools_count") or 0),
+                        "connected": False,
+                        "tools_count": 0,
                         "vaulted_env_vars": list(secret_env_refs.keys()),
                         "vaulted_headers": list(secret_header_refs.keys()),
                         "safe_env_vars": list((entry.get("env") or {}).keys()),
-                        "error": str(live_info.get("error") or ""),
+                        "error": "",
                     }
                 )
+                valid_entries.append((result_idx, name, entry))
+                final_idx_by_name[name] = result_idx
+
+            if connect_now and valid_entries:
+                connect_targets = [
+                    (idx, entry)
+                    for idx, name, entry in valid_entries
+                    if final_idx_by_name.get(name) == idx
+                ]
+                if connect_targets:
+                    batch_results = _mcp_hub.connect_server_configs(
+                        [entry for _idx, entry in connect_targets],
+                        confirm_fn=lambda _req: True,
+                        allow_unpinned=True,
+                    )
+                    for (res_idx, _entry), live_info in zip(
+                        connect_targets, batch_results
+                    ):
+                        is_connected = bool(live_info.get("connected"))
+                        if is_connected:
+                            connected_count += 1
+                        import_results[res_idx]["connected"] = is_connected
+                        import_results[res_idx]["tools_count"] = int(
+                            live_info.get("tools_count") or 0
+                        )
+                        import_results[res_idx]["error"] = str(
+                            live_info.get("error") or ""
+                        )
 
             final_servers = list(by_name.values())
             ok_save = save_mcp_servers(final_servers) if imported_count > 0 else False
