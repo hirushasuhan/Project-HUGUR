@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across five gate modes:
+structured pass (0) and fail (1) exit codes across six gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -18,6 +18,9 @@ structured pass (0) and fail (1) exit codes across five gate modes:
 - browser-suite: Discovers all Playwright browser test modules under
   `research/tests/` and `tests/`, sets `HUGUR_REQUIRE_BROWSER_TESTS=1`,
   enforces zero skips, and enforces a minimum test floor (`>= 27`).
+- root-unit-suite: Discovers all non-Playwright Python unit test modules under
+  root `tests/` (excluding `tests/e2e_security/`), loads them by file path,
+  enforces zero skips, and enforces a minimum test floor (`>= 51`).
 """
 
 from __future__ import annotations
@@ -56,6 +59,10 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
     "browser-suite": {
         "win32": 27,
         "linux": 27,
+    },
+    "root-unit-suite": {
+        "win32": 51,
+        "linux": 51,
     },
 }
 
@@ -120,6 +127,7 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "full-suite": 1200,
     "differential": 600,
     "browser-suite": 600,
+    "root-unit-suite": 600,
 }
 
 DIFFERENTIAL_MODULES: tuple[str, ...] = (
@@ -263,6 +271,39 @@ def discover_browser_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     return discovered
 
 
+def discover_root_unit_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all non-Playwright Python test modules under root tests/, excluding tests/e2e_security/."""
+    root_tests_dir = repo_root / "tests"
+    if not root_tests_dir.is_dir():
+        return []
+    discovered: list[Path] = []
+    for candidate in sorted(root_tests_dir.rglob("test_*.py")):
+        rel_parts = candidate.relative_to(root_tests_dir).parts
+        if "__pycache__" in rel_parts or "e2e_security" in rel_parts:
+            continue
+        if not is_playwright_test_file(candidate):
+            discovered.append(candidate)
+    return discovered
+
+
+def discover_root_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all Node.js .mjs test modules under root tests/."""
+    root_tests_dir = repo_root / "tests"
+    if not root_tests_dir.is_dir():
+        return []
+    discovered: list[Path] = []
+    for candidate in sorted(root_tests_dir.rglob("test_*.mjs")):
+        rel_parts = candidate.relative_to(root_tests_dir).parts
+        if (
+            "__pycache__" in rel_parts
+            or "node_modules" in rel_parts
+            or "e2e_security" in rel_parts
+        ):
+            continue
+        discovered.append(candidate)
+    return discovered
+
+
 def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> str:
     """Compute a deterministic module name for a discovered browser test file."""
     research_tests = repo_root / "research" / "tests"
@@ -280,6 +321,21 @@ def _load_browser_test_module(
 ) -> ModuleType:
     """Load a discovered browser test file by path to avoid research/tests vs tests/ shadowing."""
     mod_name = _browser_test_module_name(test_file, repo_root=repo_root)
+    spec = importlib.util.spec_from_file_location(mod_name, test_file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not create module spec for {test_file}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_root_unit_test_module(
+    test_file: Path, repo_root: Path = REPO_ROOT
+) -> ModuleType:
+    """Load a discovered root unit test file by path to avoid tests/ vs research/tests/ shadowing."""
+    rel = test_file.relative_to(repo_root)
+    mod_name = ".".join(rel.with_suffix("").parts)
     spec = importlib.util.spec_from_file_location(mod_name, test_file)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not create module spec for {test_file}")
@@ -819,11 +875,91 @@ def run_browser_suite(
     return 0 if passed else 1
 
 
+def run_root_unit_suite(
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers and runs all non-Playwright Python unit test modules under root tests/ with zero skips."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["root-unit-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS["root-unit-suite"].get(plat, 51)
+    )
+    test_files = discover_root_unit_test_files(repo_root=repo_root)
+    if not test_files:
+        print(
+            "FATAL: root-unit-suite discovered 0 non-Playwright Python test modules under tests/",
+            file=sys.stderr,
+        )
+        return 1
+
+    ensure_research_paths()
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(repo_root))
+        print(f"=== DISCOVERED {len(test_files)} ROOT UNIT TEST MODULE(S) ===")
+        for tf in test_files:
+            try:
+                rel_display = tf.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_display = str(tf)
+            print(f"  - {rel_display}")
+
+        loader = unittest.TestLoader()
+        suites: list[unittest.TestSuite] = []
+        for tf in test_files:
+            mod = _load_root_unit_test_module(tf, repo_root=repo_root)
+            suites.append(loader.loadTestsFromModule(mod))
+
+        all_suite = unittest.TestSuite(suites)
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(all_suite)
+    except Exception as exc:
+        print(
+            f"FATAL: Failed to discover or execute root unit test suite: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+
+    gate_label = f"Root unit test suite ({plat})"
+    passed, msg = validate_test_result(
+        result,
+        gate_label=gate_label,
+        min_tests=max(1, floor),
+        allow_any_skips=False,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
-            "(sandbox-probe, sandbox-suite, full-suite, differential, browser-suite)."
+            "(sandbox-probe, sandbox-suite, full-suite, differential, browser-suite, root-unit-suite)."
         )
     )
     parser.add_argument(
@@ -834,6 +970,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "full-suite",
             "differential",
             "browser-suite",
+            "root-unit-suite",
         ),
         help="CI gate mode to execute.",
     )
@@ -867,7 +1004,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
-            "defaults: sandbox-suite=600, full-suite=1200, differential=600, browser-suite=600)."
+            "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
+            "browser-suite=600, root-unit-suite=600)."
         ),
     )
     return parser
@@ -904,6 +1042,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.mode == "browser-suite":
         return run_browser_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "root-unit-suite":
+        return run_root_unit_suite(
             platform_name=args.platform,
             min_tests=args.min_tests,
             verbosity=args.verbosity,

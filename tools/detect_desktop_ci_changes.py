@@ -7,8 +7,9 @@ set of desktop-relevant repository paths at CI runtime from:
      desktop workflows, VERSION, packaging/release_artifacts.json,
      docs/CONSTITUTION.md, release packaging/verification scripts, desktop CI
      helpers, and this script).
-  2. Dynamic Playwright browser test discovery via
-     `tools/ci_gate_runner.py:discover_browser_test_files()`.
+  2. Dynamic root and Playwright test discovery via `tools/ci_gate_runner.py`
+     (`discover_browser_test_files()`, `discover_root_unit_test_files()`, and
+     `discover_root_js_test_files()`).
   3. `RESEARCH_DATA_FILES` declared in `desktop/asset_manifest.py`.
   4. `research_data_files` and `required_paths` declared in
      `packaging/release_artifacts.json`.
@@ -458,6 +459,24 @@ def _load_discover_browser_test_files() -> Callable[[Path], list[Path]]:
     return discover_browser_test_files
 
 
+def _load_discover_root_unit_test_files() -> Callable[[Path], list[Path]]:
+    """Import `discover_root_unit_test_files` from `tools/ci_gate_runner.py`."""
+    try:
+        from ci_gate_runner import discover_root_unit_test_files
+    except ModuleNotFoundError:
+        from tools.ci_gate_runner import discover_root_unit_test_files
+    return discover_root_unit_test_files
+
+
+def _load_discover_root_js_test_files() -> Callable[[Path], list[Path]]:
+    """Import `discover_root_js_test_files` from `tools/ci_gate_runner.py`."""
+    try:
+        from ci_gate_runner import discover_root_js_test_files
+    except ModuleNotFoundError:
+        from tools.ci_gate_runner import discover_root_js_test_files
+    return discover_root_js_test_files
+
+
 def build_desktop_dependency_rules(
     repo_root: Path = REPO_ROOT,
     *,
@@ -479,6 +498,18 @@ def build_desktop_dependency_rules(
     for test_file in discover_browser_test_files(repo_root):
         rel_path = normalize_path(test_file.relative_to(repo_root).as_posix())
         _add_rule(exact_paths, rel_path, "browser_suite:discover_browser_test_files")
+
+    discover_root_unit_test_files = _load_discover_root_unit_test_files()
+    for test_file in discover_root_unit_test_files(repo_root):
+        rel_path = normalize_path(test_file.relative_to(repo_root).as_posix())
+        _add_rule(
+            exact_paths, rel_path, "root_unit_suite:discover_root_unit_test_files"
+        )
+
+    discover_root_js_test_files = _load_discover_root_js_test_files()
+    for test_file in discover_root_js_test_files(repo_root):
+        rel_path = normalize_path(test_file.relative_to(repo_root).as_posix())
+        _add_rule(exact_paths, rel_path, "root_js_suite:discover_root_js_test_files")
 
     for path in load_asset_manifest_data_files(repo_root):
         _add_rule(exact_paths, path, "asset_manifest:RESEARCH_DATA_FILES")
@@ -523,14 +554,21 @@ def match_path(path: str, rules: DesktopDependencyRules) -> str | None:
 
 
 def _is_deleted_browser_test_candidate(path: str, repo_root: Path) -> bool:
-    """Return True if `path` is a deleted `test_*.py` under `tests/` or `research/tests/`."""
+    """Return True if `path` is a deleted `test_*.py` under `tests/` or `research/tests/`,
+    or a deleted `test_*.mjs` under `tests/`."""
     if not path.startswith(("tests/", "research/tests/")):
         return False
     rel_path = Path(path)
     if ".." in rel_path.parts or "__pycache__" in rel_path.parts:
         return False
     filename = rel_path.name
-    if not (filename.startswith("test_") and filename.endswith(".py")):
+    is_py_test = filename.startswith("test_") and filename.endswith(".py")
+    is_root_mjs_test = (
+        path.startswith("tests/")
+        and filename.startswith("test_")
+        and filename.endswith(".mjs")
+    )
+    if not (is_py_test or is_root_mjs_test):
         return False
     return not (repo_root / rel_path).exists()
 

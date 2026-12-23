@@ -690,5 +690,222 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
                 )
 
 
+class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
+    @staticmethod
+    def _uncovered_top_level_root_tests(
+        repo_root: Path,
+        *,
+        browser_files: list[Path],
+        root_unit_files: list[Path],
+        root_js_files: list[Path],
+    ) -> list[str]:
+        root_tests_dir = repo_root / "tests"
+        covered = {
+            p.resolve() for p in (*browser_files, *root_unit_files, *root_js_files)
+        }
+        top_level_candidates = sorted(
+            [
+                *root_tests_dir.glob("test_*.py"),
+                *root_tests_dir.glob("test_*.mjs"),
+            ]
+        )
+        return [
+            p.relative_to(repo_root).as_posix()
+            for p in top_level_candidates
+            if p.resolve() not in covered
+        ]
+
+    def test_discover_root_unit_and_js_test_files_finds_expected_suites(self):
+        root_py = ci_gate_runner.discover_root_unit_test_files()
+        root_py_rel = {
+            p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in root_py
+        }
+        expected_py = {
+            "tests/test_bridge_team_handlers.py",
+            "tests/test_desktop_launcher.py",
+            "tests/test_hub_queue_sse_cap.py",
+            "tests/test_local_audio_voice.py",
+            "tests/test_ollama_vision_probe_cache.py",
+            "tests/test_prompt_templates_bridge.py",
+        }
+        self.assertTrue(
+            expected_py.issubset(root_py_rel),
+            f"Missing expected root unit Python suites: {expected_py - root_py_rel}",
+        )
+        # e2e_security and Playwright suites must be excluded from root unit discovery.
+        self.assertNotIn("tests/e2e_security/test_harness_smoke.py", root_py_rel)
+        self.assertNotIn("tests/test_desktop_modal_a11y.py", root_py_rel)
+
+        root_js = ci_gate_runner.discover_root_js_test_files()
+        root_js_rel = {
+            p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in root_js
+        }
+        self.assertIn("tests/test_desktop_ui_poller.mjs", root_js_rel)
+
+    def test_root_tests_completeness_parity_guard(self):
+        browser_files = ci_gate_runner.discover_browser_test_files()
+        root_unit_files = ci_gate_runner.discover_root_unit_test_files()
+        root_js_files = ci_gate_runner.discover_root_js_test_files()
+
+        # Browser discovery and root unit discovery must not overlap.
+        overlap = {p.resolve() for p in browser_files} & {
+            p.resolve() for p in root_unit_files
+        }
+        self.assertEqual(
+            overlap,
+            set(),
+            f"Overlap between browser and root unit discovery: {overlap}",
+        )
+
+        # Every top-level tests/test_*.py and tests/test_*.mjs must be discovered.
+        uncovered = self._uncovered_top_level_root_tests(
+            ci_gate_runner.REPO_ROOT,
+            browser_files=browser_files,
+            root_unit_files=root_unit_files,
+            root_js_files=root_js_files,
+        )
+        self.assertEqual(
+            uncovered,
+            [],
+            f"Root test file(s) omitted from CI discovery: {uncovered}",
+        )
+
+    def test_root_tests_auto_discovery_and_parity_negative_control(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests" / "e2e_security").mkdir(parents=True)
+            (root / "research" / "tests").mkdir(parents=True)
+
+            orphan_py = root / "tests" / "test_orphan.py"
+            orphan_py.write_text("import unittest\n", encoding="utf-8")
+            orphan_mjs = root / "tests" / "test_orphan.mjs"
+            orphan_mjs.write_text("import test from 'node:test';\n", encoding="utf-8")
+            e2e_smoke = root / "tests" / "e2e_security" / "test_harness_smoke.py"
+            e2e_smoke.write_text("import unittest\n", encoding="utf-8")
+
+            browser_files = ci_gate_runner.discover_browser_test_files(repo_root=root)
+            root_unit_files = ci_gate_runner.discover_root_unit_test_files(
+                repo_root=root
+            )
+            root_js_files = ci_gate_runner.discover_root_js_test_files(repo_root=root)
+
+            self.assertEqual(root_unit_files, [orphan_py])
+            self.assertEqual(root_js_files, [orphan_mjs])
+            self.assertEqual(
+                self._uncovered_top_level_root_tests(
+                    root,
+                    browser_files=browser_files,
+                    root_unit_files=root_unit_files,
+                    root_js_files=root_js_files,
+                ),
+                [],
+            )
+
+            # Negative controls: omitting either file from discovery fails parity check.
+            self.assertEqual(
+                self._uncovered_top_level_root_tests(
+                    root,
+                    browser_files=browser_files,
+                    root_unit_files=[],
+                    root_js_files=root_js_files,
+                ),
+                ["tests/test_orphan.py"],
+            )
+            self.assertEqual(
+                self._uncovered_top_level_root_tests(
+                    root,
+                    browser_files=browser_files,
+                    root_unit_files=root_unit_files,
+                    root_js_files=[],
+                ),
+                ["tests/test_orphan.mjs"],
+            )
+
+    def test_root_unit_suite_enforces_zero_skips_and_floor(self):
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_root_unit_test_module",
+                return_value=types.ModuleType("dummy_root_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(tests_run=51),
+            ),
+        ):
+            rc = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertEqual(rc, 0)
+
+        # Sub-floor (< 51) fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_root_unit_test_module",
+                return_value=types.ModuleType("dummy_root_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(tests_run=50),
+            ),
+        ):
+            rc_floor = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_floor, 0)
+
+        # Any skip fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_root_unit_test_module",
+                return_value=types.ModuleType("dummy_root_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(
+                    tests_run=51,
+                    skipped=[("test_root_unit", "skipped unexpectedly")],
+                ),
+            ),
+        ):
+            rc_skip = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_skip, 0)
+
+        # Zero discovered files fails closed.
+        with mock.patch.object(
+            ci_gate_runner,
+            "discover_root_unit_test_files",
+            return_value=[],
+        ):
+            rc_empty = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_empty, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
