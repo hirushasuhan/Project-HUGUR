@@ -3923,24 +3923,37 @@
           </button>
         </div>
 
-        <div class="model-load-drawer-body">
+        <div class="model-load-drawer-body" id="load-settings-drawer-body" aria-busy="false">
+          <!-- Initial Load Error State -->
+          <div class="model-load-error-banner hidden" id="load-settings-error-banner" role="alert">
+            <div class="model-load-error-copy">
+              <strong class="model-load-error-title">Unable to load model settings</strong>
+              <span id="load-settings-error-text" class="model-load-error-message">The local bridge did not return settings for this model.</span>
+            </div>
+            <button type="button" id="btn-load-settings-retry" class="btn btn-secondary btn-sm model-load-inline-retry">Retry</button>
+          </div>
+
           <!-- Live VRAM & RAM Fit Bar -->
           <div class="model-load-fit-card" id="load-settings-vram-fit-bar" role="status" aria-live="polite">
             <div class="model-load-fit-header font-mono-target">
-              <span id="load-settings-fit-vram-text">Calculating VRAM fit...</span>
-              <span id="load-settings-fit-mode-text" class="model-load-fit-status fit-ok">GPU_FULL</span>
+              <span id="load-settings-fit-vram-text">Memory estimate</span>
+              <span id="load-settings-fit-mode-text" class="model-load-fit-status fit-neutral">Checking memory fit...</span>
             </div>
             <div class="model-load-fit-track" role="progressbar" id="load-settings-fit-progress" aria-label="Estimated VRAM utilization" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
               <div id="load-settings-fit-fill" class="model-load-fit-fill fit-ok" style="width: 0%;"></div>
             </div>
             <div id="load-settings-fit-subtext" class="model-load-fit-subtext font-mono-target">KV Cache: -- · RAM: --</div>
+            <div id="load-settings-preview-error-row" class="model-load-preview-error-row hidden">
+              <span id="load-settings-preview-error-text" class="model-load-preview-error-text">Could not refresh memory estimate. You can retry or still save.</span>
+              <button type="button" id="btn-load-settings-preview-retry" class="btn btn-secondary btn-sm model-load-inline-retry">Retry</button>
+            </div>
           </div>
 
           <!-- Context Length -->
           <div class="model-load-field">
             <div class="model-load-field-row">
               <label for="load-settings-ctx-input" class="model-load-label">Context Length</label>
-              <span id="load-settings-native-ctx" class="model-load-meta font-mono-target">Native max: 32768</span>
+              <span id="load-settings-native-ctx" class="model-load-meta font-mono-target">Native max: --</span>
             </div>
             <div class="model-load-slider-row">
               <input type="range" id="load-settings-ctx-slider" class="model-load-slider" min="512" max="131072" step="512" value="8192" aria-label="Context Length Slider" />
@@ -3952,29 +3965,32 @@
           <div class="model-load-field">
             <div class="model-load-field-row">
               <label for="load-settings-ngl-slider" class="model-load-label">GPU Offload Layers</label>
-              <span id="load-settings-ngl-readout" class="model-load-value font-mono-target">0 / 32 layers</span>
+              <span id="load-settings-ngl-readout" class="model-load-value font-mono-target">-- / -- layers</span>
             </div>
             <input type="range" id="load-settings-ngl-slider" class="model-load-slider" min="0" max="32" step="1" value="0" />
           </div>
 
           <!-- KV Cache Quantization -->
           <div class="model-load-field">
-            <div class="model-load-label">KV Cache Quantization</div>
+            <div class="model-load-field-copy">
+              <div class="model-load-label">KV Cache Quantization</div>
+              <span class="model-load-hint">Lower precision saves GPU memory with minimal accuracy loss</span>
+            </div>
             <div class="model-load-kv-grid">
               <div class="model-load-sub-field">
                 <label for="load-settings-kv-k" class="model-load-sub-label">K Cache</label>
                 <select id="load-settings-kv-k" class="model-load-select font-mono-target">
-                  <option value="q4_0">q4_0</option>
-                  <option value="q8_0" selected>q8_0</option>
-                  <option value="f16">f16</option>
+                  <option value="q4_0">Compact memory (q4_0)</option>
+                  <option value="q8_0" selected>Balanced (q8_0)</option>
+                  <option value="f16">Full precision (f16)</option>
                 </select>
               </div>
               <div class="model-load-sub-field">
                 <label for="load-settings-kv-v" class="model-load-sub-label">V Cache</label>
                 <select id="load-settings-kv-v" class="model-load-select font-mono-target">
-                  <option value="q4_0">q4_0</option>
-                  <option value="q8_0" selected>q8_0</option>
-                  <option value="f16">f16</option>
+                  <option value="q4_0">Compact memory (q4_0)</option>
+                  <option value="q8_0" selected>Balanced (q8_0)</option>
+                  <option value="f16">Full precision (f16)</option>
                 </select>
               </div>
             </div>
@@ -4002,10 +4018,13 @@
             </div>
           </div>
 
-          <!-- Idle TTL & Auto-Evict -->
+          <!-- Auto-unload after idle & Auto-Evict -->
           <div class="model-load-section-divider">
             <div class="model-load-ttl-row">
-              <label for="load-settings-idle-ttl" class="model-load-label">Idle TTL</label>
+              <div class="model-load-ttl-copy">
+                <label for="load-settings-idle-ttl" class="model-load-label">Auto-unload after idle</label>
+                <span class="model-load-hint">Frees memory after the chosen idle wait time</span>
+              </div>
               <div class="model-load-ttl-controls">
                 <select id="load-settings-idle-ttl" class="model-load-select model-load-ttl-select font-mono-target">
                   <option value="5">5 min</option>
@@ -4015,7 +4034,7 @@
                   <option value="0">Never</option>
                   <option value="custom">Custom...</option>
                 </select>
-                <input type="number" id="load-settings-idle-ttl-custom" class="model-load-number model-load-ttl-custom font-mono-target hidden" min="1" max="10080" step="1" value="45" aria-label="Custom Idle TTL in minutes" placeholder="min" />
+                <input type="number" id="load-settings-idle-ttl-custom" class="model-load-number model-load-ttl-custom font-mono-target hidden" min="1" max="10080" step="1" value="45" aria-label="Custom auto-unload idle time in minutes" placeholder="min" />
               </div>
             </div>
             <div class="model-load-toggle-row">
@@ -4028,6 +4047,15 @@
               </button>
             </div>
           </div>
+        </div>
+
+        <div id="load-settings-reload-notice" class="model-load-reload-notice hidden" role="status" aria-live="polite">
+          <svg aria-hidden="true" class="model-load-notice-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="8" x2="12" y2="12"></line>
+            <line x1="12" y1="16" x2="12.01" y2="16"></line>
+          </svg>
+          <span id="load-settings-reload-notice-text"></span>
         </div>
 
         <footer class="model-load-drawer-footer">

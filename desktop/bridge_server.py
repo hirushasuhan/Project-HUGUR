@@ -6031,6 +6031,7 @@ def _handle_post_model_load_config(
         model_name, cfg_d, saved_override, solved, prof
     )
     reloading = False
+    reload_reason: Optional[str] = None
     if load_now:
         set_current_model(model_name)
         reloading = _start_async_model_preload(model_name, force_restart=True)
@@ -6041,7 +6042,15 @@ def _handle_post_model_load_config(
                 progress_pct=15,
                 message=f"Loading {model_name} with updated settings...",
             )
+        else:
+            runtime, _ = _resolve_local_model_runtime(model_name)
+            if runtime == "non_local":
+                reload_reason = "This model is not loaded locally."
+            else:
+                reload_reason = "Model reload could not be started."
     resp["reloading"] = reloading
+    if reload_reason:
+        resp["reload_reason"] = reload_reason
     return 200, resp
 
 

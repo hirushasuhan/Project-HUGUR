@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Stale cross-model load-config submission, silent VRAM preview masking, and false reload confirmation (B1)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `GET`/`POST /api/models/load_config` retain existing loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` checks on `B1`.
+- **Tampering:** `openModelLoadSettingsDrawer` in `desktop/ui/app.js` resets all visible form inputs to neutral placeholders before fetching, tracks monotonic `loadSeq`/`previewSeq` counters to discard stale out-of-order responses, disables all drawer inputs and footer buttons (`#btn-load-settings-reset`, `#btn-load-settings-save`, `#btn-load-settings-save-load`) during `loading` and `error` states, and writes all error/reload messages via `textContent`-only DOM nodes.
+- **Repudiation:** `_handle_post_model_load_config` in `desktop/bridge_server.py` includes an optional plain-language `reload_reason` when `load_now` is true and `_start_async_model_preload` returns `False`; `saveHandler` displays a green `"success"` reload toast only when `res.data.reloading === true`, and otherwise displays an amber `"warning"` toast and inline `#load-settings-reload-notice` explaining that settings were saved without starting a reload.
+- **Information disclosure:** `_renderLoadSettingsFitBar` routes every `fit_mode` through `formatLoadSettingsFitMode` (extending `formatFitModeInfo`) so raw backend enum identifiers are not rendered in the drawer; `reload_reason` returns static user-facing strings without exposing internal file paths or stack traces.
+- **Denial of service:** Failed initial `GET /api/models/load_config` requests surface an inline `#load-settings-error-banner` with `#btn-load-settings-retry`, and failed live preview checks mark `#load-settings-vram-fit-bar` as `"Memory preview unavailable"` with `#btn-load-settings-preview-retry` while keeping Save/Save & Load available so users are not blocked from saving valid settings.
+- **Elevation of privilege:** No new endpoints, parameters, or permissions are added; existing server-side validation of `ctx_size`, `n_gpu_layers`, `kv_cache_k`, `kv_cache_v`, `flash_attention`, `offload_kv_cache_to_gpu`, `idle_ttl_minutes`, and `auto_evict` remains enforced on `B1`.
+
+Residual: direct authenticated loopback callers holding `X-PAI-Token` can still submit valid per-model load-config overrides to `POST /api/models/load_config` independently of the drawer UI (`B1`). Verified by `tests/test_model_load_settings_drawer.py`, `research/tests/test_model_load_settings.py`, and `research/tests/test_hardware_fit_ui.py`.
 
 ## 4. Feature-Change Sync Protocol
 
