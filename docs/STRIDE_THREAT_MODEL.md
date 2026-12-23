@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Runtime telemetry broadcaster producer-exit race stranding active SSE clients (B1 / B5)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `GET /api/system/runtime_stream` retains loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and `_MAX_RUNTIME_SSE_CLIENTS` caps on `B1`.
+- **Tampering:** Producer lifecycle transitions (`self._worker`, `self._worker_gen`, `self._subscribers`, `self._closed`) remain serialized under `self._lock`; `_should_stop_locked(gen)` clears `self._worker = None` only when `self._worker_gen == gen`, preventing a stale exiting worker's `finally:` block from clearing a newly spawned replacement worker.
+- **Repudiation:** No telemetry event schema or audit logging path is altered; active subscribers continue receiving ordered sequence-numbered frames from the active generation's producer.
+- **Information disclosure:** No new data fields, routes, or cross-client disclosures are introduced; single-producer O(1) snapshot sharing and bounded frame buffering remain unchanged.
+- **Denial of service:** Previously, `RuntimeTelemetryBroadcaster._producer_loop` broke out of `with self._lock:` before clearing `self._worker` in `finally:`, allowing a concurrent `subscribe()` to see the exiting thread as still alive, skip spawning a replacement producer, and strand active `/api/system/runtime_stream` clients with zero frames. `_should_stop_locked(gen)` now clears `self._worker = None` atomically under `self._lock` at all three loop exit checks before releasing the lock, while preserving `finally:` cleanup for unexpected exceptions.
+- **Elevation of privilege:** No new permissions, routes, or host capabilities are introduced.
+
+Residual: authenticated local callers holding `X-PAI-Token` remain bounded by `_MAX_RUNTIME_SSE_CLIENTS` on `/api/system/runtime_stream`, and `shutdown()` intentionally prevents subsequent `subscribe()` calls until reset. Verified by `tests/test_runtime_telemetry_broadcaster.py` and `research/tests/test_runtime_telemetry.py`.
 
 ## 4. Feature-Change Sync Protocol
 
