@@ -323,6 +323,7 @@ jobs:
           token = os.environ.get("GH_TOKEN", "").strip()
           bodies: list[str] = []
           labels: set[str] = set()
+          authors: set[str] = set()
           if repo and sha and ref_name and token:
               url = f"https://api.github.com/repos/{repo}/commits/{sha}/pulls"
               req = urllib.request.Request(
@@ -351,13 +352,24 @@ jobs:
                                       name = (item.get("name") or "").strip() if isinstance(item, dict) else ""
                                       if name:
                                           labels.add(name)
+                                  user = pr.get("user")
+                                  login = (
+                                      (user.get("login") or "").strip()
+                                      if isinstance(user, dict)
+                                      else ""
+                                  )
+                                  if login:
+                                      authors.add(login)
               except Exception:
                   bodies = []
                   labels = set()
+                  authors = set()
           if bodies:
               print(f"export PR_BODY={shlex.quote(chr(10).join(bodies))}")
           if labels:
               print(f"export PR_LABELS={shlex.quote(','.join(sorted(labels)))}")
+          if len(authors) == 1:
+              print(f"export PR_AUTHOR={shlex.quote(next(iter(authors)))}")
           PY
           )"
             fi
