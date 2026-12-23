@@ -2624,14 +2624,11 @@
             </div>
 
             <div class="form-actions flex-between">
-              <button type="button" class="btn btn-secondary btn-reset-defaults" id="btn-reset-settings" title="Reset developer font and appearance to defaults">
+              <button type="button" class="btn btn-secondary btn-reset-defaults" id="btn-reset-settings" title="Reset appearance and preference scopes to defaults">
                 <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
-                <span>Reset Defaults</span>
+                <span>Reset Appearance</span>
               </button>
-              <button type="button" class="btn btn-primary" id="btn-save-settings">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
-                <span>Save & Apply Settings</span>
-              </button>
+              <span id="settings-autosave-status" class="settings-autosave-note" role="status" aria-live="polite">Changes saved automatically</span>
             </div>
           </div>
 
@@ -2765,7 +2762,7 @@
               </h3>
               <span class="mcp-policy-pill live" id="github-token-status">Checking...</span>
             </div>
-            <p class="text-muted text-sm mb-3"><strong>GitHub Developer Integration</strong> — Optional GitHub Personal Access Token (PAT) stored encrypted via Windows DPAPI for creating repos, PRs, pushing branches, and checking Actions CI. Public repos &amp; local Git remotes use your configured Git credentials automatically.</p>
+            <p class="text-muted text-sm mb-3"><strong>GitHub Developer Integration</strong> — Optional GitHub Personal Access Token (PAT) <span id="github-token-storage-copy">stored locally with owner-only file permissions</span> for creating repos, PRs, pushing branches, and checking Actions CI. Public repos &amp; local Git remotes use your configured Git credentials automatically.</p>
             <div class="input-group">
               <label class="hidden-accessible" for="github-token-input">GitHub personal access token</label>
               <input type="password" id="github-token-input" class="input-text" placeholder="Enter GitHub Personal Access Token (ghp_... or github_pat_...) to enable repo/PR creation..." />
@@ -4156,6 +4153,51 @@
           </svg>
           <span id="btn-confirm-delete-label">Uninstall & Free Space</span>
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scoped Settings Reset Confirmation Modal -->
+  <div id="settings-reset-confirm-modal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="settings-reset-modal-title" aria-describedby="settings-reset-modal-desc">
+    <div class="modal-card settings-reset-modal-card">
+      <div class="modal-header settings-reset-modal-header flex-between">
+        <div>
+          <h3 id="settings-reset-modal-title" class="modal-title">Reset Settings</h3>
+          <p id="settings-reset-modal-desc" class="settings-reset-modal-subtitle">Choose which preference groups to restore to defaults.</p>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-settings-reset-modal" title="Close" aria-label="Close reset settings dialog">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="modal-body settings-reset-modal-body">
+        <div class="settings-reset-scope-list" role="group" aria-label="Preference groups to reset">
+          <label class="settings-reset-scope-row" for="reset-scope-appearance">
+            <input type="checkbox" id="reset-scope-appearance" class="settings-reset-scope-checkbox" checked />
+            <span class="settings-reset-scope-copy">
+              <span class="settings-reset-scope-title">Appearance &amp; Developer Fonts</span>
+              <span class="settings-reset-scope-desc">Editor font family, font size, color mode, and motion preference</span>
+            </span>
+          </label>
+          <label class="settings-reset-scope-row" for="reset-scope-audio">
+            <input type="checkbox" id="reset-scope-audio" class="settings-reset-scope-checkbox" />
+            <span class="settings-reset-scope-copy">
+              <span class="settings-reset-scope-title">Audio &amp; Voice</span>
+              <span class="settings-reset-scope-desc">Local STT model, TTS voice, playback speed, and auto-read</span>
+            </span>
+          </label>
+          <label class="settings-reset-scope-row" for="reset-scope-lifecycle">
+            <input type="checkbox" id="reset-scope-lifecycle" class="settings-reset-scope-checkbox" />
+            <span class="settings-reset-scope-copy">
+              <span class="settings-reset-scope-title">Lifecycle &amp; Chat Privacy</span>
+              <span class="settings-reset-scope-desc">Window close action, desktop notifications, and temporary chat default</span>
+            </span>
+          </label>
+        </div>
+        <p class="settings-reset-note">GitHub tokens and Labs modules are not affected.</p>
+      </div>
+      <div class="modal-footer flex-between">
+        <button type="button" class="btn btn-secondary" id="btn-cancel-settings-reset">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-settings-reset">Reset Selected</button>
       </div>
     </div>
   </div>

@@ -1354,6 +1354,12 @@
     align-items: center;
     gap: 8px;
   }
+  .settings-autosave-note {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+    letter-spacing: 0.01em;
+  }
 
   /* Radio Pills */
   .radio-pill-group { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -1573,6 +1579,73 @@
   .preflight-modal-card { max-width: 620px; }
   .model-install-modal-card { max-width: 580px; }
   .model-delete-modal-card { max-width: 520px; }
+  .settings-reset-modal-card { max-width: 460px; }
+  .settings-reset-modal-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 16px;
+  }
+  .settings-reset-modal-subtitle {
+    margin: 4px 0 0;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+  .settings-reset-modal-body {
+    padding: 16px 20px;
+  }
+  .settings-reset-scope-list {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+    overflow: hidden;
+  }
+  .settings-reset-scope-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 14px;
+    cursor: pointer;
+    transition: background-color 0.14s ease;
+  }
+  .settings-reset-scope-row + .settings-reset-scope-row {
+    border-top: 1px solid var(--border-subtle);
+  }
+  .settings-reset-scope-row:hover {
+    background: var(--bg-surface-hover);
+  }
+  .settings-reset-scope-checkbox {
+    margin-top: 2px;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    accent-color: var(--text-main);
+    cursor: pointer;
+  }
+  .settings-reset-scope-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .settings-reset-scope-title {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--text-main);
+    line-height: 1.35;
+  }
+  .settings-reset-scope-desc {
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+  .settings-reset-note {
+    margin: 12px 0 0;
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+  }
   .update-modal-card { max-width: 600px; width: 90%; }
   .modal-header {
     padding: 15px 20px;

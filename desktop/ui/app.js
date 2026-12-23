@@ -1180,7 +1180,6 @@ const toggleAgTeamMode = document.getElementById("toggle-ag-team-mode");
 
 // Toast Container & Modals
 const toastContainer = document.getElementById("toast-container");
-const btnSaveSettings = document.getElementById("btn-save-settings");
 const btnResetSettings = document.getElementById("btn-reset-settings");
 const settingFontFamily = document.getElementById("setting-font-family");
 const settingFontSize = document.getElementById("setting-font-size");
@@ -33695,6 +33694,14 @@ function setupHumanizerTool() {
 
 let _detectedPlatformOs = "unknown";
 
+function updateGithubTokenStorageCopy(isWin) {
+  const storageEl = document.getElementById("github-token-storage-copy");
+  if (!storageEl) return;
+  storageEl.textContent = isWin
+    ? "protected with Windows Credential Protection"
+    : "stored locally with owner-only file permissions";
+}
+
 function applyPlatformOsCopy(platformOs) {
   const norm = String(platformOs || "").trim().toLowerCase();
   if (norm) _detectedPlatformOs = norm;
@@ -33703,6 +33710,7 @@ function applyPlatformOsCopy(platformOs) {
   if (vramLabel) {
     vramLabel.textContent = isWin ? "GPU VRAM & WDDM Headroom:" : "GPU VRAM Headroom:";
   }
+  updateGithubTokenStorageCopy(isWin);
 }
 
 async function loadSystemCapabilities() {
@@ -33722,6 +33730,7 @@ async function loadSystemCapabilities() {
 function applySystemCapabilitiesToUI(caps) {
   if (!caps || typeof caps !== "object") return;
   const isWin = caps.os_family === "windows";
+  updateGithubTokenStorageCopy(isWin);
   const de = caps.desktop_environment || (isWin ? "Windows" : "Linux");
   const traySupported = caps.tray_supported !== false;
   const notifSupported = caps.notifications_available !== false;
@@ -35254,46 +35263,140 @@ function setupSettings() {
     });
   } catch (_) {}
 
-  btnResetSettings?.addEventListener("click", () => {
-    if (settingFontFamily) settingFontFamily.value = "jetbrains";
-    if (settingFontSize) settingFontSize.value = "13px";
-    setColorMode("dark");
-    setMotionMode("auto");
-    applySettings({ font: "jetbrains", size: "13px" });
-    localStorage.removeItem("pai_settings");
-    localStorage.removeItem("pai_color_mode");
-    localStorage.removeItem("pai_reduced_motion");
-    localStorage.removeItem(AUDIO_SETTINGS_STORAGE_KEY);
-    syncAudioSettingsControls(DEFAULT_AUDIO_SETTINGS);
-    localStorage.removeItem(TEMP_CHAT_DEFAULT_KEY);
-    const chkTempReset = document.getElementById("setting-temp-chat-default");
-    if (chkTempReset) chkTempReset.checked = false;
-    showToast("Settings reset to defaults", "info");
-  });
-
-  btnSaveSettings?.addEventListener("click", () => {
+  function persistTypographySettings(toastMessage) {
     const font = settingFontFamily ? settingFontFamily.value : "jetbrains";
     const size = settingFontSize ? settingFontSize.value : "13px";
-    const colorMode = document.querySelector('input[name="setting-color-mode"]:checked')?.value || currentColorMode;
-    const motionMode = document.querySelector('input[name="setting-motion-mode"]:checked')?.value || currentMotionMode;
-    const closeBehavior = document.querySelector('input[name="setting-close-behavior"]:checked')?.value || "tray";
-    const notifyComplete = document.getElementById("setting-notify-complete") ? document.getElementById("setting-notify-complete").checked : true;
-    const sttModel = document.getElementById("setting-audio-stt-model")?.value || DEFAULT_AUDIO_SETTINGS.sttModel;
-    const ttsVoice = document.getElementById("setting-audio-tts-voice")?.value || DEFAULT_AUDIO_SETTINGS.ttsVoice;
-    const ttsSpeed = Number(document.getElementById("setting-audio-tts-speed")?.value || DEFAULT_AUDIO_SETTINGS.ttsSpeed);
-    const autoRead = Boolean(document.getElementById("setting-audio-auto-read")?.checked);
-    const tempChatDefault = document.getElementById("setting-temp-chat-default") ? document.getElementById("setting-temp-chat-default").checked : false;
-
-    setColorMode(colorMode);
-    setMotionMode(motionMode);
     applySettings({ font, size });
-    saveAudioSettings({ sttModel, ttsVoice, ttsSpeed, autoRead });
-    localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
-    localStorage.setItem("pai_close_behavior", closeBehavior);
-    localStorage.setItem("pai_notify_complete", notifyComplete ? "true" : "false");
-    localStorage.setItem(TEMP_CHAT_DEFAULT_KEY, tempChatDefault ? "true" : "false");
-    invokeTauri("set_close_behavior", { toTray: closeBehavior === "tray" });
-    showToast("Settings and background lifecycle options updated!", "success", "Settings Saved");
+    try {
+      localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
+    } catch (_) {}
+    if (toastMessage) {
+      showToast(toastMessage, "info", "Appearance");
+    }
+  }
+
+  settingFontFamily?.addEventListener("change", () => {
+    const label = settingFontFamily.options?.[settingFontFamily.selectedIndex]?.textContent?.split("(")[0]?.trim() || settingFontFamily.value;
+    persistTypographySettings(`Editor typography set to ${label}`);
+  });
+
+  settingFontSize?.addEventListener("change", () => {
+    persistTypographySettings(`Editor font size set to ${settingFontSize.value}`);
+  });
+
+  document.getElementById("setting-notify-complete")?.addEventListener("change", (e) => {
+    const enabled = Boolean(e.target && e.target.checked);
+    try {
+      localStorage.setItem("pai_notify_complete", enabled ? "true" : "false");
+    } catch (_) {}
+    showToast(
+      enabled
+        ? "Desktop notifications enabled for completed background tasks"
+        : "Desktop notifications disabled",
+      "info",
+      "Desktop Notifications"
+    );
+  });
+
+  const resetModal = document.getElementById("settings-reset-confirm-modal");
+  const resetScopeAppearance = document.getElementById("reset-scope-appearance");
+  const resetScopeAudio = document.getElementById("reset-scope-audio");
+  const resetScopeLifecycle = document.getElementById("reset-scope-lifecycle");
+  const btnCloseResetModal = document.getElementById("btn-close-settings-reset-modal");
+  const btnCancelResetModal = document.getElementById("btn-cancel-settings-reset");
+  const btnConfirmResetModal = document.getElementById("btn-confirm-settings-reset");
+
+  function syncSettingsResetConfirmState() {
+    if (!btnConfirmResetModal) return;
+    const anyChecked = Boolean(
+      resetScopeAppearance?.checked ||
+      resetScopeAudio?.checked ||
+      resetScopeLifecycle?.checked
+    );
+    btnConfirmResetModal.disabled = !anyChecked;
+  }
+
+  function openSettingsResetModal() {
+    if (!resetModal) return;
+    if (resetScopeAppearance) resetScopeAppearance.checked = true;
+    if (resetScopeAudio) resetScopeAudio.checked = false;
+    if (resetScopeLifecycle) resetScopeLifecycle.checked = false;
+    syncSettingsResetConfirmState();
+    resetModal.classList.remove("hidden");
+    resetModal.style.display = "flex";
+  }
+
+  function closeSettingsResetModal() {
+    if (!resetModal) return;
+    if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+      _modalA11yController.closeModal(resetModal);
+      return;
+    }
+    resetModal.classList.add("hidden");
+    resetModal.style.display = "none";
+  }
+
+  window._closeSettingsResetModal = closeSettingsResetModal;
+
+  [resetScopeAppearance, resetScopeAudio, resetScopeLifecycle].forEach((chk) => {
+    chk?.addEventListener("change", syncSettingsResetConfirmState);
+  });
+
+  btnResetSettings?.addEventListener("click", openSettingsResetModal);
+  btnCloseResetModal?.addEventListener("click", closeSettingsResetModal);
+  btnCancelResetModal?.addEventListener("click", closeSettingsResetModal);
+  resetModal?.addEventListener("click", (e) => {
+    if (e.target === resetModal) closeSettingsResetModal();
+  });
+
+  btnConfirmResetModal?.addEventListener("click", () => {
+    const resetAppearance = Boolean(resetScopeAppearance?.checked);
+    const resetAudio = Boolean(resetScopeAudio?.checked);
+    const resetLifecycle = Boolean(resetScopeLifecycle?.checked);
+    const resetGroups = [];
+
+    if (resetAppearance) {
+      if (settingFontFamily) settingFontFamily.value = "jetbrains";
+      if (settingFontSize) settingFontSize.value = "13px";
+      setColorMode("dark", false);
+      setMotionMode("auto", false);
+      applySettings({ font: "jetbrains", size: "13px" });
+      try {
+        localStorage.removeItem("pai_settings");
+        localStorage.removeItem("pai_color_mode");
+        localStorage.removeItem("pai_reduced_motion");
+      } catch (_) {}
+      resetGroups.push("Appearance & Developer Fonts");
+    }
+
+    if (resetAudio) {
+      try {
+        localStorage.removeItem(AUDIO_SETTINGS_STORAGE_KEY);
+      } catch (_) {}
+      syncAudioSettingsControls(DEFAULT_AUDIO_SETTINGS);
+      resetGroups.push("Audio & Voice");
+    }
+
+    if (resetLifecycle) {
+      try {
+        localStorage.setItem("pai_close_behavior", "tray");
+        localStorage.setItem("pai_notify_complete", "true");
+        localStorage.removeItem(TEMP_CHAT_DEFAULT_KEY);
+      } catch (_) {}
+      const trayRadio = document.querySelector('input[name="setting-close-behavior"][value="tray"]');
+      if (trayRadio) trayRadio.checked = true;
+      invokeTauri("set_close_behavior", { toTray: true });
+      const chkNotifyReset = document.getElementById("setting-notify-complete");
+      if (chkNotifyReset) chkNotifyReset.checked = true;
+      const chkTempReset = document.getElementById("setting-temp-chat-default");
+      if (chkTempReset) chkTempReset.checked = false;
+      resetGroups.push("Lifecycle & Chat Privacy");
+    }
+
+    closeSettingsResetModal();
+    if (resetGroups.length > 0) {
+      showToast(`Reset ${resetGroups.join(", ")} to defaults`, "info", "Settings Reset");
+    }
   });
 
   document.getElementById("setting-temp-chat-default")?.addEventListener("change", (e) => {
@@ -42564,6 +42667,7 @@ function setupModalAccessibilityController() {
     "pai-dialog-modal",
     "model-delete-confirm-modal",
     "api-key-remove-modal",
+    "settings-reset-confirm-modal",
   ]);
 
   function closeModalById(modal) {
@@ -42578,6 +42682,11 @@ function setupModalAccessibilityController() {
       case "model-delete-confirm-modal":
         if (typeof closeDeleteModelModal === "function") {
           closeDeleteModelModal();
+        }
+        return;
+      case "settings-reset-confirm-modal":
+        if (typeof window._closeSettingsResetModal === "function") {
+          window._closeSettingsResetModal();
         }
         return;
       case "model-install-modal": {
