@@ -8,8 +8,8 @@ import re
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Tuple
 from unittest import mock
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
@@ -26,7 +26,7 @@ import terminal_executor  # noqa: E402
 
 from desktop import bridge_server, linux_portal, workspace_guard  # noqa: E402
 
-REMOVED_PRIVATE_HELPERS: Tuple[str, ...] = (
+REMOVED_PRIVATE_HELPERS: tuple[str, ...] = (
     "_FORBIDDEN_CSP_ORIGIN_CHARS",
     "_has_ascii_control_chars",
     "_normalize_loopback_origin",
@@ -86,14 +86,14 @@ def find_removed_helper_references(
     symbols: Sequence[str] = REMOVED_PRIVATE_HELPERS,
     *,
     exclude_rel_paths: Iterable[Path] = (_SELF_REL_PATH,),
-) -> List[Tuple[str, int, str, str]]:
+) -> list[tuple[str, int, str, str]]:
     """Scan text/code files under root for any call, import, or dynamic lookup of symbols.
 
     Returns a list of (relative_posix_path, line_number, matched_symbol, line_text).
     """
     pattern = _compile_symbol_pattern(symbols)
     excluded_set = {Path(p).as_posix() for p in exclude_rel_paths}
-    hits: List[Tuple[str, int, str, str]] = []
+    hits: list[tuple[str, int, str, str]] = []
 
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(
@@ -262,7 +262,7 @@ class TestActiveReplacementBehaviorsAndRetainedPublicApis(unittest.TestCase):
             nested.mkdir(parents=True)
             unregistered.mkdir(parents=True)
 
-            def _load_projects() -> Dict[str, object]:
+            def _load_projects() -> dict[str, object]:
                 return {"projects": [{"path": str(registered.resolve())}]}
 
             resolved, status, err = workspace_guard.resolve_registered_workspace(
@@ -305,7 +305,7 @@ class TestActiveReplacementBehaviorsAndRetainedPublicApis(unittest.TestCase):
                 },
                 clear=False,
             ):
-                env: Dict[str, str] = safe_code_runner.get_scrubbed_env(tmp)
+                env: dict[str, str] = safe_code_runner.get_scrubbed_env(tmp)
         self.assertEqual(env.get("TEMP"), tmp)
         self.assertEqual(env.get("TMP"), tmp)
         self.assertEqual(env.get("PYTHONIOENCODING"), "utf-8")

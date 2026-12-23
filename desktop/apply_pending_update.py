@@ -20,7 +20,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _MAX_UNCOMPRESSED_ZIP_BYTES = 250 * 1024 * 1024  # 250 MiB zip-bomb cap
 _WIN32_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
@@ -28,7 +28,7 @@ _WIN32_CREATE_NEW_PROCESS_GROUP = 0x00000200
 _MAX_U32 = 4294967295
 
 
-def no_window_kwargs(kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def no_window_kwargs(kwargs: dict[str, Any] | None = None) -> dict[str, Any]:
     """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``."""
     try:
         from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
@@ -42,9 +42,9 @@ def no_window_kwargs(kwargs: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         except ImportError:
             # Standalone fallback when apply_pending_update.py runs outside the repo tree.
             def no_window_kwargs(
-                inner_kwargs: Optional[Dict[str, Any]] = None,
-            ) -> Dict[str, Any]:
-                out: Dict[str, Any] = dict(inner_kwargs or {})
+                inner_kwargs: dict[str, Any] | None = None,
+            ) -> dict[str, Any]:
+                out: dict[str, Any] = dict(inner_kwargs or {})
                 if sys.platform != "win32":
                     return out
                 flags = int(out.get("creationflags") or 0)
@@ -121,7 +121,7 @@ def is_safe_release_version(version: str) -> bool:
     return _is_valid_semver(cleaned)
 
 
-def get_pai_install_dir(fallback_to_repo_root: bool = True) -> Optional[Path]:
+def get_pai_install_dir(fallback_to_repo_root: bool = True) -> Path | None:
     """Resolve HUGUR / PAI installation root across Windows, macOS, and Linux."""
     for env_key in ("HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"):
         env_val = os.environ.get(env_key, "").strip()
@@ -159,8 +159,8 @@ def get_pai_install_dir(fallback_to_repo_root: bool = True) -> Optional[Path]:
 def _atomic_write_json(path: Path, obj: Any) -> None:
     """Atomically write JSON using a sibling temp file, fsync, and retried os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd: Optional[int] = None
-    tmp_name: Optional[str] = None
+    fd: int | None = None
+    tmp_name: str | None = None
     try:
         fd, tmp_name = tempfile.mkstemp(
             dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp"
@@ -192,7 +192,7 @@ def _atomic_write_json(path: Path, obj: Any) -> None:
                 pass
 
 
-def _find_trust_root(pai_dir: Path) -> Optional[Path]:
+def _find_trust_root(pai_dir: Path) -> Path | None:
     """Locate directory containing trust.json."""
     candidates = [
         pai_dir / "research",
@@ -206,7 +206,7 @@ def _find_trust_root(pai_dir: Path) -> Optional[Path]:
     return None
 
 
-def _parse_semver(v: str) -> Tuple[int, int, int, str]:
+def _parse_semver(v: str) -> tuple[int, int, int, str]:
     cleaned = str(v or "").strip()
     if not _is_valid_semver(cleaned):
         return (0, 0, 0, "")
@@ -215,11 +215,11 @@ def _parse_semver(v: str) -> Tuple[int, int, int, str]:
     return (maj, minr, pat, pre)
 
 
-def _semver_sort_key(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+def _semver_sort_key(v: str) -> tuple[int, int, int, int, tuple[tuple[int, Any], ...]]:
     """SemVer 2.0.0 sort key handling dot-separated prerelease identifiers (beta.10 > beta.3, prerelease < stable)."""
     maj, minr, pat, pre = _parse_semver(v)
     is_stable = 1 if not pre else 0
-    pre_parts: List[Tuple[int, Any]] = []
+    pre_parts: list[tuple[int, Any]] = []
     if pre:
         for tok in pre.split("."):
             if tok.isascii() and tok.isdigit():
@@ -236,7 +236,7 @@ def _is_version_downgrade(target_v: str, current_v: str) -> bool:
     return _semver_sort_key(target_v) < _semver_sort_key(current_v)
 
 
-def read_current_release(pai_dir: Path) -> Optional[Dict[str, Any]]:
+def read_current_release(pai_dir: Path) -> dict[str, Any] | None:
     """Read and validate releases/current.json if present."""
     curr_json = pai_dir / "releases" / "current.json"
     if not curr_json.is_file():
@@ -261,7 +261,7 @@ def read_current_release(pai_dir: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def resolve_active_release_dir(pai_dir: Optional[Path] = None) -> Optional[Path]:
+def resolve_active_release_dir(pai_dir: Path | None = None) -> Path | None:
     """Return the active immutable release directory from releases/current.json, or None."""
     root = pai_dir or get_pai_install_dir()
     cur = read_current_release(root)
@@ -317,7 +317,7 @@ def _update_highest_seen(pai_dir: Path, clean_v: str) -> None:
     _atomic_write_json(pai_dir / "state.json", {"highest_seen": new_highest})
 
 
-def rollback_release(pai_dir: Optional[Path] = None) -> Optional[str]:
+def rollback_release(pai_dir: Path | None = None) -> str | None:
     """Atomically revert releases/current.json to `previous` without lowering highest_seen.
 
     Returns the restored version string on success, or None if no valid previous release exists.
@@ -347,7 +347,7 @@ def rollback_release(pai_dir: Optional[Path] = None) -> Optional[str]:
     return prev
 
 
-def prune_old_releases(pai_dir: Optional[Path] = None) -> List[str]:
+def prune_old_releases(pai_dir: Path | None = None) -> list[str]:
     """Delete release slot directories other than the active and previous slots."""
     root = pai_dir or get_pai_install_dir()
     releases_dir = root / "releases"
@@ -359,7 +359,7 @@ def prune_old_releases(pai_dir: Optional[Path] = None) -> List[str]:
     keep = {cur["version"]}
     if cur.get("previous"):
         keep.add(cur["previous"])
-    pruned: List[str] = []
+    pruned: list[str] = []
     for entry in sorted(releases_dir.iterdir(), key=lambda p: p.name):
         if not entry.is_dir() or entry.is_symlink():
             continue
@@ -405,8 +405,8 @@ def _validate_zip_safety(zf: zipfile.ZipFile) -> None:
 
 def _verify_archive_digest(
     zip_path: Path,
-    manifest_path: Optional[str],
-    expected_sha256: Optional[str],
+    manifest_path: str | None,
+    expected_sha256: str | None,
 ) -> None:
     """Verifies downloaded zip integrity against expected_sha256 and/or release manifest.json."""
     actual_sha = _sha256_file(zip_path)
@@ -422,7 +422,7 @@ def _verify_archive_digest(
         m_doc = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
         files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
         if isinstance(files_map, dict) and files_map:
-            matched_meta: Optional[Dict[str, Any]] = files_map.get(zip_path.name)
+            matched_meta: dict[str, Any] | None = files_map.get(zip_path.name)
             if matched_meta is None:
                 for k_name, v_meta in files_map.items():
                     if str(k_name).endswith(".zip") and isinstance(v_meta, dict):
@@ -512,7 +512,7 @@ def _activate_release_slot(
     pai_dir: Path,
     clean_v: str,
     pending_file: Path,
-    staged_path: Optional[str],
+    staged_path: str | None,
     *,
     update_highest_seen: bool = True,
 ) -> None:
@@ -520,7 +520,7 @@ def _activate_release_slot(
     releases_dir = pai_dir / "releases"
     releases_dir.mkdir(parents=True, exist_ok=True)
 
-    prev_slot: Optional[str] = None
+    prev_slot: str | None = None
     cur = read_current_release(pai_dir)
     if cur and cur["version"] != clean_v:
         prev_dir = releases_dir / cur["version"]
@@ -558,7 +558,7 @@ def _write_with_lock_retry(
     src_stream,
     dst_path: Path,
     *,
-    max_bytes: Optional[int] = None,
+    max_bytes: int | None = None,
     already_extracted: int = 0,
     chunk_size: int = 65536,
 ) -> int:
@@ -566,7 +566,7 @@ def _write_with_lock_retry(
     cap = _MAX_UNCOMPRESSED_ZIP_BYTES if max_bytes is None else max_bytes
     if already_extracted > cap:
         raise ValueError(f"Update archive decompressed stream exceeds {cap} byte cap")
-    last_err: Optional[Exception] = None
+    last_err: Exception | None = None
     for delay in (0.3, 0.7, 1.2):
         member_bytes = 0
         try:
@@ -603,7 +603,7 @@ def _extract_zip_bounded(
     zf: zipfile.ZipFile,
     dest_dir: Path,
     *,
-    max_bytes: Optional[int] = None,
+    max_bytes: int | None = None,
     chunk_size: int = 65536,
 ) -> int:
     """Extracts a ZIP archive into dest_dir using per-member path checks and a cumulative streaming byte cap."""
@@ -963,7 +963,7 @@ def _is_pid_running(pid: int) -> bool:
         return True
 
 
-def _terminate_pid(pid: Optional[int], timeout: float = 2.5) -> None:
+def _terminate_pid(pid: int | None, timeout: float = 2.5) -> None:
     """Cross-platform termination of a recorded PID (never terminates self or init)."""
     if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
         return
@@ -994,9 +994,9 @@ def _terminate_pid(pid: Optional[int], timeout: float = 2.5) -> None:
 
 def _resolve_relaunch_command(
     pai_dir: Path,
-    launch_exe: Optional[str] = None,
-    platform_name: Optional[str] = None,
-) -> Optional[List[str]]:
+    launch_exe: str | None = None,
+    platform_name: str | None = None,
+) -> list[str] | None:
     """Resolve the cross-platform command to relaunch HUGUR Studio after an update."""
     plat = platform_name or sys.platform
 
@@ -1031,7 +1031,7 @@ def _resolve_relaunch_command(
 
     # Fallback: launch desktop_launcher.py from active release slot first, then legacy install
     active_rel = resolve_active_release_dir(pai_dir)
-    launcher_candidates: List[Path] = []
+    launcher_candidates: list[Path] = []
     if active_rel is not None:
         launcher_candidates.extend(
             [
@@ -1064,9 +1064,9 @@ def _resolve_relaunch_command(
 def apply_and_restart(grace_seconds: float = 1.8) -> bool:
     """Waits for previous app/bridge processes to exit, applies update atomically, and relaunches HUGUR Studio."""
     pai_dir = get_pai_install_dir()
-    bridge_pid: Optional[int] = None
-    app_pid: Optional[int] = None
-    launch_exe: Optional[str] = None
+    bridge_pid: int | None = None
+    app_pid: int | None = None
+    launch_exe: str | None = None
 
     pending_file = pai_dir / "pending_update.json"
     if pending_file.is_file():
@@ -1113,7 +1113,7 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
 
     cmd = _resolve_relaunch_command(pai_dir, launch_exe=launch_exe)
     if cmd:
-        popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
+        popen_kwargs: dict[str, Any] = {"cwd": str(pai_dir)}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = (
                 _WIN32_CREATE_BREAKAWAY_FROM_JOB | _WIN32_CREATE_NEW_PROCESS_GROUP

@@ -17,7 +17,7 @@ import io
 import json
 import re
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 _CREDENTIAL_WINDOW_RE = re.compile(
     r"(?:1password|bitwarden|keepass|lastpass|dashlane|keeper\s*vault|"
@@ -41,7 +41,7 @@ class CredentialGuard:
 
 
 def needs_visual_grounding(
-    state: Dict[str, Any],
+    state: dict[str, Any],
     *,
     recent_stall_count: int = 0,
 ) -> bool:
@@ -62,9 +62,9 @@ def needs_visual_grounding(
 def screenshot_to_screen_coords(
     px: int,
     py: int,
-    shot_meta: Dict[str, Any],
-    screen_meta: Optional[Dict[str, Any]] = None,
-) -> Tuple[int, int]:
+    shot_meta: dict[str, Any],
+    screen_meta: dict[str, Any] | None = None,
+) -> tuple[int, int]:
     """Maps normalized screenshot pixels deterministically into Windows virtual screen coords."""
     cap_w = max(1, int(shot_meta.get("width") or 1280))
     cap_h = max(1, int(shot_meta.get("height") or 720))
@@ -85,7 +85,7 @@ def screenshot_to_screen_coords(
     return sx, sy
 
 
-def compute_uia_fingerprint(state: Dict[str, Any]) -> str:
+def compute_uia_fingerprint(state: dict[str, Any]) -> str:
     """Stable SHA-256 hash of foreground metadata + compact UIA control identities."""
     fg = state.get("foreground") or {}
     elems = state.get("elements") or []
@@ -143,12 +143,12 @@ def dhash_hamming_distance(h1: str, h2: str) -> int:
 
 
 def crop_zoom_from_screenshot(
-    shot_meta: Dict[str, Any],
+    shot_meta: dict[str, Any],
     center_x: int,
     center_y: int,
     box_w: int = 360,
     box_h: int = 240,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Crops a lossless 1:1 ROI window from screenshot bytes for zoomed small-target inspection."""
     b64 = str(shot_meta.get("base64") or "")
     if not b64:
@@ -198,7 +198,7 @@ class ActionVerificationResult:
     delta_confirmed: bool = False
     recommended_pivot: str = "none"
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -208,8 +208,8 @@ class ActionDeltaVerifier:
     @staticmethod
     def verify_action_delta(
         action_kind: str,
-        pre_state: Dict[str, Any],
-        post_state: Dict[str, Any],
+        pre_state: dict[str, Any],
+        post_state: dict[str, Any],
         *,
         pre_dhash: str = "",
         post_dhash: str = "",
@@ -249,10 +249,10 @@ class StuckPivotController:
     def __init__(self, max_stalls: int = 3) -> None:
         self.max_stalls = max(2, int(max_stalls))
         self.stall_count: int = 0
-        self.same_target_stalls: Dict[str, int] = {}
+        self.same_target_stalls: dict[str, int] = {}
         self.current_strategy_idx: int = 0
 
-    def record(self, target_key: str, delta_confirmed: bool) -> Tuple[str, bool]:
+    def record(self, target_key: str, delta_confirmed: bool) -> tuple[str, bool]:
         """Returns `(next_strategy, should_abort)` after an action verification step."""
         if delta_confirmed:
             self.stall_count = 0

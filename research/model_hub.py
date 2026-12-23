@@ -34,8 +34,9 @@ import urllib.parse
 import urllib.request
 import uuid
 from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 if __package__:
     from . import (
@@ -124,7 +125,7 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
 # Curated Offline / Fallback Catalogs (Ollama + Popular HF GGUF)
 # ---------------------------------------------------------------------------
 
-CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
+CURATED_OLLAMA_CATALOG: list[dict[str, Any]] = [
     {
         "id": "qwen2.5-coder:14b",
         "name": "qwen2.5-coder:14b",
@@ -397,7 +398,7 @@ CURATED_OLLAMA_CATALOG: List[Dict[str, Any]] = [
     },
 ]
 
-CURATED_HF_FALLBACK_CATALOG: List[Dict[str, Any]] = [
+CURATED_HF_FALLBACK_CATALOG: list[dict[str, Any]] = [
     {
         "id": "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF",
         "name": "bartowski/Qwen2.5-Coder-14B-Instruct-GGUF",
@@ -595,7 +596,7 @@ def _is_allowed_hub_host(hostname: str) -> bool:
 
 def validate_hub_url(
     url: str, *, allow_private: bool = False
-) -> Tuple[urllib.parse.SplitResult, List[str]]:
+) -> tuple[urllib.parse.SplitResult, list[str]]:
     """Enforces net_guard URL validation + HTTPS + hub host allowlist."""
     parts, ips = net_guard.validate_url(url, allow_private=allow_private)
     if parts is None:
@@ -649,17 +650,17 @@ def _fetch_hub_json(
     url: str,
     *,
     timeout: float = 8.0,
-    internet_enabled_fn: Optional[Callable[[], bool]] = None,
+    internet_enabled_fn: Callable[[], bool] | None = None,
     allow_private: bool = False,
-    headers: Optional[Dict[str, str]] = None,
-    open_fn: Optional[Callable[..., Any]] = None,
+    headers: dict[str, str] | None = None,
+    open_fn: Callable[..., Any] | None = None,
     max_bytes: int = MAX_REMOTE_JSON_BYTES,
 ) -> Any:
     check_net = internet_enabled_fn or internet_service.is_internet_enabled
     if not check_net():
         raise PermissionError("Internet access is disabled (Air-Gap Mode).")
     validate_hub_url(url, allow_private=allow_private)
-    req_headers: Dict[str, str] = {
+    req_headers: dict[str, str] = {
         "User-Agent": "HUGUR-ModelHub/1.5",
         "Accept": "application/json",
     }
@@ -687,9 +688,9 @@ def _fetch_hub_json(
 # ---------------------------------------------------------------------------
 
 
-def _infer_capabilities(name: str, tags: Sequence[str] = ()) -> List[str]:
+def _infer_capabilities(name: str, tags: Sequence[str] = ()) -> list[str]:
     low = (name + " " + " ".join(str(t) for t in tags)).lower()
-    caps: List[str] = []
+    caps: list[str] = []
     if any(
         k in low
         for k in (
@@ -754,7 +755,7 @@ def _extract_quant_from_filename(filename: str) -> str:
     return local_sidecars.parse_gguf_quantization(filename)
 
 
-def _fit_badge_from_mode(fit_mode: str) -> Dict[str, str]:
+def _fit_badge_from_mode(fit_mode: str) -> dict[str, str]:
     mode = (fit_mode or "").upper()
     if mode in ("GPU_FULL", "FULL_GPU"):
         return {"fit_badge": "FULL GPU", "fit_level": "good", "fits": True}  # type: ignore[dict-item]
@@ -769,9 +770,9 @@ def compute_model_fit(
     model_name: str,
     size_gb: float,
     *,
-    gguf_path: Optional[Path] = None,
-    hw_snapshot: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    gguf_path: Path | None = None,
+    hw_snapshot: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Computes hardware fit telemetry using model_resource_manager."""
     eff_size = float(size_gb) if size_gb and size_gb > 0 else 4.0
     fit = model_resource_manager.solve_optimal_runtime_profile(
@@ -812,7 +813,7 @@ def compute_model_fit(
 # ---------------------------------------------------------------------------
 
 
-def _load_hub_cache() -> Dict[str, Any]:
+def _load_hub_cache() -> dict[str, Any]:
     p = get_hub_cache_path()
     if p.is_file():
         try:
@@ -824,7 +825,7 @@ def _load_hub_cache() -> Dict[str, Any]:
     return {"searches": {}, "details": {}}
 
 
-def _save_hub_cache(cache: Dict[str, Any]) -> None:
+def _save_hub_cache(cache: dict[str, Any]) -> None:
     try:
         # Keep cache bounded to 64 search keys and 64 detail keys
         for bucket in ("searches", "details"):
@@ -848,12 +849,12 @@ def _search_huggingface_remote(
     *,
     limit: int = 16,
     timeout: float = 8.0,
-    internet_enabled_fn: Optional[Callable[[], bool]] = None,
+    internet_enabled_fn: Callable[[], bool] | None = None,
     allow_private: bool = False,
-    headers: Optional[Dict[str, str]] = None,
-    open_fn: Optional[Callable[..., Any]] = None,
+    headers: dict[str, str] | None = None,
+    open_fn: Callable[..., Any] | None = None,
     max_bytes: int = MAX_REMOTE_JSON_BYTES,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     params = {
         "filter": "gguf",
         "sort": "downloads",
@@ -863,7 +864,7 @@ def _search_huggingface_remote(
     if query.strip():
         params["search"] = query.strip()
     url = "https://huggingface.co/api/models?" + urllib.parse.urlencode(params)
-    fetch_kwargs: Dict[str, Any] = {
+    fetch_kwargs: dict[str, Any] = {
         "timeout": timeout,
         "internet_enabled_fn": internet_enabled_fn,
         "allow_private": allow_private,
@@ -878,7 +879,7 @@ def _search_huggingface_remote(
     if not isinstance(raw, list):
         return []
 
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict):
             continue
@@ -920,12 +921,12 @@ def _search_huggingface_remote(
 
 
 def _group_hf_gguf_files(
-    repo_id: str, tree_entries: Sequence[Dict[str, Any]]
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    repo_id: str, tree_entries: Sequence[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Groups HF repo GGUF files into logical quantization variants (merging split shards) + mmproj files."""
-    mmproj_files: List[Dict[str, Any]] = []
-    shard_groups: Dict[str, List[Tuple[int, int, Dict[str, Any]]]] = {}
-    singles: List[Dict[str, Any]] = []
+    mmproj_files: list[dict[str, Any]] = []
+    shard_groups: dict[str, list[tuple[int, int, dict[str, Any]]]] = {}
+    singles: list[dict[str, Any]] = []
 
     for entry in tree_entries:
         if not isinstance(entry, dict):
@@ -968,7 +969,7 @@ def _group_hf_gguf_files(
         else:
             singles.append(file_rec)
 
-    quantizations: List[Dict[str, Any]] = []
+    quantizations: list[dict[str, Any]] = []
     for rec in singles:
         quant = _extract_quant_from_filename(rec["filename"])
         quantizations.append(
@@ -1012,9 +1013,9 @@ def _group_hf_gguf_files(
     return quantizations, mmproj_files
 
 
-def _search_ollama_catalog(query: str) -> List[Dict[str, Any]]:
+def _search_ollama_catalog(query: str) -> list[dict[str, Any]]:
     q = (query or "").strip().lower()
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for item in CURATED_OLLAMA_CATALOG:
         hay = f"{item['id']} {item['name']} {item.get('desc', '')} {' '.join(item.get('capabilities', []))}".lower()
         if q and q not in hay:
@@ -1032,11 +1033,11 @@ def search_models(
     capability: str = "all",
     fits_hardware: bool = False,
     limit: int = 24,
-    hw_snapshot: Optional[Dict[str, Any]] = None,
-    internet_enabled_fn: Optional[Callable[[], bool]] = None,
+    hw_snapshot: dict[str, Any] | None = None,
+    internet_enabled_fn: Callable[[], bool] | None = None,
     allow_private: bool = False,
     force_refresh: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Unified multi-registry model search with caching, offline fallback, and hardware fit filtering."""
     reg = (registry or "all").strip().lower()
     if reg not in ("all", "huggingface", "ollama", "curated"):
@@ -1055,8 +1056,8 @@ def search_models(
             import hardware_deep_probe  # type: ignore[no-redef]
         snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
 
-    results: List[Dict[str, Any]] = []
-    source_notes: List[str] = []
+    results: list[dict[str, Any]] = []
+    source_notes: list[str] = []
     cache = _load_hub_cache()
     cache_key = f"hf:{query.strip().lower()}:{limit}"
 
@@ -1077,7 +1078,7 @@ def search_models(
         source_notes.append("curated_catalog")
 
     if reg in ("all", "huggingface"):
-        hf_items: Optional[List[Dict[str, Any]]] = None
+        hf_items: list[dict[str, Any]] | None = None
         cached_entry = cache.get("searches", {}).get(cache_key)
         now = time.time()
         if (
@@ -1127,7 +1128,7 @@ def search_models(
         source_notes.append("ollama_catalog")
 
     # Apply capability filter & compute hardware fit
-    enriched: List[Dict[str, Any]] = []
+    enriched: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     for item in results:
         mid = f"{item.get('registry')}:{item.get('id')}".lower()
@@ -1172,10 +1173,10 @@ def get_model_detail(
     model_id: str,
     *,
     registry: str = "huggingface",
-    hw_snapshot: Optional[Dict[str, Any]] = None,
-    internet_enabled_fn: Optional[Callable[[], bool]] = None,
+    hw_snapshot: dict[str, Any] | None = None,
+    internet_enabled_fn: Callable[[], bool] | None = None,
     allow_private: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Fetches detailed quantization variants, split shard lists, mmproj files, and hardware fit."""
     mid = (model_id or "").strip()
     if not mid:
@@ -1251,7 +1252,7 @@ def get_model_detail(
     cache_key = f"hf_detail:{mid.lower()}"
     cached = cache.get("details", {}).get(cache_key)
     now = time.time()
-    detail_data: Optional[Dict[str, Any]] = None
+    detail_data: dict[str, Any] | None = None
 
     if (
         isinstance(cached, dict)
@@ -1342,7 +1343,7 @@ def get_model_detail(
 # ---------------------------------------------------------------------------
 
 
-def detect_known_external_folders() -> List[Dict[str, Any]]:
+def detect_known_external_folders() -> list[dict[str, Any]]:
     """Detects common external GGUF directories such as LM Studio (~/.lmstudio/models)."""
     home = Path.home()
     candidates = [
@@ -1350,7 +1351,7 @@ def detect_known_external_folders() -> List[Dict[str, Any]]:
         ("LM Studio Cache", home / ".cache" / "lm-studio" / "models"),
         ("HUGUR GGUF", _get_pai_home() / "models" / "gguf"),
     ]
-    detected: List[Dict[str, Any]] = []
+    detected: list[dict[str, Any]] = []
     seen: set[str] = set()
     for label, path in candidates:
         try:
@@ -1372,7 +1373,7 @@ def detect_known_external_folders() -> List[Dict[str, Any]]:
     return detected
 
 
-def _validate_watch_folder_path(folder_path: str) -> Tuple[bool, str, Optional[Path]]:
+def _validate_watch_folder_path(folder_path: str) -> tuple[bool, str, Path | None]:
     raw = (folder_path or "").strip()
     if not raw:
         return False, "Watch folder path cannot be empty.", None
@@ -1396,17 +1397,17 @@ def _validate_watch_folder_path(folder_path: str) -> Tuple[bool, str, Optional[P
 
 _INDEX_STATE_CACHE_MAX = 32
 _INDEX_STATE_CACHE_LOCK = threading.Lock()
-_INDEX_STATE_CACHE: OrderedDict[Tuple[str, int, int], Dict[str, Any]] = OrderedDict()
+_INDEX_STATE_CACHE: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
 
 
-def _clone_index_state(state: Dict[str, Any]) -> Dict[str, Any]:
+def _clone_index_state(state: dict[str, Any]) -> dict[str, Any]:
     out = dict(state)
     wfs = state.get("watch_folders")
     if isinstance(wfs, list):
         out["watch_folders"] = [dict(w) if isinstance(w, dict) else w for w in wfs]
     models = state.get("models")
     if isinstance(models, dict):
-        cloned_models: Dict[str, Any] = {}
+        cloned_models: dict[str, Any] = {}
         for k, m in models.items():
             if isinstance(m, dict):
                 mc = dict(m)
@@ -1427,7 +1428,7 @@ class LocalGGUFIndexer:
 
     def __init__(
         self,
-        index_path: Optional[Path] = None,
+        index_path: Path | None = None,
         *,
         max_depth: int = MAX_SCAN_DEPTH,
         max_files: int = MAX_INDEX_FILES,
@@ -1440,7 +1441,7 @@ class LocalGGUFIndexer:
     def _get_index_path(self) -> Path:
         return self.index_path if self.index_path is not None else get_gguf_index_path()
 
-    def _load_state(self) -> Dict[str, Any]:
+    def _load_state(self) -> dict[str, Any]:
         with self._lock:
             p = self._get_index_path()
             if p.is_file():
@@ -1484,7 +1485,7 @@ class LocalGGUFIndexer:
                 "last_scan_ts": 0.0,
             }
 
-    def _save_state(self, state: Dict[str, Any]) -> None:
+    def _save_state(self, state: dict[str, Any]) -> None:
         with self._lock:
             p = self._get_index_path()
             _atomic_write_json(p, state)
@@ -1513,7 +1514,7 @@ class LocalGGUFIndexer:
             except OSError:
                 pass
 
-    def list_watch_folders(self) -> List[Dict[str, Any]]:
+    def list_watch_folders(self) -> list[dict[str, Any]]:
         with self._lock:
             state = self._load_state()
             folders = []
@@ -1540,8 +1541,8 @@ class LocalGGUFIndexer:
         *,
         label: str = "",
         scan_now: bool = True,
-        hw_snapshot: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        hw_snapshot: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         ok, err, resolved = _validate_watch_folder_path(folder_path)
         if not ok or resolved is None:
             return {"success": False, "error": err}
@@ -1578,7 +1579,7 @@ class LocalGGUFIndexer:
             "scan": scan_stats,
         }
 
-    def remove_watch_folder(self, folder_path: str) -> Dict[str, Any]:
+    def remove_watch_folder(self, folder_path: str) -> dict[str, Any]:
         """Unlinks a watch folder and removes its index records ONLY — NEVER deletes files on disk."""
         raw = (folder_path or "").strip()
         if not raw:
@@ -1598,7 +1599,7 @@ class LocalGGUFIndexer:
                 if os.path.normcase(str(w.get("path") or "")) not in norm_targets
             ]
             removed_models = 0
-            new_models: Dict[str, Any] = {}
+            new_models: dict[str, Any] = {}
             for k, m in state.get("models", {}).items():
                 if os.path.normcase(str(m.get("watch_folder") or "")) in norm_targets:
                     removed_models += 1
@@ -1614,7 +1615,7 @@ class LocalGGUFIndexer:
             "watch_folders": self.list_watch_folders(),
         }
 
-    def set_model_runtime(self, model_name: str, runtime: str) -> Dict[str, Any]:
+    def set_model_runtime(self, model_name: str, runtime: str) -> dict[str, Any]:
         rt = (runtime or "").strip().lower()
         if rt not in ("llama.cpp", "ollama"):
             return {
@@ -1645,7 +1646,7 @@ class LocalGGUFIndexer:
                 return pref
         return default
 
-    def _safe_walk_gguf(self, root: Path) -> Tuple[List[Path], int, bool]:
+    def _safe_walk_gguf(self, root: Path) -> tuple[list[Path], int, bool]:
         """Bounded, symlink-safe recursive directory traversal returning (.gguf paths, skipped_symlinks, capped)."""
         return local_sidecars._walk_safe_gguf_files(
             root,
@@ -1657,10 +1658,10 @@ class LocalGGUFIndexer:
     def reindex(
         self,
         *,
-        folders: Optional[Sequence[str]] = None,
+        folders: Sequence[str] | None = None,
         force: bool = False,
-        hw_snapshot: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        hw_snapshot: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Incrementally scans watch folders by (mtime_ns, size), parses new/changed GGUF headers, and computes fit."""
         t0 = time.time()
         with self._lock:
@@ -1671,8 +1672,8 @@ class LocalGGUFIndexer:
                 if w.get("path")
             ]
             target_folders = list(folders) if folders is not None else watch_list
-            existing_models: Dict[str, Dict[str, Any]] = state.get("models", {})
-            runtime_prefs: Dict[str, str] = state.get("runtime_prefs", {})
+            existing_models: dict[str, dict[str, Any]] = state.get("models", {})
+            runtime_prefs: dict[str, str] = state.get("runtime_prefs", {})
 
             parsed_count = 0
             skipped_unchanged = 0
@@ -1692,7 +1693,7 @@ class LocalGGUFIndexer:
                 capped_any = capped_any or was_capped
 
                 # Group by parent directory to associate mmproj files & split shards cleanly
-                by_dir: Dict[Path, List[Path]] = {}
+                by_dir: dict[Path, list[Path]] = {}
                 for gf in gguf_files:
                     by_dir.setdefault(gf.parent, []).append(gf)
 
@@ -1703,9 +1704,9 @@ class LocalGGUFIndexer:
                     mmproj_path = str(mmproj_candidates[0]) if mmproj_candidates else ""
 
                     # Separate split shards from standalone GGUFs
-                    shard_map: Dict[str, List[Tuple[int, int, Path]]] = {}
-                    primary_files: List[
-                        Tuple[Path, int, List[str], int]
+                    shard_map: dict[str, list[tuple[int, int, Path]]] = {}
+                    primary_files: list[
+                        tuple[Path, int, list[str], int]
                     ] = []  # (path, shard_count, shard_paths, total_bytes)
 
                     for gf in dir_files:
@@ -1733,7 +1734,7 @@ class LocalGGUFIndexer:
                         first_path = sparts[0][2]
                         total_expected = max(len(sparts), sparts[0][1])
                         total_bytes = 0
-                        s_paths: List[str] = []
+                        s_paths: list[str] = []
                         for _p, _t, sp in sparts:
                             try:
                                 total_bytes += sp.stat().st_size
@@ -1846,9 +1847,9 @@ class LocalGGUFIndexer:
     def list_indexed_models(
         self,
         *,
-        hw_snapshot: Optional[Dict[str, Any]] = None,
+        hw_snapshot: dict[str, Any] | None = None,
         include_fit: bool = True,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Returns all indexed GGUF models, optionally enriched with live hardware fit matrix."""
         with self._lock:
             state = self._load_state()
@@ -1860,7 +1861,7 @@ class LocalGGUFIndexer:
             return []
 
         if not include_fit:
-            out: List[Dict[str, Any]] = []
+            out: list[dict[str, Any]] = []
             for m in raw_models:
                 m["runtime"] = m.get("preferred_runtime") or "llama.cpp"
                 m["external"] = True
@@ -1871,7 +1872,7 @@ class LocalGGUFIndexer:
         fit_rows = model_resource_manager.build_model_fit_matrix(
             raw_models, hw_snapshot=hw_snapshot
         )
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for idx, m in enumerate(raw_models):
             fit_raw = fit_rows[idx] if idx < len(fit_rows) else {}
             badge_info = _fit_badge_from_mode(
@@ -1900,7 +1901,7 @@ class LocalGGUFIndexer:
         out.sort(key=lambda x: str(x.get("name", "")).lower())
         return out
 
-    def find_model_by_name(self, model_name: str) -> Optional[Dict[str, Any]]:
+    def find_model_by_name(self, model_name: str) -> dict[str, Any] | None:
         target = (model_name or "").strip().lower()
         if not target:
             return None
@@ -1924,11 +1925,11 @@ class LocalGGUFIndexer:
 # ---------------------------------------------------------------------------
 
 
-ALLOWED_DOWNLOAD_EXTENSIONS: Tuple[str, ...] = (".gguf",)
+ALLOWED_DOWNLOAD_EXTENSIONS: tuple[str, ...] = (".gguf",)
 _MAX_HUB_QUEUE_SUBSCRIBERS = 8
 
 
-def _validate_download_path_syntax(path_str: str) -> Optional[str]:
+def _validate_download_path_syntax(path_str: str) -> str | None:
     """Validate download destination path syntax; return an error string or None."""
     if not path_str or not path_str.strip():
         return "Download target directory cannot be empty."
@@ -1983,10 +1984,10 @@ class HubDownloadManager:
     def __init__(
         self,
         *,
-        queue_path: Optional[Path] = None,
-        storage_root_fn: Optional[Callable[[], Path]] = None,
-        internet_enabled_fn: Optional[Callable[[], bool]] = None,
-        indexer: Optional[LocalGGUFIndexer] = None,
+        queue_path: Path | None = None,
+        storage_root_fn: Callable[[], Path] | None = None,
+        internet_enabled_fn: Callable[[], bool] | None = None,
+        indexer: LocalGGUFIndexer | None = None,
         allow_private_for_tests: bool = False,
         max_subscribers: int = _MAX_HUB_QUEUE_SUBSCRIBERS,
     ) -> None:
@@ -1999,10 +2000,10 @@ class HubDownloadManager:
         self._allow_private = bool(allow_private_for_tests)
         self._max_subscribers = max(1, int(max_subscribers))
         self._lock = threading.RLock()
-        self._jobs: Dict[str, Dict[str, Any]] = {}
-        self._controls: Dict[str, Dict[str, threading.Event]] = {}
-        self._threads: Dict[str, threading.Thread] = {}
-        self._subscribers: List[queue.Queue] = []
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._controls: dict[str, dict[str, threading.Event]] = {}
+        self._threads: dict[str, threading.Thread] = {}
+        self._subscribers: list[queue.Queue] = []
         self._load_queue()
 
     def _get_queue_path(self) -> Path:
@@ -2025,9 +2026,9 @@ class HubDownloadManager:
         target.mkdir(parents=True, exist_ok=True)
         return target
 
-    def _get_allowed_target_roots(self) -> List[Tuple[Path, Path]]:
+    def _get_allowed_target_roots(self) -> list[tuple[Path, Path]]:
         """Return deduplicated (raw_root, resolved_root) pairs for approved model roots."""
-        candidates: List[Path] = [self._get_storage_root()]
+        candidates: list[Path] = [self._get_storage_root()]
         if self._indexer is not None:
             try:
                 for wf in self._indexer.list_watch_folders() or []:
@@ -2040,7 +2041,7 @@ class HubDownloadManager:
             except Exception:
                 pass
 
-        roots: List[Tuple[Path, Path]] = []
+        roots: list[tuple[Path, Path]] = []
         seen: set[str] = set()
         for cand in candidates:
             try:
@@ -2082,8 +2083,8 @@ class HubDownloadManager:
         root_raw_norm = Path(os.path.abspath(str(root_raw)))
         root_res_norm = Path(os.path.abspath(str(root_res)))
 
-        matched_base: Optional[Path] = None
-        rel_parts: Tuple[str, ...] = ()
+        matched_base: Path | None = None
+        rel_parts: tuple[str, ...] = ()
         for base_cand in (root_res_norm, root_raw_norm):
             try:
                 rel_parts = raw_norm.relative_to(base_cand).parts
@@ -2144,8 +2145,8 @@ class HubDownloadManager:
         return False
 
     def validate_target_dir(
-        self, target_dir: Optional[str]
-    ) -> Tuple[bool, str, Optional[Path]]:
+        self, target_dir: str | None
+    ) -> tuple[bool, str, Path | None]:
         """Validate target_dir against approved model storage roots and watch folders without creating directories."""
         if target_dir is None:
             raw_storage = self._get_storage_root()
@@ -2199,7 +2200,7 @@ class HubDownloadManager:
             return False, f"Invalid download target directory: {exc}", None
 
         allowed_roots = self._get_allowed_target_roots()
-        matched_pair: Optional[Tuple[Path, Path]] = None
+        matched_pair: tuple[Path, Path] | None = None
         for root_raw, root_res in allowed_roots:
             try:
                 if resolved.is_relative_to(root_res):
@@ -2249,7 +2250,7 @@ class HubDownloadManager:
         except Exception:
             pass
 
-    def subscribe(self) -> Optional[queue.Queue]:
+    def subscribe(self) -> queue.Queue | None:
         with self._lock:
             if len(self._subscribers) >= self._max_subscribers:
                 return None
@@ -2257,7 +2258,7 @@ class HubDownloadManager:
             self._subscribers.append(q)
             return q
 
-    def unsubscribe(self, q: Optional[queue.Queue]) -> None:
+    def unsubscribe(self, q: queue.Queue | None) -> None:
         if q is None:
             return
         with self._lock:
@@ -2271,8 +2272,8 @@ class HubDownloadManager:
     def _emit_event(
         self,
         event_type: str,
-        job: Dict[str, Any],
-        extra: Optional[Dict[str, Any]] = None,
+        job: dict[str, Any],
+        extra: dict[str, Any] | None = None,
     ) -> None:
         payload = {
             "type": event_type,
@@ -2294,16 +2295,16 @@ class HubDownloadManager:
                     pass
 
     @staticmethod
-    def _public_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    def _public_job(job: dict[str, Any]) -> dict[str, Any]:
         return json.loads(json.dumps(job))
 
-    def list_jobs(self) -> List[Dict[str, Any]]:
+    def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
             jobs = [self._public_job(j) for j in self._jobs.values()]
         jobs.sort(key=lambda j: float(j.get("created_at", 0.0)), reverse=True)
         return jobs
 
-    def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
             j = self._jobs.get(job_id)
             return self._public_job(j) if j else None
@@ -2312,13 +2313,13 @@ class HubDownloadManager:
         self,
         *,
         model_id: str,
-        files: Sequence[Dict[str, Any]],
+        files: Sequence[dict[str, Any]],
         registry: str = "huggingface",
         quantization: str = "",
         runtime: str = "llama.cpp",
-        target_dir: Optional[str] = None,
+        target_dir: str | None = None,
         auto_start: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         if not self._internet_enabled_fn():
             return {
                 "success": False,
@@ -2337,7 +2338,7 @@ class HubDownloadManager:
                 "error": dir_err or "Invalid target download directory.",
             }
 
-        prepared_files: List[Dict[str, Any]] = []
+        prepared_files: list[dict[str, Any]] = []
         total_bytes = 0
         for f in files:
             url = str(f.get("url") or "").strip()
@@ -2407,7 +2408,7 @@ class HubDownloadManager:
 
         job_id = f"dl-{uuid.uuid4().hex[:10]}"
         now = time.time()
-        job: Dict[str, Any] = {
+        job: dict[str, Any] = {
             "job_id": job_id,
             "model_id": model_id.strip(),
             "registry": registry,
@@ -2458,7 +2459,7 @@ class HubDownloadManager:
             self._threads[job_id] = t
             t.start()
 
-    def pause(self, job_id: str) -> Dict[str, Any]:
+    def pause(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
@@ -2474,7 +2475,7 @@ class HubDownloadManager:
                 self._emit_event("paused", job)
             return {"success": True, "job": self._public_job(job)}
 
-    def resume(self, job_id: str) -> Dict[str, Any]:
+    def resume(self, job_id: str) -> dict[str, Any]:
         if not self._internet_enabled_fn():
             return {
                 "success": False,
@@ -2493,7 +2494,7 @@ class HubDownloadManager:
         self._start_worker(job_id)
         return {"success": True, "job": self.get_job(job_id)}
 
-    def cancel(self, job_id: str) -> Dict[str, Any]:
+    def cancel(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
@@ -2516,7 +2517,7 @@ class HubDownloadManager:
             self._emit_event("cancelled", job)
             return {"success": True, "job": self._public_job(job)}
 
-    def remove(self, job_id: str) -> Dict[str, Any]:
+    def remove(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
@@ -2531,16 +2532,14 @@ class HubDownloadManager:
             self._save_queue()
         return {"success": True, "removed": job_id}
 
-    def wait_for_job(
-        self, job_id: str, timeout: float = 30.0
-    ) -> Optional[Dict[str, Any]]:
+    def wait_for_job(self, job_id: str, timeout: float = 30.0) -> dict[str, Any] | None:
         """Helper for tests and synchronous callers to await a worker thread."""
         t = self._threads.get(job_id)
         if t is not None:
             t.join(timeout=timeout)
         return self.get_job(job_id)
 
-    def _recalc_job_progress(self, job: Dict[str, Any]) -> None:
+    def _recalc_job_progress(self, job: dict[str, Any]) -> None:
         total = sum(
             max(int(f.get("size_bytes") or 0), int(f.get("downloaded_bytes") or 0))
             for f in job["files"]

@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _ANOMALY_RE = re.compile(
     r"\b(fatal|error|err|exception|traceback|failed|failure|critical|panic|denied|blocked|"
@@ -84,15 +84,15 @@ def _escape_toon_cell(val: Any) -> str:
 
 
 def _encode_uniform_list_toon(
-    rows: List[Dict[str, Any]], name: str = "items", max_rows: int = 120
-) -> Optional[str]:
+    rows: list[dict[str, Any]], name: str = "items", max_rows: int = 120
+) -> str | None:
     if not rows or not isinstance(rows, list):
         return None
     sample = rows[:max_rows]
     if not all(isinstance(r, dict) and r for r in sample):
         return None
     # Collect stable column order across sample
-    cols: List[str] = []
+    cols: list[str] = []
     seen: set[str] = set()
     for r in sample:
         for k in r.keys():
@@ -118,16 +118,16 @@ def _encode_uniform_list_toon(
 
 def to_toon(
     data: Any, name: str = "items", min_savings_ratio: float = 0.15
-) -> Tuple[str, bool]:
+) -> tuple[str, bool]:
     """Serializes uniform object collections into TOON if it saves >= 15% tokens over JSON."""
     raw_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    toon_candidate: Optional[str] = None
+    toon_candidate: str | None = None
 
     if isinstance(data, list):
         toon_candidate = _encode_uniform_list_toon(data, name=name)
     elif isinstance(data, dict) and len(data) <= 4:
         # Handle {"products": [...], ...}
-        rendered_blocks: List[str] = []
+        rendered_blocks: list[str] = []
         used_toon = False
         for k, v in data.items():
             if isinstance(v, list) and len(v) >= 2:
@@ -186,7 +186,7 @@ class CCRCache:
             self._total_bytes += raw_bytes
         return ref_id
 
-    def get(self, ref_id: str) -> Optional[str]:
+    def get(self, ref_id: str) -> str | None:
         with self._lock:
             val = self._store.get(ref_id)
             if val is not None:
@@ -206,9 +206,9 @@ def smart_crush_text(
     text: str,
     query: str = "",
     max_chars: int = 2400,
-    ccr_cache: Optional[CCRCache] = None,
+    ccr_cache: CCRCache | None = None,
     label: str = "obs",
-) -> Tuple[str, Dict[str, Any]]:
+) -> tuple[str, dict[str, Any]]:
     """Compresses verbose logs/outputs while preserving anomalies, head/tail, and query matches."""
     raw = str(text or "").strip()
     orig_len = len(raw)
@@ -250,7 +250,7 @@ def smart_crush_text(
         keep_indices.add(idx)
 
     # 2. Score middle lines: anomalies + query hits + structural headers
-    scored_mid: List[Tuple[int, int]] = []
+    scored_mid: list[tuple[int, int]] = []
     for idx in range(4, max(4, len(lines) - 4)):
         line = lines[idx]
         low = line.lower()
@@ -280,7 +280,7 @@ def smart_crush_text(
                     used_chars += cand_len
 
     ref = (ccr_cache or _SESSION_CCR_CACHE).put(raw, label=label)
-    out_lines: List[str] = []
+    out_lines: list[str] = []
     sorted_keep = sorted(keep_indices)
     prev = -1
     for idx in sorted_keep:

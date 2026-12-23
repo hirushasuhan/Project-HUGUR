@@ -20,7 +20,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Callable, Sequence
+from typing import Any
 
 try:
     from data_verifier import DataVerifier
@@ -93,7 +94,7 @@ def _read_json_bounded(resp: Any, max_bytes: int = 512 * 1024) -> Any:
     return json.loads(raw_bytes.decode("utf-8"))
 
 
-_GUARDED_OPENERS: Dict[bool, urllib.request.OpenerDirector] = {}
+_GUARDED_OPENERS: dict[bool, urllib.request.OpenerDirector] = {}
 _GUARDED_OPENERS_LOCK = threading.Lock()
 
 
@@ -142,7 +143,7 @@ def _guarded_urlopen(
 
 def _is_safe_grounding_text(
     verifier: DataVerifier, text: str, source: str = ""
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Screen grounding text via DataVerifier for prompt-injection and spam payloads."""
     if not text or not text.strip():
         return False, ""
@@ -164,7 +165,7 @@ def _is_safe_grounding_text(
     return True, normalized
 
 
-_WEATHER_CODE_MAP: Dict[int, Tuple[str, str, str]] = {
+_WEATHER_CODE_MAP: dict[int, tuple[str, str, str]] = {
     0: ("Clear sky", "පැහැදිලි අහස", "☀"),
     1: ("Mainly clear", "ප්‍රධාන වශයෙන් පැහැදිලි", ""),
     2: ("Partly cloudy", "වලාකුළු ස්වල්පයක් සහිත", "⛅"),
@@ -196,7 +197,7 @@ def set_internet_enabled(enabled: bool) -> None:
 
 def geocode_location(
     location_name: str, timeout: float = 5.0
-) -> Optional[Tuple[float, float, str, str]]:
+) -> tuple[float, float, str, str] | None:
     """Geocode a city or country name to (latitude, longitude, resolved_name, country)."""
     if not is_internet_enabled():
         return None
@@ -232,7 +233,7 @@ def geocode_location(
 
 def fetch_live_weather(
     query: str = "", timeout: float = 6.0
-) -> Tuple[bool, str, Dict[str, Any]]:
+) -> tuple[bool, str, dict[str, Any]]:
     """Fetch live real-time weather and 7-day forecast from Open-Meteo API.
 
     Returns (success, formatted_message, raw_data_dict).
@@ -299,7 +300,7 @@ def fetch_live_weather(
     ]
 
     daily = data.get("daily")
-    daily_rows: List[Dict[str, Any]] = []
+    daily_rows: list[dict[str, Any]] = []
     if isinstance(daily, dict):
         dates = daily.get("time") or []
         tmax = daily.get("temperature_2m_max") or []
@@ -461,10 +462,10 @@ def _clean_html_text(text: str) -> str:
 
 def filter_relevant_citations(
     query: str,
-    citations: Sequence[Dict[str, str]],
+    citations: Sequence[dict[str, str]],
     response_text: str = "",
     max_items: int = 4,
-) -> List[Dict[str, str]]:
+) -> list[dict[str, str]]:
     """Filter out unrelated or zero-overlap web citations against the query & answer."""
     if not citations:
         return []
@@ -483,7 +484,7 @@ def filter_relevant_citations(
     if not q_tokens:
         return []
 
-    scored: List[Tuple[int, int, Dict[str, str]]] = []
+    scored: list[tuple[int, int, dict[str, str]]] = []
     seen_urls: set[str] = set()
     for idx, item in enumerate(citations):
         if not isinstance(item, dict):
@@ -517,7 +518,7 @@ def filter_relevant_citations(
 
 def search_duckduckgo_lite(
     query: str, max_results: int = 5, timeout: float = 6.0
-) -> List[Dict[str, str]]:
+) -> list[dict[str, str]]:
     """Performs live web search using DuckDuckGo Lite to retrieve real, current web snippets."""
     if not is_internet_enabled():
         return []
@@ -577,7 +578,7 @@ def search_duckduckgo_lite(
 
 def search_wikidata_entities(
     query: str, max_results: int = 3, timeout: float = 4.0
-) -> List[Dict[str, str]]:
+) -> list[dict[str, str]]:
     """Query Wikidata Knowledge Graph for structured, authoritative entity definitions and relations."""
     if not is_internet_enabled():
         return []
@@ -610,7 +611,7 @@ def search_wikidata_entities(
 
 def search_openalex_works(
     query: str, max_results: int = 3, timeout: float = 4.0
-) -> List[Dict[str, str]]:
+) -> list[dict[str, str]]:
     """Query OpenAlex global scholarly graph for verified peer-reviewed publications and research."""
     if not is_internet_enabled():
         return []
@@ -652,7 +653,7 @@ def search_openalex_works(
 
 def search_web(
     query: str, max_results: int = 5, timeout: float = 6.0
-) -> Tuple[bool, str, List[Dict[str, str]]]:
+) -> tuple[bool, str, list[dict[str, str]]]:
     """Perform multi-source verified web search using DuckDuckGo Lite, Wikipedia, and Tech News."""
     if not is_internet_enabled():
         return (
@@ -665,7 +666,7 @@ def search_web(
     if not q:
         return False, "Search query cannot be empty.", []
 
-    results: List[Dict[str, str]] = []
+    results: list[dict[str, str]] = []
     seen_titles = set()
 
     def add_result(title: str, url: str, snippet: str, source: str) -> None:
@@ -720,7 +721,7 @@ def search_web(
         ):
             search_queries.append("current Prime Minister of the United Kingdom")
 
-    def _format_search_results() -> Tuple[bool, str, List[Dict[str, str]]]:
+    def _format_search_results() -> tuple[bool, str, list[dict[str, str]]]:
         trimmed = results[:max_results]
         lines = [f" Web Search Results for '{q}':"]
         for i, r in enumerate(trimmed, 1):
@@ -763,8 +764,8 @@ def search_web(
         return min(float(timeout), rem)
 
     # Tier 2a: Wikipedia Summary API
-    def _fetch_wiki_summary() -> List[Tuple[str, str, str, str]]:
-        items: List[Tuple[str, str, str, str]] = []
+    def _fetch_wiki_summary() -> list[tuple[str, str, str, str]]:
+        items: list[tuple[str, str, str, str]] = []
         for sq in search_queries[:2]:
             req_timeout = _remaining_timeout()
             if req_timeout <= 0:
@@ -798,12 +799,12 @@ def search_web(
     # Tier 2b: Wikipedia Query Search API (per query)
     def _make_wiki_search_task(
         sq: str,
-    ) -> Callable[[], List[Tuple[str, str, str, str]]]:
-        def _fetch_wiki_search() -> List[Tuple[str, str, str, str]]:
+    ) -> Callable[[], list[tuple[str, str, str, str]]]:
+        def _fetch_wiki_search() -> list[tuple[str, str, str, str]]:
             req_timeout = _remaining_timeout()
             if req_timeout <= 0:
                 return []
-            items: List[Tuple[str, str, str, str]] = []
+            items: list[tuple[str, str, str, str]] = []
             try:
                 srch_url = f"https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={urllib.parse.quote_plus(sq)}&utf8=&format=json"
                 req_srch = urllib.request.Request(
@@ -832,12 +833,12 @@ def search_web(
         return _fetch_wiki_search
 
     # Tier 3: Wikidata Knowledge Graph (per query)
-    def _make_wikidata_task(sq: str) -> Callable[[], List[Tuple[str, str, str, str]]]:
-        def _fetch_wikidata() -> List[Tuple[str, str, str, str]]:
+    def _make_wikidata_task(sq: str) -> Callable[[], list[tuple[str, str, str, str]]]:
+        def _fetch_wikidata() -> list[tuple[str, str, str, str]]:
             req_timeout = _remaining_timeout()
             if req_timeout <= 0:
                 return []
-            items: List[Tuple[str, str, str, str]] = []
+            items: list[tuple[str, str, str, str]] = []
             try:
                 w_items = search_wikidata_entities(
                     sq, max_results=2, timeout=req_timeout
@@ -851,11 +852,11 @@ def search_web(
         return _fetch_wikidata
 
     # Tier 4: Tech News & Community Intelligence (Hacker News Algolia API)
-    def _fetch_hacker_news() -> List[Tuple[str, str, str, str]]:
+    def _fetch_hacker_news() -> list[tuple[str, str, str, str]]:
         req_timeout = _remaining_timeout()
         if req_timeout <= 0:
             return []
-        items: List[Tuple[str, str, str, str]] = []
+        items: list[tuple[str, str, str, str]] = []
         try:
             hn_url = f"https://hn.algolia.com/api/v1/search?query={urllib.parse.quote_plus(clean_q or q)}&tags=story&hitsPerPage=4"
             req_hn = urllib.request.Request(hn_url, headers={"User-Agent": USER_AGENT})
@@ -885,11 +886,11 @@ def search_web(
         return items
 
     # Tier 3b: Scientific Preprints & Breakthroughs (arXiv API)
-    def _fetch_arxiv() -> List[Tuple[str, str, str, str]]:
+    def _fetch_arxiv() -> list[tuple[str, str, str, str]]:
         req_timeout = _remaining_timeout()
         if req_timeout <= 0:
             return []
-        items: List[Tuple[str, str, str, str]] = []
+        items: list[tuple[str, str, str, str]] = []
         try:
             arxiv_q = clean_q or q
             arxiv_url = f"https://export.arxiv.org/api/query?search_query=all:{urllib.parse.quote_plus(arxiv_q)}&start=0&max_results=3"
@@ -921,11 +922,11 @@ def search_web(
         return items
 
     # Tier 5: OpenAlex Scholarly Graph (Peer-Reviewed Scientific Publications & Citations)
-    def _fetch_openalex() -> List[Tuple[str, str, str, str]]:
+    def _fetch_openalex() -> list[tuple[str, str, str, str]]:
         req_timeout = _remaining_timeout()
         if req_timeout <= 0:
             return []
-        items: List[Tuple[str, str, str, str]] = []
+        items: list[tuple[str, str, str, str]] = []
         try:
             alex_items = search_openalex_works(
                 clean_q or q, max_results=2, timeout=req_timeout
@@ -937,11 +938,11 @@ def search_web(
         return items
 
     # Tier 6: DuckDuckGo Instant Answer API
-    def _fetch_ddg_instant() -> List[Tuple[str, str, str, str]]:
+    def _fetch_ddg_instant() -> list[tuple[str, str, str, str]]:
         req_timeout = _remaining_timeout()
         if req_timeout <= 0:
             return []
-        items: List[Tuple[str, str, str, str]] = []
+        items: list[tuple[str, str, str, str]] = []
         try:
             ddg_encoded = urllib.parse.quote_plus(q)
             ddg_url = f"https://api.duckduckgo.com/?q={ddg_encoded}&format=json&no_html=1&skip_disambig=1"
@@ -978,7 +979,7 @@ def search_web(
             pass
         return items
 
-    fallback_tasks: List[Callable[[], List[Tuple[str, str, str, str]]]] = [
+    fallback_tasks: list[Callable[[], list[tuple[str, str, str, str]]]] = [
         _fetch_wiki_summary
     ]
     if len(results) < 3:
@@ -1030,7 +1031,7 @@ def search_web(
     executor = concurrent.futures.ThreadPoolExecutor(
         max_workers=min(4, len(fallback_tasks))
     )
-    futures: List[concurrent.futures.Future[List[Tuple[str, str, str, str]]]] = []
+    futures: list[concurrent.futures.Future[list[tuple[str, str, str, str]]]] = []
     try:
         for task in fallback_tasks:
             futures.append(executor.submit(task))
@@ -1095,7 +1096,7 @@ def search_web(
 
 def fetch_live_currency_rate(
     query: str, timeout: float = 5.0
-) -> Tuple[bool, str, Dict[str, Any]]:
+) -> tuple[bool, str, dict[str, Any]]:
     """Fetch live authoritative foreign exchange rates for currencies mentioned in query."""
     q_low = (query or "").lower()
     currency_keywords = (
@@ -1168,7 +1169,7 @@ def fetch_live_currency_rate(
 
 def get_live_grounding_context(
     query: str, timeout: float = 6.0
-) -> Tuple[bool, str, List[Dict[str, str]]]:
+) -> tuple[bool, str, list[dict[str, str]]]:
     """Retrieve screened, untrusted-envelope-wrapped real-time context for prompt grounding."""
     if not is_internet_enabled():
         return False, "", []
@@ -1253,7 +1254,7 @@ def get_live_grounding_context(
         return False, "", []
 
     xml_snippets = ["<search_results>"]
-    safe_results: List[Dict[str, str]] = []
+    safe_results: list[dict[str, str]] = []
     for r in results[:4]:
         raw_url = str(r.get("url", "")).strip()
         if not raw_url.lower().startswith(("http://", "https://")):
@@ -1316,7 +1317,7 @@ def get_live_grounding_context(
 
 def fetch_url_text(
     url: str, max_chars: int = 6000, timeout: float = 8.0
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Safely fetch a webpage and extract clean readable text."""
     if not is_internet_enabled():
         return False, "Internet access is disabled in HUGUR settings."

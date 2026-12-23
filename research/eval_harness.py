@@ -30,7 +30,7 @@ import stat
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -55,9 +55,9 @@ class HiddenTestResult:
     passed: bool
     total_assertions: int
     passed_assertions: int
-    error: Optional[str] = None
+    error: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "passed": self.passed,
             "total_assertions": self.total_assertions,
@@ -74,9 +74,9 @@ class EvalRecord:
     repeat_idx: int
     arm: str
     model: str
-    model_digest: Optional[str]
-    temperature: Optional[float]
-    seed: Optional[int]
+    model_digest: str | None
+    temperature: float | None
+    seed: int | None
     exit_code: int
     pai_verdict: str
     pass_at_1_zero_shot: bool
@@ -87,23 +87,23 @@ class EvalRecord:
     is_false_accept: bool
     is_false_reject: bool
     wall_time_sec: float
-    host_ram_delta_mb: Optional[float]
-    staged_solution_path: Optional[str] = None
-    error_detail: Optional[str] = None
-    termination_stage: Optional[str] = None
+    host_ram_delta_mb: float | None
+    staged_solution_path: str | None = None
+    error_detail: str | None = None
+    termination_stage: str | None = None
     is_infra_failure: bool = False
-    generated_test_hash: Optional[str] = None
-    generated_test_preview: Optional[str] = None
-    stub_probe_failure: Optional[Dict[str, Any]] = None
-    ast_violations: Optional[List[str]] = None
-    candidate_solution: Optional[str] = None
-    generated_test_code: Optional[str] = None
-    error_type: Optional[str] = None
-    failing_stub: Optional[str] = None
+    generated_test_hash: str | None = None
+    generated_test_preview: str | None = None
+    stub_probe_failure: dict[str, Any] | None = None
+    ast_violations: list[str] | None = None
+    candidate_solution: str | None = None
+    generated_test_code: str | None = None
+    error_type: str | None = None
+    failing_stub: str | None = None
     gate: str = "failed"
     unverified_staged: bool = False
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "task_id": self.task_id,
             "task_name": self.task_name,
@@ -157,8 +157,8 @@ def find_project_root() -> str:
 
 
 def query_model_digest(
-    model_name: str, base_url: Optional[str] = None, timeout: float = 5.0
-) -> Optional[str]:
+    model_name: str, base_url: str | None = None, timeout: float = 5.0
+) -> str | None:
     """
     Queries model digest from local model server /api/tags first (matching model_name),
     falling back to /api/show, or returns None.
@@ -224,9 +224,9 @@ def query_model_digest(
 
 
 def verify_eval_set_hashes(
-    hash_file_path: Optional[str] = None,
-    checked_files: Optional[List[str]] = None,
-) -> Dict[str, str]:
+    hash_file_path: str | None = None,
+    checked_files: list[str] | None = None,
+) -> dict[str, str]:
     """
     Verifies that the hashes of frozen evaluation files match docs/evidence/eval_sets_hashes.json.
     Refuses to run and raises EvalSetIntegrityError if any hash mismatches or is missing.
@@ -750,16 +750,16 @@ _emit_verdict(True, len(tests), len(tests), None)
 
 
 def run_single_task_evaluation(
-    task: Dict[str, Any],
+    task: dict[str, Any],
     arm: str,
     model_name: str,
     repeat_idx: int,
     timeout_sec: float = 10.0,
     memory_mb: float = 512.0,
     max_repairs: int = 3,
-    model_timeout: Optional[float] = None,
-    temperature: Optional[float] = 0.0,
-    seed: Optional[int] = 42,
+    model_timeout: float | None = None,
+    temperature: float | None = 0.0,
+    seed: int | None = 42,
     allow_unverified: bool = False,
 ) -> EvalRecord:
     """
@@ -803,7 +803,7 @@ def run_single_task_evaluation(
     stderr_buf = io.StringIO()
 
     # Measure RAM before
-    ram_before: Optional[float] = None
+    ram_before: float | None = None
     try:
         from hardware_telemetry import HardwareTelemetry
 
@@ -827,7 +827,7 @@ def run_single_task_evaluation(
     raw_stdout = stdout_buf.getvalue().strip()
 
     # Measure RAM after
-    host_ram_delta: Optional[float] = None
+    host_ram_delta: float | None = None
     if ram_before is not None:
         try:
             ram_after = telem.get_system_snapshot().get("avail_ram_mb")
@@ -837,7 +837,7 @@ def run_single_task_evaluation(
             host_ram_delta = None
 
     # Parse JSON output from 'pai code --json'
-    parsed_json: Dict[str, Any] = {}
+    parsed_json: dict[str, Any] = {}
     if raw_stdout:
         lines = raw_stdout.split("\n")
         for i in range(len(lines)):
@@ -1006,15 +1006,15 @@ def run_single_task_evaluation(
 
 
 def run_single_task_evaluation_gate_off(
-    task: Dict[str, Any],
+    task: dict[str, Any],
     arm: str,
     model_name: str,
     repeat_idx: int,
     timeout_sec: float = 10.0,
     memory_mb: float = 512.0,
-    model_timeout: Optional[float] = None,
-    temperature: Optional[float] = 0.0,
-    seed: Optional[int] = 42,
+    model_timeout: float | None = None,
+    temperature: float | None = 0.0,
+    seed: int | None = 42,
 ) -> EvalRecord:
     """
     Executes a gate-off baseline evaluation for a single coding task:
@@ -1027,7 +1027,7 @@ def run_single_task_evaluation_gate_off(
     task_prompt = str(task["prompt"])
 
     # Measure RAM before
-    ram_before: Optional[float] = None
+    ram_before: float | None = None
     try:
         from hardware_telemetry import HardwareTelemetry
 
@@ -1109,7 +1109,7 @@ def run_single_task_evaluation_gate_off(
     wall_time = time.monotonic() - start_time
 
     # Measure RAM after
-    host_ram_delta: Optional[float] = None
+    host_ram_delta: float | None = None
     if ram_before is not None:
         try:
             ram_after = telem.get_system_snapshot().get("avail_ram_mb")
@@ -1175,8 +1175,8 @@ _GATE_SCOPE_NOTE = (
 
 
 def _compute_group_metrics(
-    records: List[EvalRecord], arm: str, model: str
-) -> Dict[str, Any]:
+    records: list[EvalRecord], arm: str, model: str
+) -> dict[str, Any]:
     """Computes aggregated evaluation metrics for a single (arm, model) group."""
     tasks = sorted(list({r.task_id for r in records}))
     repeats = sorted(list({r.repeat_idx for r in records}))
@@ -1266,7 +1266,7 @@ def _compute_group_metrics(
     total_pre_sol = sum(
         1 for r in records if (r.termination_stage or "").startswith("pre_solution_")
     )
-    stages_breakdown: Dict[str, int] = {}
+    stages_breakdown: dict[str, int] = {}
     for r in records:
         stage = r.termination_stage or "unknown"
         stages_breakdown[stage] = stages_breakdown.get(stage, 0) + 1
@@ -1336,7 +1336,7 @@ def _compute_group_metrics(
     }
 
 
-def compute_eval_metrics(records: List[EvalRecord]) -> Dict[str, Any]:
+def compute_eval_metrics(records: list[EvalRecord]) -> dict[str, Any]:
     """
     Computes summary metrics, per-repeat statistics, flips, and rates across evaluation records.
     Strictly groups records by (arm, model) to prevent flip calculation corruption across mixed runs.
@@ -1344,7 +1344,7 @@ def compute_eval_metrics(records: List[EvalRecord]) -> Dict[str, Any]:
     if not records:
         return {"error": "No records provided"}
 
-    grouped: Dict[Tuple[str, str], List[EvalRecord]] = {}
+    grouped: dict[tuple[str, str], list[EvalRecord]] = {}
     for r in records:
         key = (r.arm, r.model)
         grouped.setdefault(key, []).append(r)
@@ -1365,7 +1365,7 @@ def compute_eval_metrics(records: List[EvalRecord]) -> Dict[str, Any]:
     }
 
 
-def compute_eval_metrics_from_jsonl(jsonl_path: str) -> Dict[str, Any]:
+def compute_eval_metrics_from_jsonl(jsonl_path: str) -> dict[str, Any]:
     """Reads raw JSONL run records and computes aggregated metrics grouped by (arm, model)."""
     records = []
     with open(jsonl_path, encoding="utf-8") as f:
@@ -1456,17 +1456,17 @@ def run_eval_suite(
     arm: str,
     model_name: str,
     repeats: int = 3,
-    out_jsonl_path: Optional[str] = None,
+    out_jsonl_path: str | None = None,
     timeout_sec: float = 10.0,
     memory_mb: float = 512.0,
     max_repairs: int = 3,
-    model_timeout: Optional[float] = None,
+    model_timeout: float | None = None,
     gate_off: bool = False,
-    temperature: Optional[float] = 0.0,
-    seed: Optional[int] = 42,
+    temperature: float | None = 0.0,
+    seed: int | None = 42,
     verbose: bool = True,
     allow_unverified: bool = False,
-) -> Tuple[List[EvalRecord], Dict[str, Any]]:
+) -> tuple[list[EvalRecord], dict[str, Any]]:
     """
     Executes complete evaluation suite across N repeats and saves raw JSONL records.
     Verifies frozen dataset hashes at startup.
@@ -1485,7 +1485,7 @@ def run_eval_suite(
 
     is_gate_off = gate_off or arm.startswith("gate_off")
 
-    all_records: List[EvalRecord] = []
+    all_records: list[EvalRecord] = []
 
     jsonl_file = None
     if out_jsonl_path:
@@ -1560,7 +1560,7 @@ def run_eval_suite(
     return all_records, metrics
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="PAI Evaluation Harness (M2b)")
     parser.add_argument(
         "--run-eval", action="store_true", help="Execute evaluation run"
@@ -1743,9 +1743,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 class CandidateEvalSpec:
     """Content-addressed response/agent candidate specification (ECC harness_eval pattern)."""
 
-    config: Dict[str, Any]
-    trace_refs: List[str] = dataclasses.field(default_factory=list)
-    evidence_refs: List[str] = dataclasses.field(default_factory=list)
+    config: dict[str, Any]
+    trace_refs: list[str] = dataclasses.field(default_factory=list)
+    evidence_refs: list[str] = dataclasses.field(default_factory=list)
     candidate_id: str = ""
 
     def __post_init__(self) -> None:
@@ -1771,10 +1771,10 @@ class CandidateEvalSpec:
 
 
 def evaluate_response_benchmark(
-    tasks: List[Dict[str, Any]],
+    tasks: list[dict[str, Any]],
     runner_fn: Any,
-    seeds: Tuple[int, ...] = (42, 43, 44),
-) -> Dict[str, Any]:
+    seeds: tuple[int, ...] = (42, 43, 44),
+) -> dict[str, Any]:
     """Runs multi-seed response quality + latency evaluation across agent/chat benchmarks."""
     if not tasks or not seeds:
         return {
@@ -1787,8 +1787,8 @@ def evaluate_response_benchmark(
             "results": [],
         }
 
-    records: List[Dict[str, Any]] = []
-    task_passes: Dict[str, List[bool]] = {}
+    records: list[dict[str, Any]] = []
+    task_passes: dict[str, list[bool]] = {}
     for task in tasks:
         tid = str(task.get("id") or task.get("name") or len(task_passes))
         task_passes[tid] = []
@@ -1852,11 +1852,11 @@ def evaluate_response_benchmark(
 
 
 def check_candidate_promotion_gate(
-    candidate_metrics: Dict[str, Any],
-    baseline_metrics: Dict[str, Any],
+    candidate_metrics: dict[str, Any],
+    baseline_metrics: dict[str, Any],
     min_pass_rate: float = 0.80,
     max_latency_ratio: float = 1.25,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Fail-closed gate rejecting agent/prompt changes that regress accuracy or blow latency."""
     cand_pass = float(candidate_metrics.get("pass_rate", 0.0) or 0.0)
     base_pass = float(baseline_metrics.get("pass_rate", 0.0) or 0.0)

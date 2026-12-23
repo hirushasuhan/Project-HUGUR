@@ -22,7 +22,8 @@ import socket
 import ssl
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Iterable, List, Optional, Tuple, Union
+from collections.abc import Callable, Iterable
+from typing import Any
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
@@ -89,7 +90,7 @@ def is_internet_enabled() -> bool:
     return flag not in ("0", "false", "no", "off")
 
 
-def _is_loopback_ip(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Return True if an IP literal is a canonical loopback address."""
     if ip.version == 6 and ip.ipv4_mapped is not None:
         return ip.ipv4_mapped.is_loopback
@@ -97,8 +98,8 @@ def _is_loopback_ip(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> 
 
 
 def _normalize_loopback_ports(
-    allowed_loopback_ports: Optional[Iterable[int]],
-) -> Optional[frozenset[int]]:
+    allowed_loopback_ports: Iterable[int] | None,
+) -> frozenset[int] | None:
     """Normalize an optional collection of allowed loopback ports into a frozenset."""
     if allowed_loopback_ports is None:
         return None
@@ -121,7 +122,7 @@ def _is_ipv4_numeric_label(label: str) -> bool:
 
 def _parse_literal_ip(
     host_str: str, is_ipv6: bool
-) -> Union[ipaddress.IPv4Address, ipaddress.IPv6Address, None]:
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """Parse canonical IPv4/IPv6 literal or raise UrlRejected on malformed/non-canonical forms."""
     if is_ipv6:
         try:
@@ -174,7 +175,7 @@ def is_loopback_url(url: str) -> bool:
     return literal_ip is not None and _is_loopback_ip(literal_ip)
 
 
-def is_ip_blocked(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bool:
+def is_ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Checks whether an IP address belongs to any blocked CIDR range."""
     if ip.version == 6:
         # Check direct IPv6 blocked networks first (including transition/embedded prefixes)
@@ -188,13 +189,13 @@ def is_ip_blocked(ip: Union[ipaddress.IPv4Address, ipaddress.IPv6Address]) -> bo
 
 
 def validate_resolved_ips(
-    ips: List[Union[str, ipaddress.IPv4Address, ipaddress.IPv6Address]],
+    ips: list[str | ipaddress.IPv4Address | ipaddress.IPv6Address],
     allow_private: bool = False,
-) -> List[str]:
+) -> list[str]:
     """Pure validator for resolved IP addresses."""
     if not ips:
         raise UrlRejected("no addresses resolved")
-    out: List[str] = []
+    out: list[str] = []
     for raw in ips:
         ip = (
             ipaddress.ip_address(raw)
@@ -213,8 +214,8 @@ def validate_url(
     allow_private: bool = False,
     *,
     allow_loopback: bool = False,
-    allowed_loopback_ports: Optional[Iterable[int]] = None,
-) -> Tuple[urllib.parse.SplitResult, List[str]]:
+    allowed_loopback_ports: Iterable[int] | None = None,
+) -> tuple[urllib.parse.SplitResult, list[str]]:
     """Returns (parsed_url, validated_ips) or raises UrlRejected / OfflineModeRejected."""
     if not isinstance(url, str) or not url:
         raise UrlRejected("empty URL")
@@ -324,7 +325,7 @@ def validate_url(
     except socket.gaierror as e:
         raise UrlRejected(f"DNS resolution failed: {e}")
 
-    raw_ips: List[str] = [info[4][0].split("%")[0] for info in infos]
+    raw_ips: list[str] = [info[4][0].split("%")[0] for info in infos]
     validated_ips = validate_resolved_ips(
         raw_ips,
         allow_private=allow_private or loopback_permitted,
@@ -332,7 +333,7 @@ def validate_url(
     return parts, validated_ips
 
 
-def _origin_tuple(url: str) -> Tuple[str, str, int]:
+def _origin_tuple(url: str) -> tuple[str, str, int]:
     """Return normalized (scheme, host, port) origin tuple for a URL."""
     parts = urllib.parse.urlsplit(url)
     scheme = parts.scheme.lower()
@@ -349,7 +350,7 @@ def _origin_tuple(url: str) -> Tuple[str, str, int]:
 _PINNED_IPS_ATTR = "_net_guard_pinned_ips"
 
 
-def _extract_validated_ips(validation_result: Any) -> Optional[List[str]]:
+def _extract_validated_ips(validation_result: Any) -> list[str] | None:
     """Extract a non-empty list of validated IP strings from validate_url or test-mock return values."""
     if isinstance(validation_result, tuple) and len(validation_result) >= 2:
         candidate = validation_result[1]
@@ -365,14 +366,14 @@ def _extract_validated_ips(validation_result: Any) -> Optional[List[str]]:
 
 
 def _attach_pinned_ips(
-    req: urllib.request.Request, validated_ips: Optional[List[str]]
+    req: urllib.request.Request, validated_ips: list[str] | None
 ) -> None:
     """Attach validated IPs scoped to the exact request URL."""
     if validated_ips:
         setattr(req, _PINNED_IPS_ATTR, (req.full_url, list(validated_ips)))
 
 
-def _get_pinned_ips(req: urllib.request.Request) -> Optional[List[str]]:
+def _get_pinned_ips(req: urllib.request.Request) -> list[str] | None:
     """Return pinned IPs if attached for the exact current request URL."""
     pinned = getattr(req, _PINNED_IPS_ATTR, None)
     if (
@@ -390,7 +391,7 @@ def _connect_pinned_ip(
     ip_str: str,
     port: int,
     timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
-    source_address: Optional[Tuple[str, int]] = None,
+    source_address: tuple[str, int] | None = None,
 ) -> socket.socket:
     """Open a TCP socket directly to a validated IPv4/IPv6 literal without invoking getaddrinfo."""
     ip_obj = ipaddress.ip_address(ip_str.strip("[]"))
@@ -415,15 +416,15 @@ def _connect_pinned_ip(
 
 
 def _connect_pinned_ips(
-    ips: List[str],
+    ips: list[str],
     port: int,
     timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
-    source_address: Optional[Tuple[str, int]] = None,
+    source_address: tuple[str, int] | None = None,
 ) -> socket.socket:
     """Connect to the first reachable validated IP without performing a second DNS lookup."""
     if not ips:
         raise UrlRejected("no validated IP addresses available for pinned connection")
-    last_err: Optional[OSError] = None
+    last_err: OSError | None = None
     for ip_str in ips:
         try:
             return _connect_pinned_ip(
@@ -441,12 +442,12 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
     def __init__(
         self,
         host: str,
-        port: Optional[int] = None,
+        port: int | None = None,
         timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
-        source_address: Optional[Tuple[str, int]] = None,
+        source_address: tuple[str, int] | None = None,
         blocksize: int = 8192,
         *,
-        pinned_ips: List[str],
+        pinned_ips: list[str],
     ) -> None:
         super().__init__(
             host,
@@ -474,13 +475,13 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     def __init__(
         self,
         host: str,
-        port: Optional[int] = None,
+        port: int | None = None,
         *,
         timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
-        source_address: Optional[Tuple[str, int]] = None,
-        context: Optional[ssl.SSLContext] = None,
+        source_address: tuple[str, int] | None = None,
+        context: ssl.SSLContext | None = None,
         blocksize: int = 8192,
-        pinned_ips: List[str],
+        pinned_ips: list[str],
     ) -> None:
         super().__init__(
             host,
@@ -526,15 +527,15 @@ class _PinnedHandlerMixin:
         *,
         allow_private: bool = False,
         allow_loopback: bool = False,
-        allowed_loopback_ports: Optional[Iterable[int]] = None,
-        validator: Optional[Callable[..., Any]] = None,
+        allowed_loopback_ports: Iterable[int] | None = None,
+        validator: Callable[..., Any] | None = None,
     ) -> None:
         self.allow_private = bool(allow_private)
         self.allow_loopback = bool(allow_loopback)
         self.allowed_loopback_ports = _normalize_loopback_ports(allowed_loopback_ports)
         self._validator = validator
 
-    def _resolve_pinned_ips(self, req: urllib.request.Request) -> List[str]:
+    def _resolve_pinned_ips(self, req: urllib.request.Request) -> list[str]:
         pinned = _get_pinned_ips(req)
         if pinned:
             return pinned
@@ -567,8 +568,8 @@ class PinnedHTTPHandler(_PinnedHandlerMixin, urllib.request.HTTPHandler):
         *,
         allow_private: bool = False,
         allow_loopback: bool = False,
-        allowed_loopback_ports: Optional[Iterable[int]] = None,
-        validator: Optional[Callable[..., Any]] = None,
+        allowed_loopback_ports: Iterable[int] | None = None,
+        validator: Callable[..., Any] | None = None,
     ) -> None:
         super().__init__(debuglevel=debuglevel)
         self._init_pinned_policy(
@@ -592,14 +593,14 @@ class PinnedHTTPSHandler(_PinnedHandlerMixin, urllib.request.HTTPSHandler):
 
     def __init__(
         self,
-        debuglevel: Optional[int] = None,
-        context: Optional[ssl.SSLContext] = None,
-        check_hostname: Optional[bool] = None,
+        debuglevel: int | None = None,
+        context: ssl.SSLContext | None = None,
+        check_hostname: bool | None = None,
         *,
         allow_private: bool = False,
         allow_loopback: bool = False,
-        allowed_loopback_ports: Optional[Iterable[int]] = None,
-        validator: Optional[Callable[..., Any]] = None,
+        allowed_loopback_ports: Iterable[int] | None = None,
+        validator: Callable[..., Any] | None = None,
     ) -> None:
         if debuglevel is None:
             super().__init__(context=context, check_hostname=check_hostname)
@@ -628,7 +629,7 @@ def _call_validator(
     url: str,
     allow_private: bool = False,
     allow_loopback: bool = False,
-    allowed_loopback_ports: Optional[Iterable[int]] = None,
+    allowed_loopback_ports: Iterable[int] | None = None,
 ) -> Any:
     """Invoke URL validator while preserving compatibility with 2-arg test mocks."""
     if allow_loopback:
@@ -657,12 +658,12 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(
         self,
         allow_private: bool = False,
-        max_redirections: Optional[int] = None,
+        max_redirections: int | None = None,
         strip_auth_on_cross_origin: bool = True,
         allow_cross_origin: bool = True,
         allow_loopback: bool = False,
-        validator: Optional[Callable[..., Any]] = None,
-        allowed_loopback_ports: Optional[Iterable[int]] = None,
+        validator: Callable[..., Any] | None = None,
+        allowed_loopback_ports: Iterable[int] | None = None,
     ) -> None:
         self.allow_private = bool(allow_private)
         effective_max = (
@@ -678,7 +679,7 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
     def _resolve_validator(self) -> Callable[..., Any]:
         return self._validator or validate_url
 
-    def _validate_target(self, url: str) -> Optional[List[str]]:
+    def _validate_target(self, url: str) -> list[str] | None:
         if not is_internet_enabled() and not (
             self.allow_loopback and is_loopback_url(url)
         ):
@@ -696,8 +697,8 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
 
     def _should_strip_headers(
         self,
-        orig_origin: Tuple[str, str, int],
-        next_origin: Tuple[str, str, int],
+        orig_origin: tuple[str, str, int],
+        next_origin: tuple[str, str, int],
     ) -> bool:
         return self.strip_auth_on_cross_origin and orig_origin != next_origin
 
@@ -730,11 +731,11 @@ def build_safe_opener(
     strip_auth_on_cross_origin: bool = True,
     allow_cross_origin: bool = True,
     allow_loopback: bool = False,
-    validator: Optional[Callable[..., Any]] = None,
+    validator: Callable[..., Any] | None = None,
     *,
-    allowed_loopback_ports: Optional[Iterable[int]] = None,
-    redirect_handler: Optional[urllib.request.BaseHandler] = None,
-    extra_handlers: Tuple[urllib.request.BaseHandler, ...] = (),
+    allowed_loopback_ports: Iterable[int] | None = None,
+    redirect_handler: urllib.request.BaseHandler | None = None,
+    extra_handlers: tuple[urllib.request.BaseHandler, ...] = (),
 ) -> urllib.request.OpenerDirector:
     """Build a proxy-free urllib OpenerDirector with GuardedRedirectHandler enforcing net_guard on every hop."""
     loopback_ports = _normalize_loopback_ports(allowed_loopback_ports)
@@ -777,7 +778,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise UrlRejected("HTTP redirects are not permitted on this endpoint")
 
 
-def read_bounded(resp: Any, max_bytes: int) -> Tuple[bytes, bool]:
+def read_bounded(resp: Any, max_bytes: int) -> tuple[bytes, bool]:
     """Read up to max_bytes from resp while remaining compatible with zero-arg test mocks."""
     try:
         raw = resp.read(max_bytes + 1)
@@ -796,13 +797,13 @@ def guarded_urlopen(
     timeout: float = 15.0,
     allow_private: bool = False,
     allow_redirects: bool = True,
-    redirect_allow_private: Optional[bool] = None,
+    redirect_allow_private: bool | None = None,
     allow_loopback: bool = False,
-    validator: Optional[Callable[..., Any]] = None,
-    opener: Optional[urllib.request.OpenerDirector] = None,
+    validator: Callable[..., Any] | None = None,
+    opener: urllib.request.OpenerDirector | None = None,
     *,
     redirect_allow_loopback: bool = False,
-    allowed_loopback_ports: Optional[Iterable[int]] = None,
+    allowed_loopback_ports: Iterable[int] | None = None,
 ) -> Any:
     """Enforce offline air-gap + net_guard validation + IP pinning before opening, preserving mocked urlopen."""
     loopback_ports = _normalize_loopback_ports(allowed_loopback_ports)

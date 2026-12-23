@@ -18,7 +18,7 @@ import secrets
 import time
 import tracemalloc
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -40,10 +40,10 @@ class PurgeReport:
     bytes_wiped: int = 0
     all_zeroed: bool = True  # every buffer verified all-zero before release
     gc_collected: int = 0
-    rss_delta_bytes: Optional[int] = (
+    rss_delta_bytes: int | None = (
         None  # process RSS after - before (noisy, informational)
     )
-    py_alloc_delta_bytes: Optional[int] = (
+    py_alloc_delta_bytes: int | None = (
         None  # tracemalloc delta (only when tracing is active)
     )
 
@@ -54,8 +54,8 @@ class AgentExecutionResult:
     user_query: str
     synthesized_output: str
     hardware_tier: str
-    telemetry_summary: Dict[str, Any]
-    ingested_sources: List[str]
+    telemetry_summary: dict[str, Any]
+    ingested_sources: list[str]
     peak_ephemeral_bytes: int
     memory_purged_successfully: bool
     execution_time_sec: float
@@ -69,9 +69,9 @@ class AgentExecutionResult:
 class StatelessAgentCore:
     def __init__(
         self,
-        telemetry: Optional[HardwareTelemetry] = None,
-        network: Optional[NetworkPipeline] = None,
-        reasoner: Optional[Reasoner] = None,
+        telemetry: HardwareTelemetry | None = None,
+        network: NetworkPipeline | None = None,
+        reasoner: Reasoner | None = None,
         lang: str = "en",
     ):
         self.telemetry = telemetry or HardwareTelemetry()
@@ -80,15 +80,15 @@ class StatelessAgentCore:
         self.lang = lang
 
     def execute_task(
-        self, query: str, topic_hint: Optional[str] = None
+        self, query: str, topic_hint: str | None = None
     ) -> AgentExecutionResult:
         """Runs one stateless cycle. The purge runs in `finally`, so it also runs when a step raises."""
         t0 = time.perf_counter()
         rss0 = rss_bytes()
         tm0 = tracemalloc.get_traced_memory()[0] if tracemalloc.is_tracing() else None
 
-        buffers: Dict[str, SecureBuffer] = {}
-        sources: List[str] = []
+        buffers: dict[str, SecureBuffer] = {}
+        sources: list[str] = []
         status, note, error, output = "SUCCESS", "", "", ""
         peak = 0
         tainted = False
@@ -170,7 +170,7 @@ class StatelessAgentCore:
     # ---------------------------------------------------------------- internals
     @staticmethod
     def _purge(
-        buffers: Dict[str, SecureBuffer], rss0: Optional[int], tm0: Optional[int]
+        buffers: dict[str, SecureBuffer], rss0: int | None, tm0: int | None
     ) -> PurgeReport:
         rep = PurgeReport()
         for buf in buffers.values():
@@ -187,7 +187,7 @@ class StatelessAgentCore:
         return rep
 
     @staticmethod
-    def _extract_topic_intent(query: str) -> Optional[str]:
+    def _extract_topic_intent(query: str) -> str | None:
         """Intent extractor: only a leading trigger phrase counts, original casing is preserved."""
         m = _TRIGGER.match(query)
         if m and len(m.group(1).strip()) > 2:

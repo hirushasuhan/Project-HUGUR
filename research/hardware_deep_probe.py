@@ -21,8 +21,9 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 try:
     from research import hardware_telemetry, ingest, memory_probe
@@ -38,21 +39,21 @@ _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
 MiB = 1024 * 1024
 
 _STATIC_HW_LOCK = threading.Lock()
-_STATIC_HW_CACHE: Optional[Dict[str, Any]] = None
+_STATIC_HW_CACHE: dict[str, Any] | None = None
 _STATIC_HW_TS: float = 0.0
 _STATIC_HW_TTL_SEC = 300.0
 
 _SMI_CACHE_LOCK = threading.Lock()
-_SMI_CACHE: Optional[Dict[str, Any]] = None
+_SMI_CACHE: dict[str, Any] | None = None
 _SMI_CACHE_TS: float = 0.0
 _SMI_CACHE_TTL_SEC = 1.5
 
 _ROCM_SMI_CACHE_LOCK = threading.Lock()
-_ROCM_SMI_CACHE: Optional[Dict[str, Any]] = None
+_ROCM_SMI_CACHE: dict[str, Any] | None = None
 _ROCM_SMI_CACHE_TS: float = 0.0
 _ROCM_SMI_CACHE_TTL_SEC = 1.5
 
-_LINUX_TRUSTED_LIB_ROOTS: Tuple[Path, ...] = (
+_LINUX_TRUSTED_LIB_ROOTS: tuple[Path, ...] = (
     Path("/usr/lib"),
     Path("/usr/lib64"),
     Path("/lib"),
@@ -62,7 +63,7 @@ _LINUX_TRUSTED_LIB_ROOTS: Tuple[Path, ...] = (
     Path("/opt/rocm/lib"),
 )
 
-_LINUX_TRUSTED_BIN_ROOTS: Tuple[Path, ...] = (
+_LINUX_TRUSTED_BIN_ROOTS: tuple[Path, ...] = (
     Path("/usr/bin"),
     Path("/bin"),
     Path("/usr/local/bin"),
@@ -77,7 +78,7 @@ _NVML_DLL: Any = None
 _NVML_INITIALIZED: bool = False
 _NVML_LOAD_ERROR: str = ""
 
-_TRUSTED_LINUX_ROOTS: Tuple[Path, ...] = (
+_TRUSTED_LINUX_ROOTS: tuple[Path, ...] = (
     Path("/usr/lib"),
     Path("/usr/lib64"),
     Path("/usr/bin"),
@@ -85,7 +86,7 @@ _TRUSTED_LINUX_ROOTS: Tuple[Path, ...] = (
     Path("/lib"),
     Path("/lib64"),
 )
-_LINUX_NVML_CANDIDATES: Tuple[str, ...] = (
+_LINUX_NVML_CANDIDATES: tuple[str, ...] = (
     "/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1",
     "/usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1",
     "/usr/lib64/libnvidia-ml.so.1",
@@ -93,7 +94,7 @@ _LINUX_NVML_CANDIDATES: Tuple[str, ...] = (
     "/usr/local/nvidia/lib64/libnvidia-ml.so.1",
     "/usr/local/nvidia/lib/libnvidia-ml.so.1",
 )
-_LINUX_NVIDIA_SMI_CANDIDATES: Tuple[str, ...] = (
+_LINUX_NVIDIA_SMI_CANDIDATES: tuple[str, ...] = (
     "/usr/bin/nvidia-smi",
     "/usr/local/nvidia/bin/nvidia-smi",
     "/usr/local/bin/nvidia-smi",
@@ -172,8 +173,8 @@ class _NvmlProcessInfoV2(ctypes.Structure):
 
 
 def _resolve_pinned_system_dll(
-    filename: str, extra_dirs: Tuple[Path, ...] = ()
-) -> Optional[Path]:
+    filename: str, extra_dirs: tuple[Path, ...] = ()
+) -> Path | None:
     """Resolves a native DLL strictly from trusted Windows system/vendor locations (rejecting CWD/PATH)."""
     if sys.platform != "win32":
         return None
@@ -181,7 +182,7 @@ def _resolve_pinned_system_dll(
     if not clean_name or clean_name != str(filename):
         return None
     sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
-    candidates: List[Path] = [sys_root / "System32" / clean_name, *extra_dirs]
+    candidates: list[Path] = [sys_root / "System32" / clean_name, *extra_dirs]
     for cand in candidates:
         try:
             if cand.is_file() and not ingest._is_symlink_or_reparse(str(cand)):
@@ -197,7 +198,7 @@ def _resolve_trusted_linux_path(
     *,
     require_executable: bool = False,
     require_root_owner: bool = True,
-) -> Optional[Path]:
+) -> Path | None:
     """Resolves a Linux library or binary path (allowing package symlinks) strictly within trusted roots.
 
     Preserves T53 hardening by verifying the canonical target stays inside trusted system directories,
@@ -249,7 +250,7 @@ def _resolve_first_trusted_linux_path(
     *,
     require_executable: bool = False,
     require_root_owner: bool = True,
-) -> Optional[Path]:
+) -> Path | None:
     """Returns the first candidate passing `_resolve_trusted_linux_path`."""
     for cand in candidates:
         resolved = _resolve_trusted_linux_path(
@@ -263,7 +264,7 @@ def _resolve_first_trusted_linux_path(
     return None
 
 
-def _load_nvml_dll() -> Tuple[Optional[Any], str]:
+def _load_nvml_dll() -> tuple[Any | None, str]:
     """Safely loads NVIDIA NVML using System32-pinned (win32) or T53-safe root-owned (linux) paths (T53)."""
     global _NVML_DLL, _NVML_INITIALIZED, _NVML_LOAD_ERROR
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
@@ -330,9 +331,9 @@ def _sanitize_proc_name(raw_name: str) -> str:
     return ingest.defang_envelope_markers(base)[:64]
 
 
-def _query_cpu_isa_flags() -> Dict[str, bool]:
+def _query_cpu_isa_flags() -> dict[str, bool]:
     """Queries CPU SIMD instruction set availability (AVX2 / AVX512F / SSE3)."""
-    flags: Dict[str, bool] = {
+    flags: dict[str, bool] = {
         "sse2": False,
         "sse3": False,
         "avx": False,
@@ -386,9 +387,9 @@ def _query_cpu_isa_flags() -> Dict[str, bool]:
 
 def _discover_linux_drm_topology(
     drm_root: Path = Path("/sys/class/drm"),
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Discovers static Linux DRM GPU topology from /sys/class/drm/card*/device (cached)."""
-    adapters: List[Dict[str, Any]] = []
+    adapters: list[dict[str, Any]] = []
     if not drm_root.is_dir():
         return adapters
     try:
@@ -483,7 +484,7 @@ def _detect_linux_vulkan_present() -> bool:
     return False
 
 
-def _query_static_host_metadata() -> Dict[str, Any]:
+def _query_static_host_metadata() -> dict[str, Any]:
     """Cached static OS, CPU brand, core/thread counts & DXGI/DRM video adapter list."""
     global _STATIC_HW_CACHE, _STATIC_HW_TS
     now = time.time()
@@ -492,7 +493,7 @@ def _query_static_host_metadata() -> Dict[str, Any]:
             return dict(_STATIC_HW_CACHE)
 
     logical_cores = os.cpu_count() or 1
-    meta: Dict[str, Any] = {
+    meta: dict[str, Any] = {
         "os": platform.platform(),
         "cpu_name": platform.processor() or "Multi-Core Processor",
         "physical_cores": max(1, logical_cores // 2)
@@ -562,7 +563,7 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                     raw_gpus = parsed.get("gpus") or []
                     if isinstance(raw_gpus, dict):
                         raw_gpus = [raw_gpus]
-                    adapters: List[Dict[str, Any]] = []
+                    adapters: list[dict[str, Any]] = []
                     for g in raw_gpus:
                         if not isinstance(g, dict):
                             continue
@@ -623,11 +624,11 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                 encoding="utf-8", errors="replace"
             )
             model_name = ""
-            cpu_mhz_max: Optional[float] = None
+            cpu_mhz_max: float | None = None
             core_pairs = set()
-            cur_phys: Optional[str] = None
-            cur_core: Optional[str] = None
-            reported_cpu_cores: Optional[int] = None
+            cur_phys: str | None = None
+            cur_core: str | None = None
+            reported_cpu_cores: int | None = None
             for raw_line in cpuinfo_text.splitlines():
                 line = raw_line.strip()
                 if not line:
@@ -700,7 +701,7 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                         .strip()
                         .upper()
                     )
-                    kb_val: Optional[int] = None
+                    kb_val: int | None = None
                     if sz_txt.endswith("K") and sz_txt[:-1].isdigit():
                         kb_val = int(sz_txt[:-1])
                     elif sz_txt.endswith("M") and sz_txt[:-1].isdigit():
@@ -740,7 +741,7 @@ def _query_static_host_metadata() -> Dict[str, Any]:
                     "0x1002": ("amd", "AMD Radeon Graphics Adapter"),
                     "0x8086": ("intel", "Intel Graphics Adapter"),
                 }
-                adapters_linux: List[Dict[str, Any]] = []
+                adapters_linux: list[dict[str, Any]] = []
                 for card_dir in sorted(drm_root.glob("card*")):
                     if "-" in card_dir.name or not card_dir.name[4:].isdigit():
                         continue
@@ -802,12 +803,12 @@ def _query_static_host_metadata() -> Dict[str, Any]:
     return meta
 
 
-def read_memory_commit_info() -> Dict[str, Any]:
+def read_memory_commit_info() -> dict[str, Any]:
     """Reads OS physical RAM, Windows CommitTotal/CommitLimit, pagefile, and kernel pool usage."""
     ram_stats = (
         memory_probe.get_windows_ram_stats() if sys.platform == "win32" else None
     )
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "available": False,
         "source": "unavailable",
         "total_phys_mb": None,
@@ -880,7 +881,7 @@ def read_memory_commit_info() -> Dict[str, Any]:
             pass
     elif sys.platform.startswith("linux"):
         try:
-            info: Dict[str, int] = {}
+            info: dict[str, int] = {}
             for line in (
                 Path("/proc/meminfo")
                 .read_text(encoding="ascii", errors="ignore")
@@ -936,7 +937,7 @@ def read_memory_commit_info() -> Dict[str, Any]:
     return out
 
 
-def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
+def _query_gpus_via_nvml() -> dict[str, Any] | None:
     lib, err = _load_nvml_dll()
     if lib is None:
         return None
@@ -952,7 +953,7 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
     except Exception:
         return None
 
-    devices: List[Dict[str, Any]] = []
+    devices: list[dict[str, Any]] = []
     for idx in range(min(int(count.value), 8)):
         handle = ctypes.c_void_p()
         if lib.nvmlDeviceGetHandleByIndex_v2(idx, ctypes.byref(handle)) != 0:
@@ -1023,7 +1024,7 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
         ):
             cuda_cc = f"{cc_maj.value}.{cc_min.value}"
 
-        throttles: List[str] = []
+        throttles: list[str] = []
         th_bits = ctypes.c_ulonglong(0)
         if (
             hasattr(lib, "nvmlDeviceGetCurrentClocksThrottleReasons")
@@ -1037,7 +1038,7 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
                     throttles.append(label)
 
         # Compute PIDs holding VRAM (pid + safe basename + MB only, never command line)
-        gpu_procs: List[Dict[str, Any]] = []
+        gpu_procs: list[dict[str, Any]] = []
         proc_v3 = getattr(lib, "nvmlDeviceGetComputeRunningProcesses_v3", None)
         proc_v2 = getattr(lib, "nvmlDeviceGetComputeRunningProcesses_v2", None)
         proc_v1 = getattr(lib, "nvmlDeviceGetComputeRunningProcesses", None)
@@ -1089,7 +1090,7 @@ def _query_gpus_via_nvml() -> Optional[Dict[str, Any]]:
     return {"available": bool(devices), "source": source, "gpus": devices}
 
 
-def _query_gpu_vram_via_nvml() -> Optional[Dict[str, Any]]:
+def _query_gpu_vram_via_nvml() -> dict[str, Any] | None:
     """Lightweight memory-only NVML probe (device count + nvmlDeviceGetMemoryInfo only).
 
     Avoids utilization, thermal, power, clock, throttle, and per-PID process
@@ -1110,7 +1111,7 @@ def _query_gpu_vram_via_nvml() -> Optional[Dict[str, Any]]:
     except Exception:
         return None
 
-    devices: List[Dict[str, Any]] = []
+    devices: list[dict[str, Any]] = []
     for idx in range(min(int(count.value), 8)):
         handle = ctypes.c_void_p()
         if lib.nvmlDeviceGetHandleByIndex_v2(idx, ctypes.byref(handle)) != 0:
@@ -1146,14 +1147,14 @@ def _lookup_process_basename(pid: int, nvml_lib: Any = None) -> str:
     return f"pid-{pid}"
 
 
-def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
+def _query_gpus_via_nvidia_smi() -> dict[str, Any] | None:
     global _SMI_CACHE, _SMI_CACHE_TS
     now = time.monotonic()
     with _SMI_CACHE_LOCK:
         if _SMI_CACHE is not None and (now - _SMI_CACHE_TS) < _SMI_CACHE_TTL_SEC:
             return dict(_SMI_CACHE)
 
-    smi_path: Optional[Path] = None
+    smi_path: Path | None = None
     if sys.platform == "win32":
         prog = Path(
             os.environ.get("ProgramW6432")
@@ -1204,7 +1205,7 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
 
-        def _num(s: str) -> Optional[float]:
+        def _num(s: str) -> float | None:
             val = s.strip()
             if not val or val.lower() in ("n/a", "[n/a]", "[not supported]", "unknown"):
                 return None
@@ -1213,7 +1214,7 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
             except ValueError:
                 return None
 
-        gpus: List[Dict[str, Any]] = []
+        gpus: list[dict[str, Any]] = []
         for line in proc.stdout.strip().splitlines():
             cols = [c.strip() for c in line.split(",")]
             if len(cols) < 5:
@@ -1250,8 +1251,8 @@ def _query_gpus_via_nvidia_smi() -> Optional[Dict[str, Any]]:
 
 
 def _extract_max_nvidia_vram_metrics(
-    probe_res: Optional[Dict[str, Any]],
-) -> Optional[Dict[str, Any]]:
+    probe_res: dict[str, Any] | None,
+) -> dict[str, Any] | None:
     """Extracts total, used, free VRAM (MB), and utilization percentage for the largest NVIDIA GPU."""
     if not isinstance(probe_res, dict):
         return None
@@ -1259,7 +1260,7 @@ def _extract_max_nvidia_vram_metrics(
     if not isinstance(gpus, list):
         return None
 
-    def _opt_nonneg_float(raw: Any) -> Optional[float]:
+    def _opt_nonneg_float(raw: Any) -> float | None:
         if raw is None or isinstance(raw, bool):
             return None
         try:
@@ -1270,7 +1271,7 @@ def _extract_max_nvidia_vram_metrics(
             return parsed
         return None
 
-    best: Optional[Dict[str, Any]] = None
+    best: dict[str, Any] | None = None
     for gpu in gpus:
         if not isinstance(gpu, dict):
             continue
@@ -1296,7 +1297,7 @@ def _extract_max_nvidia_vram_metrics(
             if used_mb is not None
             else 0.0
         )
-        cand: Dict[str, Any] = {
+        cand: dict[str, Any] = {
             "vram_total_mb": total_mb,
             "vram_used_mb": used_mb,
             "vram_free_mb": free_mb,
@@ -1310,7 +1311,7 @@ def _extract_max_nvidia_vram_metrics(
 _ORIG_QUERY_GPUS_VIA_NVML = _query_gpus_via_nvml
 
 
-def probe_nvidia_vram_metrics() -> Optional[Dict[str, Any]]:
+def probe_nvidia_vram_metrics() -> dict[str, Any] | None:
     """Queries NVML (memory-only) then cached/hardened nvidia-smi for the largest NVIDIA GPU's VRAM metrics."""
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return None
@@ -1331,7 +1332,7 @@ def probe_nvidia_vram_metrics() -> Optional[Dict[str, Any]]:
     return _extract_max_nvidia_vram_metrics(smi_res)
 
 
-def _read_int_file(path: Path) -> Optional[int]:
+def _read_int_file(path: Path) -> int | None:
     try:
         raw = path.read_text(encoding="ascii", errors="ignore").strip()
         return int(raw) if raw else None
@@ -1340,12 +1341,12 @@ def _read_int_file(path: Path) -> Optional[int]:
 
 
 def _query_amd_gpus_via_sysfs(
-    drm_adapters: Sequence[Dict[str, Any]], vulkan_present: bool = False
-) -> List[Dict[str, Any]]:
+    drm_adapters: Sequence[dict[str, Any]], vulkan_present: bool = False
+) -> list[dict[str, Any]]:
     """Reads live AMD GPU VRAM, utilization, temperature, and power from amdgpu sysfs."""
     rocm_present = Path("/dev/kfd").exists() or Path("/opt/rocm").is_dir()
     backend = "rocm" if rocm_present else ("vulkan" if vulkan_present else "drm")
-    gpus: List[Dict[str, Any]] = []
+    gpus: list[dict[str, Any]] = []
 
     for idx, adapter in enumerate(drm_adapters):
         if adapter.get("vendor") != "amd":
@@ -1367,8 +1368,8 @@ def _query_amd_gpus_via_sysfs(
         )
 
         busy_pct = _read_int_file(dev_dir / "gpu_busy_percent")
-        temp_c: Optional[int] = None
-        power_w: Optional[float] = None
+        temp_c: int | None = None
+        power_w: float | None = None
         hwmon_root = dev_dir / "hwmon"
         if hwmon_root.is_dir():
             try:
@@ -1410,7 +1411,7 @@ def _query_amd_gpus_via_sysfs(
     return gpus
 
 
-def _query_amd_gpus_via_rocm_smi() -> Optional[Dict[str, Any]]:
+def _query_amd_gpus_via_rocm_smi() -> dict[str, Any] | None:
     """Fallback AMD ROCm telemetry via T53-pinned rocm-smi --json (cached 1.5s)."""
     global _ROCM_SMI_CACHE, _ROCM_SMI_CACHE_TS
     now = time.time()
@@ -1451,13 +1452,13 @@ def _query_amd_gpus_via_rocm_smi() -> Optional[Dict[str, Any]]:
         if not isinstance(parsed, dict):
             return None
 
-        def _fnum(v: Any) -> Optional[float]:
+        def _fnum(v: Any) -> float | None:
             try:
                 return float(str(v).strip().rstrip("%"))
             except (TypeError, ValueError):
                 return None
 
-        gpus: List[Dict[str, Any]] = []
+        gpus: list[dict[str, Any]] = []
         for idx, (card_key, info) in enumerate(sorted(parsed.items())):
             if not isinstance(info, dict):
                 continue
@@ -1516,18 +1517,18 @@ def _query_amd_gpus_via_rocm_smi() -> Optional[Dict[str, Any]]:
 
 
 def _query_intel_gpus_via_sysfs(
-    drm_adapters: Sequence[Dict[str, Any]], vulkan_present: bool = False
-) -> List[Dict[str, Any]]:
+    drm_adapters: Sequence[dict[str, Any]], vulkan_present: bool = False
+) -> list[dict[str, Any]]:
     """Reads Intel DRM/Vulkan GPU metadata (discrete Arc VRAM when exposed, or shared Vulkan)."""
     backend = "vulkan" if vulkan_present else "drm"
-    gpus: List[Dict[str, Any]] = []
+    gpus: list[dict[str, Any]] = []
     for idx, adapter in enumerate(drm_adapters):
         if adapter.get("vendor") != "intel":
             continue
         dev_dir = Path(str(adapter.get("device_dir") or ""))
-        vram_tot: Optional[float] = None
-        vram_used: Optional[float] = None
-        vram_free: Optional[float] = None
+        vram_tot: float | None = None
+        vram_used: float | None = None
+        vram_free: float | None = None
         if dev_dir.is_dir():
             tot_b = _read_int_file(dev_dir / "mem_info_vram_total")
             if tot_b is None or tot_b <= 0:
@@ -1565,14 +1566,14 @@ def _query_intel_gpus_via_sysfs(
     return gpus
 
 
-def _probe_gpus_linux() -> Dict[str, Any]:
+def _probe_gpus_linux() -> dict[str, Any]:
     """Linux multi-vendor GPU probe backend: NVIDIA (NVML/nvidia-smi), AMD (sysfs/rocm-smi), Intel (DRM/Vulkan)."""
     static_meta = _query_static_host_metadata()
     drm_adapters = static_meta.get("drm_adapters") or []
     vulkan_present = bool(static_meta.get("vulkan_present"))
 
-    all_gpus: List[Dict[str, Any]] = []
-    sources: List[str] = []
+    all_gpus: list[dict[str, Any]] = []
+    sources: list[str] = []
 
     # 1. NVIDIA via T53-safe NVML or nvidia-smi
     nvml_res = _query_gpus_via_nvml()
@@ -1636,7 +1637,7 @@ def _probe_gpus_linux() -> Dict[str, Any]:
     }
 
 
-def _probe_gpus_win32() -> Dict[str, Any]:
+def _probe_gpus_win32() -> dict[str, Any]:
     """Windows GPU probe backend: System32-pinned NVML -> nvidia-smi -> DXGI/Vulkan metadata."""
     nvml_res = _query_gpus_via_nvml()
     if nvml_res and nvml_res.get("gpus"):
@@ -1677,14 +1678,14 @@ def _probe_gpus_win32() -> Dict[str, Any]:
     }
 
 
-def probe_gpus() -> Dict[str, Any]:
+def probe_gpus() -> dict[str, Any]:
     """Dispatches GPU telemetry probing to the active OS backend (`win32` or `linux`)."""
     if sys.platform.startswith("linux"):
         return _probe_gpus_linux()
     return _probe_gpus_win32()
 
 
-def _read_storage_stats(target_path: Optional[str] = None) -> Dict[str, Any]:
+def _read_storage_stats(target_path: str | None = None) -> dict[str, Any]:
     root = target_path or ("C:\\" if sys.platform == "win32" else "/")
     try:
         tot, used, free = shutil.disk_usage(root)
@@ -1699,8 +1700,8 @@ def _read_storage_stats(target_path: Optional[str] = None) -> Dict[str, Any]:
 
 
 _TELEMETRY_LOCK = threading.Lock()
-_PERSISTENT_TELEMETRY: Optional[Any] = None
-_PERSISTENT_TELEMETRY_KEY: Optional[Tuple[str, Any]] = None
+_PERSISTENT_TELEMETRY: Any | None = None
+_PERSISTENT_TELEMETRY_KEY: tuple[str, Any] | None = None
 
 
 def _get_persistent_telemetry(cpu_sample_ms: int) -> Any:
@@ -1718,8 +1719,8 @@ def _get_persistent_telemetry(cpu_sample_ms: int) -> Any:
 
 
 def get_deep_hardware_snapshot(
-    cpu_sample_ms: int = 20, storage_path: Optional[str] = None
-) -> Dict[str, Any]:
+    cpu_sample_ms: int = 20, storage_path: str | None = None
+) -> dict[str, Any]:
     """Returns full deep hardware snapshot combining Kernel32/PSAPI, CPU ISA, NVML/DXGI GPUs, and Tier Budget."""
     telemetry = _get_persistent_telemetry(cpu_sample_ms=cpu_sample_ms)
     with _TELEMETRY_LOCK:
@@ -1740,7 +1741,7 @@ def get_deep_hardware_snapshot(
             vram_spillover_risk = True
 
     is_win = sys.platform == "win32"
-    advisories: List[str] = []
+    advisories: list[str] = []
     mem_source = str(mem_commit.get("source") or "")
     commit_pct = mem_commit.get("commit_pct")
     if mem_source == "linux-procfs":

@@ -30,7 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -56,7 +56,7 @@ OLLAMA_NETWORK_VARS = {
 }
 
 
-def get_service_environment() -> Dict[str, str]:
+def get_service_environment() -> dict[str, str]:
     """
     Constructs a sanitized environment for the child Ollama daemon (Findings DS & EB).
     Forces OLLAMA_HOST to 127.0.0.1:11434 (loopback-only).
@@ -75,13 +75,13 @@ def get_service_environment() -> Dict[str, str]:
     return clean_env
 
 
-_LINUX_OLLAMA_CANDIDATES: Tuple[str, ...] = (
+_LINUX_OLLAMA_CANDIDATES: tuple[str, ...] = (
     "/usr/local/bin/ollama",
     "/usr/bin/ollama",
     "/opt/ollama/bin/ollama",
 )
 
-_LINUX_TRUSTED_BIN_ROOTS: Tuple[str, ...] = (
+_LINUX_TRUSTED_BIN_ROOTS: tuple[str, ...] = (
     "/usr/local/bin",
     "/usr/bin",
     "/bin",
@@ -113,7 +113,7 @@ def _get_linux_portal():
             return linux_portal
 
 
-def _get_linux_systemctl_path() -> Optional[Path]:
+def _get_linux_systemctl_path() -> Path | None:
     linux_portal = _get_linux_portal()
     return linux_portal.resolve_trusted_linux_binary_candidates(
         ("/usr/bin/systemctl", "/bin/systemctl"),
@@ -132,7 +132,7 @@ def is_systemd_available() -> bool:
 
 def _query_systemd_unit_props(
     unit_name: str, user_scope: bool = False, timeout: float = 2.0
-) -> Optional[Dict[str, str]]:
+) -> dict[str, str] | None:
     """Queries org.freedesktop.systemd1 unit properties via trusted systemctl."""
     systemctl = _get_linux_systemctl_path()
     if systemctl is None:
@@ -158,7 +158,7 @@ def _query_systemd_unit_props(
         )
         if proc.returncode != 0 and not proc.stdout.strip():
             return None
-        props: Dict[str, str] = {}
+        props: dict[str, str] = {}
         for line in proc.stdout.splitlines():
             k, sep, v = line.partition("=")
             if sep:
@@ -168,7 +168,7 @@ def _query_systemd_unit_props(
         return None
 
 
-def build_systemd_dropin_remediation(models_path: str) -> Dict[str, Any]:
+def build_systemd_dropin_remediation(models_path: str) -> dict[str, Any]:
     """Builds a structured, copyable systemd drop-in snippet for root-owned ollama.service."""
     clean_path = str(Path(models_path).resolve())
     if any(ord(c) < 32 for c in clean_path) or "\n" in clean_path or "\r" in clean_path:
@@ -238,7 +238,7 @@ def get_official_ollama_path() -> Path:
     return Path(local_app_data) / "Programs" / "Ollama" / "ollama.exe"
 
 
-def get_ollama_consent_mode(config_dir: Optional[str | Path] = None) -> str:
+def get_ollama_consent_mode(config_dir: str | Path | None = None) -> str:
     """
     Returns user consent mode from ~/.pai/config.json.
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
@@ -256,7 +256,7 @@ def get_ollama_consent_mode(config_dir: Optional[str | Path] = None) -> str:
     return DEFAULT_CONSENT_MODE
 
 
-def set_ollama_consent_mode(mode: str, config_dir: Optional[str | Path] = None) -> None:
+def set_ollama_consent_mode(mode: str, config_dir: str | Path | None = None) -> None:
     """
     Persists user consent mode to ~/.pai/config.json.
     """
@@ -311,22 +311,22 @@ def ollama_loopback_request(
     path: str,
     *,
     method: str = "GET",
-    payload: Optional[Dict[str, Any]] = None,
+    payload: dict[str, Any] | None = None,
     timeout: float = 1.5,
-    headers: Optional[Dict[str, str]] = None,
+    headers: dict[str, str] | None = None,
     max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Sends a loopback-only JSON HTTP request to Ollama, bypassing system proxies
     via ProxyHandler({}) (Finding CH) and capping response reads at max_bytes (1 MiB default).
     """
     base = validate_ollama_loopback_endpoint(endpoint)
     url = f"{base}/{path.lstrip('/')}"
-    req_headers: Dict[str, str] = {"User-Agent": "PAI-ServiceManager/1.0"}
+    req_headers: dict[str, str] = {"User-Agent": "PAI-ServiceManager/1.0"}
     if headers:
         req_headers.update(headers)
 
-    data: Optional[bytes] = None
+    data: bytes | None = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
@@ -352,7 +352,7 @@ def probe_ollama_endpoint(
     *,
     path: str = "/api/tags",
     timeout: float = 1.0,
-    headers: Optional[Dict[str, str]] = None,
+    headers: dict[str, str] | None = None,
     max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
 ) -> bool:
     """
@@ -361,7 +361,7 @@ def probe_ollama_endpoint(
     """
     base = validate_ollama_loopback_endpoint(endpoint)
     url = f"{base}/{path.lstrip('/')}"
-    req_headers: Dict[str, str] = {"User-Agent": "PAI-ServiceManager/1.0"}
+    req_headers: dict[str, str] = {"User-Agent": "PAI-ServiceManager/1.0"}
     if headers:
         req_headers.update(headers)
     try:
@@ -377,9 +377,9 @@ def fetch_ollama_version(
     endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
     *,
     timeout: float = 1.0,
-    headers: Optional[Dict[str, str]] = None,
+    headers: dict[str, str] | None = None,
     max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Queries loopback Ollama GET /api/version with proxy bypass and bounded read."""
     return ollama_loopback_request(
         endpoint,
@@ -395,9 +395,9 @@ def fetch_ollama_tags(
     endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
     *,
     timeout: float = 1.5,
-    headers: Optional[Dict[str, str]] = None,
+    headers: dict[str, str] | None = None,
     max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Queries loopback Ollama GET /api/tags with proxy bypass and bounded read."""
     return ollama_loopback_request(
         endpoint,
@@ -413,9 +413,9 @@ def fetch_ollama_ps(
     endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
     *,
     timeout: float = 1.0,
-    headers: Optional[Dict[str, str]] = None,
+    headers: dict[str, str] | None = None,
     max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Queries loopback Ollama GET /api/ps with proxy bypass and bounded read."""
     return ollama_loopback_request(
         endpoint,
@@ -432,7 +432,7 @@ def evict_ollama_model(
     endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
     *,
     timeout: float = 5.0,
-    headers: Optional[Dict[str, str]] = None,
+    headers: dict[str, str] | None = None,
     max_bytes: int = OLLAMA_MAX_RESPONSE_BYTES,
 ) -> bool:
     """
@@ -457,14 +457,14 @@ class OllamaServiceManager:
     Tracks child PID so that ONLY instances spawned by PAI are terminated on exit.
     """
 
-    _global_instance: Optional["OllamaServiceManager"] = None
+    _global_instance: "OllamaServiceManager" | None = None
 
     def __init__(
         self,
         endpoint: str = OLLAMA_LOOPBACK_ENDPOINT,
-        config_dir: Optional[str | Path] = None,
-        executable_path: Optional[str | Path] = None,
-        verify_authenticode: Optional[bool] = None,
+        config_dir: str | Path | None = None,
+        executable_path: str | Path | None = None,
+        verify_authenticode: bool | None = None,
     ) -> None:
         self.endpoint = self._validate_loopback_endpoint(endpoint)
         self.config_dir = config_dir
@@ -474,8 +474,8 @@ class OllamaServiceManager:
             if verify_authenticode is None
             else bool(verify_authenticode)
         )
-        self.child_process: Optional[subprocess.Popen] = None
-        self.child_pid: Optional[int] = None
+        self.child_process: subprocess.Popen | None = None
+        self.child_pid: int | None = None
         self._atexit_registered = False
 
     @classmethod
@@ -496,7 +496,7 @@ class OllamaServiceManager:
         """
         return probe_ollama_endpoint(self.endpoint, path="/api/tags", timeout=timeout)
 
-    def get_target_executable(self) -> Optional[Path]:
+    def get_target_executable(self) -> Path | None:
         """
         Resolves the target Ollama executable path.
         CRITICAL: Never consults PATH (prevents PATH hijacking per ADR-014).
@@ -545,7 +545,7 @@ class OllamaServiceManager:
         except (EOFError, KeyboardInterrupt):
             return False
 
-    def inspect_linux_ollama_service(self) -> Dict[str, Any]:
+    def inspect_linux_ollama_service(self) -> dict[str, Any]:
         """Inspects Linux Ollama ownership across systemd (user & system units) and HUGUR child PID."""
         systemd_ok = is_systemd_available()
         running = self.is_running(timeout=0.8)
@@ -620,7 +620,7 @@ class OllamaServiceManager:
             "pid": None,
         }
 
-    def get_ownership_info(self) -> Dict[str, Any]:
+    def get_ownership_info(self) -> dict[str, Any]:
         """Cross-platform Ollama service ownership summary for /api/system/capabilities."""
         if sys.platform.startswith("linux"):
             return self.inspect_linux_ollama_service()
@@ -698,7 +698,7 @@ class OllamaServiceManager:
 
     def switch_model_storage(
         self, models_path: str, readiness_timeout: float = 10.0
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Switches OLLAMA_MODELS cleanly across HUGUR-managed daemons and Linux systemd units."""
         resolved = str(Path(models_path).resolve())
         os.environ["OLLAMA_MODELS"] = resolved
@@ -835,7 +835,7 @@ class OllamaServiceManager:
 
         # Step 4: Launch 'ollama serve' as child process (own POSIX process group on Linux)
         cmd = [str(target_exe), "serve"]
-        popen_kwargs: Dict[str, Any] = {
+        popen_kwargs: dict[str, Any] = {
             "env": get_service_environment(),
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
@@ -974,7 +974,7 @@ class OllamaServiceManager:
         self.child_process = None
         self.child_pid = None
 
-    def ensure_service_running(self) -> Tuple[bool, str]:
+    def ensure_service_running(self) -> tuple[bool, str]:
         """
         High-level lifecycle check for callers (e.g. pai chat or shell).
         If offline, evaluates consent and starts if approved.

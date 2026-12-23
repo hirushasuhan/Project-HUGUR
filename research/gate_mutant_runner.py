@@ -12,7 +12,7 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
@@ -23,7 +23,7 @@ from eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # noqa: E402
 from verify_loop import FrozenTestSuite, VerifyLoop  # noqa: E402
 
 
-def load_diag_jsonl(path: str) -> Dict[str, Dict[str, Any]]:
+def load_diag_jsonl(path: str) -> dict[str, dict[str, Any]]:
     records = {}
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -35,7 +35,7 @@ def load_diag_jsonl(path: str) -> Dict[str, Dict[str, Any]]:
     return records
 
 
-_TUNING_FALLBACK_SOLUTIONS: Dict[str, str] = {
+_TUNING_FALLBACK_SOLUTIONS: dict[str, str] = {
     "code_03": """
 def compact_number_formatter(n):
     sign = "-" if n < 0 else ""
@@ -201,9 +201,9 @@ def evaluate_simple_expression(expr: str) -> int:
 }
 
 
-def _load_task_prompts(is_singlish: bool = False) -> Dict[str, str]:
+def _load_task_prompts(is_singlish: bool = False) -> dict[str, str]:
     eval_dir = os.path.join(_DIR, "eval_sets")
-    prompts: Dict[str, str] = {}
+    prompts: dict[str, str] = {}
     files = ["coding_tasks.json", "coding_tasks_holdout.json"]
     if is_singlish:
         files = ["coding_tasks_singlish.json", "coding_tasks_holdout.json"]
@@ -218,11 +218,11 @@ def _load_task_prompts(is_singlish: bool = False) -> Dict[str, str]:
 
 def run_mutants_against_gate(
     diag_jsonl_path: str,
-    gate_off_jsonl_path: Optional[str] = None,
-    mutants_list: Optional[List[Dict[str, Any]]] = None,
+    gate_off_jsonl_path: str | None = None,
+    mutants_list: list[dict[str, Any]] | None = None,
     timeout_sec: float = 10.0,
     memory_mb: float = 512.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     if mutants_list is None:
         mutants_list = MUTANTS
 
@@ -235,7 +235,7 @@ def run_mutants_against_gate(
     task_prompts = _load_task_prompts(is_singlish=is_singlish)
 
     # 1. Collect known-good solutions to check test suite validity (discriminating power)
-    known_good_sols: Dict[str, str] = dict(_TUNING_FALLBACK_SOLUTIONS)
+    known_good_sols: dict[str, str] = dict(_TUNING_FALLBACK_SOLUTIONS)
     if gate_off_jsonl_path and os.path.exists(gate_off_jsonl_path):
         go_recs = load_diag_jsonl(gate_off_jsonl_path)
         for tid, r in go_recs.items():
@@ -250,8 +250,8 @@ def run_mutants_against_gate(
             known_good_sols[tid] = r["candidate_solution"]
 
     # 2. Check each task's generated test suite (with H1 canonical examples appended) against known-good solution
-    suite_validity: Dict[str, Dict[str, Any]] = {}
-    frozen_suites: Dict[str, FrozenTestSuite] = {}
+    suite_validity: dict[str, dict[str, Any]] = {}
+    frozen_suites: dict[str, FrozenTestSuite] = {}
     for tid, r in gated_recs.items():
         gt_tests = r.get("generated_test_code")
         if not gt_tests:
@@ -440,7 +440,7 @@ def run_mutants_against_gate(
     return summary
 
 
-def format_mutant_report(summary: Dict[str, Any]) -> str:
+def format_mutant_report(summary: dict[str, Any]) -> str:
     lines = []
     lines.append("### Gate-Level Mutant Benchmark Report\n")
     lines.append(f"- **Evidence Source**: `{summary['diag_jsonl_path']}`")

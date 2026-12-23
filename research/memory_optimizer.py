@@ -21,8 +21,9 @@ import sys
 import threading
 import time
 import weakref
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any
 
 try:
     from research import local_sidecars, memory_probe
@@ -48,7 +49,7 @@ VALID_EJECT_ENGINES = frozenset(
     {"", "all", "ollama", "llama.cpp", "sd.cpp", "stable-diffusion.cpp"}
 )
 CORESIDENCY_MIN_AVAIL_RAM_MB = 1500.0
-EMBEDDING_MODEL_TOKENS: Tuple[str, ...] = (
+EMBEDDING_MODEL_TOKENS: tuple[str, ...] = (
     "nomic-embed",
     "mxbai-embed",
     "all-minilm",
@@ -60,7 +61,7 @@ EMBEDDING_MODEL_TOKENS: Tuple[str, ...] = (
 )
 
 
-def is_embedding_model_name(model_name: Optional[str]) -> bool:
+def is_embedding_model_name(model_name: str | None) -> bool:
     """Return True if model_name matches a known local embedding model token."""
     low = (model_name or "").strip().lower()
     return bool(low and any(tok in low for tok in EMBEDDING_MODEL_TOKENS))
@@ -68,10 +69,10 @@ def is_embedding_model_name(model_name: Optional[str]) -> bool:
 
 def _read_linux_ram_stats(
     meminfo_path: Path = Path("/proc/meminfo"),
-) -> Optional[Dict[str, float]]:
+) -> dict[str, float] | None:
     """Parses Linux /proc/meminfo for physical RAM, load %, and swap availability."""
     try:
-        info: Dict[str, int] = {}
+        info: dict[str, int] = {}
         for line in meminfo_path.read_text(
             encoding="ascii", errors="ignore"
         ).splitlines():
@@ -101,7 +102,7 @@ def _read_linux_ram_stats(
         return None
 
 
-def get_host_ram_stats() -> Dict[str, float]:
+def get_host_ram_stats() -> dict[str, float]:
     """Reads live physical and swap/pagefile memory metrics cleanly across Windows and Linux."""
     if sys.platform == "win32":
         win_stats = memory_probe.get_windows_ram_stats()
@@ -155,7 +156,7 @@ def trim_own_and_sidecar_working_sets() -> int:
 _OLLAMA_PROBE_STATE = threading.local()
 
 
-def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, Any]]:
+def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> list[dict[str, Any]]:
     """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident models with per-model allocations."""
     try:
         data = fetch_ollama_ps(
@@ -164,7 +165,7 @@ def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, A
             headers={"User-Agent": "PAI-MemOpt/1.0"},
         )
         _OLLAMA_PROBE_STATE.online = True
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for m in data.get("models", []):
             if not isinstance(m, dict):
                 continue
@@ -216,7 +217,7 @@ def list_loaded_ollama_models_detailed(timeout: float = 1.2) -> List[Dict[str, A
         return []
 
 
-def list_loaded_ollama_models(timeout: float = 1.2) -> List[str]:
+def list_loaded_ollama_models(timeout: float = 1.2) -> list[str]:
     """Queries loopback Ollama `/api/ps` for currently VRAM/RAM-resident model names."""
     return [m["name"] for m in list_loaded_ollama_models_detailed(timeout=timeout)]
 
@@ -228,7 +229,7 @@ _ORIG_LIST_LOADED_OLLAMA_MODELS = list_loaded_ollama_models
 _DEFAULT_LIST_LOADED_OLLAMA_MODELS = list_loaded_ollama_models
 
 
-def _format_vram_stats_dict(stats: Dict[str, Any]) -> Dict[str, Any]:
+def _format_vram_stats_dict(stats: dict[str, Any]) -> dict[str, Any]:
     tot = stats.get("vram_total_mb")
     used = stats.get("vram_used_mb")
     free = stats.get("vram_free_mb")
@@ -246,9 +247,9 @@ def _format_vram_stats_dict(stats: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _probe_vram_metrics() -> Dict[str, Any]:
+def _probe_vram_metrics() -> dict[str, Any]:
     """Probes live NVIDIA VRAM metrics, honoring test overrides of any VRAM probe helper."""
-    empty: Dict[str, Any] = {
+    empty: dict[str, Any] = {
         "vram_total_mb": None,
         "vram_used_mb": None,
         "vram_free_mb": None,
@@ -280,7 +281,7 @@ def _probe_vram_metrics() -> Dict[str, Any]:
     return _format_vram_stats_dict(metrics) if isinstance(metrics, dict) else empty
 
 
-def _probe_ollama_loaded_details(timeout: float = 0.5) -> List[Dict[str, Any]]:
+def _probe_ollama_loaded_details(timeout: float = 0.5) -> list[dict[str, Any]]:
     """Probes resident Ollama models, honoring overrides of `list_loaded_ollama_models`."""
     if list_loaded_ollama_models is not _ORIG_LIST_LOADED_OLLAMA_MODELS:
         names = list_loaded_ollama_models(timeout=timeout)
@@ -336,14 +337,14 @@ def _model_names_match(a: str, b: str) -> bool:
 
 
 def evict_ollama_loaded_models(
-    except_model: Optional[str] = None,
-    only_model: Optional[str] = None,
-    target_model: Optional[str] = None,
+    except_model: str | None = None,
+    only_model: str | None = None,
+    target_model: str | None = None,
     timeout: float = 2.0,
-    except_models: Optional[Iterable[str]] = None,
+    except_models: Iterable[str] | None = None,
     preserve_embedding_models: bool = False,
     preserve_all_loaded: bool = False,
-) -> List[str]:
+) -> list[str]:
     """Evicts resident Ollama models from VRAM/RAM immediately using keep_alive=0.
 
     When `target_model` is provided, only that matching resident model is evicted.
@@ -364,7 +365,7 @@ def evict_ollama_loaded_models(
     loaded = list_loaded_ollama_models(timeout=1.0)
     except_clean = (except_model or "").strip()
 
-    preserved_names: List[str] = []
+    preserved_names: list[str] = []
     if except_clean:
         preserved_names.append(except_clean)
     if except_models:
@@ -406,7 +407,7 @@ def evict_ollama_loaded_models(
     if len(targets) == 1:
         return [targets[0]] if _evict_single_ollama_model(targets[0], timeout) else []
 
-    evicted: List[str] = []
+    evicted: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(
         max_workers=min(4, len(targets)),
         thread_name_prefix="pai-ollama-evict",
@@ -425,15 +426,15 @@ def eject_resident_model(
     model: str = "",
     engine: str = "ollama",
     eject_all: bool = False,
-    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
-) -> Dict[str, Any]:
+    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
+) -> dict[str, Any]:
     """Evicts a single resident model/engine or all resident local models without clearing unrelated state.
 
     Single-model eviction never stops unrelated sidecars or trims host RAM working sets.
     """
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
     eng = (engine or "ollama").strip().lower()
-    evicted_models: List[str] = []
+    evicted_models: list[str] = []
     stopped_llama = False
 
     if eject_all:
@@ -488,14 +489,14 @@ def _get_linux_top_external_memory_consumers(
     limit: int = 5,
     proc_root: Path = Path("/proc"),
     min_mb: float = 120.0,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Read-only Linux /proc/<pid>/comm + /proc/<pid>/statm survey (T53: never reads cmdline)."""
     try:
         page_size = os.sysconf("SC_PAGE_SIZE")
     except Exception:
         page_size = 4096
 
-    grouped: Dict[str, float] = {}
+    grouped: dict[str, float] = {}
     own_pid = os.getpid()
     try:
         entries = list(proc_root.iterdir())
@@ -540,7 +541,7 @@ def _get_linux_top_external_memory_consumers(
     return rows[: max(1, int(limit))]
 
 
-def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
+def get_top_external_memory_consumers(limit: int = 5) -> list[dict[str, Any]]:
     """Read-only survey of top non-system desktop apps for user advisory (no killing)."""
     if sys.platform.startswith("linux"):
         return _get_linux_top_external_memory_consumers(limit=limit)
@@ -578,15 +579,15 @@ def get_top_external_memory_consumers(limit: int = 5) -> List[Dict[str, Any]]:
 
 def prepare_memory_for_engine(
     target_engine: str,
-    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
     target_model: str = "",
     stop_all_sidecars: bool = False,
     include_post_telemetry: bool = True,
-    preserve_models: Optional[Iterable[str]] = None,
+    preserve_models: Iterable[str] | None = None,
     preserve_embedding_models: bool = False,
     allow_embedding_coresidency: bool = False,
-    auto_evict: Optional[bool] = None,
-) -> Dict[str, Any]:
+    auto_evict: bool | None = None,
+) -> dict[str, Any]:
     """Prepares host RAM + VRAM before launching heavy inference (`llama.cpp`, `sd.cpp`, `ollama`, `manual`).
 
     Co-residency (`preserve_models`, `preserve_embedding_models`, `allow_embedding_coresidency`)
@@ -597,7 +598,7 @@ def prepare_memory_for_engine(
     non-manual switch.
     """
     before = get_host_ram_stats()
-    actions: List[str] = []
+    actions: list[str] = []
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
 
     is_explicit_manual = bool(stop_all_sidecars or target_engine == "manual")
@@ -618,7 +619,7 @@ def prepare_memory_for_engine(
             effective_auto_evict = True
 
     auto_evict_skipped = False
-    evicted_ol: List[str] = []
+    evicted_ol: list[str] = []
     ollama_online = False
     stopped_llama = False
 
@@ -642,7 +643,7 @@ def prepare_memory_for_engine(
             and before["avail_ram_mb"] >= CORESIDENCY_MIN_AVAIL_RAM_MB
         )
 
-        evict_kwargs: Dict[str, Any] = {"except_model": except_model}
+        evict_kwargs: dict[str, Any] = {"except_model": except_model}
         if can_coreside:
             if preserve_models:
                 evict_kwargs["except_models"] = preserve_models
@@ -651,7 +652,7 @@ def prepare_memory_for_engine(
             if allow_embedding_coresidency:
                 evict_kwargs["preserve_all_loaded"] = True
 
-        def _run_ollama_evict() -> Tuple[List[str], bool]:
+        def _run_ollama_evict() -> tuple[list[str], bool]:
             _OLLAMA_PROBE_STATE.online = None
             evicted = evict_ollama_loaded_models(**evict_kwargs)
             return evicted, bool(getattr(_OLLAMA_PROBE_STATE, "online", False))
@@ -762,8 +763,8 @@ def _safe_future_result(fut: concurrent.futures.Future, default: Any) -> Any:
 def _build_engine_inventory(
     mgr: local_sidecars.SidecarRuntimeManager,
     llama_up: bool,
-    ollama_details: List[Dict[str, Any]],
-) -> Dict[str, Any]:
+    ollama_details: list[dict[str, Any]],
+) -> dict[str, Any]:
     """Assembles structured engine inventory, resident model list, and summary lists from probe results."""
     sd_proc = getattr(mgr, "_sd_proc", None)
     sd_up = bool(sd_proc is not None and getattr(sd_proc, "poll", lambda: 0)() is None)
@@ -771,7 +772,7 @@ def _build_engine_inventory(
         str(m["name"]) for m in ollama_details if isinstance(m, dict) and m.get("name")
     ]
 
-    resident_models: List[Dict[str, Any]] = []
+    resident_models: list[dict[str, Any]] = []
     for m in ollama_details:
         if isinstance(m, dict) and m.get("name"):
             resident_models.append(
@@ -799,8 +800,8 @@ def _build_engine_inventory(
             }
         )
 
-    active_engines: List[str] = []
-    engines: List[Dict[str, Any]] = []
+    active_engines: list[str] = []
+    engines: list[dict[str, Any]] = []
 
     if llama_up:
         active_engines.append("llama.cpp (Ternary Bonsai 2.5)")
@@ -889,8 +890,8 @@ def _build_engine_inventory(
 
 
 def _collect_engine_inventory(
-    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
-) -> Dict[str, Any]:
+    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
+) -> dict[str, Any]:
     """Collects live resident state across Ollama, llama.cpp, and sd.cpp engines."""
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
     llama_up = False
@@ -924,7 +925,7 @@ class RuntimeLifecycleManager:
         self._version: int = 1
         self._updated_at: float = time.time()
         self._probe_pool_lock = threading.Lock()
-        self._probe_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._probe_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._atexit_registered: bool = False
 
     def _get_probe_pool(self) -> concurrent.futures.ThreadPoolExecutor:
@@ -964,11 +965,11 @@ class RuntimeLifecycleManager:
         self,
         state: str,
         *,
-        active_model: Optional[str] = None,
-        active_engine: Optional[str] = None,
-        progress_pct: Optional[int] = None,
-        status_message: Optional[str] = None,
-        error: Optional[str] = None,
+        active_model: str | None = None,
+        active_engine: str | None = None,
+        progress_pct: int | None = None,
+        status_message: str | None = None,
+        error: str | None = None,
     ) -> int:
         if state not in RUNTIME_STATES:
             raise ValueError(f"Invalid runtime lifecycle state: {state!r}")
@@ -1076,7 +1077,7 @@ class RuntimeLifecycleManager:
                 error="",
             )
 
-    def mark_error(self, error: str, model_name: Optional[str] = None) -> int:
+    def mark_error(self, error: str, model_name: str | None = None) -> int:
         with self._lock:
             return self._transition_locked(
                 "ERROR",
@@ -1099,7 +1100,7 @@ class RuntimeLifecycleManager:
         with self._cond:
             self._cond.notify_all()
 
-    def get_lifecycle_dict(self) -> Dict[str, Any]:
+    def get_lifecycle_dict(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "state": self._state,
@@ -1114,9 +1115,9 @@ class RuntimeLifecycleManager:
 
     def get_snapshot(
         self,
-        sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+        sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
         include_top_apps: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Builds a complete live telemetry snapshot combining RAM, VRAM, engines, and lifecycle state."""
         ram = get_host_ram_stats()
         mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
@@ -1124,11 +1125,11 @@ class RuntimeLifecycleManager:
 
         def _submit_probes(
             pool: concurrent.futures.ThreadPoolExecutor,
-        ) -> Tuple[
+        ) -> tuple[
             concurrent.futures.Future,
-            Optional[concurrent.futures.Future],
+            concurrent.futures.Future | None,
             concurrent.futures.Future,
-            Optional[concurrent.futures.Future],
+            concurrent.futures.Future | None,
         ]:
             return (
                 pool.submit(_probe_vram_metrics),
@@ -1262,9 +1263,9 @@ def shutdown_default_probe_pool(wait: bool = False) -> None:
 def evict_engine(
     target_engine: str = "all",
     model_name: str = "",
-    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
-    lifecycle_mgr: Optional[RuntimeLifecycleManager] = None,
-) -> Dict[str, Any]:
+    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
+    lifecycle_mgr: RuntimeLifecycleManager | None = None,
+) -> dict[str, Any]:
     """Evicts a specific local engine/model or all local engines and emits lifecycle events."""
     engine_norm = (target_engine or "all").strip().lower()
     if engine_norm not in VALID_EJECT_ENGINES:
@@ -1275,8 +1276,8 @@ def evict_engine(
     mgr = sidecar_mgr or local_sidecars.SidecarRuntimeManager()
     lc = lifecycle_mgr or _DEFAULT_LIFECYCLE_MGR
     before_ram = get_host_ram_stats()
-    evicted: List[str] = []
-    actions: List[str] = []
+    evicted: list[str] = []
+    actions: list[str] = []
 
     lc.begin_evict(target_engine=engine_norm, model_name=model_name)
     try:
@@ -1351,9 +1352,9 @@ def evict_engine(
 
 
 def get_memory_optimizer_status(
-    sidecar_mgr: Optional[local_sidecars.SidecarRuntimeManager] = None,
+    sidecar_mgr: local_sidecars.SidecarRuntimeManager | None = None,
     include_top_apps: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Returns live RAM, VRAM, active resident engines, lifecycle state, and optional heavy-app advisory."""
     return _DEFAULT_LIFECYCLE_MGR.get_snapshot(
         sidecar_mgr=sidecar_mgr,

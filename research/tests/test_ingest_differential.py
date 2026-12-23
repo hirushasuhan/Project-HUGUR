@@ -19,7 +19,6 @@ import shutil
 import sys
 import tempfile
 import unittest
-from typing import List
 
 import _bootstrap  # noqa: F401
 import ingest
@@ -99,8 +98,8 @@ class IngestTreeGenerator:
 
     def populate_tree(
         self, root_dir: str, num_files: int = 40, max_nesting: int = 5
-    ) -> List[str]:
-        created_paths: List[str] = []
+    ) -> list[str]:
+        created_paths: list[str] = []
 
         # 1. Create a set of subdirectories with varied nesting
         subdirs = [root_dir]

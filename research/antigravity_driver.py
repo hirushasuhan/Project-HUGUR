@@ -17,8 +17,9 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 try:
     from research import ingest
@@ -46,9 +47,9 @@ except ModuleNotFoundError:
 
 def make_antigravity_broker(
     base_dir: Path,
-    confirm: Optional[Callable[[ToolRequest], bool]] = None,
-    max_calls: Optional[int] = None,
-    expires: Optional[float] = None,
+    confirm: Callable[[ToolRequest], bool] | None = None,
+    max_calls: int | None = None,
+    expires: float | None = None,
 ) -> ToolBroker:
     """Constructs a scoped ToolBroker governing Antigravity execution with Risk.DESTRUCTIVE."""
     root_real = os.path.realpath(os.path.abspath(str(base_dir)))
@@ -130,7 +131,7 @@ def _emit(stream: Any, msg: str) -> None:
         pass
 
 
-def find_antigravity_binaries() -> Tuple[Optional[str], Optional[str]]:
+def find_antigravity_binaries() -> tuple[str | None, str | None]:
     """Locate agy CLI and Antigravity IDE executables on host.
 
     Returns (agy_cli_path, ide_path).
@@ -177,7 +178,7 @@ def slugify_task_name(prompt: str) -> str:
     return slug[:40] or "pai_project"
 
 
-def create_project_workspace(task_name: str, base_dir: Optional[Path] = None) -> Path:
+def create_project_workspace(task_name: str, base_dir: Path | None = None) -> Path:
     """Provision a project directory under pai_projects with an initial task blueprint."""
     root = base_dir or Path(
         os.environ.get(
@@ -223,8 +224,8 @@ def create_project_workspace(task_name: str, base_dir: Optional[Path] = None) ->
 
 
 def launch_antigravity_ide(
-    project_dir: Path, ide_path: Optional[str] = None
-) -> Tuple[bool, str]:
+    project_dir: Path, ide_path: str | None = None
+) -> tuple[bool, str]:
     """Launch the visual Antigravity IDE GUI pointing to the workspace folder."""
     if ide_path is None:
         _, ide_path = find_antigravity_binaries()
@@ -242,12 +243,12 @@ def launch_antigravity_ide(
         return False, f"Failed to launch Antigravity IDE: {exc}"
 
 
-def audit_workspace_files(project_dir: Path) -> Dict[str, Any]:
+def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
     """Scan the workspace, checking created files, sizes, syntax validity, and referenced assets."""
-    files: List[Dict[str, Any]] = []
-    syntax_errors: List[str] = []
-    missing_references: List[str] = []
-    stub_files: List[str] = []
+    files: list[dict[str, Any]] = []
+    syntax_errors: list[str] = []
+    missing_references: list[str] = []
+    stub_files: list[str] = []
 
     if (
         project_dir is None
@@ -393,13 +394,13 @@ def run_antigravity_continuous_task(
     max_turns: int = 10,
     open_ide: bool = True,
     open_browser: bool = True,
-    executor: Optional[Callable[[List[str]], int]] = None,
-    base_dir: Optional[Path] = None,
-    broker: Optional[ToolBroker] = None,
-    confirm: Optional[Callable[[ToolRequest], bool]] = None,
+    executor: Callable[[list[str]], int] | None = None,
+    base_dir: Path | None = None,
+    broker: ToolBroker | None = None,
+    confirm: Callable[[ToolRequest], bool] | None = None,
     tainted: bool = False,
     require_broker: bool = False,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Autonomously drive Antigravity IDE and `agy` agent until task completion."""
     raw = (prompt or "").strip()
     if not raw:
@@ -484,7 +485,7 @@ def run_antigravity_continuous_task(
     )
 
     success = False
-    last_audit: Dict[str, Any] = {
+    last_audit: dict[str, Any] = {
         "total_files": 0,
         "total_bytes": 0,
         "files": [],

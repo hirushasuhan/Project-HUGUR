@@ -12,8 +12,9 @@ import ast
 import json
 import math
 import re
+from collections.abc import Sequence
 from statistics import mean
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 EPSILON = 0.005
 FAIL_BELOW = 0.5
@@ -62,12 +63,12 @@ def is_in_order(expected: Sequence[str], actual: Sequence[str]) -> bool:
 def _metric(
     expectation: str,
     *,
-    score: Optional[float] = None,
+    score: float | None = None,
     verdict: str = "",
     reason: str = "",
     error: str = "",
-) -> Dict[str, Any]:
-    out: Dict[str, Any] = {"expectation": expectation, "score": score}
+) -> dict[str, Any]:
+    out: dict[str, Any] = {"expectation": expectation, "score": score}
     if verdict:
         out["verdict"] = verdict
     if reason:
@@ -77,7 +78,7 @@ def _metric(
     return out
 
 
-def evaluate_outcome(spans: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def evaluate_outcome(spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
     expectation = "The agent achieves the intent."
     scores = [
         float(sp["eval_attributes"]["score"])
@@ -91,7 +92,7 @@ def evaluate_outcome(spans: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     return _metric(expectation, score=val, verdict="yes" if val >= FAIL_BELOW else "no")
 
 
-def evaluate_weakest_step(spans: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def evaluate_weakest_step(spans: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
     expectation = "Every step meets its expectations."
     steps = [
         sp
@@ -110,17 +111,17 @@ def evaluate_weakest_step(spans: Sequence[Dict[str, Any]]) -> Optional[Dict[str,
     )
 
 
-def evaluate_efficiency(spans: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def evaluate_efficiency(spans: Sequence[dict[str, Any]]) -> dict[str, Any]:
     expectation = "The agent makes no redundant calls and recovers from every error."
     if not spans:
         return _metric(expectation, error="empty trace")
 
-    seen_ok: Dict[Tuple[str, str], int] = {}
+    seen_ok: dict[tuple[str, str], int] = {}
     redundant = 0
     unrecovered = 0
-    llm_durations: List[float] = []
-    tokens_list: List[int] = []
-    cost_list: List[float] = []
+    llm_durations: list[float] = []
+    tokens_list: list[int] = []
+    cost_list: list[float] = []
 
     for i, sp in enumerate(spans):
         stype = sp.get("span_type")
@@ -165,8 +166,8 @@ def evaluate_efficiency(spans: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def evaluate_reference(
-    spans: Sequence[Dict[str, Any]], expected_tools: Optional[Sequence[str]] = None
-) -> Optional[Dict[str, Any]]:
+    spans: Sequence[dict[str, Any]], expected_tools: Sequence[str] | None = None
+) -> dict[str, Any] | None:
     expectation = "The agent calls the reference tools in order."
     ref = list(expected_tools or [])
     if not ref and spans:
@@ -211,7 +212,7 @@ def _validate_eval_script_ast(source: str) -> None:
             )
 
 
-def run_sandboxed_eval_script(source: str, span: Dict[str, Any]) -> Dict[str, Any]:
+def run_sandboxed_eval_script(source: str, span: dict[str, Any]) -> dict[str, Any]:
     """Runs custom `evaluate(span)` Python snippet under strict AST isolation (no imports, json/re/math only)."""
     _validate_eval_script_ast(source)
     safe_builtins = {
@@ -238,7 +239,7 @@ def run_sandboxed_eval_script(source: str, span: Dict[str, Any]) -> Dict[str, An
         "True": True,
         "False": False,
     }
-    ns: Dict[str, Any] = {
+    ns: dict[str, Any] = {
         "__builtins__": safe_builtins,
         "json": json,
         "re": re,
@@ -285,8 +286,8 @@ def run_sandboxed_eval_script(source: str, span: Dict[str, Any]) -> Dict[str, An
 
 
 def classify_delta(
-    baseline: Optional[float], candidate: Optional[float]
-) -> Tuple[Optional[float], str]:
+    baseline: float | None, candidate: float | None
+) -> tuple[float | None, str]:
     if candidate is not None and baseline is None:
         return None, ADDED
     if candidate is None and baseline is not None:
@@ -302,12 +303,12 @@ def classify_delta(
 
 
 def compare_eval_runs(
-    baseline_rows: Dict[str, Dict[str, Any]],
-    candidate_rows: Dict[str, Dict[str, Any]],
+    baseline_rows: dict[str, dict[str, Any]],
+    candidate_rows: dict[str, dict[str, Any]],
     *,
     baseline_label: str = "baseline",
     candidate_label: str = "candidate",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Paired row-by-row comparator (`EPSILON = 0.005`), ignoring unpaired/unscored rows."""
     paired = sorted(set(baseline_rows) & set(candidate_rows))
     scored_pairs = [
@@ -338,10 +339,10 @@ def compare_eval_runs(
             *(candidate_rows[k].get("metrics") or {}).keys(),
         )
     }
-    metric_diffs: List[Dict[str, Any]] = []
+    metric_diffs: list[dict[str, Any]] = []
     for name in sorted(metric_names):
-        b_vals: List[float] = []
-        c_vals: List[float] = []
+        b_vals: list[float] = []
+        c_vals: list[float] = []
         for k in paired:
             bv = ((baseline_rows[k].get("metrics") or {}).get(name) or {}).get("score")
             cv = ((candidate_rows[k].get("metrics") or {}).get(name) or {}).get("score")

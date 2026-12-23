@@ -9,7 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -76,7 +76,7 @@ for line in sys.stdin:
     sys.stdout.write(json.dumps(resp) + "\n")
     sys.stdout.flush()
 """
-        hook_notifications: List[Dict[str, Any]] = []
+        hook_notifications: list[dict[str, Any]] = []
         with tempfile.TemporaryDirectory() as td:
             script_path = _write_script(td, "noisy_mcp.py", server_script)
             transport = mcp_client.StdioMCPTransport(
@@ -170,8 +170,8 @@ for line in sys.stdin:
                 timeout_sec=5.0,
             )
             try:
-                results: Dict[str, Any] = {}
-                errors: List[BaseException] = []
+                results: dict[str, Any] = {}
+                errors: list[BaseException] = []
 
                 def worker(tag: str) -> None:
                     try:
@@ -286,7 +286,7 @@ while True:
             while time.monotonic() < deadline and not transport.get_notifications():
                 time.sleep(0.02)
 
-            waiter_exc: List[BaseException] = []
+            waiter_exc: list[BaseException] = []
 
             def blocked_caller() -> None:
                 try:

@@ -18,9 +18,10 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 if __package__ == "research":
     from research import credential_store, ingest, mcp_client, net_guard
@@ -57,15 +58,15 @@ def is_secret_env_pair(key: str, value: str) -> bool:
 
 
 def split_mcp_env_secrets(
-    env: Optional[Dict[str, Any]],
-) -> Tuple[Dict[str, str], Dict[str, str]]:
+    env: dict[str, Any] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
     """Splits an env mapping into validated non-secret pairs and secret pairs for DPAPI vaulting."""
     if env is None:
         return {}, {}
     if not isinstance(env, dict):
         raise ValueError("MCP env must be a JSON object of key/value pairs.")
-    safe_env: Dict[str, str] = {}
-    secret_env: Dict[str, str] = {}
+    safe_env: dict[str, str] = {}
+    secret_env: dict[str, str] = {}
     for raw_k, raw_v in env.items():
         if not isinstance(raw_k, str):
             raise ValueError("MCP environment variable keys must be strings.")
@@ -114,15 +115,15 @@ def is_secret_header_pair(key: str, value: str) -> bool:
 
 
 def split_mcp_header_secrets(
-    headers: Optional[Dict[str, Any]],
-) -> Tuple[Dict[str, str], Dict[str, str]]:
+    headers: dict[str, Any] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
     """Splits HTTP headers into safe non-secret headers and secret headers for DPAPI vaulting."""
     if headers is None:
         return {}, {}
     if not isinstance(headers, dict):
         raise ValueError("MCP headers must be a JSON object.")
-    safe_headers: Dict[str, str] = {}
-    secret_headers: Dict[str, str] = {}
+    safe_headers: dict[str, str] = {}
+    secret_headers: dict[str, str] = {}
     for raw_k, raw_v in headers.items():
         k = str(raw_k or "").strip()
         if not k or any(c in k for c in ("\x00", "\r", "\n", ":")):
@@ -146,7 +147,7 @@ def _join_command_tokens(tokens: Sequence[str]) -> str:
 
 def parse_mcp_json_config(
     payload: Any, allow_unpinned: bool = True
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Parses a standard Claude Desktop / Cursor / LM Studio mcp.json payload.
 
     Returns a list of normalized server dicts (each containing validation status,
@@ -183,7 +184,7 @@ def parse_mcp_json_config(
             "Too many MCP servers in a single mcp.json import (maximum 25)."
         )
 
-    parsed_entries: List[Dict[str, Any]] = []
+    parsed_entries: list[dict[str, Any]] = []
     for raw_name, raw_cfg in servers_map.items():
         name = str(raw_name or "").strip()
         if not name or any(c in name for c in ("\x00", "\r", "\n")):
@@ -322,7 +323,7 @@ def parse_mcp_json_config(
     return parsed_entries
 
 
-BUILTIN_MCP_REGISTRY_CATALOG: List[Dict[str, Any]] = [
+BUILTIN_MCP_REGISTRY_CATALOG: list[dict[str, Any]] = [
     {
         "id": "github-mcp-official",
         "name": "github-mcp",
@@ -620,11 +621,11 @@ def normalize_mcp_origin(url: str) -> str:
     return f"{scheme}://{formatted_host}:{port}"
 
 
-def _normalize_allowed_servers(servers: Optional[Sequence[str]]) -> List[str]:
+def _normalize_allowed_servers(servers: Sequence[str] | None) -> list[str]:
     if not servers:
         return []
     seen = set()
-    out: List[str] = []
+    out: list[str] = []
     for raw in servers:
         name = str(raw or "").strip()
         if not name:
@@ -636,11 +637,11 @@ def _normalize_allowed_servers(servers: Optional[Sequence[str]]) -> List[str]:
     return out
 
 
-def _normalize_allowed_origins(origins: Optional[Sequence[str]]) -> List[str]:
+def _normalize_allowed_origins(origins: Sequence[str] | None) -> list[str]:
     if not origins:
         return []
     seen = set()
-    out: List[str] = []
+    out: list[str] = []
     for raw in origins:
         norm = normalize_mcp_origin(str(raw or ""))
         if norm and norm not in seen:
@@ -649,13 +650,13 @@ def _normalize_allowed_origins(origins: Optional[Sequence[str]]) -> List[str]:
     return out
 
 
-def _builtin_vault_scope_for_ref(ref_name: str) -> Tuple[List[str], List[str]]:
+def _builtin_vault_scope_for_ref(ref_name: str) -> tuple[list[str], list[str]]:
     """Derives default (allowed_servers, allowed_origins) from BUILTIN_MCP_REGISTRY_CATALOG."""
     clean_ref = _clean_vault_ref_name(ref_name)
     if not clean_ref:
         return [], []
-    servers: List[str] = []
-    origins: List[str] = []
+    servers: list[str] = []
+    origins: list[str] = []
     for item in BUILTIN_MCP_REGISTRY_CATALOG:
         req_ref = _clean_vault_ref_name(str(item.get("requires_secret_ref") or ""))
         if req_ref and req_ref.lower() == clean_ref.lower():
@@ -672,7 +673,7 @@ def _builtin_vault_scope_for_ref(ref_name: str) -> Tuple[List[str], List[str]]:
     return _normalize_allowed_servers(servers), _normalize_allowed_origins(origins)
 
 
-def get_server_origin_from_config(cfg: Dict[str, Any]) -> Optional[str]:
+def get_server_origin_from_config(cfg: dict[str, Any]) -> str | None:
     """Returns normalized HTTP/SSE origin for remote MCP server configs, or None for STDIO."""
     if not isinstance(cfg, dict):
         return None
@@ -694,11 +695,11 @@ def get_server_origin_from_config(cfg: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def extract_vault_refs_from_server_config(cfg: Dict[str, Any]) -> List[str]:
+def extract_vault_refs_from_server_config(cfg: dict[str, Any]) -> list[str]:
     """Collects all unique vault reference names referenced by an MCP server config."""
     if not isinstance(cfg, dict):
         return []
-    refs: List[str] = []
+    refs: list[str] = []
     seen = set()
 
     def _add(raw_ref: Any) -> None:
@@ -728,11 +729,11 @@ class MCPVaultManager:
     scoped to authorized server names and normalized HTTP/SSE origins.
     """
 
-    def __init__(self, vault_path: Optional[Path] = None) -> None:
+    def __init__(self, vault_path: Path | None = None) -> None:
         self.vault_path = vault_path or (Path.home() / ".pai" / "mcp_vault.json")
         self._lock = threading.Lock()
 
-    def _load_raw(self) -> Dict[str, Any]:
+    def _load_raw(self) -> dict[str, Any]:
         if not self.vault_path.is_file():
             return {}
         try:
@@ -742,7 +743,7 @@ class MCPVaultManager:
             return {}
 
     @staticmethod
-    def _parse_entry(raw_entry: Any) -> Tuple[str, List[str], List[str], bool]:
+    def _parse_entry(raw_entry: Any) -> tuple[str, list[str], list[str], bool]:
         """Parses either a legacy flat protected string or a scoped metadata entry."""
         if isinstance(raw_entry, str):
             return raw_entry, [], [], False
@@ -758,8 +759,8 @@ class MCPVaultManager:
         ref_name: str,
         plaintext_value: str,
         *,
-        allowed_servers: Optional[Sequence[str]] = None,
-        allowed_origins: Optional[Sequence[str]] = None,
+        allowed_servers: Sequence[str] | None = None,
+        allowed_origins: Sequence[str] | None = None,
     ) -> None:
         clean_ref = _clean_vault_ref_name(ref_name)
         if not clean_ref:
@@ -792,7 +793,7 @@ class MCPVaultManager:
                 self.vault_path, json.dumps(cur, indent=2)
             )
 
-    def get_secret_scope(self, ref_name: str) -> Optional[Dict[str, Any]]:
+    def get_secret_scope(self, ref_name: str) -> dict[str, Any] | None:
         clean_ref = _clean_vault_ref_name(ref_name)
         if not clean_ref:
             return None
@@ -818,8 +819,8 @@ class MCPVaultManager:
         self,
         ref_name: str,
         *,
-        allowed_servers: Optional[Sequence[str]] = None,
-        allowed_origins: Optional[Sequence[str]] = None,
+        allowed_servers: Sequence[str] | None = None,
+        allowed_origins: Sequence[str] | None = None,
         overwrite: bool = False,
     ) -> bool:
         clean_ref = _clean_vault_ref_name(ref_name)
@@ -855,8 +856,8 @@ class MCPVaultManager:
         self,
         ref_name: str,
         *,
-        server_name: Optional[str] = None,
-        origin: Optional[str] = None,
+        server_name: str | None = None,
+        origin: str | None = None,
         require_scope: bool = True,
         allow_bind_unscoped: bool = False,
     ) -> bool:
@@ -943,11 +944,11 @@ class MCPVaultManager:
         self,
         ref_name: str,
         *,
-        server_name: Optional[str] = None,
-        origin: Optional[str] = None,
+        server_name: str | None = None,
+        origin: str | None = None,
         require_scope: bool = False,
         allow_bind_unscoped: bool = False,
-    ) -> Optional[str]:
+    ) -> str | None:
         clean_ref = _clean_vault_ref_name(ref_name)
         if not clean_ref:
             return None
@@ -983,7 +984,7 @@ class MCPVaultManager:
             )
             return True
 
-    def list_refs(self) -> List[str]:
+    def list_refs(self) -> list[str]:
         with self._lock:
             return sorted(self._load_raw().keys())
 
@@ -997,7 +998,7 @@ _SENSITIVE_HEADER_KEY_RE = re.compile(
 )
 
 
-def _split_command_tokens(cmd_str: str) -> List[str]:
+def _split_command_tokens(cmd_str: str) -> list[str]:
     """Splits a stored MCP command string into executable + args tokens safely across POSIX/Windows."""
     raw = (cmd_str or "").strip()
     if not raw:
@@ -1006,7 +1007,7 @@ def _split_command_tokens(cmd_str: str) -> List[str]:
         tokens = shlex.split(raw, posix=(os.name != "nt"))
     except ValueError:
         tokens = raw.split()
-    cleaned: List[str] = []
+    cleaned: list[str] = []
     for tok in tokens:
         if len(tok) >= 2 and (
             (tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")
@@ -1019,7 +1020,7 @@ def _split_command_tokens(cmd_str: str) -> List[str]:
 
 def _format_command_string(tokens: Sequence[str]) -> str:
     """Joins validated command tokens into a command string compatible with parse_mcp_command_string."""
-    parts: List[str] = []
+    parts: list[str] = []
     for tok in tokens:
         if any(ch.isspace() or ch in ('"', "'") for ch in tok):
             if os.name == "nt":
@@ -1040,7 +1041,7 @@ def _strip_vault_placeholders(value: str) -> str:
     return VAULT_PLACEHOLDER_SEARCH_RE.sub("", value or "")
 
 
-def _is_raw_secret_env_pair(key: str, value: str) -> Optional[str]:
+def _is_raw_secret_env_pair(key: str, value: str) -> str | None:
     """Returns a human-readable reason if an env key/value holds a raw secret outside ${VAULT:<ref>}."""
     if not value:
         return None
@@ -1065,7 +1066,7 @@ def _is_raw_secret_env_pair(key: str, value: str) -> Optional[str]:
     return None
 
 
-def _is_raw_secret_header_pair(key: str, value: str) -> Optional[str]:
+def _is_raw_secret_header_pair(key: str, value: str) -> str | None:
     """Returns a human-readable reason if a header holds a raw secret outside ${VAULT:<ref>}."""
     if not value:
         return None
@@ -1089,10 +1090,10 @@ def _is_raw_secret_header_pair(key: str, value: str) -> Optional[str]:
 
 
 def detect_plaintext_secrets_in_mcp_config(
-    config: Dict[str, Any],
-) -> List[Dict[str, str]]:
+    config: dict[str, Any],
+) -> list[dict[str, str]]:
     """Scans a canonical mcp.json dict for raw secrets outside ${VAULT:<ref>} placeholders."""
-    findings: List[Dict[str, str]] = []
+    findings: list[dict[str, str]] = []
     if not isinstance(config, dict):
         return findings
     mcp_servers = config.get("mcpServers")
@@ -1132,9 +1133,9 @@ def detect_plaintext_secrets_in_mcp_config(
     return findings
 
 
-def servers_list_to_mcp_json(servers: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def servers_list_to_mcp_json(servers: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Translates legacy/internal ~/.pai/mcp_servers.json list into canonical {'mcpServers': {...}}."""
-    mcp_servers: Dict[str, Dict[str, Any]] = {}
+    mcp_servers: dict[str, dict[str, Any]] = {}
     for srv in servers or ():
         if not isinstance(srv, dict):
             continue
@@ -1143,13 +1144,13 @@ def servers_list_to_mcp_json(servers: Sequence[Dict[str, Any]]) -> Dict[str, Any
             continue
         transport = str(srv.get("transport") or "stdio").strip().lower()
         raw_cmd = str(srv.get("command") or srv.get("url") or "").strip()
-        entry: Dict[str, Any] = {}
+        entry: dict[str, Any] = {}
 
         if transport in ("http", "sse", "streamable_http"):
             entry["url"] = raw_cmd
             if transport != "sse":
                 entry["transport"] = transport
-            headers: Dict[str, str] = {}
+            headers: dict[str, str] = {}
             if isinstance(srv.get("headers"), dict):
                 for hk, hv in srv["headers"].items():
                     if isinstance(hk, str) and isinstance(hv, str):
@@ -1185,7 +1186,7 @@ def servers_list_to_mcp_json(servers: Sequence[Dict[str, Any]]) -> Dict[str, Any
                 elif raw_cmd:
                     entry["command"] = raw_cmd
 
-            env_map: Dict[str, str] = {}
+            env_map: dict[str, str] = {}
             if isinstance(srv.get("env"), dict):
                 for ek, ev in srv["env"].items():
                     if isinstance(ek, str) and isinstance(ev, str):
@@ -1224,9 +1225,9 @@ def servers_list_to_mcp_json(servers: Sequence[Dict[str, Any]]) -> Dict[str, Any
 
 
 def mcp_json_to_servers_list(
-    config: Dict[str, Any],
+    config: dict[str, Any],
     allow_unpinned: bool = True,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Validates canonical {'mcpServers': {...}} and converts to internal server list format.
 
     Enforces:
@@ -1247,7 +1248,7 @@ def mcp_json_to_servers_list(
             f"{first['reason']}"
         )
 
-    servers_out: List[Dict[str, Any]] = []
+    servers_out: list[dict[str, Any]] = []
     for raw_name, raw_cfg in config["mcpServers"].items():
         name = str(raw_name or "").strip()
         if not name or any(c in name for c in ("\x00", "\r", "\n")):
@@ -1271,8 +1272,8 @@ def mcp_json_to_servers_list(
             "streamable-http",
         )
 
-        env_out: Dict[str, str] = {}
-        headers_out: Dict[str, str] = {}
+        env_out: dict[str, str] = {}
+        headers_out: dict[str, str] = {}
         cred_ref = ""
         secret_env_var = ""
 
@@ -1320,7 +1321,7 @@ def mcp_json_to_servers_list(
                         cred_ref = m.group(1)
 
             cmd_stored = endpoint
-            args_stored: List[str] = []
+            args_stored: list[str] = []
         else:
             transport = "stdio"
             cmd_field = str(raw_cfg.get("command") or "").strip()
@@ -1391,7 +1392,7 @@ def mcp_json_to_servers_list(
             enabled = bool(raw_cfg.get("enabled", True))
         desc = str(raw_cfg.get("description") or "").strip()
 
-        item: Dict[str, Any] = {
+        item: dict[str, Any] = {
             "name": name,
             "command": cmd_stored,
             "transport": transport,
@@ -1416,16 +1417,16 @@ def mcp_json_to_servers_list(
 
 
 def diff_mcp_server_configs(
-    old_servers: Sequence[Dict[str, Any]],
-    new_servers: Sequence[Dict[str, Any]],
-) -> Dict[str, List[str]]:
+    old_servers: Sequence[dict[str, Any]],
+    new_servers: Sequence[dict[str, Any]],
+) -> dict[str, list[str]]:
     """Computes added, modified, removed, and unchanged server names between two configs."""
     old_map = servers_list_to_mcp_json(old_servers).get("mcpServers", {})
     new_map = servers_list_to_mcp_json(new_servers).get("mcpServers", {})
-    added: List[str] = []
-    modified: List[str] = []
-    removed: List[str] = []
-    unchanged: List[str] = []
+    added: list[str] = []
+    modified: list[str] = []
+    removed: list[str] = []
+    unchanged: list[str] = []
 
     for name, new_cfg in new_map.items():
         if name not in old_map:
@@ -1446,21 +1447,21 @@ def diff_mcp_server_configs(
 
 
 def resolve_vault_placeholders_in_env(
-    env_map: Optional[Dict[str, str]],
+    env_map: dict[str, str] | None,
     vault: MCPVaultManager,
     *,
-    server_name: Optional[str] = None,
-    origin: Optional[str] = None,
+    server_name: str | None = None,
+    origin: str | None = None,
     require_scope: bool = False,
     allow_bind_unscoped: bool = False,
-) -> Tuple[Dict[str, str], Dict[str, str]]:
+) -> tuple[dict[str, str], dict[str, str]]:
     """Splits an env dict into (non_secret_env, vaulted_env), resolving ${VAULT:<ref>} placeholders.
 
     Vaulted values are returned exclusively in `vaulted_env` so `StdioMCPTransport` injects them
     only after `build_safe_mcp_env(non_secret_env)` scrubs host environment variables.
     """
-    non_secret_env: Dict[str, str] = {}
-    vaulted_env: Dict[str, str] = {}
+    non_secret_env: dict[str, str] = {}
+    vaulted_env: dict[str, str] = {}
     if not isinstance(env_map, dict):
         return non_secret_env, vaulted_env
 
@@ -1494,16 +1495,16 @@ def resolve_vault_placeholders_in_env(
 
 
 def resolve_vault_placeholders_in_headers(
-    headers_map: Optional[Dict[str, str]],
+    headers_map: dict[str, str] | None,
     vault: MCPVaultManager,
     *,
-    server_name: Optional[str] = None,
-    origin: Optional[str] = None,
+    server_name: str | None = None,
+    origin: str | None = None,
     require_scope: bool = False,
     allow_bind_unscoped: bool = False,
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """Resolves ${VAULT:<ref>} placeholders inside HTTP/SSE headers."""
-    resolved_headers: Dict[str, str] = {}
+    resolved_headers: dict[str, str] = {}
     if not isinstance(headers_map, dict):
         return resolved_headers
     for k, v in headers_map.items():
@@ -1544,7 +1545,7 @@ class ToolFirewallRecord:
     tainted: bool
     duration_ms: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -1561,7 +1562,7 @@ class ToolIndex:
         self._hub = hub
 
     def compact_index_prompt(
-        self, max_chars: int = 1200, allowed_toolsets: Optional[Sequence[str]] = None
+        self, max_chars: int = 1200, allowed_toolsets: Sequence[str] | None = None
     ) -> str:
         """Builds a compact (~20-40 token/server) catalog for LLM system prompts, optionally scoped by role toolsets."""
         servers = self._hub.get_live_clients()
@@ -1570,7 +1571,7 @@ class ToolIndex:
         allowed_set = {
             str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
         }
-        lines: List[str] = [
+        lines: list[str] = [
             "Connected MCP Capability Servers (use pai_search_tools / pai_describe_tool before calling):"
         ]
         total = len(lines[0])
@@ -1609,17 +1610,17 @@ class ToolIndex:
     def search_tools(
         self,
         query: str = "",
-        server: Optional[str] = None,
+        server: str | None = None,
         limit: int = 10,
-        allowed_toolsets: Optional[Sequence[str]] = None,
+        allowed_toolsets: Sequence[str] | None = None,
         include_schema: bool = False,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Searches connected MCP servers cleanly returning concise descriptors (or full schemas for inspector)."""
         tokens = [tok for tok in re.findall(r"[a-zA-Z0-9_]{2,}", (query or "").lower())]
         allowed_set = {
             str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
         }
-        matches: List[Tuple[int, Dict[str, Any]]] = []
+        matches: list[tuple[int, dict[str, Any]]] = []
         clients = self._hub.get_live_clients()
         for s_name, client in clients.items():
             if server and s_name != server:
@@ -1642,7 +1643,7 @@ class ToolIndex:
                     else 1
                 )
                 if score > 0:
-                    entry: Dict[str, Any] = {
+                    entry: dict[str, Any] = {
                         "server": s_name,
                         "tool": t.name,
                         "toolset": t.toolset,
@@ -1668,15 +1669,15 @@ class ToolIndex:
 
     def to_openai_function_tools(
         self,
-        server: Optional[str] = None,
-        allowed_toolsets: Optional[Sequence[str]] = None,
+        server: str | None = None,
+        allowed_toolsets: Sequence[str] | None = None,
         limit: int = 24,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Converts connected MCP tools into bounded OpenAI-compatible function-calling schemas."""
         allowed_set = {
             str(x).strip().lower() for x in (allowed_toolsets or ()) if str(x).strip()
         }
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for s_name, client in sorted(self._hub.get_live_clients().items()):
             if server and s_name != server:
                 continue
@@ -1706,7 +1707,7 @@ class ToolIndex:
                     return out
         return out
 
-    def describe_tool(self, server: str, tool_name: str) -> Optional[Dict[str, Any]]:
+    def describe_tool(self, server: str, tool_name: str) -> dict[str, Any] | None:
         """Hydrates the full JSON inputSchema for one tool on demand."""
         client = self._hub.get_live_clients().get(server)
         if not client:
@@ -1731,19 +1732,19 @@ class MCPHubManager:
 
     def __init__(
         self,
-        config_path: Optional[Path] = None,
-        vault: Optional[MCPVaultManager] = None,
-        offline_check_fn: Optional[Callable[[], bool]] = None,
+        config_path: Path | None = None,
+        vault: MCPVaultManager | None = None,
+        offline_check_fn: Callable[[], bool] | None = None,
     ) -> None:
         self.config_path = config_path or (Path.home() / ".pai" / "mcp_servers.json")
         self.vault = vault or MCPVaultManager()
         self.offline_check_fn = offline_check_fn
         self._lock = threading.Lock()
-        self._firewall_log: List[ToolFirewallRecord] = []
-        self._clients: Dict[str, mcp_client.MCPClient] = {}
+        self._firewall_log: list[ToolFirewallRecord] = []
+        self._clients: dict[str, mcp_client.MCPClient] = {}
         self.tool_index = ToolIndex(self)
 
-    def get_live_clients(self) -> Dict[str, mcp_client.MCPClient]:
+    def get_live_clients(self) -> dict[str, mcp_client.MCPClient]:
         with self._lock:
             return dict(self._clients)
 
@@ -1773,12 +1774,12 @@ class MCPHubManager:
             if len(self._firewall_log) > 250:
                 self._firewall_log = self._firewall_log[-250:]
 
-    def get_firewall_log(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def get_firewall_log(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._lock:
             return [r.to_dict() for r in reversed(self._firewall_log[-max(1, limit) :])]
 
     @staticmethod
-    def build_policy_from_config(cfg: Dict[str, Any]) -> mcp_client.MCPServerPolicy:
+    def build_policy_from_config(cfg: dict[str, Any]) -> mcp_client.MCPServerPolicy:
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
         is_loopback = mcp_client._is_loopback_http_url(cmd_or_url)
         return mcp_client.MCPServerPolicy(
@@ -1799,14 +1800,14 @@ class MCPHubManager:
 
     @staticmethod
     def _build_runtime_env_and_args(
-        cfg: Dict[str, Any],
-        cmd_tokens: List[str],
-        secret_value: Optional[str] = None,
-        secret_env_map: Optional[Dict[str, str]] = None,
-    ) -> Tuple[List[str], Dict[str, str]]:
+        cfg: dict[str, Any],
+        cmd_tokens: list[str],
+        secret_value: str | None = None,
+        secret_env_map: dict[str, str] | None = None,
+    ) -> tuple[list[str], dict[str, str]]:
         """Builds a scrubbed runtime env with validated non-secret pairs, GitHub flags, and vaulted secrets."""
         tokens = list(cmd_tokens)
-        safe_extra: Dict[str, str] = {}
+        safe_extra: dict[str, str] = {}
 
         raw_env = cfg.get("env")
         if isinstance(raw_env, dict):
@@ -1839,7 +1840,7 @@ class MCPHubManager:
         runtime_env = mcp_client.build_safe_mcp_env(safe_extra)
 
         # Inject one or more vaulted secret refs AFTER host scrubbing
-        injected_secrets: Dict[str, str] = {}
+        injected_secrets: dict[str, str] = {}
         if secret_env_map:
             for sk, sv in secret_env_map.items():
                 clean_sk = str(sk or "").strip()
@@ -1879,7 +1880,7 @@ class MCPHubManager:
 
         return tokens, runtime_env
 
-    def _load_saved_servers(self) -> List[Dict[str, Any]]:
+    def _load_saved_servers(self) -> list[dict[str, Any]]:
         """Reads persisted mcp_servers.json (list or canonical mcpServers dict) without raising."""
         if not self.config_path or not self.config_path.is_file():
             return []
@@ -1890,7 +1891,7 @@ class MCPHubManager:
         if isinstance(data, list):
             return [item for item in data if isinstance(item, dict)]
         if isinstance(data, dict) and isinstance(data.get("mcpServers"), dict):
-            out: List[Dict[str, Any]] = []
+            out: list[dict[str, Any]] = []
             for srv_name, srv_cfg in data["mcpServers"].items():
                 if isinstance(srv_cfg, dict):
                     merged = dict(srv_cfg)
@@ -1901,14 +1902,14 @@ class MCPHubManager:
 
     def migrate_legacy_vault_scopes(
         self,
-        refs: Optional[Sequence[str]] = None,
-        saved_servers: Optional[Sequence[Dict[str, Any]]] = None,
+        refs: Sequence[str] | None = None,
+        saved_servers: Sequence[dict[str, Any]] | None = None,
     ) -> None:
         """Binds legacy unscoped vault entries to their configured server(s) and origin(s)."""
         target_refs = list(refs) if refs is not None else self.vault.list_refs()
         if not target_refs:
             return
-        servers_snapshot: Optional[List[Dict[str, Any]]] = (
+        servers_snapshot: list[dict[str, Any]] | None = (
             list(saved_servers) if saved_servers is not None else None
         )
         for ref in target_refs:
@@ -1917,8 +1918,8 @@ class MCPHubManager:
                 continue
             if servers_snapshot is None:
                 servers_snapshot = self._load_saved_servers()
-            derived_servers: List[str] = []
-            derived_origins: List[str] = []
+            derived_servers: list[str] = []
+            derived_origins: list[str] = []
             clean_ref = _clean_vault_ref_name(ref)
             for srv in servers_snapshot:
                 srv_refs = extract_vault_refs_from_server_config(srv)
@@ -1943,9 +1944,9 @@ class MCPHubManager:
 
     def validate_server_vault_scopes(
         self,
-        cfg: Dict[str, Any],
+        cfg: dict[str, Any],
         *,
-        saved_servers: Optional[Sequence[Dict[str, Any]]] = None,
+        saved_servers: Sequence[dict[str, Any]] | None = None,
         allow_bind_unscoped: bool = False,
         allow_unscoped: bool = False,
     ) -> None:
@@ -1967,14 +1968,14 @@ class MCPHubManager:
 
     def _resolve_vaulted_secrets(
         self,
-        cfg: Dict[str, Any],
-        secret_overrides: Optional[Dict[str, str]] = None,
+        cfg: dict[str, Any],
+        secret_overrides: dict[str, str] | None = None,
         *,
-        server_name: Optional[str] = None,
-        origin: Optional[str] = None,
+        server_name: str | None = None,
+        origin: str | None = None,
         require_scope: bool = True,
         allow_bind_unscoped: bool = False,
-    ) -> Tuple[Optional[str], Dict[str, str], Dict[str, str]]:
+    ) -> tuple[str | None, dict[str, str], dict[str, str]]:
         """Resolves vaulted primary secret, multi-secret env map, and secret HTTP headers."""
         target_server = (
             server_name
@@ -1997,7 +1998,7 @@ class MCPHubManager:
             else None
         )
 
-        secret_env_map: Dict[str, str] = {}
+        secret_env_map: dict[str, str] = {}
         raw_refs = cfg.get("secret_env_refs")
         if isinstance(raw_refs, dict):
             for env_k, ref_id in raw_refs.items():
@@ -2017,7 +2018,7 @@ class MCPHubManager:
                     if resolved:
                         secret_env_map[env_k.strip()] = resolved
 
-        secret_header_map: Dict[str, str] = {}
+        secret_header_map: dict[str, str] = {}
         raw_hdr_refs = cfg.get("secret_header_refs")
         if isinstance(raw_hdr_refs, dict):
             for hdr_k, ref_id in raw_hdr_refs.items():
@@ -2052,12 +2053,12 @@ class MCPHubManager:
 
     def _build_transport_for_config(
         self,
-        cfg: Dict[str, Any],
+        cfg: dict[str, Any],
         policy: mcp_client.MCPServerPolicy,
         approver: Callable[[ToolRequest], bool],
         allow_unpinned: bool = False,
-        secret_overrides: Optional[Dict[str, str]] = None,
-        timeout_sec: Optional[float] = None,
+        secret_overrides: dict[str, str] | None = None,
+        timeout_sec: float | None = None,
         allow_bind_unscoped: bool = False,
     ) -> mcp_client.MCPTransport:
         """Builds a validated STDIO or Streamable HTTP transport with scoped ${VAULT:<ref>} and secret ref resolution."""
@@ -2183,10 +2184,10 @@ class MCPHubManager:
 
     def connect_server_config(
         self,
-        cfg: Dict[str, Any],
-        confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
+        cfg: dict[str, Any],
+        confirm_fn: Callable[[ToolRequest], bool] | None = None,
         allow_unpinned: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Connects a single configured MCP server live, returning tool/resource/prompt counts."""
         name = str(cfg.get("name") or "").strip()
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
@@ -2213,8 +2214,8 @@ class MCPHubManager:
             client.close()
             raise
 
-        old_hub: Optional[mcp_client.MCPClient] = None
-        old_reg: Optional[mcp_client.MCPClient] = None
+        old_hub: mcp_client.MCPClient | None = None
+        old_reg: mcp_client.MCPClient | None = None
         with self._lock:
             existing_hub = self._clients.get(name)
             if existing_hub is not None and existing_hub is not client:
@@ -2249,12 +2250,12 @@ class MCPHubManager:
 
     def probe_server_config(
         self,
-        cfg: Dict[str, Any],
-        secret_overrides: Optional[Dict[str, str]] = None,
-        confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
+        cfg: dict[str, Any],
+        secret_overrides: dict[str, str] | None = None,
+        confirm_fn: Callable[[ToolRequest], bool] | None = None,
         allow_unpinned: bool = False,
         timeout_sec: float = 15.0,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Performs a bounded read-only pre-save probe (initialize + tools/list) without mutating live hub state."""
         name = str(cfg.get("name") or "").strip() or "probe-server"
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
@@ -2286,8 +2287,8 @@ class MCPHubManager:
         client = mcp_client.MCPClient(
             name=name, transport=transport, policy=base_policy
         )
-        result_box: Dict[str, Any] = {}
-        err_box: List[BaseException] = []
+        result_box: dict[str, Any] = {}
+        err_box: list[BaseException] = []
 
         def _worker() -> None:
             try:
@@ -2328,7 +2329,7 @@ class MCPHubManager:
             except BaseException as exc:  # pragma: no cover - propagated below
                 err_box.append(exc)
 
-        worker: Optional[threading.Thread] = None
+        worker: threading.Thread | None = None
         try:
             worker = threading.Thread(target=_worker, daemon=True)
             worker.start()
@@ -2373,8 +2374,8 @@ class MCPHubManager:
 
     def register_client_for_session(self, client: mcp_client.MCPClient) -> None:
         """Registers an already-instantiated MCPClient (e.g. in-process WindowsMCP or test double)."""
-        old_hub: Optional[mcp_client.MCPClient] = None
-        old_reg: Optional[mcp_client.MCPClient] = None
+        old_hub: mcp_client.MCPClient | None = None
+        old_reg: mcp_client.MCPClient | None = None
         with self._lock:
             existing_hub = self._clients.get(client.name)
             if existing_hub is not None and existing_hub is not client:
@@ -2412,9 +2413,9 @@ class MCPHubManager:
         self,
         server: str,
         tool_name: str,
-        arguments: Dict[str, Any],
+        arguments: dict[str, Any],
         tainted: bool = False,
-        confirm: Optional[Callable[[ToolRequest], bool]] = None,
+        confirm: Callable[[ToolRequest], bool] | None = None,
     ) -> mcp_client.MCPToolResult:
         """Executes an MCP tool through server policy, HITL confirmation, and ToolFirewall audit log."""
         t0 = time.perf_counter()
@@ -2455,7 +2456,7 @@ class MCPHubManager:
             raise
 
     @staticmethod
-    def search_registry_catalog(query: str = "") -> List[Dict[str, Any]]:
+    def search_registry_catalog(query: str = "") -> list[dict[str, Any]]:
         """Searches the offline curated GitHub-starred MCP Registry catalog (no unrequested network calls)."""
         q = (query or "").strip().lower()
         items = [dict(item) for item in BUILTIN_MCP_REGISTRY_CATALOG]
@@ -2478,7 +2479,7 @@ class MCPHubManager:
 
     def sync_github_verified_catalog(
         self, query: str = "", timeout: float = 6.0
-    ) -> Tuple[bool, List[Dict[str, Any]], str]:
+    ) -> tuple[bool, list[dict[str, Any]], str]:
         """Refreshes star counts & discovers high-star GitHub MCP servers under strict air-gap/SSRF guards."""
         if self.offline_check_fn is not None and not self.offline_check_fn():
             return (
@@ -2503,7 +2504,7 @@ class MCPHubManager:
         import urllib.request
 
         catalog = self.search_registry_catalog(query)
-        by_repo: Dict[str, Dict[str, Any]] = {
+        by_repo: dict[str, dict[str, Any]] = {
             str(it.get("source") or "").lower(): it
             for it in catalog
             if "/" in str(it.get("source") or "")

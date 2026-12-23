@@ -25,9 +25,9 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Mapping
 from ctypes import wintypes
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -175,7 +175,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: Dict[str, str] = None
+    output_files: dict[str, str] = None
 
 
 def _get_last_error() -> int:
@@ -185,7 +185,7 @@ def _get_last_error() -> int:
 
 def _build_win32_unicode_env_block(
     extra_env: Mapping[str, str],
-    base_env: Optional[Mapping[str, str]] = None,
+    base_env: Mapping[str, str] | None = None,
 ) -> ctypes.Array:
     """Build a Win32 CreateProcessW UTF-16LE environment block without mutating os.environ.
 
@@ -195,7 +195,7 @@ def _build_win32_unicode_env_block(
     double-NUL-terminated UTF-16LE ``ctypes`` byte buffer.
     """
     source_env = os.environ if base_env is None else base_env
-    merged: Dict[str, Tuple[str, str]] = {}
+    merged: dict[str, tuple[str, str]] = {}
 
     for raw_k, raw_v in source_env.items():
         k = str(raw_k)
@@ -386,7 +386,7 @@ def _get_adv():
     return adv
 
 
-def _read_regular_scratch_file(path: str, max_bytes: int) -> Optional[str]:
+def _read_regular_scratch_file(path: str, max_bytes: int) -> str | None:
     """
     Verifies that path is a regular, non-symlink file (and not a Windows reparse point)
     before reading at most max_bytes bytes. Returns None if missing, non-regular, or unreadable.
@@ -548,9 +548,9 @@ class Win32Sandbox:
         self,
         memory_mb: float = 512.0,
         timeout_sec: float = 10.0,
-        scratch_dir: Optional[str] = None,
+        scratch_dir: str | None = None,
         max_output_bytes: int = 65536,
-        extra_writable_dirs: Optional[List[str]] = None,
+        extra_writable_dirs: list[str] | None = None,
         max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
@@ -682,8 +682,8 @@ class Win32Sandbox:
     def execute(
         self,
         script_path: str,
-        args: Optional[List[str]] = None,
-        extra_env: Optional[Dict[str, str]] = None,
+        args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the configured AppContainer + Job Object sandbox.
@@ -1034,7 +1034,7 @@ class Win32Sandbox:
         self.cleanup()
 
 
-def probe_win32_boundary() -> Tuple[bool, str]:
+def probe_win32_boundary() -> tuple[bool, str]:
     """
     Behavioural Capability Probe (Fail-Closed, ADR-011 v2.1).
     Conducts live canary tests with positive control and parent-side verification:

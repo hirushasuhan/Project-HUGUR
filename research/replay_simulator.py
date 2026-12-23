@@ -13,7 +13,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 _DEFAULT_MAX_STEPS = 12
 _MAX_STEPS_CEILING = 100
@@ -65,7 +65,7 @@ def is_state_changing_tool(tool_name: str) -> bool:
 
 
 def resolve_max_steps(
-    *, recorded_tool_calls: int = 0, override: Optional[int] = None
+    *, recorded_tool_calls: int = 0, override: int | None = None
 ) -> int:
     if override is not None:
         try:
@@ -106,9 +106,9 @@ class ToolResult:
 class ReplayToolProvider:
     """Replays tool outputs from recorded traces without executing side effects on host/network."""
 
-    recorded_calls: List[Dict[str, Any]] = field(default_factory=list)
-    tool_defs: List[Dict[str, Any]] = field(default_factory=list)
-    _used: Set[int] = field(default_factory=set)
+    recorded_calls: list[dict[str, Any]] = field(default_factory=list)
+    tool_defs: list[dict[str, Any]] = field(default_factory=list)
+    _used: set[int] = field(default_factory=set)
     exact_hits: int = 0
     idempotent_hits: int = 0
     fuzzy_hits: int = 0
@@ -117,10 +117,10 @@ class ReplayToolProvider:
     @classmethod
     def from_trace_spans(
         cls,
-        spans: List[Dict[str, Any]],
-        tool_defs: Optional[List[Dict[str, Any]]] = None,
+        spans: list[dict[str, Any]],
+        tool_defs: list[dict[str, Any]] | None = None,
     ) -> "ReplayToolProvider":
-        recorded: List[Dict[str, Any]] = []
+        recorded: list[dict[str, Any]] = []
         for sp in spans:
             if not isinstance(sp, dict):
                 continue
@@ -155,7 +155,7 @@ class ReplayToolProvider:
         return advertised
 
     @staticmethod
-    def _name_matches(rec: Dict[str, Any], name: str) -> bool:
+    def _name_matches(rec: dict[str, Any], name: str) -> bool:
         if name in (rec.get("name"), rec.get("original_name")):
             return True
         return (
@@ -163,9 +163,7 @@ class ReplayToolProvider:
             == name
         )
 
-    def execute(
-        self, name: str, arguments: Optional[Dict[str, Any]] = None
-    ) -> ToolResult:
+    def execute(self, name: str, arguments: dict[str, Any] | None = None) -> ToolResult:
         args = arguments if isinstance(arguments, dict) else {}
 
         # Tier 1: exact unused (name + arguments)

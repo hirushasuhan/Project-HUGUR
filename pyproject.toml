@@ -25,11 +25,9 @@ ignore = ["E501"]
 [tool.ruff.lint.per-file-ignores]
 # Frozen SHA-256 hash-pinned evaluation sets (verified by research/tests/test_eval_harness.py)
 "research/eval_sets/**" = ["UP006", "UP007", "UP035", "UP045"]
-# Phased PEP 585/604 typing migration (Wave 1 enforces packaging/, tests/, tools/).
-# research/ and desktop/ are deferred to dedicated follow-up waves to avoid merge
-# conflicts with active feature PRs and to keep research/ release-tree hashes untouched.
-"research/**" = ["UP006", "UP007", "UP035", "UP045"]
-"desktop/**" = ["UP006", "UP007", "UP035", "UP045"]
+# Phased PEP 585/604 typing migration complete across active code
+# (Wave 1: packaging/, tests/, tools/; Wave 2: desktop/; Wave 3: non-frozen research/).
+# Only hash-pinned research/eval_sets/** and trust-root-protected tools/ scripts remain deferred.
 # Legacy-typing subset of trust-root-protected merge-gate scripts
 # (PROTECTED_TRUST_ROOT_FILES in tools/check_trust_root.py) deferred from Wave 1
 # because modifying them requires explicit @hirushasuhan 'trust-root-approved' authorization.

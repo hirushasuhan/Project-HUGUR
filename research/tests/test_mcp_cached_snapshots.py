@@ -12,7 +12,7 @@ import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
@@ -30,13 +30,13 @@ class _TimedMockTransport(mcp_client.MCPTransport):
         self,
         name: str,
         *,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        resources: Optional[List[Dict[str, Any]]] = None,
-        prompts: Optional[List[Dict[str, Any]]] = None,
+        tools: list[dict[str, Any]] | None = None,
+        resources: list[dict[str, Any]] | None = None,
+        prompts: list[dict[str, Any]] | None = None,
         delay_sec: float = 0.0,
-        fail_methods: Optional[set[str]] = None,
-        hang_event: Optional[threading.Event] = None,
-        on_request: Optional[Any] = None,
+        fail_methods: set[str] | None = None,
+        hang_event: threading.Event | None = None,
+        on_request: Any | None = None,
     ):
         self.name = name
         self.tools = list(tools) if tools is not None else []
@@ -46,12 +46,12 @@ class _TimedMockTransport(mcp_client.MCPTransport):
         self.fail_methods = set(fail_methods or ())
         self.hang_event = hang_event
         self.on_request = on_request
-        self.calls: List[str] = []
+        self.calls: list[str] = []
         self._lock = threading.Lock()
 
     def send_request(
-        self, method: str, params: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, Any]:
+        self, method: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         with self._lock:
             self.calls.append(method)
         if self.on_request is not None:
@@ -83,7 +83,7 @@ class _TimedMockTransport(mcp_client.MCPTransport):
 class TestMCPCachedSnapshotsAndParallelRefresh(unittest.TestCase):
     def setUp(self) -> None:
         mcp_client.MCPRegistry.clear()
-        self._hang_events: List[threading.Event] = []
+        self._hang_events: list[threading.Event] = []
 
     def tearDown(self) -> None:
         for ev in self._hang_events:
@@ -167,7 +167,7 @@ class TestMCPCachedSnapshotsAndParallelRefresh(unittest.TestCase):
     def test_parallel_refresh_and_unprimed_servers_preserve_order_and_beat_serial(
         self,
     ) -> None:
-        transports: List[_TimedMockTransport] = []
+        transports: list[_TimedMockTransport] = []
         for i in range(5):
             t = _TimedMockTransport(
                 f"srv{i}",
@@ -333,7 +333,7 @@ class TestBridgeMCPCacheAndRefreshRoutes(unittest.TestCase):
                 "Host": f"127.0.0.1:{port}",
             }
 
-            def _get(path: str) -> Dict[str, Any]:
+            def _get(path: str) -> dict[str, Any]:
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
                 try:
                     conn.request("GET", path, headers=headers)

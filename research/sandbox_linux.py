@@ -34,7 +34,6 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
 
 
 @dataclass
@@ -44,7 +43,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: Dict[str, str] = None
+    output_files: dict[str, str] = None
 
 
 _NPROC_HEADROOM_MARGIN = 4
@@ -56,9 +55,9 @@ def is_bwrap_available() -> bool:
 
 
 def _count_host_uid_tasks(
-    uid: Optional[int] = None,
+    uid: int | None = None,
     proc_root: str = "/proc",
-) -> Optional[int]:
+) -> int | None:
     """
     Counts active host tasks (processes + threads) belonging to the given real UID
     by scanning ``<proc_root>/<pid>/status`` and summing ``Threads:`` entries.
@@ -85,8 +84,8 @@ def _count_host_uid_tasks(
         try:
             with open(status_path, encoding="utf-8", errors="replace") as f:
                 readable_status_files += 1
-                real_uid: Optional[int] = None
-                threads: Optional[int] = None
+                real_uid: int | None = None
+                threads: int | None = None
                 for line in f:
                     if line.startswith("Uid:"):
                         parts = line.split()
@@ -113,9 +112,9 @@ def _count_host_uid_tasks(
 
 def _compute_rlimit_nproc(
     max_processes: int,
-    uid_tasks: Optional[int] = None,
-    current_rlimit: Optional[Tuple[int, int]] = None,
-) -> Optional[int]:
+    uid_tasks: int | None = None,
+    current_rlimit: tuple[int, int] | None = None,
+) -> int | None:
     """
     Computes the POSIX RLIMIT_NPROC ceiling to apply inside the sandbox launcher.
 
@@ -168,8 +167,8 @@ def _compute_rlimit_nproc(
 def _read_regular_file_nofollow(
     path: str,
     max_bytes: int,
-    dir_fd: Optional[int] = None,
-) -> Optional[bytes]:
+    dir_fd: int | None = None,
+) -> bytes | None:
     """
     Opens a file without following symlinks or blocking on FIFOs/devices,
     verifies it is a regular file via fstat, and reads at most max_bytes bytes.
@@ -185,7 +184,7 @@ def _read_regular_file_nofollow(
         if not stat.S_ISREG(st.st_mode):
             return None
         cap = max(0, int(max_bytes))
-        chunks: List[bytes] = []
+        chunks: list[bytes] = []
         remaining = cap
         while remaining > 0:
             data = os.read(fd, min(65536, remaining))
@@ -284,10 +283,10 @@ class LinuxSandbox:
         self,
         memory_mb: float = 512.0,
         timeout_sec: float = 5.0,
-        scratch_dir: Optional[str] = None,
+        scratch_dir: str | None = None,
         max_output_bytes: int = 65536,
-        extra_ro_binds: Optional[List[str]] = None,
-        extra_writable_dirs: Optional[List[str]] = None,
+        extra_ro_binds: list[str] | None = None,
+        extra_writable_dirs: list[str] | None = None,
         max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
@@ -380,8 +379,8 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
         self,
         launcher_path: str,
         script_path: str,
-        extra_args: Optional[List[str]] = None,
-        extra_env: Optional[Dict[str, str]] = None,
+        extra_args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> list[str]:
         """Constructs the complete bwrap command-line argument list."""
         bwrap_bin = shutil.which("bwrap")
@@ -500,13 +499,13 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
 
         return args
 
-    def _collect_scratch_output_files(self, excluded_paths: set[str]) -> Dict[str, str]:
+    def _collect_scratch_output_files(self, excluded_paths: set[str]) -> dict[str, str]:
         """
         Collects regular non-symlink output files from scratch_dir using directory
         descriptors without following symlinks or blocking on FIFOs/special files.
         Caps both per-file and total collected bytes at self.max_output_bytes.
         """
-        output_files: Dict[str, str] = {}
+        output_files: dict[str, str] = {}
         total_bytes = 0
         budget = max(0, int(self.max_output_bytes))
 
@@ -536,8 +535,8 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
     def execute(
         self,
         script_path: str,
-        args: Optional[List[str]] = None,
-        extra_env: Optional[Dict[str, str]] = None,
+        args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the bubblewrap sandbox with resource limits.
@@ -637,7 +636,7 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             )
 
 
-def probe_linux_boundary() -> Tuple[bool, str]:
+def probe_linux_boundary() -> tuple[bool, str]:
     """
     Behavioural Capability Probe for Linux (Bubblewrap Boundary, ADR-011 v2.1).
     Conducts live canary tests with positive control and parent-side verification:
