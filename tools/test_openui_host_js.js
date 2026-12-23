@@ -16,8 +16,14 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
+const MARKDOWN_CORE_PATH = path.join(REPO_ROOT, "desktop", "ui", "markdown_core.js");
+const MARKDOWN_CORE_SRC = fs.readFileSync(MARKDOWN_CORE_PATH, "utf8");
 const HOST_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "openui_host.js");
 const HOST_JS_SRC = fs.readFileSync(HOST_JS_PATH, "utf8");
+const HUGUR_LIB_PATH = path.join(REPO_ROOT, "desktop", "openui_bundle", "src", "hugurLibrary.tsx");
+const OPENUI_BUNDLE_PATH = path.join(REPO_ROOT, "desktop", "ui", "assets", "openui", "openui-bundle.min.js");
+const OPENUI_THEME_CSS_PATH = path.join(REPO_ROOT, "desktop", "ui", "openui_theme.css");
+const TOKENS_CSS_PATH = path.join(REPO_ROOT, "desktop", "ui", "styles", "tokens.css");
 
 function makeFakeEl(tag) {
   const listeners = {};
@@ -182,6 +188,7 @@ function loadOpenUIHost() {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  vm.runInNewContext(MARKDOWN_CORE_SRC, sandbox, { filename: MARKDOWN_CORE_PATH });
   vm.runInNewContext(HOST_JS_SRC, sandbox, { filename: HOST_JS_PATH });
   return { host: sandbox.HugurOpenUIHost, sandbox, createdAssets, alerts };
 }
@@ -253,6 +260,82 @@ function loadOpenUIHost() {
   assert.deepEqual(stateEvents, ["loading", "error", "loading", "ready"], "Lifecycle state events must fire in exact order");
   passed += 1;
   console.log("ok - Clicking Retry Load re-runs ensureLoaded and recovers slot to ready state");
+
+  // Test 3: OpenUI FormControl & Select accessibility overrides in source and compiled bundle
+  const hugurLibSrc = fs.readFileSync(HUGUR_LIB_PATH, "utf8");
+  assert.match(
+    hugurLibSrc,
+    /const AccessibleFormControl\s*=\s*defineComponent\(/,
+    "hugurLibrary.tsx must define AccessibleFormControl override",
+  );
+  assert.match(
+    hugurLibSrc,
+    /const AccessibleSelect\s*=\s*defineComponent\(/,
+    "hugurLibrary.tsx must define AccessibleSelect override",
+  );
+  assert.match(
+    hugurLibSrc,
+    /React\.useId\(\)/,
+    "AccessibleFormControl must generate unique label IDs with React.useId()",
+  );
+  assert.match(
+    hugurLibSrc,
+    /aria-labelledby=\{hasContextLabel \? labelCtx!\.labelId : undefined\}/,
+    "AccessibleSelect must wire aria-labelledby (ARIA16) from FormControl context",
+  );
+  assert.match(
+    hugurLibSrc,
+    /aria-label=\{fallbackAriaLabel\}/,
+    "AccessibleSelect must fall back to aria-label (ARIA14) when standalone",
+  );
+  assert.match(
+    hugurLibSrc,
+    /override:\s*\[[\s\S]*AccessibleFormControl[\s\S]*AccessibleSelect[\s\S]*\]/,
+    "hugurFullLibrary must register AccessibleFormControl and AccessibleSelect overrides",
+  );
+  const bundleSrc = fs.readFileSync(OPENUI_BUNDLE_PATH, "utf8");
+  assert.ok(
+    bundleSrc.includes("Select option") && bundleSrc.includes("aria-labelledby"),
+    "Compiled openui-bundle.min.js must include AccessibleFormControl/AccessibleSelect overrides",
+  );
+  passed += 1;
+  console.log("ok - hugurLibrary.tsx and openui-bundle.min.js include FormControl/Select accessible naming overrides");
+
+  // Test 4: OpenUI Select trigger resting border contrast token mapping & disabled preservation
+  const themeCss = fs.readFileSync(OPENUI_THEME_CSS_PATH, "utf8");
+  const tokensCss = fs.readFileSync(TOKENS_CSS_PATH, "utf8");
+  assert.match(
+    themeCss,
+    /--openui-border-default:\s*var\(--border-subtle\);/,
+    "openui_theme.css must preserve --openui-border-default mapped to --border-subtle",
+  );
+  assert.match(
+    themeCss,
+    /--openui-border-interactive:\s*var\(--border-control\);/,
+    "openui_theme.css must map --openui-border-interactive to --border-control",
+  );
+  assert.match(
+    themeCss,
+    /\.hugur-openui-root\s+\.openui-select-trigger\s*\{[^}]*border-color:\s*var\(--openui-border-interactive\);/s,
+    "openui_theme.css must map .hugur-openui-root .openui-select-trigger border-color to --openui-border-interactive",
+  );
+  assert.match(
+    themeCss,
+    /\.hugur-openui-root\s+\.openui-select-trigger:disabled\s*\{[^}]*border-color:\s*var\(--openui-border-default\);/s,
+    "openui_theme.css must preserve :disabled border-color with --openui-border-default",
+  );
+  assert.match(
+    tokensCss,
+    /--border-control:\s*#6b6b6b;/,
+    "tokens.css dark theme must define --border-control: #6b6b6b",
+  );
+  assert.match(
+    tokensCss,
+    /--border-control:\s*#767676;/,
+    "tokens.css light theme must define --border-control: #767676",
+  );
+  passed += 1;
+  console.log("ok - openui_theme.css maps .openui-select-trigger border to --openui-border-interactive (--border-control) and preserves :disabled");
 
   console.log(`\nSUCCESS: ${passed} JavaScript OpenUI Host tests passed.`);
 })().catch((err) => {

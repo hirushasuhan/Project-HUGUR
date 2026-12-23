@@ -410,6 +410,14 @@
   background: var(--openui-sunk-light);
 }
 
+.hugur-openui-root .openui-select-trigger {
+  border-color: var(--openui-border-interactive);
+}
+
+.hugur-openui-root .openui-select-trigger:disabled {
+  border-color: var(--openui-border-default);
+}
+
 .hugur-openui-root .openui-follow-up-block,
 .hugur-openui-root [class*="followup"] {
   padding-top: 6px;

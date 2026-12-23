@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — OpenUI `FormControl` / `Select` unnamed combobox controls, duplicate ARIA IDs & low-contrast trigger borders (B1)
+
+- **Spoofing:** Unnamed `.openui-select-trigger` (`role="combobox"`) buttons inside model-generated OpenUI forms obscured which field an assistive-technology user was activating, and low-contrast resting borders (`--border-subtle`, 1.12:1 dark / 1.26:1 light) obscured interactive control boundaries. `AccessibleFormControl` and `AccessibleSelect` in `desktop/openui_bundle/src/hugurLibrary.tsx` now link each `Select` trigger to its `FormControl` `<label>` via `aria-labelledby` (ARIA16) or fall back to `aria-label` (ARIA14) from `placeholder`/`name`/`"Select option"`, and `desktop/ui/openui_theme.css` maps enabled `.hugur-openui-root .openui-select-trigger` borders to `var(--openui-border-interactive)` (`--border-control`, >= 3:1 in both themes).
+- **Tampering:** Label text, placeholders, and option labels are rendered strictly as React text/attribute props without `dangerouslySetInnerHTML`, `innerHTML`, or inline event attributes under existing `script-src 'self'` CSP; `React.useId()` prevents untrusted OpenUI `name` collisions from creating duplicate ARIA label IDs across multiple `FormControl` blocks.
+- **Repudiation:** Form validation error hints and required-field indicators remain preserved in `AccessibleFormControl`, and `.openui-select-trigger:disabled` explicitly retains `var(--openui-border-default)` so streaming/disabled controls remain visually distinct from active triggers.
+- **Information disclosure:** No new HTTP routes, Tauri commands, storage keys, or outbound network requests are introduced; the updated bundle remains self-hosted offline at `desktop/ui/assets/openui/openui-bundle.min.js`.
+- **Denial of service:** Scoped CSS rules apply only to `.hugur-openui-root .openui-select-trigger` without altering structural `--openui-border-default` tokens or introducing runtime layout loops.
+- **Elevation of privilege:** No new permissions or action handlers are added; OpenUI form actions continue to route through existing `openui_host.js` and HITL-gated `B1` bridge boundaries.
+
+Residual: assistive-technology announcement phrasing for `role="combobox"` with `aria-labelledby` varies across screen-reader/WebView combinations beyond tested headless Chromium, and untrusted model prompts can still supply misleading label text within `B1`. Verified by `tools/test_openui_host_js.js` and `tests/test_openui_select_a11y.py` (including axe-core `button-name` negative control and dark/light computed border-color checks).
 
 ## 4. Feature-Change Sync Protocol
 
