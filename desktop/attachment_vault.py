@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import stat
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -24,6 +25,14 @@ import zipfile
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    import ephemeral_policy as _ephemeral_policy
+except ModuleNotFoundError:
+    try:
+        from research import ephemeral_policy as _ephemeral_policy
+    except ModuleNotFoundError:
+        _ephemeral_policy = None  # type: ignore[assignment]
 
 MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB per file
 MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024  # 250 MiB per session
@@ -1645,14 +1654,35 @@ def _generate_image_thumbnail(raw_bytes: bytes, ext: str) -> Tuple[bytes, str]:
         return raw_bytes, EXT_TO_MIME.get(ext, "image/png")
 
 
+DEFAULT_EPHEMERAL_ATTACHMENT_TTL_SECONDS = (
+    _ephemeral_policy.DEFAULT_EPHEMERAL_TTL_SECONDS
+    if _ephemeral_policy is not None
+    else 7200.0
+)
+
+
+def _is_ephemeral_policy_active(session_id: Optional[str] = None) -> bool:
+    if _ephemeral_policy is None:
+        return False
+    return bool(_ephemeral_policy.is_ephemeral_active(session_id))
+
+
+def _register_ephemeral_policy_session(session_id: str) -> None:
+    if _ephemeral_policy is not None and session_id:
+        _ephemeral_policy.register_ephemeral_session(session_id)
+
+
 class AttachmentVault:
-    """Manages persistent local attachment storage under ``~/.pai/attachments/<session_id>/<attachment_id>``."""
+    """Manages persistent local attachment storage under ``~/.pai/attachments/<session_id>/<attachment_id>``
+    and memory-only attachment storage for ephemeral sessions.
+    """
 
     def __init__(
         self,
         root_dir: Optional[Path] = None,
         max_file_bytes: int = MAX_ATTACHMENT_FILE_BYTES,
         max_session_bytes: int = MAX_SESSION_VAULT_BYTES,
+        ephemeral_ttl_seconds: Optional[float] = None,
     ) -> None:
         if root_dir is not None:
             self.root_dir = Path(root_dir)
@@ -1663,6 +1693,129 @@ class AttachmentVault:
             )
         self.max_file_bytes = int(max_file_bytes)
         self.max_session_bytes = int(max_session_bytes)
+        self._mem_lock = threading.RLock()
+        self._mem_sessions: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        self._mem_session_timestamps: Dict[str, float] = {}
+        self._ephemeral_ttl_seconds: float = (
+            float(ephemeral_ttl_seconds)
+            if ephemeral_ttl_seconds is not None and ephemeral_ttl_seconds > 0
+            else (
+                _ephemeral_policy.get_ephemeral_registry().ttl_seconds
+                if _ephemeral_policy is not None
+                else DEFAULT_EPHEMERAL_ATTACHMENT_TTL_SECONDS
+            )
+        )
+        if _ephemeral_policy is not None:
+            _ephemeral_policy.register_expire_callback(
+                self.clear_ephemeral_session, weak=True
+            )
+
+    def purge_expired_ephemeral_sessions(
+        self, now: Optional[float] = None
+    ) -> List[str]:
+        """Drop memory-only ephemeral session attachments whose TTL has elapsed."""
+        ts_now = time.monotonic() if now is None else float(now)
+        expired: List[str] = []
+        with self._mem_lock:
+            ttl = self._ephemeral_ttl_seconds
+            for sid, last_seen in list(self._mem_session_timestamps.items()):
+                if (ts_now - last_seen) > ttl:
+                    self._mem_session_timestamps.pop(sid, None)
+                    self._mem_sessions.pop(sid, None)
+                    expired.append(sid)
+        return expired
+
+    def clear_ephemeral_session(self, session_id: str) -> int:
+        """Remove all memory-only ephemeral attachments for ``session_id``."""
+        try:
+            clean_sid = sanitize_session_id(session_id)
+        except VaultSecurityError:
+            return 0
+        with self._mem_lock:
+            removed_map = self._mem_sessions.pop(clean_sid, None)
+            self._mem_session_timestamps.pop(clean_sid, None)
+            return len(removed_map) if removed_map else 0
+
+    def has_ephemeral_attachments(self, session_id: str) -> bool:
+        """Return True if ``session_id`` currently holds memory-only attachments."""
+        try:
+            clean_sid = sanitize_session_id(session_id)
+        except VaultSecurityError:
+            return False
+        self.purge_expired_ephemeral_sessions()
+        with self._mem_lock:
+            return bool(self._mem_sessions.get(clean_sid))
+
+    def _get_mem_entry(
+        self, session_id: str, attachment_id: str
+    ) -> Optional[Dict[str, Any]]:
+        clean_sid = sanitize_session_id(session_id)
+        clean_aid = validate_attachment_id(attachment_id)
+        self.purge_expired_ephemeral_sessions()
+        with self._mem_lock:
+            ses_map = self._mem_sessions.get(clean_sid)
+            if not ses_map:
+                return None
+            entry = ses_map.get(clean_aid)
+            if entry is not None:
+                self._mem_session_timestamps[clean_sid] = time.monotonic()
+            return entry
+
+    def promote_ephemeral_attachments(self, session_id: str) -> int:
+        """Persist all active memory-only attachments for ``session_id`` to disk and clear RAM."""
+        clean_sid = sanitize_session_id(session_id)
+        self.purge_expired_ephemeral_sessions()
+        with self._mem_lock:
+            ses_map = self._mem_sessions.get(clean_sid)
+            if not ses_map:
+                return 0
+            entries_snapshot = list(ses_map.items())
+
+        promoted = 0
+        written_dirs: List[Path] = []
+        try:
+            for att_id, entry in entries_snapshot:
+                att_dir = self._safe_attachment_dir(clean_sid, att_id, create=True)
+                written_dirs.append(att_dir)
+                meta = dict(entry["meta"])
+                orig_filename = str(
+                    meta.get("original_file") or f"original.{meta.get('ext', 'bin')}"
+                )
+                (att_dir / orig_filename).write_bytes(entry["raw_bytes"])
+                if meta.get("type") == "image":
+                    thumb_filename = str(meta.get("thumb_file") or "")
+                    thumb_bytes = entry.get("thumb_bytes")
+                    if thumb_filename and isinstance(thumb_bytes, (bytes, bytearray)):
+                        (att_dir / thumb_filename).write_bytes(bytes(thumb_bytes))
+                else:
+                    full_text = str(entry.get("parsed_text") or "")
+                    (att_dir / "parsed.txt").write_text(full_text, encoding="utf-8")
+                    chunks = entry.get("chunks") or []
+                    sections_count = int(entry.get("sections_count") or 0)
+                    (att_dir / "chunks.json").write_text(
+                        json.dumps(
+                            {"sections_count": sections_count, "chunks": chunks},
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+                meta["ephemeral"] = False
+                meta["storage"] = "disk"
+                meta["vault_saved"] = True
+                (att_dir / "meta.json").write_text(
+                    json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+                )
+                promoted += 1
+        except Exception:
+            for d in written_dirs:
+                if not _is_symlink_or_reparse(d):
+                    shutil.rmtree(d, ignore_errors=True)
+            raise
+
+        with self._mem_lock:
+            self._mem_sessions.pop(clean_sid, None)
+            self._mem_session_timestamps.pop(clean_sid, None)
+        return promoted
 
     def _ensure_root(self) -> Path:
         self.root_dir.mkdir(parents=True, exist_ok=True)
@@ -1738,10 +1891,18 @@ class AttachmentVault:
         return resolved
 
     def get_session_usage_bytes(self, session_id: str) -> int:
-        ses_dir = self._safe_session_dir(session_id, create=False)
-        if not ses_dir.is_dir():
-            return 0
+        clean_sid = sanitize_session_id(session_id)
+        self.purge_expired_ephemeral_sessions()
         total = 0
+        with self._mem_lock:
+            ses_map = self._mem_sessions.get(clean_sid)
+            if ses_map:
+                total += sum(int(e.get("byte_size") or 0) for e in ses_map.values())
+        if not self.root_dir.exists():
+            return total
+        ses_dir = self._safe_session_dir(clean_sid, create=False)
+        if not ses_dir.is_dir():
+            return total
         for dirpath, dirnames, filenames in os.walk(ses_dir, followlinks=False):
             cur = Path(dirpath)
             dirnames[:] = [d for d in dirnames if not _is_symlink_or_reparse(cur / d)]
@@ -1766,8 +1927,9 @@ class AttachmentVault:
         declared_mime: Optional[str] = None,
         context_window: int = 16384,
         source: str = "picker",
+        ephemeral: bool = False,
     ) -> Dict[str, Any]:
-        """Validate, parse/thumbnail, and persist an uploaded attachment to the local vault."""
+        """Validate, parse/thumbnail, and store an uploaded attachment (disk or memory-only if ephemeral)."""
         if not isinstance(raw_bytes, (bytes, bytearray)):
             raise VaultSecurityError("Attachment payload must be bytes.")
         raw_bytes = bytes(raw_bytes)
@@ -1779,6 +1941,16 @@ class AttachmentVault:
             )
 
         clean_sid = sanitize_session_id(session_id)
+        use_memory = (
+            bool(ephemeral)
+            or _is_ephemeral_policy_active(session_id)
+            or _is_ephemeral_policy_active(clean_sid)
+        )
+        if use_memory:
+            _register_ephemeral_policy_session(session_id)
+            if clean_sid != session_id:
+                _register_ephemeral_policy_session(clean_sid)
+
         current_usage = self.get_session_usage_bytes(clean_sid)
         if current_usage + len(raw_bytes) > self.max_session_bytes:
             raise VaultSecurityError(
@@ -1791,24 +1963,118 @@ class AttachmentVault:
             safe_name, raw_bytes, declared_mime=declared_mime
         )
         attachment_id = uuid.uuid4().hex
-        att_dir = self._safe_attachment_dir(clean_sid, attachment_id, create=True)
-
         is_image = ext in IMAGE_EXTENSIONS
         orig_filename = f"original.{ext}"
+        eff_ctx = max(2048, int(context_window or 16384))
+        thumb_mime = ""
+        thumb_filename = ""
+        thumb_bytes_mem: Optional[bytes] = None
+        full_text_mem = ""
+        chunks_mem: List[Dict[str, Any]] = []
+        sections_count_mem = 0
+        page_count = 0
+        sheet_count = 0
+        char_count = 0
+        chunk_count = 0
+        preview_text = ""
+        token_est = 0
+        exceeds_window = False
+        recommended_fit_mode = "inline"
+
+        if use_memory:
+            if is_image:
+                thumb_bytes_mem, thumb_mime = _generate_image_thumbnail(raw_bytes, ext)
+                thumb_ext = "png" if thumb_mime == "image/png" else ext
+                thumb_filename = f"thumb.{thumb_ext}"
+                token_est = estimate_tokens("", is_image=True, byte_size=len(raw_bytes))
+                char_count = len(raw_bytes)
+                preview_text = f"[Attached Image: {safe_name} - {round(len(raw_bytes) / 1024, 1)} KB]"
+                recommended_fit_mode = "inline"
+                exceeds_window = False
+                mem_byte_size = len(raw_bytes) + len(thumb_bytes_mem)
+            else:
+                parsed = parse_document_full(safe_name, raw_bytes)
+                full_text_mem = parsed["text"]
+                sections = parsed["sections"]
+                sections_count_mem = len(sections)
+                page_count = int(parsed.get("page_count") or 0)
+                sheet_count = int(parsed.get("sheet_count") or 0)
+                char_count = int(parsed.get("char_count") or len(full_text_mem))
+                token_est = int(
+                    parsed.get("token_estimate") or estimate_tokens(full_text_mem)
+                )
+                preview_text = full_text_mem[:240] + (
+                    "..." if len(full_text_mem) > 240 else ""
+                )
+                chunks_mem = build_document_chunks(
+                    sections, fallback_text=full_text_mem
+                )
+                chunk_count = len(chunks_mem)
+                chunk_threshold = max(2048, int(eff_ctx * 0.5))
+                exceeds_window = token_est > eff_ctx
+                if token_est > chunk_threshold or exceeds_window or sheet_count >= 10:
+                    recommended_fit_mode = "auto_chunk"
+                else:
+                    recommended_fit_mode = "inline"
+                mem_byte_size = len(raw_bytes) + len(full_text_mem.encode("utf-8"))
+
+            meta: Dict[str, Any] = {
+                "attachment_id": attachment_id,
+                "session_id": clean_sid,
+                "filename": safe_name,
+                "type": "image" if is_image else ext,
+                "ext": ext,
+                "mime_type": verified_mime,
+                "size": len(raw_bytes),
+                "char_count": char_count,
+                "token_estimate": token_est,
+                "page_count": page_count,
+                "sheet_count": sheet_count,
+                "chunk_count": chunk_count,
+                "fit_mode": recommended_fit_mode,
+                "recommended_fit_mode": recommended_fit_mode,
+                "exceeds_window": exceeds_window,
+                "context_window": eff_ctx,
+                "source": str(source or "picker"),
+                "original_file": orig_filename,
+                "thumb_file": thumb_filename,
+                "thumb_mime": thumb_mime,
+                "preview": preview_text,
+                "created_at": time.time(),
+                "thumbnail_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/thumbnail"
+                if is_image
+                else "",
+                "preview_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/preview",
+                "vault_saved": False,
+                "ephemeral": True,
+                "storage": "memory",
+            }
+            with self._mem_lock:
+                # Re-check session quota under lock to guard concurrent uploads
+                cur_mem = sum(
+                    int(e.get("byte_size") or 0)
+                    for e in self._mem_sessions.get(clean_sid, {}).values()
+                )
+                if cur_mem + len(raw_bytes) > self.max_session_bytes:
+                    raise VaultSecurityError(
+                        f"Session attachment vault quota ({self.max_session_bytes // (1024 * 1024)} MB) exceeded. "
+                        "Remove unused attachments or clear old sessions."
+                    )
+                self._mem_sessions.setdefault(clean_sid, {})[attachment_id] = {
+                    "meta": meta,
+                    "raw_bytes": raw_bytes,
+                    "thumb_bytes": thumb_bytes_mem,
+                    "parsed_text": full_text_mem,
+                    "chunks": chunks_mem,
+                    "sections_count": sections_count_mem,
+                    "byte_size": mem_byte_size,
+                }
+                self._mem_session_timestamps[clean_sid] = time.monotonic()
+            return dict(meta)
+
+        att_dir = self._safe_attachment_dir(clean_sid, attachment_id, create=True)
         try:
             (att_dir / orig_filename).write_bytes(raw_bytes)
-
-            eff_ctx = max(2048, int(context_window or 16384))
-            thumb_mime = ""
-            thumb_filename = ""
-            page_count = 0
-            sheet_count = 0
-            char_count = 0
-            chunk_count = 0
-            preview_text = ""
-            token_est = 0
-            exceeds_window = False
-            recommended_fit_mode = "inline"
 
             if is_image:
                 thumb_bytes, thumb_mime = _generate_image_thumbnail(raw_bytes, ext)
@@ -1851,7 +2117,7 @@ class AttachmentVault:
                 else:
                     recommended_fit_mode = "inline"
 
-            meta: Dict[str, Any] = {
+            meta = {
                 "attachment_id": attachment_id,
                 "session_id": clean_sid,
                 "filename": safe_name,
@@ -1879,6 +2145,8 @@ class AttachmentVault:
                 else "",
                 "preview_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/preview",
                 "vault_saved": True,
+                "ephemeral": False,
+                "storage": "disk",
             }
             (att_dir / "meta.json").write_text(
                 json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -1892,6 +2160,14 @@ class AttachmentVault:
     def get_metadata(
         self, session_id: str, attachment_id: str
     ) -> Optional[Dict[str, Any]]:
+        try:
+            mem_entry = self._get_mem_entry(session_id, attachment_id)
+        except VaultSecurityError:
+            return None
+        if mem_entry is not None:
+            return dict(mem_entry["meta"])
+        if not self.root_dir.exists():
+            return None
         try:
             att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         except VaultSecurityError:
@@ -1908,6 +2184,16 @@ class AttachmentVault:
         self, session_id: str, attachment_id: str
     ) -> Optional[Tuple[str, str]]:
         """Load full-resolution image bytes from vault as ``(base64_ascii, mime_type)``."""
+        try:
+            mem_entry = self._get_mem_entry(session_id, attachment_id)
+        except VaultSecurityError:
+            return None
+        if mem_entry is not None:
+            meta = mem_entry["meta"]
+            if meta.get("type") != "image":
+                return None
+            b64 = base64.b64encode(mem_entry["raw_bytes"]).decode("ascii")
+            return b64, str(meta.get("mime_type") or "image/png")
         meta = self.get_metadata(session_id, attachment_id)
         if not meta or meta.get("type") != "image":
             return None
@@ -1923,6 +2209,29 @@ class AttachmentVault:
         self, session_id: str, attachment_id: str
     ) -> Optional[Tuple[bytes, str]]:
         """Load cached raster image thumbnail bytes and MIME type for authenticated loopback serving."""
+        try:
+            mem_entry = self._get_mem_entry(session_id, attachment_id)
+        except VaultSecurityError:
+            return None
+        if mem_entry is not None:
+            meta = mem_entry["meta"]
+            if meta.get("type") != "image":
+                return None
+            data = mem_entry.get("thumb_bytes") or mem_entry.get("raw_bytes")
+            if not isinstance(data, (bytes, bytearray)):
+                return None
+            raw_mime = (
+                meta.get("thumb_mime") or meta.get("mime_type") or ""
+                if mem_entry.get("thumb_bytes")
+                else (meta.get("mime_type") or "")
+            )
+            mime = str(raw_mime).strip().lower()
+            if "\r" in mime or "\n" in mime or mime not in SAFE_THUMBNAIL_MIME_TYPES:
+                return None
+            data_bytes = bytes(data)
+            if not _is_valid_raster_image_bytes(data_bytes, mime):
+                return None
+            return data_bytes, mime
         meta = self.get_metadata(session_id, attachment_id)
         if not meta or meta.get("type") != "image":
             return None
@@ -1951,6 +2260,14 @@ class AttachmentVault:
 
     def load_document_text(self, session_id: str, attachment_id: str) -> Optional[str]:
         """Load full parsed document text from vault."""
+        mem_entry = self._get_mem_entry(session_id, attachment_id)
+        if mem_entry is not None:
+            meta = mem_entry["meta"]
+            if meta.get("type") == "image":
+                return None
+            return str(mem_entry.get("parsed_text") or "")
+        if not self.root_dir.exists():
+            return None
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         parsed_path = self._safe_attachment_file(att_dir, "parsed.txt")
         if parsed_path is None:
@@ -1966,6 +2283,19 @@ class AttachmentVault:
         top_k: int = 8,
     ) -> List[Dict[str, Any]]:
         """Retrieve top-k relevant document chunks locally for query-time context injection."""
+        mem_entry = self._get_mem_entry(session_id, attachment_id)
+        if mem_entry is not None:
+            chunks = mem_entry.get("chunks") or []
+            if not chunks:
+                text = str(mem_entry.get("parsed_text") or "")
+                if not text:
+                    return []
+                chunks = build_document_chunks([], fallback_text=text)
+            return score_and_select_chunks(
+                chunks, query=query, token_budget=token_budget, top_k=top_k
+            )
+        if not self.root_dir.exists():
+            return []
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         chunks_path = self._safe_attachment_file(att_dir, "chunks.json")
         if chunks_path is None:
@@ -1984,10 +2314,26 @@ class AttachmentVault:
         )
 
     def delete_attachment(self, session_id: str, attachment_id: str) -> bool:
+        deleted_mem = False
         try:
-            att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
+            clean_sid = sanitize_session_id(session_id)
+            clean_aid = validate_attachment_id(attachment_id)
         except VaultSecurityError:
             return False
+        with self._mem_lock:
+            ses_map = self._mem_sessions.get(clean_sid)
+            if ses_map and clean_aid in ses_map:
+                del ses_map[clean_aid]
+                deleted_mem = True
+                if not ses_map:
+                    self._mem_sessions.pop(clean_sid, None)
+                    self._mem_session_timestamps.pop(clean_sid, None)
+        if not self.root_dir.exists():
+            return deleted_mem
+        try:
+            att_dir = self._safe_attachment_dir(clean_sid, clean_aid, create=False)
+        except VaultSecurityError:
+            return deleted_mem
         if att_dir.is_dir():
             shutil.rmtree(att_dir, ignore_errors=True)
             # Clean empty parent session dir
@@ -1998,23 +2344,25 @@ class AttachmentVault:
             except OSError:
                 pass
             return True
-        return False
+        return deleted_mem
 
     def delete_session(self, session_id: str) -> int:
-        """Delete all vault attachments for a given session. Returns count of removed attachment dirs."""
+        """Delete all vault attachments for a given session. Returns count of removed attachments."""
+        mem_removed = self.clear_ephemeral_session(session_id)
+        if not self.root_dir.exists():
+            return mem_removed
         try:
             ses_dir = self._safe_session_dir(session_id, create=False)
         except VaultSecurityError:
-            return 0
+            return mem_removed
         if not ses_dir.is_dir():
-            return 0
+            return mem_removed
         count = sum(1 for p in ses_dir.iterdir() if p.is_dir())
         shutil.rmtree(ses_dir, ignore_errors=True)
-        return count
+        return mem_removed + count
 
     def clear_all_sessions(self, keep_session_ids: Optional[List[str]] = None) -> int:
-        """Remove all attachment session directories (or all except ``keep_session_ids``)."""
-        root_resolved = self._ensure_root()
+        """Remove all attachment session directories and memory sessions (except ``keep_session_ids``)."""
         keep_set = set()
         if keep_session_ids:
             for sid in keep_session_ids:
@@ -2023,6 +2371,16 @@ class AttachmentVault:
                 except VaultSecurityError:
                     continue
         removed = 0
+        with self._mem_lock:
+            for sid in list(self._mem_sessions.keys()):
+                if sid in keep_set:
+                    continue
+                self._mem_sessions.pop(sid, None)
+                self._mem_session_timestamps.pop(sid, None)
+                removed += 1
+        if not self.root_dir.exists():
+            return removed
+        root_resolved = self._ensure_root()
         for child in list(root_resolved.iterdir()):
             if _is_symlink_or_reparse(child) or not child.is_dir():
                 continue

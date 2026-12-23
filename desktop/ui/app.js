@@ -5283,6 +5283,8 @@ async function parseAndAddAttachment(file, options = {}) {
         const resultStr = reader.result;
         const commaIdx = resultStr.indexOf(",");
         const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
+        const targetSid = (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session";
+        const isEphemeralUpload = typeof isTemporarySession === "function" ? isTemporarySession(targetSid) : false;
         const res = await fetch(`${API_BASE}/api/chat/parse_file`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -5291,7 +5293,8 @@ async function parseAndAddAttachment(file, options = {}) {
             name: rawName,
             size: file.size,
             mime_type: file.type || "",
-            session_id: (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session",
+            session_id: targetSid,
+            ephemeral: isEphemeralUpload,
             model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
             source: sourceVal,
             base64: base64Data
@@ -10325,6 +10328,13 @@ function discardTemporarySession(sessionId) {
   const idx = chatSessions.findIndex((s) => s && s.id === sessionId && s.ephemeral);
   if (idx >= 0) {
     chatSessions.splice(idx, 1);
+    if (typeof fetch === "function" && typeof API_BASE !== "undefined") {
+      fetch(`${API_BASE}/api/chat/sessions/ephemeral/close`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      }).catch(() => {});
+    }
   }
 }
 

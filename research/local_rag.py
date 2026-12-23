@@ -37,9 +37,11 @@ except ImportError:
     _np = None
 
 try:
+    import ephemeral_policy
     from data_verifier import DataVerifier
     from ingest import wrap_untrusted_envelope
 except ModuleNotFoundError:
+    from research import ephemeral_policy
     from research.data_verifier import DataVerifier
     from research.ingest import wrap_untrusted_envelope
 
@@ -751,8 +753,14 @@ class LocalRAGStore:
         embed_fn: Optional[EmbedFn] = None,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+        ephemeral: bool = False,
     ) -> Dict[str, Any]:
         """Chunk and persist a document into SQLite (FTS5 + optional float32 vectors)."""
+        norm_session_id = (session_id or "").strip()
+        if ephemeral or ephemeral_policy.is_ephemeral_active(norm_session_id):
+            raise PermissionError(
+                "Cannot persist RAG index entries for ephemeral sessions."
+            )
         clean_name = (
             os.path.basename((filename or "document.txt").strip()) or "document.txt"
         )
@@ -762,7 +770,6 @@ class LocalRAGStore:
 
         content_hash = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()
         norm_col_id = (collection_id or "").strip() or None
-        norm_session_id = (session_id or "").strip()
 
         with self._lock:
             conn = self._connect()
