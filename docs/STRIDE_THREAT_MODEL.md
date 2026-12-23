@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Per-turn O(N) graph symbol lock contention and stale-index workspace attachment drift in topic routing (B1 / B3)
+
+- **Spoofing:** No new identity or authentication boundary is introduced; `/api/chat`, `/api/chat/submit`, and `/api/chat/compare` retain existing `B1` token/origin checks and `B3` registered-workspace validation.
+- **Tampering:** `WorkspaceGraphBridge` (`research/graph_bridge.py`) maintains `self._symbol_index` and `self._node_symbol_key` incrementally inside `_clear_search_indexes()`, `_index_node_search()`, and `_unindex_node_search()` under `self._lock`, excluding `doc_section` nodes and labels with stripped length under 3 characters while leaving `self._exact_label` unchanged for `query_context()` scoring. If `self.nodes` is mutated directly without index maintenance, `has_any_symbol()` detects `len(self._node_search_meta) != len(self.nodes)` under `self._lock` and triggers `_rebuild_search_indexes()`.
+- **Repudiation:** Routing decisions and fallback warnings in `PAIBridgeHandler._execute_chat_pipeline_sync` remain logged identically; `all_symbol_names()` remains intact for explicit callers.
+- **Information disclosure:** Exact parity with legacy symbol matching (`doc_section` exclusion, `.strip().lower()`, minimum stripped length 3) ensures unrelated side-branch questions continue to isolate workspace files (`attach_workspace=False`), preventing unintended repository context disclosure across topics.
+- **Denial of service:** Replacing the upfront O(N) `all_symbol_names()` copy and per-turn lowercased set rebuild with lazy O(T) `has_any_symbol` evaluation inside `should_attach_workspace()` (`research/topic_router.py`) keeps routing checks near ~0.02 ms across 5,000–50,000 nodes, avoids acquiring `WorkspaceGraphBridge._lock` on explicit workspace queries or when `HUGUR_TOPIC_ISOLATION=0`, and reduces lock contention across concurrent `/api/chat/compare` workers.
+- **Elevation of privilege:** No new permissions, routes, or workspace access capabilities are added; `should_attach_workspace()` still requires `has_project=True` and preserves all existing workspace isolation heuristics.
+
+Residual: in-place mutation of an existing node dictionary's `"label"` or `"kind"` field without changing `len(self.nodes)` or calling `_index_node_search()` is not detected by the length check (matching existing `query_context()` behavior). Verified by `test_has_any_symbol_parity_incremental_updates_and_direct_mutation_rebuild`, `test_graph_read_methods_synchronize_on_bridge_lock`, and `test_concurrent_graph_reads_and_incremental_updates_raise_no_errors` in `research/tests/test_graph_bridge.py`, and `test_symbol_matcher_lazy_evaluation_and_router_forwarding` and `test_bridge_chat_pipeline_uses_lazy_symbol_matcher_without_all_symbol_names` in `research/tests/test_topic_isolation.py`.
 
 ## 4. Feature-Change Sync Protocol
 

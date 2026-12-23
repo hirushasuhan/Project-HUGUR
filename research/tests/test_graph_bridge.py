@@ -1290,6 +1290,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
 
             read_calls = [
                 ("all_symbol_names", lambda: gb.all_symbol_names()),
+                ("has_any_symbol", lambda: gb.has_any_symbol(["compute_alpha"])),
                 ("god_nodes", lambda: gb.god_nodes(limit=4)),
                 ("surprising_connections", lambda: gb.surprising_connections(limit=4)),
                 ("find_import_cycles", lambda: gb.find_import_cycles(limit=4)),
@@ -1406,6 +1407,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 while not stop_evt.is_set():
                     try:
                         gb.all_symbol_names()
+                        gb.has_any_symbol(["alpha_05", "nonexistent_tok"])
                         gb.god_nodes(limit=6)
                         gb.surprising_connections(limit=6)
                         gb.find_import_cycles(limit=4)
@@ -1484,6 +1486,160 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 errors, [], msg=f"Concurrent read/write errors: {errors!r}"
             )
             self.assertGreater(sum(read_counts), 0)
+
+    def test_has_any_symbol_parity_incremental_updates_and_direct_mutation_rebuild(
+        self,
+    ) -> None:
+        def _legacy_match(
+            bridge: graph_bridge.WorkspaceGraphBridge, tokens: list[str]
+        ) -> bool:
+            sym_low = {
+                str(s).strip().lower()
+                for s in bridge.all_symbol_names()
+                if len(str(s).strip()) >= 3
+            }
+            tok_low = {str(t).strip().lower() for t in tokens if t}
+            return bool(tok_low & sym_low)
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "alpha.py").write_text(
+                "def ab():\n    return 1\n\n"
+                "def ComputeAlpha(x):\n    return x + 1\n\n"
+                "def shared_helper():\n    return 42\n",
+                encoding="utf-8",
+            )
+            (ws / "beta.py").write_text(
+                "def shared_helper():\n    return 99\n",
+                encoding="utf-8",
+            )
+            (ws / "README.md").write_text(
+                "# ArchitectureHeading\n\nSome documentation details.\n",
+                encoding="utf-8",
+            )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+
+            # Inject whitespace-padded, short, and doc_section nodes via _index_node_search
+            padded_nd = {
+                "id": "custom::padded",
+                "label": "  PaddedSymbol  ",
+                "kind": "function",
+                "source_file": "alpha.py",
+            }
+            short_padded_nd = {
+                "id": "custom::short_padded",
+                "label": "  xy  ",
+                "kind": "function",
+                "source_file": "alpha.py",
+            }
+            doc_nd = {
+                "id": "custom::doc_only",
+                "label": "DocOnlyHeadingSymbol",
+                "kind": "doc_section",
+                "source_file": "README.md",
+            }
+            with gb._lock:
+                for nd in (padded_nd, short_padded_nd, doc_nd):
+                    gb.nodes[nd["id"]] = nd
+                    gb._index_node_search(nd["id"], nd)
+
+            # _exact_label must remain unchanged (unstripped lowercase, includes doc_section)
+            self.assertIn("  paddedsymbol  ", gb._exact_label)
+            self.assertIn("doconlyheadingsymbol", gb._exact_label)
+
+            # Parity checks across edge cases
+            token_cases = [
+                [],
+                ["computealpha"],
+                ["ComputeAlpha"],
+                ["paddedsymbol"],
+                ["  PaddedSymbol  "],
+                ["ab"],
+                ["xy"],
+                ["doconlyheadingsymbol"],
+                ["architectureheading"],
+                ["shared_helper"],
+                ["completely_missing_symbol"],
+                ["unrelated", "computealpha"],
+            ]
+            for tokens in token_cases:
+                self.assertEqual(
+                    gb.has_any_symbol(tokens),
+                    _legacy_match(gb, tokens),
+                    msg=f"Parity mismatch for tokens={tokens!r}",
+                )
+
+            self.assertTrue(gb.has_any_symbol(["computealpha"]))
+            self.assertTrue(gb.has_any_symbol(["paddedsymbol"]))
+            self.assertFalse(gb.has_any_symbol(["ab"]))
+            self.assertFalse(gb.has_any_symbol(["xy"]))
+            self.assertFalse(gb.has_any_symbol(["doconlyheadingsymbol"]))
+
+            # Kind transition from function -> doc_section removes from _symbol_index
+            with gb._lock:
+                promoted_doc = dict(padded_nd, kind="doc_section")
+                gb.nodes[padded_nd["id"]] = promoted_doc
+                gb._index_node_search(padded_nd["id"], promoted_doc)
+            self.assertFalse(gb.has_any_symbol(["paddedsymbol"]))
+            self.assertEqual(
+                gb.has_any_symbol(["paddedsymbol"]),
+                _legacy_match(gb, ["paddedsymbol"]),
+            )
+
+            # Clean up custom synthetic nodes before incremental file syncs
+            with gb._lock:
+                for cid in (
+                    "custom::padded",
+                    "custom::short_padded",
+                    "custom::doc_only",
+                ):
+                    gb.nodes.pop(cid, None)
+                    gb._unindex_node_search(cid)
+
+            # Incremental add: new file symbol becomes visible
+            (ws / "gamma.py").write_text(
+                "def BrandNewGamma():\n    return 7\n", encoding="utf-8"
+            )
+            gb.ensure_index(incremental=True, changed_paths=["gamma.py"])
+            self.assertTrue(gb.has_any_symbol(["brandnewgamma"]))
+
+            # Incremental modify: renamed symbol updates index
+            (ws / "gamma.py").write_text(
+                "def RenamedGamma():\n    return 8\n", encoding="utf-8"
+            )
+            gb.ensure_index(incremental=True, changed_paths=["gamma.py"])
+            self.assertFalse(gb.has_any_symbol(["brandnewgamma"]))
+            self.assertTrue(gb.has_any_symbol(["renamedgamma"]))
+
+            # Duplicate symbol refcount/set behavior: deleting one file keeps symbol
+            (ws / "beta.py").unlink()
+            gb.ensure_index(incremental=True, changed_paths=["beta.py"])
+            self.assertTrue(gb.has_any_symbol(["shared_helper"]))
+
+            # Deleting second file removes symbol completely
+            (ws / "alpha.py").unlink()
+            gb.ensure_index(incremental=True, changed_paths=["alpha.py"])
+            self.assertFalse(gb.has_any_symbol(["shared_helper"]))
+            self.assertFalse(gb.has_any_symbol(["computealpha"]))
+
+            # Direct mutation to self.nodes (bypassing _index_node_search) triggers rebuild
+            gb.nodes["direct::added"] = {
+                "id": "direct::added",
+                "label": "DirectMutatedSymbol",
+                "kind": "function",
+                "source_file": "gamma.py",
+            }
+            self.assertNotEqual(len(gb._node_search_meta), len(gb.nodes))
+            self.assertTrue(gb.has_any_symbol(["directmutatedsymbol"]))
+            self.assertEqual(len(gb._node_search_meta), len(gb.nodes))
+
+            # Direct deletion from self.nodes triggers rebuild and removes symbol
+            gb.nodes.pop("direct::added")
+            self.assertNotEqual(len(gb._node_search_meta), len(gb.nodes))
+            self.assertFalse(gb.has_any_symbol(["directmutatedsymbol"]))
+            self.assertEqual(len(gb._node_search_meta), len(gb.nodes))
 
 
 if __name__ == "__main__":

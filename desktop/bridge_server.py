@@ -27130,9 +27130,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
         except _WorkspaceAccessError:
             active_graph_bridge = None
-        graph_symbols_hint = (
-            active_graph_bridge.all_symbol_names()
-            if (active_graph_bridge and active_graph_bridge.nodes)
+        graph_symbol_matcher = (
+            getattr(active_graph_bridge, "has_any_symbol", None)
+            if active_graph_bridge is not None
             else None
         )
         session_dag = None
@@ -27192,7 +27192,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     topic_id=explicit_topic_id or None,
                     history=history,
                     has_project=bool(project_path),
-                    graph_symbols=graph_symbols_hint,
+                    symbol_matcher=graph_symbol_matcher,
                 )
             except Exception:
                 _log.warning(
@@ -27207,7 +27207,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     dag=session_dag if (session_dag and session_dag.branches) else None,
                     legacy_history=history,
                     has_project=bool(project_path),
-                    graph_symbols=graph_symbols_hint,
+                    symbol_matcher=graph_symbol_matcher,
                 )
             except Exception:
                 _log.warning(
