@@ -280,7 +280,7 @@ function buildHarnessEnv(seedSessions = []) {
       createElement: (tag) => createMockElement(tag),
       createDocumentFragment() {
         fragmentCreateCount += 1;
-        return { _isFragment: true, children: [], appendChild(c) { this.children.push(c); return c; } };
+        return { nodeType: 11, _isFragment: true, children: [], appendChild(c) { this.children.push(c); return c; } };
       },
       getElementById: (id) => byId.get(id) || null,
       addEventListener() {},

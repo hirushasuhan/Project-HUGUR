@@ -14730,8 +14730,16 @@ function renderChatHistorySidebar(options = {}) {
     }
   };
 
-  const useFragment = typeof document !== "undefined" && typeof document.createDocumentFragment === "function";
-  const targetContainer = useFragment ? document.createDocumentFragment() : chatHistoryList;
+  const candidateFragment =
+    typeof document !== "undefined" && typeof document.createDocumentFragment === "function"
+      ? document.createDocumentFragment()
+      : null;
+  const useFragment = Boolean(
+    candidateFragment &&
+    typeof candidateFragment.appendChild === "function" &&
+    (candidateFragment.nodeType === 11 || chatHistoryList.nodeType === 1)
+  );
+  const targetContainer = useFragment ? candidateFragment : chatHistoryList;
 
   if (trimmedQuery && backfillState.status === "running") {
     const statusEl = document.createElement("div");
