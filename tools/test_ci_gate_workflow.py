@@ -10,15 +10,19 @@ empty, malformed).
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+import urllib.request
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -459,6 +463,9 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", tms_block)
         self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", tms_block)
         self.assertIn("0000000000000000000000000000000000000000", tms_block)
+        self.assertIn('pr.get("user")', tms_block)
+        self.assertIn('user.get("login")', tms_block)
+        self.assertIn("export PR_AUTHOR={shlex.quote(", tms_block)
 
         trg_block = extract_job_block(self.workflow_text, "trust-root-guard")
         self.assertIn("REF_NAME: ${{ github.ref_name }}", trg_block)
@@ -466,6 +473,132 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", trg_block)
         self.assertIn("0000000000000000000000000000000000000000", trg_block)
         self.assertIn('run_base_guard "$BASE_REF"', trg_block)
+
+    def test_threat_model_sync_push_lookup_exports_pr_author_safely(self) -> None:
+        tms_block = extract_job_block(self.workflow_text, "threat-model-sync")
+        match = re.search(
+            r'eval "\$\(python - <<\'PY\'\n(.*?)\n\s*PY\n\s*\)"',
+            tms_block,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(
+            match, "Could not extract inline push PR lookup Python script"
+        )
+        assert match is not None
+        lookup_script = textwrap.dedent(match.group(1)).strip()
+
+        def _run_lookup(
+            payload: object, *, side_effect: Exception | None = None
+        ) -> str:
+            class _FakeResponse:
+                status = 200
+
+                def __enter__(self) -> _FakeResponse:
+                    return self
+
+                def __exit__(self, *args: object) -> bool:
+                    return False
+
+                def read(self) -> bytes:
+                    return json.dumps(payload).encode("utf-8")
+
+            stdout_buf = io.StringIO()
+            env = {
+                "REPO": "hirushasuhan/Project-HUGUR",
+                "PUSH_HEAD_SHA": "a" * 40,
+                "REF_NAME": "master",
+                "GH_TOKEN": "test-token",
+            }
+            patch_kwargs: dict[str, object] = (
+                {"side_effect": side_effect}
+                if side_effect is not None
+                else {"return_value": _FakeResponse()}
+            )
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(urllib.request, "urlopen", **patch_kwargs),
+                redirect_stdout(stdout_buf),
+            ):
+                exec(compile(lookup_script, "<threat-model-sync-lookup>", "exec"), {})
+            return stdout_buf.getvalue()
+
+        # Single merged Dependabot PR targeting master exports PR_AUTHOR with shlex.quote.
+        out_single = _run_lookup(
+            [
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "master"},
+                    "body": "Bumps dependency",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": {"login": "dependabot[bot]"},
+                }
+            ]
+        )
+        self.assertIn(f"export PR_AUTHOR={shlex.quote('dependabot[bot]')}", out_single)
+        self.assertIn("export PR_LABELS=threat-model-exempt", out_single)
+        self.assertIn("export PR_BODY=", out_single)
+
+        # Multiple merged PRs with conflicting authors omit PR_AUTHOR (fail closed).
+        out_conflict = _run_lookup(
+            [
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "master"},
+                    "body": "Dep bump",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": {"login": "dependabot[bot]"},
+                },
+                {
+                    "merged_at": "2026-12-23T00:01:00Z",
+                    "base": {"ref": "master"},
+                    "body": "Human follow-up",
+                    "labels": [],
+                    "user": {"login": "alice"},
+                },
+            ]
+        )
+        self.assertNotIn("PR_AUTHOR=", out_conflict)
+        self.assertIn("export PR_LABELS=threat-model-exempt", out_conflict)
+
+        # Unmerged or wrong-branch PRs are ignored.
+        out_ignored = _run_lookup(
+            [
+                {
+                    "merged_at": None,
+                    "base": {"ref": "master"},
+                    "body": "Open PR",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": {"login": "dependabot[bot]"},
+                },
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "other-branch"},
+                    "body": "Wrong branch PR",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": {"login": "dependabot[bot]"},
+                },
+            ]
+        )
+        self.assertEqual(out_ignored.strip(), "")
+
+        # Null user object does not crash and omits PR_AUTHOR.
+        out_null_user = _run_lookup(
+            [
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "master"},
+                    "body": "Ghost user PR",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": None,
+                }
+            ]
+        )
+        self.assertNotIn("PR_AUTHOR=", out_null_user)
+        self.assertIn("export PR_LABELS=threat-model-exempt", out_null_user)
+
+        # API error resets all collected fields and emits no exports.
+        out_error = _run_lookup([], side_effect=OSError("network error"))
+        self.assertEqual(out_error.strip(), "")
 
     def test_simulated_push_event_threat_model_sync_boundary_negative_control(
         self,
