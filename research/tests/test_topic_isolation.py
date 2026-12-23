@@ -726,6 +726,228 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
             finally:
                 bridge_server._chat_job_manager.sessions_dir = orig_dir
 
+    def test_symbol_matcher_lazy_evaluation_and_router_forwarding(self) -> None:
+        calls: list[list[str]] = []
+
+        def _matcher(tokens) -> bool:
+            tok_list = list(tokens)
+            calls.append(tok_list)
+            return "verify_jwt" in tok_list
+
+        # 1. Explicit workspace mention short-circuits BEFORE symbol_matcher
+        self.assertTrue(
+            topic_router.should_attach_workspace(
+                "Check src/auth.py for the bug",
+                "isolated_side_branch",
+                has_project=True,
+                symbol_matcher=_matcher,
+            )
+        )
+        self.assertEqual(calls, [])
+
+        # 2. No project short-circuits BEFORE symbol_matcher
+        self.assertFalse(
+            topic_router.should_attach_workspace(
+                "How does verify_jwt work?",
+                "isolated_side_branch",
+                has_project=False,
+                symbol_matcher=_matcher,
+            )
+        )
+        self.assertEqual(calls, [])
+
+        # 3. Stopword-only / empty query does not invoke symbol_matcher
+        self.assertFalse(
+            topic_router.should_attach_workspace(
+                "please help",
+                "isolated_side_branch",
+                has_project=True,
+                symbol_matcher=_matcher,
+            )
+        )
+        self.assertEqual(calls, [])
+
+        # 4. Non-explicit symbol mention invokes symbol_matcher with lowercased tokens
+        self.assertTrue(
+            topic_router.should_attach_workspace(
+                "Explain Verify_JWT expiration",
+                "isolated_side_branch",
+                has_project=True,
+                symbol_matcher=_matcher,
+            )
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertIn("verify_jwt", calls[0])
+
+        # 5. Unrelated side question returns False and isolates workspace
+        calls.clear()
+        router = topic_router.SemanticTopicRouter()
+        history = [
+            {"role": "user", "content": "Debug auth flow"},
+            {"role": "assistant", "content": "Inspecting token checks."},
+        ]
+        dec_iso, dag = router.route(
+            "Explain photosynthesis in simple terms",
+            legacy_history=history,
+            has_project=True,
+            symbol_matcher=_matcher,
+        )
+        self.assertEqual(dec_iso.decision, "isolated_side_branch")
+        self.assertFalse(dec_iso.attach_workspace)
+        self.assertEqual(len(calls), 1)
+
+        # 6. route() and route_explicit() both forward symbol_matcher
+        calls.clear()
+        dec_sym, _ = router.route(
+            "What does verify_jwt return?",
+            dag=dag,
+            has_project=True,
+            symbol_matcher=_matcher,
+        )
+        self.assertTrue(dec_sym.attach_workspace)
+        self.assertEqual(len(calls), 1)
+
+        calls.clear()
+        dec_exp = router.route_explicit(
+            "What does verify_jwt return?",
+            dag=dag,
+            topic_id=dag.active_topic_id,
+            has_project=True,
+            symbol_matcher=_matcher,
+        )
+        self.assertTrue(dec_exp.attach_workspace)
+        self.assertEqual(len(calls), 1)
+
+    def test_bridge_chat_pipeline_uses_lazy_symbol_matcher_without_all_symbol_names(
+        self,
+    ) -> None:
+        import os
+        from unittest import mock
+
+        import graph_bridge
+
+        from desktop import bridge_server
+
+        class _StopAfterRouting(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "workspace"
+            ws.mkdir()
+            (ws / "service.py").write_text(
+                "def compute_invoice_total(items):\n    return sum(items)\n",
+                encoding="utf-8",
+            )
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+
+            sessions_dir = Path(td) / "sessions"
+            sessions_dir.mkdir()
+            orig_dir = bridge_server._chat_job_manager.sessions_dir
+            bridge_server._chat_job_manager.sessions_dir = sessions_dir
+            try:
+                sid = "lazy_symbol_matcher_regression"
+                dag = conversation_dag.ConversationDAG(session_id=sid)
+                branch = dag.spawn_branch(
+                    "General Chat",
+                    domain="general_knowledge",
+                    uses_workspace=False,
+                    centroid_terms=["weather", "forecast"],
+                )
+                dag.append_turn(
+                    branch.topic_id,
+                    "user",
+                    "What is the weather like today?",
+                    uses_workspace=False,
+                )
+                dag.save(sessions_dir)
+
+                handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
+                matcher_calls: list[list[str]] = []
+                orig_has_any = gb.has_any_symbol
+
+                def _spy_has_any(tokens) -> bool:
+                    tok_list = list(tokens)
+                    matcher_calls.append(tok_list)
+                    return orig_has_any(tok_list)
+
+                def _stop_temporal(_query: str):
+                    raise _StopAfterRouting()
+
+                with (
+                    mock.patch.object(
+                        bridge_server,
+                        "_get_workspace_graph_bridge",
+                        return_value=gb,
+                    ),
+                    mock.patch.object(
+                        gb,
+                        "all_symbol_names",
+                        side_effect=AssertionError(
+                            "all_symbol_names() must not be called during chat routing"
+                        ),
+                    ),
+                    mock.patch.object(gb, "has_any_symbol", side_effect=_spy_has_any),
+                    mock.patch.object(
+                        bridge_server,
+                        "assess_temporal_stability",
+                        side_effect=_stop_temporal,
+                    ),
+                ):
+                    # 1. Explicit workspace query: zero symbol lookups, zero all_symbol_names()
+                    with self.assertRaises(_StopAfterRouting):
+                        handler._execute_chat_pipeline_sync(
+                            {
+                                "session_id": sid,
+                                "project_path": str(ws),
+                                "prompt": "Check service.py for edge cases",
+                            }
+                        )
+                    self.assertEqual(matcher_calls, [])
+
+                    # 2. Symbol query via automatic route(): uses has_any_symbol lazily
+                    with self.assertRaises(_StopAfterRouting):
+                        handler._execute_chat_pipeline_sync(
+                            {
+                                "session_id": sid,
+                                "project_path": str(ws),
+                                "prompt": "How does compute_invoice_total handle floats?",
+                            }
+                        )
+                    self.assertEqual(len(matcher_calls), 1)
+                    self.assertIn("compute_invoice_total", matcher_calls[0])
+
+                    # 3. Explicit routing via route_explicit(): uses has_any_symbol lazily
+                    matcher_calls.clear()
+                    with self.assertRaises(_StopAfterRouting):
+                        handler._execute_chat_pipeline_sync(
+                            {
+                                "session_id": sid,
+                                "project_path": str(ws),
+                                "topic_id": branch.topic_id,
+                                "prompt": "Explain compute_invoice_total",
+                            }
+                        )
+                    self.assertEqual(len(matcher_calls), 1)
+                    self.assertIn("compute_invoice_total", matcher_calls[0])
+
+                    # 4. Topic isolation disabled: zero symbol lookups, zero all_symbol_names()
+                    matcher_calls.clear()
+                    with mock.patch.dict(
+                        os.environ, {"HUGUR_TOPIC_ISOLATION": "0"}, clear=False
+                    ):
+                        with self.assertRaises(_StopAfterRouting):
+                            handler._execute_chat_pipeline_sync(
+                                {
+                                    "session_id": sid,
+                                    "project_path": str(ws),
+                                    "prompt": "Explain compute_invoice_total",
+                                }
+                            )
+                    self.assertEqual(matcher_calls, [])
+            finally:
+                bridge_server._chat_job_manager.sessions_dir = orig_dir
+
 
 if __name__ == "__main__":
     unittest.main()
