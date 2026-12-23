@@ -184,10 +184,6 @@ fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, UpdaterError> {
     Ok(out)
 }
 
-fn bytes_to_hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{:02x}", b)).collect()
-}
-
 pub fn sha256_from_file(file: fs::File, path: &Path) -> Result<String, UpdaterError> {
     use std::io::Read;
     let mut reader = std::io::BufReader::with_capacity(1024 * 1024, file);
@@ -203,7 +199,7 @@ pub fn sha256_from_file(file: fs::File, path: &Path) -> Result<String, UpdaterEr
         hasher.update(&buf[..n]);
     }
     let digest = hasher.finalize();
-    Ok(bytes_to_hex(&digest))
+    Ok(crate::sha256::hex_encode(&digest))
 }
 
 pub fn sha256_file(path: &Path) -> Result<String, UpdaterError> {
