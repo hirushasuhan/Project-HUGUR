@@ -573,6 +573,366 @@ class TestBridgeCompareHttpApi(unittest.TestCase):
                 bridge_server._chat_job_manager.get_job(task_b)["status"], "completed"
             )
 
+    def test_compare_worker_and_cancel_job_race_persists_single_assistant_turn(
+        self,
+    ) -> None:
+        """Race between finishing _compare_worker and cancel_job persists at most 1 assistant turn per job."""
+        qwen_ready = threading.Event()
+        qwen_release = threading.Event()
+        past_abort_check = threading.Event()
+        cancel_done = threading.Event()
+        qwen_pipeline_done = threading.Event()
+        task_qwen_holder: list[str] = []
+
+        orig_is_aborted = bridge_server._chat_job_manager.is_job_aborted
+
+        def _racy_is_job_aborted(task_id: str) -> bool:
+            if (
+                task_qwen_holder
+                and task_id == task_qwen_holder[0]
+                and qwen_pipeline_done.is_set()
+                and not past_abort_check.is_set()
+            ):
+                # Simulate the worker passing is_job_aborted() just before cancel_job() runs.
+                past_abort_check.set()
+                cancel_done.wait(timeout=5.0)
+                return False
+            return orig_is_aborted(task_id)
+
+        def _pipeline(
+            _handler_self,
+            req: dict,
+            task_id: str | None = None,
+        ):
+            model = req["model"]
+            if model == "qwen3.5:4b":
+                if task_id:
+                    bridge_server._chat_job_manager.emit_event(
+                        task_id, "token", {"delta": "Partial streamed qwen reply"}
+                    )
+                qwen_ready.set()
+                qwen_release.wait(timeout=5.0)
+                qwen_pipeline_done.set()
+                return {
+                    "success": True,
+                    "response": "Full completed qwen reply",
+                    "thinking": "",
+                    "inference_telemetry": {"ttft_ms": 80, "tokens_per_sec": 40.0},
+                }
+            return {
+                "success": True,
+                "response": "Full completed llama reply",
+                "thinking": "",
+                "inference_telemetry": {"ttft_ms": 95, "tokens_per_sec": 35.0},
+            }
+
+        with (
+            mock.patch.object(
+                PAIBridgeHandler,
+                "_execute_chat_pipeline_sync",
+                autospec=True,
+                side_effect=_pipeline,
+            ),
+            mock.patch.object(
+                bridge_server,
+                "_should_queue_local_compare_models",
+                return_value=False,
+            ),
+            mock.patch.object(
+                bridge_server._chat_job_manager,
+                "is_job_aborted",
+                side_effect=_racy_is_job_aborted,
+            ),
+        ):
+            status, data = self._request(
+                "POST",
+                "/api/chat/submit",
+                {
+                    "prompt": "Race compare persistence test",
+                    "session_id": "cmp_race_sess",
+                    "models": ["qwen3.5:4b", "llama3.2:3b"],
+                },
+            )
+            self.assertEqual(status, 200, data)
+            task_qwen = next(
+                t["task_id"] for t in data["tasks"] if t["model"] == "qwen3.5:4b"
+            )
+            task_llama = next(
+                t["task_id"] for t in data["tasks"] if t["model"] == "llama3.2:3b"
+            )
+            user_turn_id = data["user_turn_id"]
+            task_qwen_holder.append(task_qwen)
+
+            self.assertTrue(qwen_ready.wait(timeout=5.0))
+            qwen_release.set()
+            self.assertTrue(past_abort_check.wait(timeout=5.0))
+
+            stop_status, stop_body = self._request(
+                "POST", "/api/chat/stop", {"task_id": task_qwen}
+            )
+            self.assertEqual(stop_status, 200, stop_body)
+            self.assertTrue(stop_body.get("aborted"))
+            cancel_done.set()
+
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                jq = bridge_server._chat_job_manager.get_job(task_qwen)["status"]
+                jl = bridge_server._chat_job_manager.get_job(task_llama)["status"]
+                if jq == "aborted" and jl == "completed":
+                    break
+                time.sleep(0.02)
+
+            self.assertEqual(
+                bridge_server._chat_job_manager.get_job(task_qwen)["status"], "aborted"
+            )
+            self.assertEqual(
+                bridge_server._chat_job_manager.get_job(task_llama)["status"],
+                "completed",
+            )
+            with bridge_server._chat_job_manager.lock:
+                qwen_events = [
+                    ev["type"]
+                    for ev in bridge_server._chat_job_manager.jobs[task_qwen]["events"]
+                ]
+            self.assertIn("aborted", qwen_events)
+            self.assertNotIn("done", qwen_events)
+
+        dag = conversation_dag.ConversationDAG.load(self.sessions_dir, "cmp_race_sess")
+        self.assertIsNotNone(dag)
+        user_turns = [t for t in dag.turns.values() if t.role == "user"]
+        asst_turns = [t for t in dag.turns.values() if t.role == "assistant"]
+        self.assertEqual(len(user_turns), 1)
+        self.assertEqual(user_turns[0].turn_id, user_turn_id)
+        self.assertEqual(len(asst_turns), 2)
+        self.assertTrue(all(t.parent_turn_id == user_turn_id for t in asst_turns))
+        qwen_turns = [t for t in asst_turns if t.model == "qwen3.5:4b"]
+        self.assertEqual(len(qwen_turns), 1)
+        self.assertEqual(qwen_turns[0].content, "Partial streamed qwen reply")
+
+
+class TestCompareCancelJobPersistence(unittest.TestCase):
+    """Unit tests for ChatJobManager.cancel_job compare sibling routing and persistence locking."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.sessions_dir = Path(self._tmpdir.name)
+        self.mgr = bridge_server.ChatJobManager()
+        self.mgr.sessions_dir = self.sessions_dir
+
+    def tearDown(self) -> None:
+        self.mgr.executor.shutdown(wait=False, cancel_futures=True)
+        self._tmpdir.cleanup()
+
+    def test_cancel_compare_job_with_partial_text_attaches_sibling_under_shared_user_turn(
+        self,
+    ) -> None:
+        sid = "cmp_cancel_partial"
+        group_id = "cmp_group_cancel_1"
+        user_rec = {
+            "role": "user",
+            "text": "Explain Raft leader election.",
+            "timestamp": "10:00 AM",
+            "compare_group_id": group_id,
+        }
+        u_meta = self.mgr.save_compare_user_turn(
+            sid, user_rec, compare_group_id=group_id
+        )
+        shared_uid = u_meta["user_turn_id"]
+
+        self.mgr.register_job(
+            "chat_cmp_1",
+            sid,
+            user_rec["text"],
+            "qwen3.5:4b",
+            user_rec,
+            compare_group_id=group_id,
+            shared_user_turn_id=shared_uid,
+        )
+        self.mgr.register_job(
+            "chat_cmp_2",
+            sid,
+            user_rec["text"],
+            "llama3.2:3b",
+            user_rec,
+            compare_group_id=group_id,
+            shared_user_turn_id=shared_uid,
+        )
+        self.mgr.emit_event("chat_cmp_1", "token", {"delta": "Raft uses terms..."})
+        self.mgr.emit_event("chat_cmp_2", "token", {"delta": "Followers timeout..."})
+
+        self.assertTrue(self.mgr.cancel_job("chat_cmp_1"))
+        self.assertFalse(self.mgr.claim_turn_persistence("chat_cmp_1"))
+
+        dag_after_first = conversation_dag.ConversationDAG.load(self.sessions_dir, sid)
+        self.assertIsNotNone(dag_after_first)
+        user_turns = [t for t in dag_after_first.turns.values() if t.role == "user"]
+        asst_turns = [
+            t for t in dag_after_first.turns.values() if t.role == "assistant"
+        ]
+        self.assertEqual(len(user_turns), 1)
+        self.assertEqual(user_turns[0].turn_id, shared_uid)
+        self.assertEqual(len(asst_turns), 1)
+        first_asst = asst_turns[0]
+        self.assertEqual(first_asst.parent_turn_id, shared_uid)
+        self.assertEqual(first_asst.compare_group_id, group_id)
+        self.assertEqual(first_asst.model, "qwen3.5:4b")
+        self.assertEqual(first_asst.content, "Raft uses terms...")
+        self.assertEqual(
+            [t.turn_id for t in dag_after_first.get_active_path()],
+            [shared_uid, first_asst.turn_id],
+        )
+
+        # Cancel second sibling: attaches under the same shared user turn without hijacking active path
+        self.assertTrue(self.mgr.cancel_job("chat_cmp_2"))
+        dag_after_second = conversation_dag.ConversationDAG.load(self.sessions_dir, sid)
+        self.assertIsNotNone(dag_after_second)
+        user_turns_2 = [t for t in dag_after_second.turns.values() if t.role == "user"]
+        asst_turns_2 = [
+            t for t in dag_after_second.turns.values() if t.role == "assistant"
+        ]
+        self.assertEqual(len(user_turns_2), 1)
+        self.assertEqual(len(asst_turns_2), 2)
+        self.assertTrue(all(t.parent_turn_id == shared_uid for t in asst_turns_2))
+        self.assertEqual(
+            [t.turn_id for t in dag_after_second.get_active_path()],
+            [shared_uid, first_asst.turn_id],
+        )
+
+    def test_cancel_thinking_only_compare_job_does_not_duplicate_user_turn(
+        self,
+    ) -> None:
+        sid = "cmp_cancel_think_only"
+        group_id = "cmp_group_think"
+        user_rec = {
+            "role": "user",
+            "text": "Derive the closed form.",
+            "timestamp": "10:01 AM",
+            "compare_group_id": group_id,
+        }
+        u_meta = self.mgr.save_compare_user_turn(
+            sid, user_rec, compare_group_id=group_id
+        )
+        shared_uid = u_meta["user_turn_id"]
+
+        self.mgr.register_job(
+            "chat_cmp_think",
+            sid,
+            user_rec["text"],
+            "qwen3.5:4b",
+            user_rec,
+            compare_group_id=group_id,
+            shared_user_turn_id=shared_uid,
+        )
+        self.mgr.emit_event(
+            "chat_cmp_think", "think", {"delta": "Let me think through step 1..."}
+        )
+
+        self.assertTrue(self.mgr.cancel_job("chat_cmp_think"))
+
+        dag = conversation_dag.ConversationDAG.load(self.sessions_dir, sid)
+        self.assertIsNotNone(dag)
+        user_turns = [t for t in dag.turns.values() if t.role == "user"]
+        asst_turns = [t for t in dag.turns.values() if t.role == "assistant"]
+        self.assertEqual(len(user_turns), 1)
+        self.assertEqual(user_turns[0].turn_id, shared_uid)
+        self.assertEqual(len(asst_turns), 0)
+
+    def test_cancel_compare_job_with_missing_shared_user_turn_writes_no_orphan(
+        self,
+    ) -> None:
+        sid = "cmp_cancel_missing_parent"
+        self.mgr.register_job(
+            "chat_cmp_orphan",
+            sid,
+            "Prompt whose parent turn is missing",
+            "qwen3.5:4b",
+            compare_group_id="cmp_group_missing",
+            shared_user_turn_id="turn_does_not_exist",
+        )
+        self.mgr.emit_event("chat_cmp_orphan", "token", {"delta": "Partial output"})
+
+        self.assertTrue(self.mgr.cancel_job("chat_cmp_orphan"))
+
+        dag = conversation_dag.ConversationDAG.load(self.sessions_dir, sid)
+        if dag is not None:
+            self.assertEqual(len(dag.turns), 0)
+
+    def test_claim_turn_persistence_blocks_late_cancel_job(self) -> None:
+        sid = "cmp_worker_claims_first"
+        group_id = "cmp_group_claim"
+        user_rec = {
+            "role": "user",
+            "text": "Test worker winning claim",
+            "timestamp": "10:02 AM",
+            "compare_group_id": group_id,
+        }
+        u_meta = self.mgr.save_compare_user_turn(
+            sid, user_rec, compare_group_id=group_id
+        )
+        shared_uid = u_meta["user_turn_id"]
+
+        self.mgr.register_job(
+            "chat_cmp_claim",
+            sid,
+            user_rec["text"],
+            "qwen3.5:4b",
+            user_rec,
+            compare_group_id=group_id,
+            shared_user_turn_id=shared_uid,
+        )
+        self.mgr.emit_event("chat_cmp_claim", "token", {"delta": "Partial text"})
+
+        self.assertTrue(self.mgr.claim_turn_persistence("chat_cmp_claim"))
+        self.assertFalse(self.mgr.cancel_job("chat_cmp_claim"))
+
+        dag = conversation_dag.ConversationDAG.load(self.sessions_dir, sid)
+        self.assertIsNotNone(dag)
+        self.assertEqual(len([t for t in dag.turns.values() if t.role == "user"]), 1)
+        self.assertEqual(
+            len([t for t in dag.turns.values() if t.role == "assistant"]), 0
+        )
+
+    def test_single_model_cancel_unchanged_uses_save_turn_to_session_disk(
+        self,
+    ) -> None:
+        sid = "single_cancel_sess"
+        self.mgr.register_job(
+            "chat_single_1",
+            sid,
+            "Explain Python descriptors.",
+            "qwen3.5:4b",
+        )
+        self.mgr.emit_event(
+            "chat_single_1", "token", {"delta": "Descriptors implement __get__"}
+        )
+
+        self.assertTrue(self.mgr.cancel_job("chat_single_1"))
+
+        dag = conversation_dag.ConversationDAG.load(self.sessions_dir, sid)
+        self.assertIsNotNone(dag)
+        user_turns = [t for t in dag.turns.values() if t.role == "user"]
+        asst_turns = [t for t in dag.turns.values() if t.role == "assistant"]
+        self.assertEqual(len(user_turns), 1)
+        self.assertEqual(len(asst_turns), 1)
+        self.assertEqual(asst_turns[0].parent_turn_id, user_turns[0].turn_id)
+        self.assertEqual(asst_turns[0].content, "Descriptors implement __get__")
+
+    def test_ephemeral_compare_cancel_skips_disk_persistence(self) -> None:
+        sid = "cmp_ephemeral_cancel"
+        self.mgr.register_job(
+            "chat_cmp_eph",
+            sid,
+            "Temporary compare prompt",
+            "qwen3.5:4b",
+            compare_group_id="cmp_group_eph",
+            shared_user_turn_id="tmp_turn_eph_1",
+            ephemeral=True,
+        )
+        self.mgr.emit_event("chat_cmp_eph", "token", {"delta": "Ephemeral partial"})
+
+        self.assertTrue(self.mgr.cancel_job("chat_cmp_eph"))
+        self.assertEqual(list(self.sessions_dir.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

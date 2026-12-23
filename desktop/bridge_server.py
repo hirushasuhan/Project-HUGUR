@@ -3270,6 +3270,7 @@ class ChatJobManager:
 
     def cancel_job(self, task_id: str) -> bool:
         persist_payload: Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]] = None
+        compare_persist_payload: Optional[Tuple[str, str, Dict[str, Any], str]] = None
         cancelled_payload: Optional[Dict[str, Any]] = None
         found = False
         with self.lock:
@@ -3337,9 +3338,29 @@ class ChatJobManager:
                     "model": job.get("model", ""),
                     "timestamp": time.strftime("%I:%M %p"),
                 }
-                persist_payload = (str(job["session_id"]), user_rec, assistant_rec)
+                shared_user_turn_id = str(job.get("shared_user_turn_id") or "").strip()
+                compare_group_id = str(job.get("compare_group_id") or "").strip()
+                if shared_user_turn_id:
+                    assistant_rec["compare_group_id"] = compare_group_id
+                    compare_persist_payload = (
+                        str(job["session_id"]),
+                        shared_user_turn_id,
+                        assistant_rec,
+                        compare_group_id,
+                    )
+                else:
+                    persist_payload = (str(job["session_id"]), user_rec, assistant_rec)
             self.cond.notify_all()
-        if persist_payload is not None:
+        if compare_persist_payload is not None:
+            c_sid, c_user_turn_id, c_asst_rec, c_group_id = compare_persist_payload
+            self.save_compare_sibling_turn(
+                c_sid,
+                c_user_turn_id,
+                c_asst_rec,
+                compare_group_id=c_group_id,
+                select_if_first=True,
+            )
+        elif persist_payload is not None:
             self.save_turn_to_session_disk(*persist_payload)
         if cancelled_payload is not None:
             _bridge_event_bus.publish(
@@ -29587,6 +29608,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         if _chat_job_manager.is_job_aborted(tid_w):
                             return
                         if res.get("success"):
+                            if not _chat_job_manager.claim_turn_persistence(tid_w):
+                                return
                             elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
                             tel = _extract_compare_telemetry(res, elapsed_ms)
                             res["model"] = res.get("model") or model_w
