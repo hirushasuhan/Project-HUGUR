@@ -25,7 +25,7 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import AbstractSet, Any, Dict, List, Optional, Sequence, Set, Tuple
 
 _log = logging.getLogger("hugur.linux_portal")
 
@@ -317,45 +317,157 @@ def _dbus_name_has_owner_strict(bus_name: str, timeout: float = 1.2) -> bool:
         return False
 
 
-def is_portal_available() -> bool:
+def _parse_gdbus_name_list(stdout: str) -> Set[str]:
+    """Parses single-quoted bus names returned by gdbus ListNames/ListActivatableNames."""
+    return set(re.findall(r"'([^']+)'", stdout or ""))
+
+
+def _query_dbus_name_set(
+    method: str, *, gdbus: Optional[Path] = None, timeout: float = 1.2
+) -> Optional[Set[str]]:
+    """Queries a session org.freedesktop.DBus name-listing method via trusted gdbus."""
+    resolved_gdbus = _resolve_trusted_linux_binary("gdbus") if gdbus is None else gdbus
+    if resolved_gdbus is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                str(resolved_gdbus),
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.DBus",
+                "--object-path",
+                "/org/freedesktop/DBus",
+                "--method",
+                method,
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        if proc.returncode == 0:
+            return _parse_gdbus_name_list(proc.stdout)
+    except Exception:
+        return None
+    return None
+
+
+def _query_session_dbus_names(
+    timeout: float = 1.2,
+) -> Tuple[Optional[Set[str]], Optional[Set[str]]]:
+    """Queries owned and (when needed) activatable session D-Bus names in at most 2 gdbus calls."""
+    if not is_dbus_session_available():
+        return None, None
+    gdbus = _resolve_trusted_linux_binary("gdbus")
+    if gdbus is None:
+        return None, None
+
+    owned = _query_dbus_name_set(
+        "org.freedesktop.DBus.ListNames", gdbus=gdbus, timeout=timeout
+    )
+    if owned is None:
+        return None, None
+
+    if (
+        "org.freedesktop.portal.Desktop" in owned
+        and "org.freedesktop.Notifications" in owned
+    ):
+        return owned, set()
+
+    activatable = _query_dbus_name_set(
+        "org.freedesktop.DBus.ListActivatableNames", gdbus=gdbus, timeout=timeout
+    )
+    return owned, activatable
+
+
+def is_portal_available(
+    owned_names: Optional[AbstractSet[str]] = None,
+    activatable_names: Optional[AbstractSet[str]] = None,
+) -> bool:
     """Checks whether org.freedesktop.portal.Desktop is available on the session D-Bus."""
+    if owned_names is not None or activatable_names is not None:
+        return "org.freedesktop.portal.Desktop" in (
+            owned_names or ()
+        ) or "org.freedesktop.portal.Desktop" in (activatable_names or ())
     return _dbus_name_has_owner_or_activatable("org.freedesktop.portal.Desktop")
 
 
-def is_notifications_available() -> Tuple[bool, str]:
+def is_notifications_available(
+    owned_names: Optional[AbstractSet[str]] = None,
+    activatable_names: Optional[AbstractSet[str]] = None,
+    *,
+    portal_ok: Optional[bool] = None,
+    session_type: Optional[str] = None,
+) -> Tuple[bool, str]:
     """Returns (available, backend_name) for Linux desktop notifications."""
     if not sys.platform.startswith("linux"):
         return (
             (True, "win32-toast") if sys.platform == "win32" else (False, "unavailable")
         )
-    if _dbus_name_has_owner_or_activatable("org.freedesktop.Notifications"):
+    if owned_names is not None or activatable_names is not None:
+        notif_dbus_ok = "org.freedesktop.Notifications" in (
+            owned_names or ()
+        ) or "org.freedesktop.Notifications" in (activatable_names or ())
+    else:
+        notif_dbus_ok = _dbus_name_has_owner_or_activatable(
+            "org.freedesktop.Notifications"
+        )
+    if notif_dbus_ok:
         return True, "freedesktop-dbus"
-    if _dbus_name_has_owner_or_activatable("org.freedesktop.portal.Desktop"):
+
+    if portal_ok is not None:
+        has_portal = bool(portal_ok)
+    elif owned_names is not None or activatable_names is not None:
+        has_portal = "org.freedesktop.portal.Desktop" in (
+            owned_names or ()
+        ) or "org.freedesktop.portal.Desktop" in (activatable_names or ())
+    else:
+        has_portal = _dbus_name_has_owner_or_activatable(
+            "org.freedesktop.portal.Desktop"
+        )
+    if has_portal:
         return True, "xdg-portal"
-    if (
-        _resolve_trusted_linux_binary("notify-send") is not None
-        and detect_session_type() != "headless"
-    ):
+
+    sess = detect_session_type() if session_type is None else session_type
+    if _resolve_trusted_linux_binary("notify-send") is not None and sess != "headless":
         return True, "notify-send"
     return False, "unavailable"
 
 
-def is_tray_supported() -> Tuple[bool, str]:
+def is_tray_supported(
+    owned_names: Optional[AbstractSet[str]] = None,
+    *,
+    session_type: Optional[str] = None,
+    desktop_environment: Optional[str] = None,
+    dbus_available: Optional[bool] = None,
+) -> Tuple[bool, str]:
     """Checks whether the active Linux desktop session supports system tray (StatusNotifierWatcher)."""
     if sys.platform == "win32":
         return True, ""
     if sys.platform == "darwin":
         return True, ""
 
-    session = detect_session_type()
-    de = detect_desktop_environment()
+    session = detect_session_type() if session_type is None else session_type
+    de = (
+        detect_desktop_environment()
+        if desktop_environment is None
+        else desktop_environment
+    )
     if session == "headless":
         return (
             False,
             "No graphical display session detected (headless Linux environment).",
         )
 
-    if _dbus_name_has_owner_strict("org.kde.StatusNotifierWatcher"):
+    if owned_names is not None:
+        watcher_ok = "org.kde.StatusNotifierWatcher" in owned_names
+    else:
+        watcher_ok = _dbus_name_has_owner_strict("org.kde.StatusNotifierWatcher")
+    if watcher_ok:
         return True, ""
 
     de_low = de.lower()
@@ -382,7 +494,8 @@ def is_tray_supported() -> Tuple[bool, str]:
             False,
             f"System tray is unavailable in {de}: no StatusNotifierWatcher tray daemon (e.g. Waybar tray) is running.",
         )
-    if not is_dbus_session_available():
+    dbus_ok = is_dbus_session_available() if dbus_available is None else dbus_available
+    if not dbus_ok:
         return (
             False,
             "Session D-Bus is unavailable; system tray integration cannot be registered.",
@@ -408,9 +521,38 @@ def get_linux_desktop_capabilities(force_refresh: bool = False) -> Dict[str, Any
     session_type = detect_session_type()
     de = detect_desktop_environment()
     dbus_ok = is_dbus_session_available()
-    portal_ok = is_portal_available() if dbus_ok else False
-    notif_ok, notif_backend = is_notifications_available()
-    tray_ok, tray_reason = is_tray_supported()
+
+    if dbus_ok:
+        owned_raw, activatable_raw = _query_session_dbus_names()
+        owned_names: AbstractSet[str] = (
+            owned_raw if owned_raw is not None else frozenset()
+        )
+        activatable_names: AbstractSet[str] = (
+            activatable_raw if activatable_raw is not None else frozenset()
+        )
+    else:
+        owned_names = frozenset()
+        activatable_names = frozenset()
+
+    portal_ok = (
+        is_portal_available(
+            owned_names=owned_names, activatable_names=activatable_names
+        )
+        if dbus_ok
+        else False
+    )
+    notif_ok, notif_backend = is_notifications_available(
+        owned_names=owned_names,
+        activatable_names=activatable_names,
+        portal_ok=portal_ok,
+        session_type=session_type,
+    )
+    tray_ok, tray_reason = is_tray_supported(
+        owned_names=owned_names,
+        session_type=session_type,
+        desktop_environment=de,
+        dbus_available=dbus_ok,
+    )
 
     if portal_ok:
         picker_backend = "xdg-portal"

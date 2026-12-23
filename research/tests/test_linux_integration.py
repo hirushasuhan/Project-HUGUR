@@ -327,23 +327,27 @@ class TestLinuxPortalAndCapabilities(unittest.TestCase):
             "WAYLAND_DISPLAY": "wayland-1",
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
         }
+        fake_list_names = mock.Mock(
+            returncode=0,
+            stdout=(
+                "(['org.freedesktop.DBus', "
+                "'org.freedesktop.portal.Desktop', "
+                "'org.freedesktop.Notifications'],)\n"
+            ),
+        )
         with (
             mock.patch.object(sys, "platform", "linux"),
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(
                 linux_portal,
-                "_dbus_name_has_owner_or_activatable",
-                side_effect=lambda name: (
-                    name
-                    in (
-                        "org.freedesktop.portal.Desktop",
-                        "org.freedesktop.Notifications",
-                    )
+                "_resolve_trusted_linux_binary",
+                side_effect=lambda name, **_kw: (
+                    Path("/usr/bin/gdbus") if name == "gdbus" else None
                 ),
             ),
             mock.patch.object(
-                linux_portal, "_dbus_name_has_owner_strict", return_value=False
-            ),
+                linux_portal.subprocess, "run", return_value=fake_list_names
+            ) as m_run,
         ):
             caps = linux_portal.get_linux_desktop_capabilities(force_refresh=True)
             self.assertEqual(caps["desktop_environment"], "sway")
@@ -351,8 +355,128 @@ class TestLinuxPortalAndCapabilities(unittest.TestCase):
             self.assertTrue(caps["portal_available"])
             self.assertEqual(caps["folder_picker_backend"], "xdg-portal")
             self.assertTrue(caps["notifications_available"])
+            self.assertEqual(caps["notifications_backend"], "freedesktop-dbus")
             self.assertFalse(caps["tray_supported"])
             self.assertIn("StatusNotifierWatcher", caps["tray_reason"])
+            # Both portal and notifications are owned -> single ListNames gdbus call
+            self.assertEqual(m_run.call_count, 1)
+            self.assertIn("org.freedesktop.DBus.ListNames", m_run.call_args[0][0])
+
+    def test_desktop_capabilities_batched_gdbus_activatable_uses_at_most_two_calls(
+        self,
+    ) -> None:
+        """When portal/notifications are absent from ListNames, ListActivatableNames is queried once."""
+        env = {
+            "XDG_CURRENT_DESKTOP": "KDE",
+            "XDG_SESSION_TYPE": "wayland",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+        }
+        calls: list[str] = []
+
+        def fake_run(cmd, **_kwargs):
+            method = cmd[-1]
+            calls.append(method)
+            if method == "org.freedesktop.DBus.ListNames":
+                return mock.Mock(
+                    returncode=0,
+                    stdout="(['org.freedesktop.DBus', 'org.kde.StatusNotifierWatcher'],)\n",
+                )
+            if method == "org.freedesktop.DBus.ListActivatableNames":
+                return mock.Mock(
+                    returncode=0,
+                    stdout="(['org.freedesktop.portal.Desktop'],)\n",
+                )
+            raise AssertionError(f"Unexpected gdbus method: {method}")
+
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                linux_portal,
+                "_resolve_trusted_linux_binary",
+                side_effect=lambda name, **_kw: (
+                    Path("/usr/bin/gdbus") if name == "gdbus" else None
+                ),
+            ),
+            mock.patch.object(linux_portal.subprocess, "run", side_effect=fake_run),
+        ):
+            caps = linux_portal.get_linux_desktop_capabilities(force_refresh=True)
+            self.assertEqual(
+                calls,
+                [
+                    "org.freedesktop.DBus.ListNames",
+                    "org.freedesktop.DBus.ListActivatableNames",
+                ],
+            )
+            self.assertTrue(caps["portal_available"])
+            self.assertEqual(caps["folder_picker_backend"], "xdg-portal")
+            self.assertTrue(caps["notifications_available"])
+            self.assertEqual(caps["notifications_backend"], "xdg-portal")
+            self.assertTrue(caps["tray_supported"])
+
+    def test_desktop_capabilities_broken_dbus_skips_activatable_and_falls_back(
+        self,
+    ) -> None:
+        """If ListNames fails/times out, ListActivatableNames is skipped and CLI fallbacks are used."""
+        env = {
+            "XDG_CURRENT_DESKTOP": "GNOME",
+            "XDG_SESSION_TYPE": "x11",
+            "DISPLAY": ":0",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+        }
+        calls: list[str] = []
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd[-1])
+            raise linux_portal.subprocess.TimeoutExpired(cmd=cmd, timeout=1.2)
+
+        def fake_resolve(name, **_kw):
+            if name in ("gdbus", "zenity", "notify-send"):
+                return Path(f"/usr/bin/{name}")
+            return None
+
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                linux_portal, "_resolve_trusted_linux_binary", side_effect=fake_resolve
+            ),
+            mock.patch.object(linux_portal.subprocess, "run", side_effect=fake_run),
+        ):
+            caps = linux_portal.get_linux_desktop_capabilities(force_refresh=True)
+            self.assertEqual(calls, ["org.freedesktop.DBus.ListNames"])
+            self.assertFalse(caps["portal_available"])
+            self.assertEqual(caps["folder_picker_backend"], "zenity")
+            self.assertTrue(caps["notifications_available"])
+            self.assertEqual(caps["notifications_backend"], "notify-send")
+            self.assertFalse(caps["tray_supported"])
+
+    def test_direct_dbus_probe_helpers_preserve_no_arg_signatures(self) -> None:
+        """Direct callers of is_portal_available/is_notifications_available/is_tray_supported work unchanged."""
+        env = {
+            "XDG_CURRENT_DESKTOP": "KDE",
+            "XDG_SESSION_TYPE": "wayland",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+        }
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                linux_portal,
+                "_dbus_name_has_owner_or_activatable",
+                side_effect=lambda name: name == "org.freedesktop.portal.Desktop",
+            ),
+            mock.patch.object(
+                linux_portal, "_dbus_name_has_owner_strict", return_value=True
+            ),
+        ):
+            self.assertTrue(linux_portal.is_portal_available())
+            self.assertEqual(
+                linux_portal.is_notifications_available(), (True, "xdg-portal")
+            )
+            self.assertEqual(linux_portal.is_tray_supported(), (True, ""))
 
 
 class TestLinuxSystemdAndPosixServiceManager(unittest.TestCase):
@@ -464,6 +588,239 @@ class TestLinuxSystemdAndPosixServiceManager(unittest.TestCase):
             info = mgr.inspect_linux_ollama_service()
             self.assertEqual(info["mode"], "stopped")
             self.assertFalse(info["systemd_available"])
+
+    def test_hugur_managed_skips_systemctl_calls(self) -> None:
+        """Live child_pid returns hugur-managed without spawning systemctl subprocesses."""
+        mgr = service_manager.OllamaServiceManager()
+        mgr.child_pid = 43210
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = None
+        mgr.child_process = fake_proc
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(
+                service_manager, "is_systemd_available", return_value=True
+            ),
+            mock.patch.object(mgr, "is_running", return_value=True),
+            mock.patch.object(
+                service_manager, "_query_systemd_unit_props"
+            ) as m_systemctl,
+        ):
+            info = mgr.inspect_linux_ollama_service()
+            self.assertEqual(info["mode"], "hugur-managed")
+            self.assertEqual(info["active_state"], "active")
+            self.assertEqual(info["pid"], 43210)
+            m_systemctl.assert_not_called()
+
+    def test_inspect_linux_ollama_service_runs_probes_concurrently_with_precedence(
+        self,
+    ) -> None:
+        """HTTP probe and user/system systemctl probes execute concurrently and preserve precedence."""
+        mgr = service_manager.OllamaServiceManager()
+        barrier = threading.Barrier(3, timeout=3.0)
+
+        def fake_is_running(timeout=0.8):
+            barrier.wait()
+            return True
+
+        def fake_query(unit_name, user_scope=False, timeout=2.0):
+            barrier.wait()
+            if user_scope:
+                return {
+                    "LoadState": "loaded",
+                    "ActiveState": "active",
+                    "MainPID": "2222",
+                }
+            return {
+                "LoadState": "loaded",
+                "ActiveState": "active",
+                "MainPID": "1111",
+            }
+
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(
+                service_manager, "is_systemd_available", return_value=True
+            ),
+            mock.patch.object(mgr, "is_running", side_effect=fake_is_running),
+            mock.patch.object(
+                service_manager, "_query_systemd_unit_props", side_effect=fake_query
+            ),
+        ):
+            info = mgr.inspect_linux_ollama_service()
+            self.assertEqual(info["mode"], "systemd-user")
+            self.assertEqual(info["unit_scope"], "user")
+            self.assertEqual(info["pid"], 2222)
+
+        # When user unit is inactive while daemon is running, active system unit wins
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(
+                service_manager, "is_systemd_available", return_value=True
+            ),
+            mock.patch.object(mgr, "is_running", return_value=True),
+            mock.patch.object(
+                service_manager,
+                "_query_systemd_unit_props",
+                side_effect=lambda _u, user_scope=False, timeout=2.0: (
+                    {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": "0"}
+                    if user_scope
+                    else {
+                        "LoadState": "loaded",
+                        "ActiveState": "active",
+                        "MainPID": "3333",
+                    }
+                ),
+            ),
+        ):
+            info_sys = mgr.inspect_linux_ollama_service()
+            self.assertEqual(info_sys["mode"], "systemd-system")
+            self.assertEqual(info_sys["unit_scope"], "system")
+            self.assertEqual(info_sys["pid"], 3333)
+
+        # When neither systemd unit is active/loaded and daemon is running -> external-process
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(
+                service_manager, "is_systemd_available", return_value=True
+            ),
+            mock.patch.object(mgr, "is_running", return_value=True),
+            mock.patch.object(
+                service_manager, "_query_systemd_unit_props", return_value=None
+            ),
+        ):
+            info_ext = mgr.inspect_linux_ollama_service()
+            self.assertEqual(info_ext["mode"], "external-process")
+            self.assertEqual(info_ext["active_state"], "active")
+
+    def test_ownership_info_ttl_cache_force_refresh_and_lifecycle_invalidation(
+        self,
+    ) -> None:
+        """get_ownership_info caches for 15s, supports force_refresh, and invalidates on lifecycle mutations."""
+        mgr = service_manager.OllamaServiceManager()
+        calls = 0
+
+        def fake_inspect():
+            nonlocal calls
+            calls += 1
+            return {
+                "mode": "stopped" if calls == 1 else "hugur-managed",
+                "unit_name": None,
+                "unit_scope": None,
+                "active_state": "inactive" if calls == 1 else "active",
+                "systemd_available": True,
+                "pid": None if calls == 1 else 5555,
+            }
+
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(
+                mgr, "inspect_linux_ollama_service", side_effect=fake_inspect
+            ),
+        ):
+            first = mgr.get_ownership_info()
+            first["mode"] = "mutated-by-caller"
+            second = mgr.get_ownership_info()
+            self.assertEqual(calls, 1)
+            self.assertEqual(second["mode"], "stopped")
+
+            refreshed = mgr.get_ownership_info(force_refresh=True)
+            self.assertEqual(calls, 2)
+            self.assertEqual(refreshed["mode"], "hugur-managed")
+
+            # stop_service invalidates cache
+            mgr.stop_service()
+            after_stop = mgr.get_ownership_info()
+            self.assertEqual(calls, 3)
+            self.assertEqual(after_stop["mode"], "hugur-managed")
+
+            # start_service invalidates cache
+            with mock.patch.object(mgr, "is_running", return_value=True):
+                self.assertTrue(mgr.start_service(readiness_timeout=0.5))
+            mgr.get_ownership_info()
+            self.assertEqual(calls, 4)
+
+            # switch_model_storage invalidates cache
+            with tempfile.TemporaryDirectory() as td:
+                with mock.patch.object(mgr, "start_service", return_value=True):
+                    mgr.switch_model_storage(td, readiness_timeout=0.5)
+            # Note: switch_model_storage calls inspect_linux_ollama_service directly (+1),
+            # then get_ownership_info must re-probe (+1) because cache was invalidated.
+            pre_calls = calls
+            mgr.get_ownership_info()
+            self.assertEqual(calls, pre_calls + 1)
+
+            # _update_systemd_user_models_path invalidates cache
+            with (
+                tempfile.TemporaryDirectory() as td,
+                mock.patch.object(Path, "home", return_value=Path(td)),
+                mock.patch.object(
+                    service_manager,
+                    "_get_linux_systemctl_path",
+                    return_value=Path("/usr/bin/systemctl"),
+                ),
+                mock.patch.object(mgr, "is_running", return_value=True),
+                mock.patch("subprocess.run"),
+            ):
+                self.assertTrue(
+                    mgr._update_systemd_user_models_path(td, readiness_timeout=0.5)
+                )
+            pre_calls_2 = calls
+            mgr.get_ownership_info()
+            self.assertEqual(calls, pre_calls_2 + 1)
+
+    def test_ownership_cache_generation_guards_inflight_invalidation(self) -> None:
+        """An in-flight probe started before invalidate_ownership_cache must not repopulate stale state."""
+        mgr = service_manager.OllamaServiceManager()
+        entered = threading.Event()
+        release = threading.Event()
+        calls = 0
+
+        def slow_inspect():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                entered.set()
+                release.wait(timeout=3.0)
+                return {
+                    "mode": "stopped",
+                    "unit_name": None,
+                    "unit_scope": None,
+                    "active_state": "inactive",
+                    "systemd_available": True,
+                    "pid": None,
+                }
+            return {
+                "mode": "hugur-managed",
+                "unit_name": None,
+                "unit_scope": None,
+                "active_state": "active",
+                "systemd_available": True,
+                "pid": 9999,
+            }
+
+        with (
+            mock.patch.object(sys, "platform", "linux"),
+            mock.patch.object(
+                mgr, "inspect_linux_ollama_service", side_effect=slow_inspect
+            ),
+        ):
+            results: list[dict] = []
+            t = threading.Thread(
+                target=lambda: results.append(mgr.get_ownership_info()), daemon=True
+            )
+            t.start()
+            self.assertTrue(entered.wait(timeout=2.0))
+            mgr.invalidate_ownership_cache()
+            release.set()
+            t.join(timeout=3.0)
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["mode"], "stopped")
+
+            # Subsequent call must re-probe instead of serving stale pre-invalidation result
+            fresh = mgr.get_ownership_info()
+            self.assertEqual(calls, 2)
+            self.assertEqual(fresh["mode"], "hugur-managed")
 
     @unittest.skipUnless(
         os.name == "posix", "POSIX process-group teardown test requires POSIX"
@@ -788,6 +1145,113 @@ class TestBridgeCapabilitiesAndStorageAPI(unittest.TestCase):
         hw = bridge_server.detect_system_hardware()
         self.assertEqual(hw["storage"]["drive"], "/")
         self.assertGreater(hw["storage"]["total_gb"], 0.0)
+
+    def test_get_system_capabilities_runs_linux_probes_concurrently_with_fallbacks(
+        self,
+    ) -> None:
+        """On Linux, get_system_capabilities runs ownership and desktop probes concurrently with isolated fallbacks."""
+        barrier = threading.Barrier(2, timeout=3.0)
+        fake_mgr = mock.Mock()
+
+        def fake_ownership():
+            barrier.wait()
+            return {
+                "mode": "systemd-user",
+                "unit_name": "ollama.service",
+                "unit_scope": "user",
+                "active_state": "active",
+                "systemd_available": True,
+                "pid": 1234,
+            }
+
+        def fake_caps():
+            barrier.wait()
+            return {
+                "os_family": "linux",
+                "platform": "linux",
+                "desktop_environment": "GNOME",
+                "session_type": "wayland",
+                "dbus_available": True,
+                "portal_available": True,
+                "folder_picker_backend": "xdg-portal",
+                "notifications_available": True,
+                "notifications_backend": "freedesktop-dbus",
+                "tray_supported": False,
+                "tray_reason": "No tray",
+            }
+
+        fake_mgr.get_ownership_info.side_effect = fake_ownership
+        with (
+            mock.patch.object(bridge_server.sys, "platform", "linux"),
+            mock.patch.object(
+                bridge_server, "_get_ollama_service_manager", return_value=fake_mgr
+            ),
+            mock.patch.object(
+                linux_portal, "get_linux_desktop_capabilities", side_effect=fake_caps
+            ),
+        ):
+            res = bridge_server.get_system_capabilities()
+            self.assertTrue(res["success"])
+            self.assertEqual(res["desktop_environment"], "GNOME")
+            self.assertEqual(res["ollama_service_ownership"]["mode"], "systemd-user")
+
+        # Per-probe exception isolation: ownership failure still returns valid desktop caps
+        fake_mgr.get_ownership_info.side_effect = RuntimeError("probe exploded")
+        with (
+            mock.patch.object(bridge_server.sys, "platform", "linux"),
+            mock.patch.object(
+                bridge_server, "_get_ollama_service_manager", return_value=fake_mgr
+            ),
+            mock.patch.object(
+                linux_portal,
+                "get_linux_desktop_capabilities",
+                return_value={
+                    "os_family": "linux",
+                    "platform": "linux",
+                    "desktop_environment": "KDE",
+                    "session_type": "wayland",
+                    "dbus_available": True,
+                    "portal_available": True,
+                    "folder_picker_backend": "xdg-portal",
+                    "notifications_available": True,
+                    "notifications_backend": "freedesktop-dbus",
+                    "tray_supported": True,
+                    "tray_reason": "",
+                },
+            ),
+        ):
+            res_own_err = bridge_server.get_system_capabilities()
+            self.assertTrue(res_own_err["success"])
+            self.assertEqual(res_own_err["desktop_environment"], "KDE")
+            self.assertEqual(res_own_err["ollama_service_ownership"]["mode"], "stopped")
+
+        # Per-probe exception isolation: desktop portal failure still returns valid ownership
+        fake_mgr.get_ownership_info.side_effect = None
+        fake_mgr.get_ownership_info.return_value = {
+            "mode": "hugur-managed",
+            "unit_name": None,
+            "unit_scope": None,
+            "active_state": "active",
+            "systemd_available": True,
+            "pid": 7777,
+        }
+        with (
+            mock.patch.object(bridge_server.sys, "platform", "linux"),
+            mock.patch.object(
+                bridge_server, "_get_ollama_service_manager", return_value=fake_mgr
+            ),
+            mock.patch.object(
+                linux_portal,
+                "get_linux_desktop_capabilities",
+                side_effect=RuntimeError("portal exploded"),
+            ),
+        ):
+            res_cap_err = bridge_server.get_system_capabilities()
+            self.assertTrue(res_cap_err["success"])
+            self.assertEqual(res_cap_err["folder_picker_backend"], "unavailable")
+            self.assertEqual(
+                res_cap_err["ollama_service_ownership"]["mode"], "hugur-managed"
+            )
 
 
 if __name__ == "__main__":
