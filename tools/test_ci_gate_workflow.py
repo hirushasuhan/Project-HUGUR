@@ -1360,6 +1360,34 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         self.assertNotIn(
             "loadTestsFromName('tests.test_desktop_context_menu_a11y')", frontend_block
         )
+        self.assertNotIn(
+            "loadTestsFromName('tests.test_desktop_target_size_a11y')", frontend_block
+        )
+        self.assertNotIn(
+            "loadTestsFromName('tests.test_desktop_runtime_diagnostics_a11y')",
+            frontend_block,
+        )
+        self.assertNotIn(
+            "loadTestsFromName('tests.test_office_catalog_picker_a11y')",
+            frontend_block,
+        )
+
+        import ci_gate_runner
+
+        discovered_rel = {
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in ci_gate_runner.discover_browser_test_files(REPO_ROOT)
+        }
+        for required_a11y_test in (
+            "tests/test_desktop_target_size_a11y.py",
+            "tests/test_desktop_runtime_diagnostics_a11y.py",
+            "tests/test_office_catalog_picker_a11y.py",
+        ):
+            self.assertIn(
+                required_a11y_test,
+                discovered_rel,
+                f"Expected {required_a11y_test!r} to be discovered by browser-suite",
+            )
 
         changes_block = extract_job_block(desktop_text, "changes")
         self.assertIn("tools/detect_desktop_ci_changes.py", changes_block)
