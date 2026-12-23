@@ -2868,6 +2868,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 10px;
     margin-bottom: 8px;
     padding: 8px 12px;
@@ -2884,8 +2885,52 @@
     color: var(--status-info-fg);
   }
   .composer-audio-notice-body {
-    flex: 1;
+    flex: 1 1 220px;
     min-width: 0;
+  }
+  .composer-audio-notice-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .composer-audio-notice-actions.hidden {
+    display: none;
+  }
+  .composer-audio-notice-btn {
+    min-height: 28px;
+    padding: 4px 10px;
+    border-radius: var(--radius-xs);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    line-height: 1.2;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--trans-fast), border-color var(--trans-fast), color var(--trans-fast);
+  }
+  .composer-audio-notice-btn.is-primary {
+    background: var(--btn-primary-bg);
+    border: 1px solid var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    font-weight: 600;
+  }
+  .composer-audio-notice-btn.is-primary:hover {
+    background: var(--btn-primary-hover);
+    border-color: var(--btn-primary-hover);
+  }
+  .composer-audio-notice-btn.is-secondary {
+    background: var(--bg-base);
+    border: 1px solid var(--border-control);
+    color: var(--text-main);
+  }
+  .composer-audio-notice-btn.is-secondary:hover {
+    background: var(--bg-surface);
+    border-color: var(--border-glow);
+  }
+  .composer-audio-notice-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
   }
   .composer-audio-notice-dismiss {
     background: transparent;
@@ -3024,7 +3069,7 @@
     cursor: pointer;
   }
   .audio-runtime-status {
-    padding: 8px 12px;
+    padding: 10px 12px;
     background: var(--bg-input);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
@@ -3032,6 +3077,45 @@
     font-size: var(--text-xs);
     color: var(--text-muted);
     line-height: 1.5;
+  }
+  .audio-runtime-status-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .audio-runtime-status-row {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .audio-runtime-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .audio-runtime-badge.is-ready {
+    background: var(--status-success-bg);
+    border: 1px solid var(--status-success-border);
+    color: var(--status-success-fg);
+  }
+  .audio-runtime-badge.is-missing {
+    background: var(--status-warn-bg);
+    border: 1px solid var(--status-warn-border);
+    color: var(--status-warn-fg);
+  }
+  .audio-runtime-detail {
+    color: var(--text-secondary);
+    min-width: 0;
+    flex: 1 1 180px;
+  }
+  .audio-runtime-note {
+    padding-top: 4px;
+    border-top: 1px solid var(--border-subtle);
+    color: var(--status-warn-fg);
   }
   #chat-file-input {
     display: none;

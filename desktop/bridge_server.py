@@ -16590,13 +16590,21 @@ def _detect_local_audio_capabilities() -> Dict[str, Any]:
 
     tts_engines: List[str] = []
     tts_voices: List[Dict[str, str]] = []
-    if _module_available("piper") or shutil.which("piper"):
+    piper_bin = shutil.which("piper")
+    piper_model = os.environ.get("HUGUR_PIPER_MODEL", "").strip()
+    piper_model_valid = bool(piper_model and os.path.isfile(piper_model))
+    piper_installed = bool(piper_bin or _module_available("piper"))
+    piper_needs_model = False
+    piper_note = ""
+    if piper_bin and piper_model_valid:
         tts_engines.append("piper")
         tts_voices.append({"id": "piper:default", "label": "Piper (Local Neural)"})
-    if _module_available("kokoro_onnx"):
-        tts_engines.append("kokoro-onnx")
-        tts_voices.append({"id": "kokoro:af_heart", "label": "Kokoro (af_heart)"})
-        tts_voices.append({"id": "kokoro:am_michael", "label": "Kokoro (am_michael)"})
+    elif piper_installed:
+        piper_needs_model = True
+        piper_note = (
+            "Piper is installed without a local voice model file. "
+            "Configure a local Piper .onnx model file to enable Piper synthesis."
+        )
 
     sys_name = platform.system().lower()
     if sys_name == "windows":
@@ -16638,7 +16646,7 @@ def _detect_local_audio_capabilities() -> Dict[str, Any]:
         "(or place whisper-cli on PATH) and pre-cache a Whisper model locally."
     )
     tts_setup = (
-        "Install local neural TTS with: pip install piper-tts (or kokoro-onnx), "
+        "Install local neural TTS with Piper (pip install piper-tts and configure a local .onnx voice model), "
         "or install espeak-ng on Linux. Windows uses built-in System.Speech offline."
     )
 
@@ -16661,6 +16669,8 @@ def _detect_local_audio_capabilities() -> Dict[str, Any]:
             "default_voice": tts_voices[0]["id"],
             "speeds": [0.75, 1.0, 1.25, 1.5, 2.0],
             "setup_instructions": "" if tts_engines else tts_setup,
+            "piper_needs_model": piper_needs_model,
+            "piper_note": piper_note,
         },
     }
 
@@ -16673,10 +16683,15 @@ def _transcribe_local_audio(
 ) -> Tuple[int, Dict[str, Any]]:
     """Transcribe local audio bytes strictly offline using faster-whisper or whisper-cli."""
     if not audio_bytes:
-        return 400, {"success": False, "error": "Audio payload is empty."}
+        return 400, {
+            "success": False,
+            "error_code": "stt_empty_audio",
+            "error": "Audio payload is empty.",
+        }
     if len(audio_bytes) > _MAX_AUDIO_DECODED_BYTES:
         return 413, {
             "success": False,
+            "error_code": "stt_payload_too_large",
             "error": f"Audio payload exceeds maximum allowed size ({_MAX_AUDIO_DECODED_BYTES // (1024 * 1024)} MiB).",
         }
 
@@ -16692,6 +16707,7 @@ def _transcribe_local_audio(
     if not caps["stt"]["available"]:
         return 503, {
             "success": False,
+            "error_code": "stt_runtime_missing",
             "error": "No local speech-to-text runtime is installed.",
             "setup_instructions": caps["stt"]["setup_instructions"],
         }
@@ -16719,13 +16735,20 @@ def _transcribe_local_audio(
                             compute_type="int8",
                             local_files_only=True,
                         )
-                    except Exception as load_exc:
+                    except Exception:
+                        _log.debug(
+                            "Local faster-whisper model '%s' failed to load offline",
+                            norm_model,
+                            exc_info=True,
+                        )
                         return 503, {
                             "success": False,
-                            "error": f"Local faster-whisper model '{norm_model}' is not cached offline: {load_exc}",
+                            "error_code": "stt_model_not_cached",
+                            "error": f"Local Whisper model '{norm_model}' is not cached offline.",
+                            "model": norm_model,
                             "setup_instructions": (
                                 f"Pre-download the '{norm_model}' Whisper model into your local "
-                                "HuggingFace cache before running in Local-Only mode."
+                                "cache before running in Local-Only mode."
                             ),
                         }
                     _FASTER_WHISPER_MODELS[norm_model] = model
@@ -16761,9 +16784,16 @@ def _transcribe_local_audio(
             )
             if proc.returncode != 0:
                 err_msg = (proc.stderr or proc.stdout or "Transcription failed").strip()
+                _log.debug(
+                    "Local STT binary '%s' exited with %d: %s",
+                    cli_bin,
+                    proc.returncode,
+                    err_msg[:300],
+                )
                 return 500, {
                     "success": False,
-                    "error": f"Local STT binary failed: {err_msg[:300]}",
+                    "error_code": "stt_binary_failed",
+                    "error": "Local speech-to-text engine failed to transcribe this recording.",
                     "setup_instructions": caps["stt"]["setup_instructions"],
                 }
             return 200, {
@@ -16775,18 +16805,22 @@ def _transcribe_local_audio(
 
         return 503, {
             "success": False,
+            "error_code": "stt_runtime_missing",
             "error": "No local speech-to-text runtime is available.",
             "setup_instructions": caps["stt"]["setup_instructions"],
         }
     except subprocess.TimeoutExpired:
         return 504, {
             "success": False,
+            "error_code": "stt_timeout",
             "error": "Local audio transcription timed out.",
         }
-    except Exception as exc:
+    except Exception:
+        _log.debug("Local audio transcription failed unexpectedly", exc_info=True)
         return 500, {
             "success": False,
-            "error": f"Local audio transcription error: {exc}",
+            "error_code": "stt_transcription_failed",
+            "error": "Local audio transcription failed unexpectedly.",
         }
     finally:
         if tmp_path:
@@ -16801,7 +16835,7 @@ def _synthesize_local_speech(
     voice: str = "system:default",
     speed: float = 1.0,
 ) -> Tuple[int, Optional[bytes], Dict[str, Any]]:
-    """Synthesize speech WAV bytes strictly offline via piper, kokoro-onnx, or OS-native TTS."""
+    """Synthesize speech WAV bytes strictly offline via piper or OS-native TTS."""
     raw_text = str(text or "")
     if len(raw_text) > _MAX_TTS_TEXT_CHARS:
         return (

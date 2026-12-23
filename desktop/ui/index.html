@@ -816,11 +816,12 @@
                 </div>
               </div>
 
-              <!-- Inline Local Audio Status / Error Notice (Mic Denied / Missing Runtime) -->
+              <!-- Inline Local Audio Status / Error Notice (Mic Denied / Missing Runtime / Recovery) -->
               <div id="composer-audio-notice" class="composer-audio-notice hidden" role="status" aria-live="polite" aria-atomic="true">
                 <div class="composer-audio-notice-body">
                   <span id="composer-audio-notice-text" class="composer-audio-notice-text"></span>
                 </div>
+                <div id="composer-audio-notice-actions" class="composer-audio-notice-actions hidden"></div>
                 <button type="button" id="btn-dismiss-audio-notice" class="composer-audio-notice-dismiss" aria-label="Dismiss audio notice" title="Dismiss">&times;</button>
               </div>
 
@@ -2670,7 +2671,7 @@
                 <select id="setting-audio-tts-voice" class="input-text">
                   <option value="system:default" selected>System Default (Offline)</option>
                 </select>
-                <span class="field-hint">Selects Piper, Kokoro, or OS-native offline speech synthesis voice.</span>
+                <span class="field-hint">Selects a verified Piper or OS-native offline speech synthesis voice.</span>
               </div>
             </div>
 

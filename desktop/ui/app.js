@@ -14745,6 +14745,7 @@ const DEFAULT_AUDIO_SETTINGS = Object.freeze({
 let _audioCapabilitiesCache = null;
 let _activeReadAloud = null; // { msgEl, btnEl, speedSelectEl, audio, objectUrl, abortController, text }
 let _dictationState = null;  // { stream, recorder, chunks, audioCtx, analyser, rafId, timerId, startMs, cancelled }
+let _pendingDictationRecovery = null; // { blob, mimeType, durationSec, objectUrls, retrying }
 
 function getAudioSettings() {
   try {
@@ -14821,18 +14822,109 @@ function stripMarkdownForSpeech(text) {
   return cleaned;
 }
 
-function showComposerAudioNotice(message, tone = "warn") {
+function clearPendingDictationRecovery() {
+  if (!_pendingDictationRecovery) return;
+  const urls = Array.isArray(_pendingDictationRecovery.objectUrls)
+    ? _pendingDictationRecovery.objectUrls
+    : [];
+  urls.forEach((url) => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch (_) {}
+  });
+  _pendingDictationRecovery = null;
+}
+
+function openAudioSettings() {
+  if (typeof switchTab === "function") {
+    switchTab("settings");
+  }
+  loadAudioRuntimeStatus();
+  const card = document.getElementById("audio-voice-settings-card");
+  if (card && typeof card.scrollIntoView === "function") {
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+function _audioMimeToExtension(mimeType) {
+  const base = String(mimeType || "").split(";")[0].trim().toLowerCase();
+  if (base === "audio/ogg") return ".ogg";
+  if (base === "audio/mp4" || base === "audio/x-m4a" || base === "audio/m4a") return ".mp4";
+  if (base === "audio/wav" || base === "audio/wave" || base === "audio/x-wav") return ".wav";
+  return ".webm";
+}
+
+function downloadPendingDictationAudio() {
+  const recovery = _pendingDictationRecovery;
+  if (!recovery || !recovery.blob) return;
+  const ext = _audioMimeToExtension(recovery.mimeType || recovery.blob.type);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const filename = `hugur-dictation-${stamp}${ext}`;
+  const url = URL.createObjectURL(recovery.blob);
+  if (!Array.isArray(recovery.objectUrls)) recovery.objectUrls = [];
+  recovery.objectUrls.push(url);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch (_) {}
+    if (recovery.objectUrls) {
+      recovery.objectUrls = recovery.objectUrls.filter((item) => item !== url);
+    }
+  }, 1000);
+}
+
+function showComposerAudioNotice(message, tone = "warn", options = {}) {
   const box = document.getElementById("composer-audio-notice");
   const textEl = document.getElementById("composer-audio-notice-text");
+  const actionsEl = document.getElementById("composer-audio-notice-actions");
   if (!box || !textEl) return;
   textEl.textContent = String(message || "");
   box.classList.toggle("is-info", tone === "info");
+
+  if (actionsEl) {
+    actionsEl.innerHTML = "";
+    const actions = Array.isArray(options?.actions) ? options.actions : [];
+    if (actions.length > 0) {
+      actions.forEach((action) => {
+        if (!action || !action.label) return;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `composer-audio-notice-btn ${action.variant === "primary" ? "is-primary" : "is-secondary"}`;
+        if (action.id) btn.id = action.id;
+        btn.textContent = String(action.label);
+        if (action.disabled) btn.disabled = true;
+        if (typeof action.onClick === "function") {
+          btn.addEventListener("click", () => action.onClick(btn));
+        }
+        actionsEl.appendChild(btn);
+      });
+      actionsEl.classList.remove("hidden");
+    } else {
+      actionsEl.classList.add("hidden");
+    }
+  }
+
   box.classList.remove("hidden");
 }
 
-function hideComposerAudioNotice() {
+function hideComposerAudioNotice(options = {}) {
   const box = document.getElementById("composer-audio-notice");
+  const actionsEl = document.getElementById("composer-audio-notice-actions");
+  if (actionsEl) {
+    actionsEl.innerHTML = "";
+    actionsEl.classList.add("hidden");
+  }
   if (box) box.classList.add("hidden");
+  if (options && options.clearRecovery) {
+    clearPendingDictationRecovery();
+  }
 }
 
 function _setReadAloudButtonIdle(btnEl, speedSelectEl) {
@@ -14919,14 +15011,19 @@ async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
       let errMsg = `Local Read Aloud failed (HTTP ${res.status}).`;
       try {
         const errData = await res.json();
-        const detail = errData.setup_instructions
-          ? `${errData.error || errMsg} ${errData.setup_instructions}`
-          : (errData.error || errMsg);
-        errMsg = detail;
+        errMsg = errData.error || errMsg;
       } catch (_) {}
       stopActiveReadAloud();
-      showComposerAudioNotice(errMsg, "warn");
-      showToast(errMsg, "error", "Read Aloud Unavailable");
+      showComposerAudioNotice(errMsg, "warn", {
+        actions: [
+          {
+            id: "btn-audio-notice-settings",
+            label: "Open Audio Settings",
+            variant: "secondary",
+            onClick: () => openAudioSettings(),
+          },
+        ],
+      });
       return;
     }
 
@@ -15065,6 +15162,142 @@ function _blobToBase64(blob) {
   });
 }
 
+function _showDictationRecoveryNotice(reasonText, recovery) {
+  const durationLabel = _formatElapsedSeconds(recovery?.durationSec || 0);
+  const baseReason = String(reasonText || "Local transcription failed.").trim().replace(/\.?$/, ".");
+  const fullMessage = `${baseReason} Your ${durationLabel} recording is saved in memory.`;
+  showComposerAudioNotice(fullMessage, "warn", {
+    actions: [
+      {
+        id: "btn-audio-notice-retry",
+        label: recovery?.retrying ? "Retrying..." : "Retry",
+        variant: "primary",
+        disabled: Boolean(recovery?.retrying),
+        onClick: () => retryPendingDictation(),
+      },
+      {
+        id: "btn-audio-notice-download",
+        label: "Download Audio",
+        variant: "secondary",
+        onClick: () => downloadPendingDictationAudio(),
+      },
+      {
+        id: "btn-audio-notice-settings",
+        label: "Open Audio Settings",
+        variant: "secondary",
+        onClick: () => openAudioSettings(),
+      },
+    ],
+  });
+}
+
+function _showDictationPreflightNotice(reasonText) {
+  const message = String(
+    reasonText ||
+      "Local voice dictation is unavailable because no offline speech-to-text runtime was detected."
+  );
+  showComposerAudioNotice(message, "warn", {
+    actions: [
+      {
+        id: "btn-audio-notice-settings",
+        label: "Open Audio Settings",
+        variant: "primary",
+        onClick: () => openAudioSettings(),
+      },
+      {
+        id: "btn-audio-notice-refresh",
+        label: "Refresh Status",
+        variant: "secondary",
+        onClick: async (btn) => {
+          if (btn) {
+            btn.disabled = true;
+            btn.textContent = "Checking...";
+          }
+          const updated = await loadAudioRuntimeStatus();
+          if (updated && updated.stt && updated.stt.available) {
+            showComposerAudioNotice(
+              "Local speech-to-text is ready. Click the microphone button to start dictating.",
+              "info"
+            );
+          } else {
+            _showDictationPreflightNotice(
+              updated
+                ? "Local voice dictation is still unavailable. Install an offline speech-to-text runtime in Audio Settings."
+                : "Could not reach the local audio service. Reconnect the bridge and refresh status."
+            );
+          }
+        },
+      },
+    ],
+  });
+}
+
+async function _submitPendingDictation(recovery) {
+  if (!recovery || !recovery.blob) return;
+  const settings = getAudioSettings();
+  try {
+    const base64Audio = await _blobToBase64(recovery.blob);
+    const res = await fetch(`${API_BASE}/api/audio/transcriptions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        audio_base64: base64Audio,
+        mime_type: recovery.mimeType || recovery.blob.type || "audio/webm",
+        model: settings.sttModel,
+      }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    recovery.retrying = false;
+
+    if (!res.ok || !data.success) {
+      const errMsg = data.error || `Local transcription failed (HTTP ${res.status}).`;
+      _pendingDictationRecovery = recovery;
+      _showDictationRecoveryNotice(errMsg, recovery);
+      return;
+    }
+
+    clearPendingDictationRecovery();
+    const transcript = String(data.text || "").trim();
+    if (!transcript) {
+      showComposerAudioNotice(
+        "No speech was detected in the recording. Try speaking closer to the microphone.",
+        "info"
+      );
+      return;
+    }
+
+    hideComposerAudioNotice();
+    if (chatInput) {
+      const existing = chatInput.value || "";
+      const separator = existing && !/\s$/.test(existing) ? " " : "";
+      chatInput.value = `${existing}${separator}${transcript}`;
+      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    }
+  } catch (err) {
+    recovery.retrying = false;
+    _pendingDictationRecovery = recovery;
+    const msg = err && err.message
+      ? `Local transcription could not complete (${err.message}).`
+      : "Local transcription could not complete.";
+    _showDictationRecoveryNotice(msg, recovery);
+  }
+}
+
+async function retryPendingDictation() {
+  const recovery = _pendingDictationRecovery;
+  if (!recovery || !recovery.blob || recovery.retrying) return;
+  recovery.retrying = true;
+  const retryBtn = document.getElementById("btn-audio-notice-retry");
+  if (retryBtn) {
+    retryBtn.disabled = true;
+    retryBtn.textContent = "Retrying...";
+  }
+  await _submitPendingDictation(recovery);
+}
+
 async function confirmLocalDictation() {
   const state = _dictationState;
   if (!state || state.confirming) return;
@@ -15078,6 +15311,8 @@ async function confirmLocalDictation() {
     if (span) span.textContent = "Transcribing...";
   }
   if (statusEl) statusEl.textContent = "Transcribing locally...";
+
+  const durationSec = Math.max(0, Math.round((Date.now() - state.startMs) / 1000));
 
   try {
     const audioBlob = await new Promise((resolve) => {
@@ -15103,45 +15338,18 @@ async function confirmLocalDictation() {
       return;
     }
 
-    const base64Audio = await _blobToBase64(audioBlob);
-    const settings = getAudioSettings();
-    const res = await fetch(`${API_BASE}/api/audio/transcriptions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        audio_base64: base64Audio,
-        mime_type: audioBlob.type || state.mimeType || "audio/webm",
-        model: settings.sttModel,
-      }),
-    });
+    const recovery = {
+      blob: audioBlob,
+      mimeType: audioBlob.type || state.mimeType || "audio/webm",
+      durationSec,
+      objectUrls: [],
+      retrying: false,
+    };
+    clearPendingDictationRecovery();
+    _pendingDictationRecovery = recovery;
 
-    const data = await res.json().catch(() => ({}));
     _resetDictationUi();
-
-    if (!res.ok || !data.success) {
-      const errMsg = data.setup_instructions
-        ? `${data.error || "Local transcription failed."} ${data.setup_instructions}`
-        : (data.error || `Local transcription failed (HTTP ${res.status}).`);
-      showComposerAudioNotice(errMsg, "warn");
-      showToast(errMsg, "error", "Local Dictation");
-      return;
-    }
-
-    const transcript = String(data.text || "").trim();
-    if (!transcript) {
-      showComposerAudioNotice("No speech was detected in the recording. Try speaking closer to the microphone.", "info");
-      return;
-    }
-
-    hideComposerAudioNotice();
-    if (chatInput) {
-      const existing = chatInput.value || "";
-      const separator = existing && !/\s$/.test(existing) ? " " : "";
-      chatInput.value = `${existing}${separator}${transcript}`;
-      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
-      chatInput.focus();
-      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
-    }
+    await _submitPendingDictation(recovery);
   } catch (err) {
     _cleanupDictationResources(state);
     _dictationState = null;
@@ -15156,6 +15364,20 @@ async function startLocalDictation() {
     return;
   }
 
+  let caps = _audioCapabilitiesCache;
+  if (!caps) {
+    caps = await loadAudioRuntimeStatus();
+  }
+  if (!caps || !caps.stt || !caps.stt.available) {
+    _showDictationPreflightNotice(
+      caps
+        ? "Local voice dictation is unavailable because no offline speech-to-text runtime is installed."
+        : "Local voice dictation is unavailable because the local audio service could not be reached."
+    );
+    return;
+  }
+
+  clearPendingDictationRecovery();
   hideComposerAudioNotice();
 
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
@@ -15327,8 +15549,57 @@ function initLocalVoiceDictation() {
   }
   if (btnDismissNotice && !btnDismissNotice.dataset.boundAudio) {
     btnDismissNotice.dataset.boundAudio = "1";
-    btnDismissNotice.addEventListener("click", () => hideComposerAudioNotice());
+    btnDismissNotice.addEventListener("click", () => hideComposerAudioNotice({ clearRecovery: true }));
   }
+}
+
+function _renderAudioRuntimeStatus(statusEl, data) {
+  if (!statusEl) return;
+  statusEl.innerHTML = "";
+  if (!data) {
+    const fallback = document.createElement("span");
+    fallback.textContent = "Local-Only Audio · Bridge status unavailable (will retry when connected).";
+    statusEl.appendChild(fallback);
+    return;
+  }
+
+  const rows = document.createElement("div");
+  rows.className = "audio-runtime-status-rows";
+
+  const makeRow = (label, ready, detail) => {
+    const row = document.createElement("div");
+    row.className = "audio-runtime-status-row";
+    const badge = document.createElement("span");
+    badge.className = `audio-runtime-badge ${ready ? "is-ready" : "is-missing"}`;
+    badge.textContent = `${label}: ${ready ? "Ready" : "Unavailable"}`;
+    const desc = document.createElement("span");
+    desc.className = "audio-runtime-detail";
+    desc.textContent = detail;
+    row.appendChild(badge);
+    row.appendChild(desc);
+    return row;
+  };
+
+  const sttReady = Boolean(data.stt && data.stt.available);
+  const sttDetail = sttReady
+    ? `Offline engine: ${data.stt.engine}`
+    : (data.stt?.setup_instructions || "Install faster-whisper or whisper-cli locally.");
+  rows.appendChild(makeRow("STT", sttReady, sttDetail));
+
+  const ttsReady = Boolean(data.tts && data.tts.available);
+  const ttsDetail = ttsReady
+    ? `Offline engine: ${data.tts.engine}`
+    : (data.tts?.setup_instructions || "Install Piper with a local model or espeak-ng.");
+  rows.appendChild(makeRow("TTS", ttsReady, ttsDetail));
+
+  if (data.tts && data.tts.piper_note) {
+    const note = document.createElement("div");
+    note.className = "audio-runtime-note";
+    note.textContent = String(data.tts.piper_note);
+    rows.appendChild(note);
+  }
+
+  statusEl.appendChild(rows);
 }
 
 async function loadAudioRuntimeStatus() {
@@ -15350,24 +15621,20 @@ async function loadAudioRuntimeStatus() {
         voiceSelect.appendChild(opt);
       });
       const validIds = data.tts.voices.map((v) => v.id);
-      voiceSelect.value = validIds.includes(currentSettings.ttsVoice)
-        ? currentSettings.ttsVoice
-        : (data.tts.default_voice || validIds[0]);
+      const fallbackVoice = data.tts.default_voice || validIds[0] || DEFAULT_AUDIO_SETTINGS.ttsVoice;
+      if (validIds.includes(currentSettings.ttsVoice)) {
+        voiceSelect.value = currentSettings.ttsVoice;
+      } else {
+        voiceSelect.value = fallbackVoice;
+        saveAudioSettings({ ttsVoice: fallbackVoice });
+      }
     }
 
-    if (statusEl) {
-      const sttText = data.stt && data.stt.available
-        ? `STT Ready (${data.stt.engine})`
-        : `STT Missing — ${data.stt?.setup_instructions || "Install faster-whisper"}`;
-      const ttsText = data.tts && data.tts.available
-        ? `TTS Ready (${data.tts.engine})`
-        : `TTS Missing — ${data.tts?.setup_instructions || "Install piper-tts or espeak-ng"}`;
-      statusEl.textContent = `Local-Only Audio · ${sttText} | ${ttsText}`;
-    }
+    _renderAudioRuntimeStatus(statusEl, data);
+    return data;
   } catch (_) {
-    if (statusEl) {
-      statusEl.textContent = "Local-Only Audio · Bridge status unavailable (will retry when connected).";
-    }
+    _renderAudioRuntimeStatus(statusEl, null);
+    return null;
   }
 }
 

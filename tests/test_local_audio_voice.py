@@ -193,7 +193,110 @@ class TestLocalAudioVoice(unittest.TestCase):
             self.assertEqual(status, 503)
             data = json.loads(raw.decode("utf-8"))
             self.assertFalse(data["success"])
+            self.assertEqual(data.get("error_code"), "stt_runtime_missing")
             self.assertIn("faster-whisper", data["setup_instructions"])
+
+    def test_transcriptions_missing_cached_model_returns_plain_language_error_without_raw_exc(
+        self,
+    ) -> None:
+        fake_caps = {
+            "success": True,
+            "local_only": True,
+            "stt": {
+                "available": True,
+                "engine": "faster-whisper",
+                "engines": ["faster-whisper"],
+                "models": ["tiny", "base", "small", "medium"],
+                "default_model": "base",
+                "setup_instructions": "",
+            },
+            "tts": {"available": False, "engine": None, "engines": [], "voices": []},
+        }
+        fake_fw_module = mock.MagicMock()
+        fake_fw_module.WhisperModel.side_effect = RuntimeError(
+            "LocalEntryNotFoundError: raw internal cache path /secret/hf/cache"
+        )
+        with (
+            mock.patch.object(
+                bridge_server,
+                "_detect_local_audio_capabilities",
+                return_value=fake_caps,
+            ),
+            mock.patch.dict(sys.modules, {"faster_whisper": fake_fw_module}),
+            mock.patch.dict(bridge_server._FASTER_WHISPER_MODELS, {}, clear=True),
+        ):
+            code, payload = bridge_server._transcribe_local_audio(
+                b"RIFFdata", mime_type="audio/webm", model_size="base"
+            )
+            self.assertEqual(code, 503)
+            self.assertFalse(payload["success"])
+            self.assertEqual(payload.get("error_code"), "stt_model_not_cached")
+            self.assertIn(
+                "Local Whisper model 'base' is not cached offline.", payload["error"]
+            )
+            self.assertNotIn("LocalEntryNotFoundError", payload["error"])
+            self.assertNotIn("/secret/hf/cache", payload["error"])
+
+    def test_capabilities_omit_kokoro_and_require_piper_binary_and_model_file(
+        self,
+    ) -> None:
+        import os
+        import tempfile
+
+        # 1. Even if kokoro_onnx and piper are importable/on PATH, without a valid
+        # HUGUR_PIPER_MODEL file, neither kokoro:* nor piper:default is listed.
+        def fake_module_available(name: str) -> bool:
+            return name in ("kokoro_onnx", "piper")
+
+        def fake_which(bin_name: str) -> str | None:
+            if bin_name == "piper":
+                return "/usr/local/bin/piper"
+            return None
+
+        with (
+            mock.patch.object(
+                bridge_server, "_module_available", side_effect=fake_module_available
+            ),
+            mock.patch.object(bridge_server.shutil, "which", side_effect=fake_which),
+            mock.patch.dict(
+                os.environ, {"HUGUR_PIPER_MODEL": "/nonexistent/model.onnx"}
+            ),
+        ):
+            caps = bridge_server._detect_local_audio_capabilities()
+            voice_ids = [v["id"] for v in caps["tts"]["voices"]]
+            self.assertFalse(any(vid.startswith("kokoro:") for vid in voice_ids))
+            self.assertNotIn("piper:default", voice_ids)
+            self.assertNotIn("kokoro-onnx", caps["tts"]["engines"])
+            self.assertNotIn("piper", caps["tts"]["engines"])
+            self.assertTrue(caps["tts"]["piper_needs_model"])
+            self.assertIn("Piper", caps["tts"]["piper_note"])
+            self.assertNotIn("kokoro", caps["tts"]["setup_instructions"].lower())
+
+        # 2. When both piper binary and an existing HUGUR_PIPER_MODEL file exist,
+        # piper:default is listed (and kokoro:* is still omitted).
+        with tempfile.NamedTemporaryFile(suffix=".onnx", delete=False) as tmp_model:
+            tmp_model.write(b"onnx-placeholder")
+            model_path = tmp_model.name
+        try:
+            with (
+                mock.patch.object(
+                    bridge_server,
+                    "_module_available",
+                    side_effect=fake_module_available,
+                ),
+                mock.patch.object(
+                    bridge_server.shutil, "which", side_effect=fake_which
+                ),
+                mock.patch.dict(os.environ, {"HUGUR_PIPER_MODEL": model_path}),
+            ):
+                caps = bridge_server._detect_local_audio_capabilities()
+                voice_ids = [v["id"] for v in caps["tts"]["voices"]]
+                self.assertIn("piper:default", voice_ids)
+                self.assertIn("piper", caps["tts"]["engines"])
+                self.assertFalse(caps["tts"]["piper_needs_model"])
+                self.assertFalse(any(vid.startswith("kokoro:") for vid in voice_ids))
+        finally:
+            os.unlink(model_path)
 
     def test_transcriptions_oversized_audio_rejected(self) -> None:
         code, payload = bridge_server._transcribe_local_audio(
@@ -295,6 +398,7 @@ class TestLocalAudioVoice(unittest.TestCase):
             'id="btn-recording-cancel"',
             'id="btn-recording-confirm"',
             'id="composer-audio-notice"',
+            'id="composer-audio-notice-actions"',
             'id="audio-voice-settings-card"',
             'id="setting-audio-stt-model"',
             'id="setting-audio-tts-voice"',
@@ -308,11 +412,18 @@ class TestLocalAudioVoice(unittest.TestCase):
             "read-aloud-speed-select",
             "stripMarkdownForSpeech",
             "stopActiveReadAloud",
+            "clearPendingDictationRecovery",
+            "downloadPendingDictationAudio",
+            "retryPendingDictation",
+            "openAudioSettings",
             "/api/audio/transcriptions",
             "/api/audio/speech",
             "/api/audio/status",
         ):
             self.assertIn(expected_symbol, app_js)
+
+        self.assertNotIn('showToast(errMsg, "error", "Local Dictation")', app_js)
+        self.assertNotIn('showToast(errMsg, "error", "Read Aloud Unavailable")', app_js)
 
 
 if __name__ == "__main__":
