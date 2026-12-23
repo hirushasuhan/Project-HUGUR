@@ -1421,6 +1421,7 @@ function initAccessibilityEnhancer() {
       for (const node of mutation.addedNodes) {
         if (node.nodeType !== 1) continue;
         if (isExcludedNode(node)) continue;
+        if (node.dataset && node.dataset.a11yEnhanced === "true") continue;
         enhanceControlAccessibility(node);
       }
     }
@@ -7739,8 +7740,10 @@ const LEGACY_TOMBSTONES_KEY = "pai_chat_legacy_tombstones";
 const ACTIVE_CHAT_SESSION_KEY = "pai_active_chat_session_id";
 const FALLBACK_ACTIVE_SESSION_KEY = "pai_active_chat_session_fallback";
 const CHAT_SAVE_DEBOUNCE_MS = 250;
+const CHAT_SEARCH_DEBOUNCE_MS = 135;
 const CHAT_SEARCH_DIGEST_MAX_CHARS = 16384;
 const CHAT_SEARCH_BACKFILL_BATCH_SIZE = 8;
+const CHAT_SEARCH_BACKFILL_NOTIFY_MS = 50;
 
 function buildSessionSearchText(messages, maxChars = CHAT_SEARCH_DIGEST_MAX_CHARS) {
   if (!Array.isArray(messages) || messages.length === 0) return "";
@@ -7773,6 +7776,111 @@ function buildSessionSearchText(messages, maxChars = CHAT_SEARCH_DIGEST_MAX_CHAR
   return parts.join(" ");
 }
 
+function invalidateSessionSearchCache(session) {
+  if (!session || typeof session !== "object") return;
+  session._searchCache = null;
+}
+
+function getSessionSearchCache(session) {
+  if (!session || typeof session !== "object") {
+    return { title: "", titleLower: "", bodyText: "", bodyLower: "" };
+  }
+  const curTitle = typeof session.title === "string" ? session.title : "";
+  const existing = session._searchCache;
+
+  if (Array.isArray(session.messages)) {
+    const msgs = session.messages;
+    const msgLen = msgs.length;
+    const lastMsg = msgLen > 0 ? msgs[msgLen - 1] : null;
+    const lastMsgText = lastMsg && typeof lastMsg.text === "string" ? lastMsg.text : "";
+    if (
+      existing &&
+      existing.isMessages === true &&
+      existing.messagesRef === msgs &&
+      existing.messagesLen === msgLen &&
+      existing.lastMsgText === lastMsgText &&
+      existing.title === curTitle
+    ) {
+      return existing;
+    }
+    const bodyText = buildSessionSearchText(msgs);
+    session.searchText = bodyText;
+    const entry = {
+      isMessages: true,
+      messagesRef: msgs,
+      messagesLen: msgLen,
+      lastMsgText,
+      searchTextRef: bodyText,
+      title: curTitle,
+      titleLower: curTitle.toLowerCase(),
+      bodyText,
+      bodyLower: bodyText.toLowerCase(),
+    };
+    session._searchCache = entry;
+    return entry;
+  }
+
+  const rawSearchText = typeof session.searchText === "string" ? session.searchText : "";
+  if (
+    existing &&
+    existing.isMessages === false &&
+    existing.searchTextRef === rawSearchText &&
+    existing.title === curTitle
+  ) {
+    return existing;
+  }
+  const bodyText = rawSearchText ? rawSearchText.replace(/\s+/g, " ").trim() : "";
+  const entry = {
+    isMessages: false,
+    messagesRef: null,
+    messagesLen: 0,
+    lastMsgText: "",
+    searchTextRef: rawSearchText,
+    title: curTitle,
+    titleLower: curTitle.toLowerCase(),
+    bodyText,
+    bodyLower: bodyText.toLowerCase(),
+  };
+  session._searchCache = entry;
+  return entry;
+}
+
+function primeSessionSearchCache(session, bodyText) {
+  if (!session || typeof session !== "object") return;
+  const curTitle = typeof session.title === "string" ? session.title : "";
+  const normalized = typeof bodyText === "string" ? bodyText : "";
+  if (Array.isArray(session.messages)) {
+    const msgs = session.messages;
+    const msgLen = msgs.length;
+    const lastMsg = msgLen > 0 ? msgs[msgLen - 1] : null;
+    const lastMsgText = lastMsg && typeof lastMsg.text === "string" ? lastMsg.text : "";
+    session._searchCache = {
+      isMessages: true,
+      messagesRef: msgs,
+      messagesLen: msgLen,
+      lastMsgText,
+      searchTextRef: normalized,
+      title: curTitle,
+      titleLower: curTitle.toLowerCase(),
+      bodyText: normalized,
+      bodyLower: normalized.toLowerCase(),
+    };
+  } else {
+    const clean = normalized ? normalized.replace(/\s+/g, " ").trim() : "";
+    session._searchCache = {
+      isMessages: false,
+      messagesRef: null,
+      messagesLen: 0,
+      lastMsgText: "",
+      searchTextRef: normalized,
+      title: curTitle,
+      titleLower: curTitle.toLowerCase(),
+      bodyText: clean,
+      bodyLower: clean.toLowerCase(),
+    };
+  }
+}
+
 let chatFolders = [];
 let editingFolderId = null;
 let activeFolderSettingsId = null;
@@ -7801,6 +7909,33 @@ const chatHistoryStore = (() => {
   let searchBackfillPromise = null;
   let searchBackfillState = { status: "idle", total: 0, indexed: 0, error: null };
   const searchBackfillListeners = new Set();
+  let searchBackfillNotifyTimer = null;
+  let searchBackfillNotifyRafId = null;
+
+  function cancelScheduledSearchBackfillNotify() {
+    if (searchBackfillNotifyTimer !== null) {
+      clearTimeout(searchBackfillNotifyTimer);
+      searchBackfillNotifyTimer = null;
+    }
+    if (searchBackfillNotifyRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(searchBackfillNotifyRafId);
+      searchBackfillNotifyRafId = null;
+    }
+  }
+
+  function subscribeSearchBackfill(fn) {
+    if (typeof fn !== "function") return () => {};
+    searchBackfillListeners.add(fn);
+    return () => {
+      searchBackfillListeners.delete(fn);
+    };
+  }
+
+  function unsubscribeSearchBackfill(fn) {
+    if (typeof fn === "function") {
+      searchBackfillListeners.delete(fn);
+    }
+  }
 
   function notifySearchBackfillListeners() {
     const snapshot = { ...searchBackfillState };
@@ -7809,6 +7944,23 @@ const chatHistoryStore = (() => {
         fn(snapshot);
       } catch (_) {}
     });
+  }
+
+  function scheduleSearchBackfillProgressNotify() {
+    if (searchBackfillNotifyTimer !== null || searchBackfillNotifyRafId !== null) {
+      return;
+    }
+    if (typeof requestAnimationFrame === "function") {
+      searchBackfillNotifyRafId = requestAnimationFrame(() => {
+        searchBackfillNotifyRafId = null;
+        notifySearchBackfillListeners();
+      });
+    } else {
+      searchBackfillNotifyTimer = setTimeout(() => {
+        searchBackfillNotifyTimer = null;
+        notifySearchBackfillListeners();
+      }, CHAT_SEARCH_BACKFILL_NOTIFY_MS);
+    }
   }
 
   function reportStorageError(action, err) {
@@ -7931,7 +8083,7 @@ const chatHistoryStore = (() => {
   function toMetaRecord(session) {
     const hasLoadedMessages = Boolean(session && (session._messagesLoaded || Array.isArray(session.messages)));
     const searchText = hasLoadedMessages
-      ? buildSessionSearchText(session.messages)
+      ? getSessionSearchCache(session).bodyText
       : (typeof session?.searchText === "string"
           ? session.searchText.slice(0, CHAT_SEARCH_DIGEST_MAX_CHARS)
           : "");
@@ -8597,9 +8749,14 @@ const chatHistoryStore = (() => {
       indexed: 0,
       error: null,
     };
-    notifySearchBackfillListeners();
+
+    let releaseStart = null;
+    const startGate = new Promise((resolve) => {
+      releaseStart = resolve;
+    });
 
     const runPromise = (async () => {
+      await startGate;
       let lastError = null;
       try {
         const db = await openDb();
@@ -8633,11 +8790,15 @@ const chatHistoryStore = (() => {
             const liveSession = chatSessions.find((cs) => cs && cs.id === s.id);
             if (!liveSession) continue;
             if (liveSession._messagesLoaded || Array.isArray(liveSession.messages)) {
-              liveSession.searchText = buildSessionSearchText(liveSession.messages);
+              const digest = buildSessionSearchText(liveSession.messages);
+              liveSession.searchText = digest;
               liveSession.searchIndexed = true;
+              primeSessionSearchCache(liveSession, digest);
             } else {
-              liveSession.searchText = digests.has(s.id) ? digests.get(s.id) : "";
+              const digest = digests.has(s.id) ? digests.get(s.id) : "";
+              liveSession.searchText = digest;
               liveSession.searchIndexed = true;
+              primeSessionSearchCache(liveSession, digest);
             }
             metasToPersist.push(toMetaRecord(liveSession));
           }
@@ -8656,7 +8817,7 @@ const chatHistoryStore = (() => {
             ...searchBackfillState,
             indexed: Math.min(targets.length, searchBackfillState.indexed + batchCandidates.length),
           };
-          notifySearchBackfillListeners();
+          scheduleSearchBackfillProgressNotify();
 
           if (offset + CHAT_SEARCH_BACKFILL_BATCH_SIZE < targets.length) {
             await new Promise((resolve) => setTimeout(resolve, 0));
@@ -8667,6 +8828,7 @@ const chatHistoryStore = (() => {
         reportStorageError("search indexing", err);
       }
 
+      cancelScheduledSearchBackfillNotify();
       if (lastError) {
         searchBackfillState = {
           status: "error",
@@ -8685,10 +8847,13 @@ const chatHistoryStore = (() => {
       notifySearchBackfillListeners();
       return getSearchBackfillState();
     })().finally(() => {
+      cancelScheduledSearchBackfillNotify();
       searchBackfillPromise = null;
     });
 
     searchBackfillPromise = runPromise;
+    notifySearchBackfillListeners();
+    releaseStart();
     return runPromise;
   }
 
@@ -8849,6 +9014,9 @@ const chatHistoryStore = (() => {
     needsSearchBackfill,
     getSearchBackfillState,
     ensureSearchIndexBackfill,
+    subscribeSearchBackfill,
+    unsubscribeSearchBackfill,
+    getSearchBackfillListenerCount: () => searchBackfillListeners.size,
     importSessions,
     isFallbackMode: () => fallbackMode,
     getDirtyCount: () => dirtySessionIds.size,
@@ -8871,8 +9039,10 @@ async function ensureSessionMessagesLoaded(session) {
     const msgs = await chatHistoryStore.loadSessionMessagesById(session.id);
     session.messages = Array.isArray(msgs) ? msgs : [];
     session._messagesLoaded = true;
-    session.searchText = buildSessionSearchText(session.messages);
+    const digest = buildSessionSearchText(session.messages);
+    session.searchText = digest;
     session.searchIndexed = true;
+    primeSessionSearchCache(session, digest);
     return session.messages;
   } catch (err) {
     console.warn("Could not load messages for session:", session.id, err);
@@ -8881,7 +9051,23 @@ async function ensureSessionMessagesLoaded(session) {
     }
     session.messages = Array.isArray(session.messages) ? session.messages : [];
     session._messagesLoaded = true;
+    invalidateSessionSearchCache(session);
     return session.messages;
+  }
+}
+
+let chatHistorySearchDebounceTimer = null;
+
+function cancelPendingChatHistorySearch() {
+  if (chatHistorySearchDebounceTimer !== null) {
+    clearTimeout(chatHistorySearchDebounceTimer);
+    chatHistorySearchDebounceTimer = null;
+  }
+}
+
+function handleSidebarSearchBackfillUpdate() {
+  if (typeof renderChatHistorySidebar === "function") {
+    renderChatHistorySidebar({ announceSearch: true });
   }
 }
 
@@ -8949,7 +9135,7 @@ function initChatHistory() {
     setChatHistoryCollapsed(true, { persist: window.innerWidth > 900 });
   });
 
-  // Live search input
+  // Live search input (debounced with immediate clear-button feedback)
   if (typeof chatHistorySearchInput !== "undefined" && chatHistorySearchInput) {
     chatHistorySearchInput.addEventListener("input", () => {
       chatHistorySearchQuery = chatHistorySearchInput.value || "";
@@ -8959,17 +9145,14 @@ function initChatHistory() {
       if (typeof closeAllChatExportMenus === "function") {
         closeAllChatExportMenus();
       }
-      if (chatHistorySearchQuery.trim() && chatHistoryStore.needsSearchBackfill(chatSessions)) {
-        chatHistoryStore.ensureSearchIndexBackfill(() => {
-          renderChatHistorySidebar({ announceSearch: true });
-          const paletteModal = document.getElementById("command-palette-modal");
-          const paletteInput = document.getElementById("command-palette-input");
-          if (paletteModal && !paletteModal.classList.contains("hidden") && typeof renderCommandPalette === "function") {
-            renderCommandPalette(paletteInput ? paletteInput.value : "");
-          }
-        });
-      }
-      renderChatHistorySidebar({ announceSearch: true });
+      cancelPendingChatHistorySearch();
+      chatHistorySearchDebounceTimer = setTimeout(() => {
+        chatHistorySearchDebounceTimer = null;
+        if (chatHistorySearchQuery.trim() && chatHistoryStore.needsSearchBackfill(chatSessions)) {
+          chatHistoryStore.ensureSearchIndexBackfill(handleSidebarSearchBackfillUpdate);
+        }
+        renderChatHistorySidebar({ announceSearch: true });
+      }, CHAT_SEARCH_DEBOUNCE_MS);
     });
     chatHistorySearchInput.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && chatHistorySearchInput.value) {
@@ -10258,6 +10441,14 @@ function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
 }
 
 function clearChatHistorySearch(rerender = true) {
+  cancelPendingChatHistorySearch();
+  if (
+    typeof chatHistoryStore !== "undefined" &&
+    typeof chatHistoryStore.unsubscribeSearchBackfill === "function" &&
+    typeof handleSidebarSearchBackfillUpdate === "function"
+  ) {
+    chatHistoryStore.unsubscribeSearchBackfill(handleSidebarSearchBackfillUpdate);
+  }
   const hadActiveQuery = Boolean((chatHistorySearchQuery || "").trim());
   chatHistorySearchQuery = "";
   if (chatHistorySearchInput) {
@@ -11099,7 +11290,14 @@ function sanitizeSessionsForStorage(sessions, includeThumbnails = true) {
 }
 
 function saveChatSessions(sessionId = activeSessionId, options = {}) {
-  return chatHistoryStore.markDirty(sessionId || activeSessionId, options);
+  const targetId = sessionId || activeSessionId;
+  if (targetId && Array.isArray(chatSessions) && typeof invalidateSessionSearchCache === "function") {
+    const targetSession = chatSessions.find((s) => s && s.id === targetId);
+    if (targetSession) {
+      invalidateSessionSearchCache(targetSession);
+    }
+  }
+  return chatHistoryStore.markDirty(targetId, options);
 }
 
 function showSystemNotification(title, body) {
@@ -11428,15 +11626,61 @@ function sortSessionsByUpdatedDesc(a, b) {
   return getSessionSortTimestamp(b) - getSessionSortTimestamp(a);
 }
 
+function extractSnippetFromNormalizedText(sourceText, sourceLower, q, maxLen = 76) {
+  if (!sourceText || !sourceLower || !q) return "";
+  const idx = sourceLower.indexOf(q);
+  if (idx === -1) return "";
+  const limit = Number.isFinite(maxLen) && maxLen >= 16 ? Math.floor(maxLen) : 76;
+
+  const contextBefore = Math.max(12, Math.floor((limit - q.length) / 3));
+  let start = Math.max(0, idx - contextBefore);
+  let end = Math.min(sourceText.length, start + limit);
+  if (end - start < limit && start > 0) {
+    start = Math.max(0, end - limit);
+  }
+  if (start > 0) {
+    const nextSpace = sourceText.indexOf(" ", start);
+    if (nextSpace !== -1 && nextSpace < idx && nextSpace - start <= 10) {
+      start = nextSpace + 1;
+    }
+  }
+
+  let excerpt = sourceText.slice(start, end).trim();
+  if (start > 0) excerpt = `...${excerpt}`;
+  if (end < sourceText.length) excerpt = `${excerpt}...`;
+  return excerpt;
+}
+
+function matchChatSearchWithSnippet(session, query, maxLen = 76) {
+  const q = (query || "").trim().toLowerCase();
+  if (!q) return { matched: true, snippet: "" };
+  if (!session || typeof session !== "object") return { matched: false, snippet: "" };
+
+  const cache = getSessionSearchCache(session);
+  const titleMatch = Boolean(cache.titleLower && cache.titleLower.includes(q));
+  const snippet = cache.bodyLower
+    ? extractSnippetFromNormalizedText(cache.bodyText, cache.bodyLower, q, maxLen)
+    : "";
+  return {
+    matched: titleMatch || snippet.length > 0,
+    snippet,
+  };
+}
+
 function matchesChatSearch(session, query) {
   const q = (query || "").trim().toLowerCase();
   if (!q) return true;
   if (!session || typeof session !== "object") return false;
+  if (typeof getSessionSearchCache === "function") {
+    const cache = getSessionSearchCache(session);
+    if (cache.titleLower && cache.titleLower.includes(q)) return true;
+    return Boolean(cache.bodyLower && cache.bodyLower.includes(q));
+  }
   if (typeof session.title === "string" && session.title.toLowerCase().includes(q)) {
     return true;
   }
   if (Array.isArray(session.messages)) {
-    return session.messages.some(m => m && typeof m.text === "string" && m.text.toLowerCase().includes(q));
+    return session.messages.some((m) => m && typeof m.text === "string" && m.text.toLowerCase().includes(q));
   }
   if (typeof session.searchText === "string" && session.searchText.length > 0) {
     return session.searchText.toLowerCase().includes(q);
@@ -11448,6 +11692,11 @@ function getChatSearchSnippet(session, query, maxLen = 76) {
   const q = (query || "").trim().toLowerCase();
   if (!q || !session || typeof session !== "object") return "";
   const limit = Number.isFinite(maxLen) && maxLen >= 16 ? Math.floor(maxLen) : 76;
+
+  if (typeof getSessionSearchCache === "function" && typeof extractSnippetFromNormalizedText === "function") {
+    const cache = getSessionSearchCache(session);
+    return extractSnippetFromNormalizedText(cache.bodyText, cache.bodyLower, q, limit);
+  }
 
   let sourceText = "";
   if (Array.isArray(session.messages)) {
@@ -11526,6 +11775,9 @@ function renameChatSession(id, rawTitle) {
   if (!trimmed) return false;
   session.title = trimmed;
   session.titleEdited = true;
+  if (typeof invalidateSessionSearchCache === "function") {
+    invalidateSessionSearchCache(session);
+  }
   if (currentChatTitle && session.id === activeSessionId) {
     currentChatTitle.textContent = session.title;
   }
@@ -14024,19 +14276,22 @@ function openRowExportMenu(sessionId, triggerBtn, rowEl) {
   });
 }
 
-function createChatHistoryItemElement(session, searchQuery = "") {
+function createChatHistoryItemElement(session, searchQuery = "", precomputedSnippet = null) {
   const isActive = session.id === activeSessionId;
   const isRunning = isSessionGenerating(session.id);
   const isPinned = Boolean(session.pinned);
   const isEditing = editingSessionId === session.id;
   const trimmedQuery = String(searchQuery || "").trim();
-  const snippetText = !isEditing && trimmedQuery && typeof getChatSearchSnippet === "function"
-    ? getChatSearchSnippet(session, trimmedQuery, 76)
+  const snippetText = !isEditing && trimmedQuery
+    ? (typeof precomputedSnippet === "string"
+        ? precomputedSnippet
+        : (typeof getChatSearchSnippet === "function" ? getChatSearchSnippet(session, trimmedQuery, 76) : ""))
     : "";
   const item = document.createElement("div");
   item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}${snippetText ? " has-snippet" : ""}`;
   item.dataset.sessionId = session.id;
   item.dataset.folderId = session.folderId || "";
+  item.dataset.a11yEnhanced = "true";
   item.title = session.title || "Conversation";
 
   if (isEditing) {
@@ -14249,6 +14504,7 @@ function createChatFolderNodeElement(folder, depth, ctx) {
   node.className = "chat-folder-node";
   node.dataset.folderId = folder.id;
   node.dataset.depth = String(depth);
+  node.dataset.a11yEnhanced = "true";
 
   const isEditing = typeof editingFolderId !== "undefined" && editingFolderId === folder.id;
   const isExpanded = isSearching ? expandedSearchIds.has(folder.id) : Boolean(folder.isExpanded);
@@ -14439,6 +14695,9 @@ function createChatFolderNodeElement(folder, depth, ctx) {
 
 function renderChatHistorySidebar(options = {}) {
   if (!chatHistoryList) return;
+  if (typeof cancelPendingChatHistorySearch === "function") {
+    cancelPendingChatHistorySearch();
+  }
   const announceSearch = Boolean(options && options.announceSearch);
   if (typeof closeAllChatExportMenus === "function") closeAllChatExportMenus();
   chatHistoryList.innerHTML = "";
@@ -14465,30 +14724,28 @@ function renderChatHistorySidebar(options = {}) {
   const triggerBackfillRetry = () => {
     if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.ensureSearchIndexBackfill === "function") {
       chatHistoryStore.ensureSearchIndexBackfill(
-        () => {
-          renderChatHistorySidebar();
-          const paletteModal = document.getElementById("command-palette-modal");
-          const paletteInput = document.getElementById("command-palette-input");
-          if (paletteModal && !paletteModal.classList.contains("hidden") && typeof renderCommandPalette === "function") {
-            renderCommandPalette(paletteInput ? paletteInput.value : "");
-          }
-        },
+        handleSidebarSearchBackfillUpdate,
         { forceRetry: true }
       );
     }
   };
+
+  const useFragment = typeof document !== "undefined" && typeof document.createDocumentFragment === "function";
+  const targetContainer = useFragment ? document.createDocumentFragment() : chatHistoryList;
 
   if (trimmedQuery && backfillState.status === "running") {
     const statusEl = document.createElement("div");
     statusEl.className = "chat-history-search-status";
     statusEl.setAttribute("role", "status");
     statusEl.setAttribute("aria-live", "polite");
+    if (statusEl.dataset) statusEl.dataset.a11yEnhanced = "true";
     statusEl.textContent = "Indexing saved chats...";
-    chatHistoryList.appendChild(statusEl);
+    targetContainer.appendChild(statusEl);
   } else if (trimmedQuery && backfillState.status === "error") {
     const errorEl = document.createElement("div");
     errorEl.className = "chat-history-search-error";
     errorEl.setAttribute("role", "alert");
+    if (errorEl.dataset) errorEl.dataset.a11yEnhanced = "true";
     const msgSpan = document.createElement("span");
     msgSpan.textContent = "Could not index all older chats for search.";
     const retryBtn = document.createElement("button");
@@ -14499,12 +14756,26 @@ function renderChatHistorySidebar(options = {}) {
     retryBtn.addEventListener("click", triggerBackfillRetry);
     errorEl.appendChild(msgSpan);
     errorEl.appendChild(retryBtn);
-    chatHistoryList.appendChild(errorEl);
+    targetContainer.appendChild(errorEl);
   }
 
-  const filtered = typeof matchesChatSearch === "function"
-    ? sessionsList.filter((s) => matchesChatSearch(s, query))
-    : sessionsList.slice();
+  const snippetBySessionId = new Map();
+  let filtered;
+  if (isSearching && typeof matchChatSearchWithSnippet === "function") {
+    filtered = [];
+    for (let i = 0; i < sessionsList.length; i++) {
+      const s = sessionsList[i];
+      const matchResult = matchChatSearchWithSnippet(s, query, 76);
+      if (matchResult.matched) {
+        filtered.push(s);
+        snippetBySessionId.set(s.id, matchResult.snippet);
+      }
+    }
+  } else if (typeof matchesChatSearch === "function") {
+    filtered = sessionsList.filter((s) => matchesChatSearch(s, query));
+  } else {
+    filtered = sessionsList.slice();
+  }
 
   const validFolderIds = new Set(foldersList.filter((f) => f && f.id).map((f) => f.id));
   const folderById = new Map(foldersList.filter((f) => f && f.id).map((f) => [f.id, f]));
@@ -14542,7 +14813,12 @@ function renderChatHistorySidebar(options = {}) {
   }
 
   if (filtered.length === 0 && visibleFolderIds.size === 0) {
-    if (trimmedQuery && (backfillState.status === "running" || backfillState.status === "error")) return;
+    if (trimmedQuery && (backfillState.status === "running" || backfillState.status === "error")) {
+      if (useFragment) {
+        chatHistoryList.appendChild(targetContainer);
+      }
+      return;
+    }
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
     if (announceSearch) announceChatHistorySearchStatus("No matching conversations");
     return;
@@ -14550,7 +14826,12 @@ function renderChatHistorySidebar(options = {}) {
 
   const sortFn = typeof sortSessionsByUpdatedDesc === "function" ? sortSessionsByUpdatedDesc : () => 0;
   const renderRow = typeof createChatHistoryItemElement === "function"
-    ? (session) => createChatHistoryItemElement(session, trimmedQuery)
+    ? (session) =>
+        createChatHistoryItemElement(
+          session,
+          trimmedQuery,
+          isSearching && snippetBySessionId.has(session.id) ? snippetBySessionId.get(session.id) : null
+        )
     : (session) => {
         const isActive = session.id === activeSessionId;
         const isRunning = typeof isSessionGenerating === "function" && isSessionGenerating(session.id);
@@ -14558,6 +14839,7 @@ function renderChatHistorySidebar(options = {}) {
         const item = document.createElement("div");
         item.className = "chat-history-item" + (isActive ? " active" : "");
         item.dataset.id = session.id;
+        if (item.dataset) item.dataset.a11yEnhanced = "true";
         item.innerHTML = `
           <button type="button" class="chat-history-item-content chat-history-select-btn" title="${escapeHtml(sessionTitle)}" aria-current="${isActive ? "true" : "false"}">
             <svg class="chat-history-item-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -14590,11 +14872,12 @@ function renderChatHistorySidebar(options = {}) {
     const pinnedHeader = document.createElement("div");
     pinnedHeader.className = "chat-history-group-header";
     pinnedHeader.dataset.group = "pinned";
+    if (pinnedHeader.dataset) pinnedHeader.dataset.a11yEnhanced = "true";
     pinnedHeader.textContent = "Pinned";
-    chatHistoryList.appendChild(pinnedHeader);
+    targetContainer.appendChild(pinnedHeader);
 
     pinnedSessions.forEach((session) => {
-      chatHistoryList.appendChild(renderRow(session));
+      targetContainer.appendChild(renderRow(session));
     });
   }
 
@@ -14641,11 +14924,12 @@ function renderChatHistorySidebar(options = {}) {
     const foldersHeader = document.createElement("div");
     foldersHeader.className = "chat-history-group-header chat-history-drop-zone";
     foldersHeader.dataset.group = "folders";
+    if (foldersHeader.dataset) foldersHeader.dataset.a11yEnhanced = "true";
     foldersHeader.textContent = "Folders";
     if (typeof attachDropTargetHandlers === "function") {
       attachDropTargetHandlers(foldersHeader, null);
     }
-    chatHistoryList.appendChild(foldersHeader);
+    targetContainer.appendChild(foldersHeader);
 
     const rootFolders = childrenByParent.get(null) || [];
     const ctx = {
@@ -14658,7 +14942,7 @@ function renderChatHistorySidebar(options = {}) {
     };
     if (typeof createChatFolderNodeElement === "function") {
       for (const rootFolder of rootFolders) {
-        chatHistoryList.appendChild(createChatFolderNodeElement(rootFolder, 1, ctx));
+        targetContainer.appendChild(createChatFolderNodeElement(rootFolder, 1, ctx));
       }
     }
   }
@@ -14673,11 +14957,12 @@ function renderChatHistorySidebar(options = {}) {
       const savedHeader = document.createElement("div");
       savedHeader.className = "chat-history-group-header chat-history-drop-zone";
       savedHeader.dataset.group = "saved";
+      if (savedHeader.dataset) savedHeader.dataset.a11yEnhanced = "true";
       savedHeader.textContent = "Saved Chats";
       if (typeof attachDropTargetHandlers === "function") {
         attachDropTargetHandlers(savedHeader, null);
       }
-      chatHistoryList.appendChild(savedHeader);
+      targetContainer.appendChild(savedHeader);
     }
 
     if (visibleFolders.length > 0 && typeof document.createElement === "function") {
@@ -14685,6 +14970,7 @@ function renderChatHistorySidebar(options = {}) {
       if (typeof savedDropWrap.appendChild === "function") {
         savedDropWrap.className = "chat-history-drop-zone";
         savedDropWrap.dataset.dropZone = "saved";
+        if (savedDropWrap.dataset) savedDropWrap.dataset.a11yEnhanced = "true";
         if (typeof attachDropTargetHandlers === "function") {
           attachDropTargetHandlers(savedDropWrap, null);
         }
@@ -14697,15 +14983,15 @@ function renderChatHistorySidebar(options = {}) {
           hint.textContent = "Drop chats here to unfile";
           savedDropWrap.appendChild(hint);
         }
-        chatHistoryList.appendChild(savedDropWrap);
+        targetContainer.appendChild(savedDropWrap);
       } else {
         ungroupedSessions.forEach((session) => {
-          chatHistoryList.appendChild(renderRow(session));
+          targetContainer.appendChild(renderRow(session));
         });
       }
     } else {
       ungroupedSessions.forEach((session) => {
-        chatHistoryList.appendChild(renderRow(session));
+        targetContainer.appendChild(renderRow(session));
       });
     }
   }
@@ -14713,8 +14999,12 @@ function renderChatHistorySidebar(options = {}) {
     const footerEl = document.createElement("div");
     footerEl.className = "chat-history-search-footer";
     footerEl.setAttribute("aria-live", "polite");
+    if (footerEl.dataset) footerEl.dataset.a11yEnhanced = "true";
     footerEl.textContent = `${filtered.length} ${filtered.length === 1 ? "match" : "matches"} across ${sessionsList.length} saved ${sessionsList.length === 1 ? "chat" : "chats"}`;
-    chatHistoryList.appendChild(footerEl);
+    targetContainer.appendChild(footerEl);
+  }
+  if (useFragment) {
+    chatHistoryList.appendChild(targetContainer);
   }
   if (announceSearch) {
     if (trimmedQuery) {
@@ -43022,33 +43312,40 @@ function buildCommandPaletteGroups(rawQuery) {
     groups.push({ title: "Actions", items: filteredActions });
   }
 
-  // 2. SAVED CHATS
-  const sessionItems = (chatSessions || [])
-    .filter((s) => s && !s.ephemeral)
-    .filter((s) => {
-      if (!q) return true;
-      if (matches(s.title || "New Conversation", getChatDraft(s.id))) return true;
-      return typeof matchesChatSearch === "function" ? matchesChatSearch(s, rawQuery) : false;
-    })
-    .slice(0, q ? 12 : 5)
-    .map((s) => {
-      const isCurrent = s.id === activeSessionId;
-      const meta = isCurrent ? "Active" : (hasChatDraft(s.id) ? "Draft saved" : "");
-      const bodySnippet = q && typeof getChatSearchSnippet === "function"
-        ? getChatSearchSnippet(s, rawQuery, 84)
-        : "";
-      return {
-        id: `chat:${s.id}`,
-        label: s.title || "New Conversation",
-        sub: bodySnippet || undefined,
-        meta,
-        run: () => {
-          switchTab("chat");
-          switchChatSession(s.id);
-          chatInput?.focus();
-        },
-      };
+  // 2. SAVED CHATS (single-pass match + snippet extraction with early limit stop)
+  const sessionItems = [];
+  const maxSessionItems = q ? 12 : 5;
+  const allSessions = Array.isArray(chatSessions) ? chatSessions : [];
+  for (let i = 0; i < allSessions.length && sessionItems.length < maxSessionItems; i++) {
+    const s = allSessions[i];
+    if (!s || s.ephemeral) continue;
+    let bodySnippet = "";
+    if (q) {
+      const titleOrDraftMatches = matches(s.title || "New Conversation", getChatDraft(s.id));
+      if (typeof matchChatSearchWithSnippet === "function") {
+        const res = matchChatSearchWithSnippet(s, rawQuery, 84);
+        if (!titleOrDraftMatches && !res.matched) continue;
+        bodySnippet = res.snippet;
+      } else {
+        const bodyMatched = typeof matchesChatSearch === "function" ? matchesChatSearch(s, rawQuery) : false;
+        if (!titleOrDraftMatches && !bodyMatched) continue;
+        bodySnippet = typeof getChatSearchSnippet === "function" ? getChatSearchSnippet(s, rawQuery, 84) : "";
+      }
+    }
+    const isCurrent = s.id === activeSessionId;
+    const meta = isCurrent ? "Active" : (hasChatDraft(s.id) ? "Draft saved" : "");
+    sessionItems.push({
+      id: `chat:${s.id}`,
+      label: s.title || "New Conversation",
+      sub: bodySnippet || undefined,
+      meta,
+      run: () => {
+        switchTab("chat");
+        switchChatSession(s.id);
+        chatInput?.focus();
+      },
     });
+  }
   if (sessionItems.length) {
     groups.push({ title: "Saved Chats", items: sessionItems });
   }
@@ -43188,29 +43485,50 @@ function executeCommandPaletteItem(item) {
   }
 }
 
+let commandPaletteDebounceTimer = null;
+
+function cancelPendingCommandPaletteRender() {
+  if (commandPaletteDebounceTimer !== null) {
+    clearTimeout(commandPaletteDebounceTimer);
+    commandPaletteDebounceTimer = null;
+  }
+}
+
+function flushPendingCommandPaletteRender() {
+  if (commandPaletteDebounceTimer !== null) {
+    clearTimeout(commandPaletteDebounceTimer);
+    commandPaletteDebounceTimer = null;
+    const modal = document.getElementById("command-palette-modal");
+    const input = document.getElementById("command-palette-input");
+    if (modal && !modal.classList.contains("hidden")) {
+      renderCommandPalette(input ? input.value : "");
+    }
+  }
+}
+
+function handleCommandPaletteSearchBackfillUpdate() {
+  const modal = document.getElementById("command-palette-modal");
+  const input = document.getElementById("command-palette-input");
+  if (modal && !modal.classList.contains("hidden")) {
+    renderCommandPalette(input ? input.value : "");
+  } else if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.unsubscribeSearchBackfill === "function") {
+    chatHistoryStore.unsubscribeSearchBackfill(handleCommandPaletteSearchBackfillUpdate);
+  }
+}
+
 function renderCommandPalette(rawQuery = "", opts = {}) {
   const listEl = document.getElementById("command-palette-list");
   const input = document.getElementById("command-palette-input");
   if (!listEl) return;
 
   const trimmedQuery = String(rawQuery || "").trim();
-  const rerunPalette = () => {
-    const modal = document.getElementById("command-palette-modal");
-    const input = document.getElementById("command-palette-input");
-    if (modal && !modal.classList.contains("hidden")) {
-      renderCommandPalette(input ? input.value : rawQuery);
-    }
-    if (typeof renderChatHistorySidebar === "function") {
-      renderChatHistorySidebar();
-    }
-  };
   if (
     trimmedQuery &&
     typeof chatHistoryStore !== "undefined" &&
     typeof chatHistoryStore.needsSearchBackfill === "function" &&
     chatHistoryStore.needsSearchBackfill(chatSessions)
   ) {
-    chatHistoryStore.ensureSearchIndexBackfill(rerunPalette);
+    chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate);
   }
 
   const backfillState =
@@ -43239,7 +43557,7 @@ function renderCommandPalette(rawQuery = "", opts = {}) {
       listEl.innerHTML = statusBannerHtml;
       const retryBtn = listEl.querySelector(".command-palette-retry-btn");
       retryBtn?.addEventListener("click", () => {
-        chatHistoryStore.ensureSearchIndexBackfill(rerunPalette, { forceRetry: true });
+        chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate, { forceRetry: true });
       });
       return;
     }
@@ -43284,7 +43602,7 @@ function renderCommandPalette(rawQuery = "", opts = {}) {
   listEl.innerHTML = html;
   const retryBtn = listEl.querySelector(".command-palette-retry-btn");
   retryBtn?.addEventListener("click", () => {
-    chatHistoryStore.ensureSearchIndexBackfill(rerunPalette, { forceRetry: true });
+    chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate, { forceRetry: true });
   });
   input?.setAttribute("aria-activedescendant", "command-palette-option-0");
   const count = _paletteFlatItems.length;
@@ -43305,6 +43623,7 @@ function openCommandPalette() {
   const modal = document.getElementById("command-palette-modal");
   const input = document.getElementById("command-palette-input");
   if (!modal) return;
+  cancelPendingCommandPaletteRender();
   closeShortcutsHelpModal({ skipRestoreFocus: true });
   if (activeSessionId && chatInput) {
     setChatDraft(activeSessionId, chatInput.value);
@@ -43320,6 +43639,10 @@ function openCommandPalette() {
 }
 
 function closeCommandPalette(options = {}) {
+  cancelPendingCommandPaletteRender();
+  if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.unsubscribeSearchBackfill === "function") {
+    chatHistoryStore.unsubscribeSearchBackfill(handleCommandPaletteSearchBackfillUpdate);
+  }
   const modal = document.getElementById("command-palette-modal");
   const input = document.getElementById("command-palette-input");
   if (input) {
@@ -43417,28 +43740,41 @@ function setupCommandPaletteAndShortcuts() {
   });
 
   paletteInput?.addEventListener("input", () => {
-    renderCommandPalette(paletteInput.value);
+    cancelPendingCommandPaletteRender();
+    const pendingQuery = paletteInput.value;
+    commandPaletteDebounceTimer = setTimeout(() => {
+      commandPaletteDebounceTimer = null;
+      const modal = document.getElementById("command-palette-modal");
+      if (modal && !modal.classList.contains("hidden")) {
+        renderCommandPalette(paletteInput.value ?? pendingQuery);
+      }
+    }, CHAT_SEARCH_DEBOUNCE_MS);
   });
 
   paletteInput?.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      flushPendingCommandPaletteRender();
       updateCommandPaletteSelection(_paletteActiveIndex + 1);
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      flushPendingCommandPaletteRender();
       updateCommandPaletteSelection(_paletteActiveIndex - 1);
     } else if (e.key === "Home") {
+      flushPendingCommandPaletteRender();
       if (_paletteFlatItems.length > 0) {
         e.preventDefault();
         updateCommandPaletteSelection(0);
       }
     } else if (e.key === "End") {
+      flushPendingCommandPaletteRender();
       if (_paletteFlatItems.length > 0) {
         e.preventDefault();
         updateCommandPaletteSelection(_paletteFlatItems.length - 1);
       }
     } else if (e.key === "Enter") {
       e.preventDefault();
+      flushPendingCommandPaletteRender();
       if (_paletteFlatItems[_paletteActiveIndex]) {
         executeCommandPaletteItem(_paletteFlatItems[_paletteActiveIndex]);
       }
