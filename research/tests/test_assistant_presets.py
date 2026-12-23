@@ -841,6 +841,7 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                         )
 
                     # 3. RightDrawerCoordinator mutual exclusion with Prompt Templates drawer
+                    page.click("#btn-chat-tools")
                     page.click("#btn-toggle-prompts-drawer")
                     page.wait_for_timeout(150)
                     self.assertFalse(
@@ -848,6 +849,7 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                             "el => el.classList.contains('collapsed')"
                         )
                     )
+                    page.click("#btn-chat-tools")
                     page.click("#btn-new-preset-header")
                     page.wait_for_timeout(150)
                     self.assertFalse(
@@ -861,6 +863,7 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                         ),
                         "Opening preset editor drawer must collapse prompts drawer",
                     )
+                    page.click("#btn-chat-tools")
                     page.click("#btn-toggle-prompts-drawer")
                     page.wait_for_timeout(150)
                     self.assertTrue(

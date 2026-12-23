@@ -862,9 +862,16 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
             ("#security-drawer-toggle", "#security-verification-drawer", "collapsed"),
             ("#btn-vram-inspector-toggle", "#vram-inspector-drawer", "hidden"),
         ]
+        tools_menu_triggers = {
+            "#btn-toggle-documents-drawer",
+            "#btn-toggle-branches-drawer",
+            "#btn-toggle-prompts-drawer",
+        }
         prev_panel = None
         prev_cls = None
         for trigger_sel, panel_sel, hidden_cls in sequence:
+            if trigger_sel in tools_menu_triggers:
+                self.page.click("#btn-chat-tools")
             self.page.click(trigger_sel)
             state = self.page.evaluate(
                 """([panelSel, hiddenCls, prevSel, prevCls]) => {
@@ -947,6 +954,7 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
             ("#btn-toggle-documents-drawer", "#documents-drawer"),
             ("#btn-toggle-prompts-drawer", "#prompts-drawer"),
         ):
+            self.page.click("#btn-chat-tools")
             self.page.click(trigger_sel)
             self.page.click("#btn-chat-options")
             both_open = self.page.evaluate(
@@ -1005,10 +1013,11 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
                 after_second_esc["drawerClosed"],
                 f"Second Escape must close {drawer_sel} and restore inert",
             )
-            self.assertEqual(after_second_esc["activeId"], trigger_sel.lstrip("#"))
+            self.assertEqual(after_second_esc["activeId"], "btn-chat-tools")
 
         # Also verify keyboard dismissal negative control when a modal is open over #prompts-drawer:
         # Escape must yield to the modal and leave #prompts-drawer open.
+        self.page.click("#btn-chat-tools")
         self.page.click("#btn-toggle-prompts-drawer")
         self.page.evaluate(
             """() => {

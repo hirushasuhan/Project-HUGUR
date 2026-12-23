@@ -1486,6 +1486,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   setupNavigation();
   setupCustomModelDropdown();
   setupChat();
+  setupChatToolsMenu();
   setupChatOptionsPopover();
   setupZeroKeySetupBanner();
   setupProjects();
@@ -4507,6 +4508,9 @@ function updateDocumentsActiveBadge() {
   const attCount = Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0;
   const colCount = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds.length : 0;
   badge.textContent = String(attCount + colCount);
+  if (typeof syncChatToolsBadge === "function") {
+    syncChatToolsBadge();
+  }
 }
 
 function formatTokensCompact(tokens) {
@@ -6680,12 +6684,16 @@ function initDocumentsDrawer() {
       triggers: ["#btn-toggle-documents-drawer"],
       hiddenClass: "collapsed",
       initialFocus: "#btn-close-documents-drawer",
+      restoreFocusFallback: "#btn-chat-tools",
       closeOnOutsideClick: false,
       closeOnEscape: true,
     });
   }
   if (btnToggle) {
     btnToggle.addEventListener("click", () => {
+      if (typeof closeChatToolsMenu === "function") {
+        closeChatToolsMenu({ restoreFocus: false });
+      }
       const drawer = document.getElementById("documents-drawer");
       const currentlyCollapsed = !drawer || drawer.classList.contains("collapsed");
       setDocumentsDrawerOpen(currentlyCollapsed, { trigger: btnToggle });
@@ -7419,10 +7427,17 @@ function closePresetEditorDrawer(options = {}) {
   const headerNewBtn = document.getElementById("btn-new-preset-header");
   if (headerNewBtn) headerNewBtn.setAttribute("aria-expanded", "false");
   if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside)) {
-    const target = (_presetDrawerReturnFocusEl && document.contains(_presetDrawerReturnFocusEl))
-      ? _presetDrawerReturnFocusEl
-      : headerNewBtn;
-    if (target && typeof target.focus === "function") {
+    const toolsBtn = document.getElementById("btn-chat-tools");
+    const candidates = [_presetDrawerReturnFocusEl, headerNewBtn, toolsBtn];
+    const target = candidates.find(
+      (el) =>
+        el &&
+        document.contains(el) &&
+        typeof el.focus === "function" &&
+        !el.closest(".hidden") &&
+        !el.closest("[inert]")
+    );
+    if (target) {
       target.focus();
     }
   }
@@ -7664,7 +7679,11 @@ function initAssistantPresets() {
   drawer._wiredPresets = true;
 
   document.getElementById("btn-new-preset-header")?.addEventListener("click", (e) => {
-    openPresetEditorDrawer(null, { returnFocusEl: e.currentTarget });
+    const triggerEl = e.currentTarget;
+    if (typeof closeChatToolsMenu === "function") {
+      closeChatToolsMenu({ restoreFocus: false });
+    }
+    openPresetEditorDrawer(null, { returnFocusEl: triggerEl });
   });
   document.getElementById("btn-close-preset-drawer")?.addEventListener("click", () => {
     closePresetEditorDrawer({ restoreFocus: true });
@@ -9046,6 +9065,9 @@ function initChatHistory() {
       e.stopPropagation();
       const fmt = itemBtn.getAttribute("data-export-format") || "md";
       closeAllChatExportMenus();
+      if (typeof closeChatToolsMenu === "function") {
+        closeChatToolsMenu({ restoreFocus: false });
+      }
       exportChatSession(activeSessionId, fmt);
     });
     chatHeaderExportMenu.addEventListener("keydown", (e) => {
@@ -9370,6 +9392,7 @@ function initBranchesDrawer() {
         panel.querySelector(".branch-card.active") ||
         panel.querySelector(".branch-card") ||
         document.getElementById("btn-close-branches-drawer"),
+      restoreFocusFallback: "#btn-chat-tools",
       closeOnOutsideClick: false,
       closeOnEscape: true,
     });
@@ -9377,6 +9400,9 @@ function initBranchesDrawer() {
   if (btnToggle && !btnToggle.dataset.bound) {
     btnToggle.dataset.bound = "1";
     btnToggle.addEventListener("click", () => {
+      if (typeof closeChatToolsMenu === "function") {
+        closeChatToolsMenu({ restoreFocus: false });
+      }
       toggleBranchesDrawer(undefined, { trigger: btnToggle });
       if (activeSessionId && !document.getElementById("branches-drawer")?.classList.contains("collapsed")) {
         fetchAndHydrateSessionDag(activeSessionId, { updateBranchesOnly: true });
@@ -9416,6 +9442,9 @@ function renderBranchesDrawer() {
   const count = branches.length;
 
   if (badge) badge.textContent = String(count);
+  if (typeof syncChatToolsBadge === "function") {
+    syncChatToolsBadge();
+  }
   if (subtitle) {
     subtitle.textContent = `ConversationDAG · ${count} ${count === 1 ? "branch" : "branches"}`;
   }
@@ -10317,6 +10346,9 @@ function syncTemporaryChatUi(sessionOverride = null) {
   }
   if (currentChatTitle && ses) {
     currentChatTitle.textContent = isTemp ? (ses.title || "Temporary Chat") : (ses.title || "New Conversation");
+  }
+  if (typeof syncChatOptionsUI === "function") {
+    syncChatOptionsUI();
   }
 }
 
@@ -32235,6 +32267,213 @@ const CHAT_OPTION_MODE_CHIPS = [
   { id: "chk-pc-control-mode", label: "PC Control" },
 ];
 
+function positionHeaderFloatingPopover(triggerEl, panelEl) {
+  if (!triggerEl || !panelEl || typeof window === "undefined") return;
+  panelEl.classList.add("floating");
+  const triggerRect = triggerEl.getBoundingClientRect();
+  const panelRect = panelEl.getBoundingClientRect();
+  const margin = 8;
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 1280;
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 800;
+  const panelWidth = panelRect.width || 260;
+  const panelHeight = panelRect.height || 240;
+
+  let left = triggerRect.right - panelWidth;
+  if (left + panelWidth > vw - margin) {
+    left = vw - panelWidth - margin;
+  }
+  if (left < margin) {
+    left = margin;
+  }
+
+  let top = triggerRect.bottom + 6;
+  if (top + panelHeight > vh - margin && triggerRect.top - panelHeight - 6 >= margin) {
+    top = triggerRect.top - panelHeight - 6;
+  } else if (top + panelHeight > vh - margin) {
+    top = Math.max(margin, vh - panelHeight - margin);
+  }
+
+  panelEl.style.left = `${Math.round(left)}px`;
+  panelEl.style.top = `${Math.round(top)}px`;
+  panelEl.style.right = "auto";
+}
+
+function syncChatToolsBadge() {
+  const aggregateBadge = document.getElementById("chat-tools-badge");
+  if (!aggregateBadge) return;
+  const badgeIds = [
+    "branches-count-badge",
+    "documents-active-count-badge",
+    "preview-count-badge",
+    "prompts-count-badge",
+  ];
+  let total = 0;
+  badgeIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const val = parseInt(String(el.textContent || "0").trim(), 10);
+    if (!Number.isNaN(val) && val > 0) {
+      total += val;
+    }
+  });
+  aggregateBadge.textContent = String(total);
+  aggregateBadge.classList.toggle("hidden", total === 0);
+}
+
+function closeChatToolsMenu({ restoreFocus = false } = {}) {
+  const menu = document.getElementById("chat-tools-menu");
+  const trigger = document.getElementById("btn-chat-tools");
+  const exportMenu = document.getElementById("chat-header-export-menu");
+  const exportBtn = document.getElementById("btn-export-current-chat");
+  if (exportMenu) exportMenu.classList.add("hidden");
+  if (exportBtn) exportBtn.setAttribute("aria-expanded", "false");
+  if (!menu || !trigger) return;
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-tools-menu")) {
+    DisclosureOverlayController.close("chat-tools-menu", { restoreFocus });
+    return;
+  }
+  const wasOpen = !menu.classList.contains("hidden");
+  menu.classList.add("hidden");
+  menu.setAttribute("aria-hidden", "true");
+  try { menu.inert = true; } catch (_) {}
+  menu.setAttribute("inert", "");
+  trigger.classList.remove("is-open");
+  trigger.setAttribute("aria-expanded", "false");
+  if (wasOpen && restoreFocus) {
+    trigger.focus();
+  }
+}
+
+function syncChatHeaderCompactMode() {
+  const headerBar = document.querySelector(".chat-header-bar");
+  if (!headerBar || typeof window === "undefined") return;
+  const mainCol = document.querySelector(".chat-main-column");
+  const barWidth = headerBar.clientWidth || 0;
+  const mainColWidth = mainCol ? mainCol.clientWidth : barWidth;
+  const anyRightDrawerOpen = Boolean(
+    document.querySelector(
+      "#chat-params-inspector:not(.collapsed), #documents-drawer:not(.collapsed), #branches-drawer:not(.collapsed), #prompts-drawer:not(.collapsed), #artifact-preview-drawer:not(.collapsed), #preset-editor-drawer:not(.collapsed)"
+    )
+  );
+  const shouldCompact =
+    window.innerWidth <= 1024 ||
+    (barWidth > 0 && barWidth <= 760) ||
+    (anyRightDrawerOpen &&
+      ((barWidth > 0 && barWidth <= 920) || (mainColWidth > 0 && mainColWidth <= 760)));
+  headerBar.classList.toggle("is-compact", shouldCompact);
+}
+
+function setupChatToolsMenu() {
+  const trigger = document.getElementById("btn-chat-tools");
+  const menu = document.getElementById("chat-tools-menu");
+
+  if (typeof window !== "undefined") {
+    window.syncChatToolsBadge = syncChatToolsBadge;
+    window.closeChatToolsMenu = closeChatToolsMenu;
+    window.syncChatHeaderCompactMode = syncChatHeaderCompactMode;
+  }
+
+  if (trigger && menu) {
+    if (typeof DisclosureOverlayController !== "undefined") {
+      DisclosureOverlayController.register("chat-tools-menu", {
+        panel: "#chat-tools-menu",
+        triggers: ["#btn-chat-tools"],
+        hiddenClass: "hidden",
+        activeClassOnTrigger: "is-open",
+        initialFocus: "#btn-toggle-branches-drawer",
+        closeOnOutsideClick: true,
+        outsideClickContainer: "#chat-tools-wrapper",
+        closeOnEscape: true,
+        onOpen: (panel) => {
+          positionHeaderFloatingPopover(trigger, panel);
+        },
+        onClose: () => {
+          const exportMenu = document.getElementById("chat-header-export-menu");
+          const exportBtn = document.getElementById("btn-export-current-chat");
+          if (exportMenu) exportMenu.classList.add("hidden");
+          if (exportBtn) exportBtn.setAttribute("aria-expanded", "false");
+        },
+      });
+    }
+
+    trigger.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-tools-menu")) {
+        DisclosureOverlayController.toggle("chat-tools-menu", { trigger });
+        return;
+      }
+      const willOpen = menu.classList.contains("hidden");
+      menu.classList.toggle("hidden", !willOpen);
+      menu.setAttribute("aria-hidden", String(!willOpen));
+      try { menu.inert = !willOpen; } catch (_) {}
+      if (willOpen) {
+        menu.removeAttribute("inert");
+        positionHeaderFloatingPopover(trigger, menu);
+      } else {
+        menu.setAttribute("inert", "");
+      }
+      trigger.classList.toggle("is-open", willOpen);
+      trigger.setAttribute("aria-expanded", String(willOpen));
+    });
+
+    trigger.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-tools-menu")) {
+          DisclosureOverlayController.open("chat-tools-menu", { trigger });
+        } else {
+          trigger.click();
+        }
+      }
+    });
+
+    menu.addEventListener("keydown", (e) => {
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+      const items = Array.from(menu.querySelectorAll(".chat-tools-menu-item, .chat-export-menu:not(.hidden) .chat-export-menu-item"))
+        .filter((el) => !el.disabled && !el.closest(".hidden"));
+      if (items.length === 0) return;
+      const idx = items.indexOf(document.activeElement);
+      e.preventDefault();
+      if (e.key === "Home") {
+        items[0].focus();
+      } else if (e.key === "End") {
+        items[items.length - 1].focus();
+      } else if (e.key === "ArrowDown") {
+        items[(idx + 1) % items.length].focus();
+      } else if (e.key === "ArrowUp") {
+        items[(idx - 1 + items.length) % items.length].focus();
+      }
+    });
+  }
+
+  syncChatToolsBadge();
+  syncChatHeaderCompactMode();
+
+  if (typeof window !== "undefined") {
+    const repositionOpenHeaderPopovers = () => {
+      syncChatHeaderCompactMode();
+      const toolsMenu = document.getElementById("chat-tools-menu");
+      const toolsBtn = document.getElementById("btn-chat-tools");
+      if (toolsMenu && toolsBtn && !toolsMenu.classList.contains("hidden")) {
+        positionHeaderFloatingPopover(toolsBtn, toolsMenu);
+      }
+      const optsPopover = document.getElementById("chat-options-popover");
+      const optsBtn = document.getElementById("btn-chat-options");
+      if (optsPopover && optsBtn && !optsPopover.classList.contains("hidden")) {
+        positionHeaderFloatingPopover(optsBtn, optsPopover);
+      }
+    };
+    window.addEventListener("resize", repositionOpenHeaderPopovers);
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(() => syncChatHeaderCompactMode());
+      const headerBar = document.querySelector(".chat-header-bar");
+      const mainCol = document.querySelector(".chat-main-column");
+      if (headerBar) ro.observe(headerBar);
+      if (mainCol) ro.observe(mainCol);
+    }
+  }
+}
+
 function closeChatOptionsPopover({ restoreFocus = false } = {}) {
   const popover = document.getElementById("chat-options-popover");
   const trigger = document.getElementById("btn-chat-options");
@@ -32267,6 +32506,25 @@ function syncChatOptionsUI() {
     }
   });
 
+  const btnTempChat = document.getElementById("btn-toggle-temp-chat");
+  const isTempActive =
+    (typeof isTemporarySession === "function" && isTemporarySession(activeSessionId)) ||
+    Boolean(btnTempChat && btnTempChat.getAttribute("aria-pressed") === "true");
+  if (isTempActive) {
+    activeModes.push({
+      id: "btn-toggle-temp-chat",
+      label: "Temp Chat",
+      onRemove: async () => {
+        if (typeof ensureChatHistoryReady === "function") {
+          await ensureChatHistoryReady();
+        }
+        if (typeof toggleTemporaryChatMode === "function") {
+          await toggleTemporaryChatMode();
+        }
+      },
+    });
+  }
+
   if (chipsContainer) {
     const prevRemoveBtns = Array.from(chipsContainer.querySelectorAll(".chat-mode-chip-remove"));
     const activeEl = typeof document !== "undefined" ? document.activeElement : null;
@@ -32290,8 +32548,14 @@ function syncChatOptionsUI() {
       removeBtn.textContent = "×";
       removeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        mode.input.checked = false;
-        mode.input.dispatchEvent(new Event("change"));
+        if (typeof mode.onRemove === "function") {
+          mode.onRemove();
+          return;
+        }
+        if (mode.input) {
+          mode.input.checked = false;
+          mode.input.dispatchEvent(new Event("change"));
+        }
       });
 
       chip.appendChild(textSpan);
@@ -32331,6 +32595,9 @@ function setupChatOptionsPopover() {
         closeOnOutsideClick: true,
         outsideClickContainer: "#chat-options-wrapper",
         closeOnEscape: true,
+        onOpen: (panel) => {
+          positionHeaderFloatingPopover(trigger, panel);
+        },
       });
     }
 
@@ -32342,6 +32609,9 @@ function setupChatOptionsPopover() {
       }
       const willOpen = popover.classList.contains("hidden");
       popover.classList.toggle("hidden", !willOpen);
+      if (willOpen) {
+        positionHeaderFloatingPopover(trigger, popover);
+      }
       trigger.classList.toggle("is-open", willOpen);
       trigger.setAttribute("aria-expanded", String(willOpen));
     });
@@ -45984,6 +46254,9 @@ function updatePromptsCountBadge() {
   if (badge) {
     badge.textContent = String((userPromptTemplates || []).length);
   }
+  if (typeof syncChatToolsBadge === "function") {
+    syncChatToolsBadge();
+  }
 }
 
 function renderPromptsCategoryFilter() {
@@ -46355,6 +46628,7 @@ function setupPromptsDrawer() {
       hiddenClass: "collapsed",
       activeClassOnTrigger: "active",
       initialFocus: "#prompts-search-input",
+      restoreFocusFallback: "#btn-chat-tools",
       closeOnOutsideClick: false,
       closeOnEscape: true,
     });
@@ -46362,6 +46636,9 @@ function setupPromptsDrawer() {
 
   if (btnToggle) {
     btnToggle.addEventListener("click", () => {
+      if (typeof closeChatToolsMenu === "function") {
+        closeChatToolsMenu({ restoreFocus: false });
+      }
       const drawer = document.getElementById("prompts-drawer");
       const isClosed = !drawer || drawer.classList.contains("collapsed");
       setPromptsDrawerOpen(isClosed, { trigger: btnToggle });
