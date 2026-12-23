@@ -149,6 +149,64 @@ def get_rag_db_path() -> Path:
 _IS_BIG_ENDIAN = sys.byteorder == "big"
 _FLOAT32_ARRAY_OK = array.array("f").itemsize == 4
 _VECTOR_BATCH_SIZE = 256
+_RRF_K = 60
+
+
+def _resolve_active_embed_model(embed_fn: Optional[EmbedFn]) -> Optional[str]:
+    """Return the active embedding model name if exposed without running inference."""
+    if not callable(embed_fn):
+        return None
+    for attr in ("embedding_model", "model_name"):
+        val = getattr(embed_fn, attr, None)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    fn_dict = getattr(embed_fn, "__dict__", None)
+    if isinstance(fn_dict, dict):
+        get_model = fn_dict.get("get_model_name")
+        if callable(get_model):
+            try:
+                val = get_model()
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+            except Exception:
+                _log.debug(
+                    "local_rag: get_model_name() failed",
+                    exc_info=True,
+                )
+    return None
+
+
+def _prepare_batch_embed_fn(embed_fn: EmbedFn) -> Optional[EmbedFn]:
+    """Hoist prepare_batch() if exposed on embed_fn; returns None if unavailable."""
+    batch_embed_fn: Optional[EmbedFn] = embed_fn
+    fn_dict = getattr(embed_fn, "__dict__", None)
+    prepare_batch = fn_dict.get("prepare_batch") if isinstance(fn_dict, dict) else None
+    if callable(prepare_batch):
+        batch_embed_fn = prepare_batch()
+    return batch_embed_fn if callable(batch_embed_fn) else None
+
+
+def _compute_embeddings_in_batches(
+    texts: Sequence[str],
+    batch_embed_fn: EmbedFn,
+    batch_size: int = 16,
+) -> Tuple[Optional[List[List[float]]], str]:
+    """Compute embeddings for texts in fixed-size batches using batch_embed_fn."""
+    if not texts:
+        return [], ""
+    batch_vectors: List[List[float]] = []
+    embed_model_used = ""
+    for i in range(0, len(texts), batch_size):
+        batch_texts = list(texts[i : i + batch_size])
+        vecs, model_used = batch_embed_fn(batch_texts)
+        if vecs is None or not isinstance(vecs, list) or len(vecs) != len(batch_texts):
+            return None, ""
+        batch_vectors.extend(vecs)
+        if model_used:
+            embed_model_used = str(model_used).strip()
+    if len(batch_vectors) != len(texts):
+        return None, ""
+    return batch_vectors, embed_model_used
 
 
 def _dot_product_fallback(a: Sequence[float], b: Sequence[float]) -> float:
@@ -764,6 +822,11 @@ class LocalRAGStore:
         norm_col_id = (collection_id or "").strip() or None
         norm_session_id = (session_id or "").strip()
 
+        existing_meta: Optional[Dict[str, Any]] = None
+        existing_chunks: List[Tuple[int, str, int, int, str]] = []
+        chunks_complete = False
+        existing_dim = 0
+
         with self._lock:
             conn = self._connect()
             try:
@@ -786,21 +849,173 @@ class LocalRAGStore:
                     ).fetchone()
 
                 if existing:
-                    return {
+                    existing_model = (existing["embedding_model"] or "").strip()
+                    chunk_rows_db = conn.execute(
+                        "SELECT id, text, LENGTH(embedding) AS embedding_bytes, "
+                        "embedding_dim, embedding_model "
+                        "FROM chunks WHERE doc_id = ? ORDER BY chunk_index ASC",
+                        (existing["id"],),
+                    ).fetchall()
+                    dims_seen: set[int] = set()
+                    all_valid = bool(chunk_rows_db) and bool(existing_model)
+                    for cr in chunk_rows_db:
+                        c_bytes = int(cr["embedding_bytes"] or 0)
+                        c_dim = int(cr["embedding_dim"] or 0)
+                        c_model = (cr["embedding_model"] or "").strip()
+                        existing_chunks.append(
+                            (int(cr["id"]), str(cr["text"]), c_bytes, c_dim, c_model)
+                        )
+                        if (
+                            c_dim <= 0
+                            or c_bytes != c_dim * 4
+                            or c_model != existing_model
+                        ):
+                            all_valid = False
+                        else:
+                            dims_seen.add(c_dim)
+                    if all_valid and len(dims_seen) == 1:
+                        chunks_complete = True
+                        existing_dim = next(iter(dims_seen))
+
+                    existing_meta = {
                         "id": existing["id"],
                         "collection_id": norm_col_id,
                         "filename": existing["filename"],
                         "file_type": existing["file_type"],
                         "char_count": int(existing["char_count"] or 0),
                         "chunk_count": int(existing["chunk_count"] or 0),
-                        "embedding_model": existing["embedding_model"] or "",
+                        "embedding_model": existing_model,
                         "retrieval_mode": "vector"
-                        if existing["embedding_model"]
+                        if (existing_model and chunks_complete)
                         else "fts5_bm25",
                         "deduplicated": True,
                     }
             finally:
                 conn.close()
+
+        if existing_meta is not None:
+            if not callable(embed_fn) or not existing_chunks:
+                return existing_meta
+
+            existing_model = existing_meta["embedding_model"]
+            # Fast-path dedup when embed_fn exposes its active model name without inference
+            active_model = _resolve_active_embed_model(embed_fn)
+            if chunks_complete and active_model is not None:
+                if active_model == existing_model:
+                    return existing_meta
+
+            # Compute backfill embeddings outside self._lock so concurrent reads stay responsive
+            backfill_vectors: Optional[List[List[float]]] = None
+            backfill_model = ""
+            try:
+                batch_embed_fn = _prepare_batch_embed_fn(embed_fn)
+                if batch_embed_fn is None:
+                    return existing_meta
+
+                if chunks_complete:
+                    batch_active_model = _resolve_active_embed_model(batch_embed_fn)
+                    if (
+                        batch_active_model is not None
+                        and batch_active_model == existing_model
+                    ):
+                        return existing_meta
+
+                chunk_texts = [c[1] for c in existing_chunks]
+                if chunks_complete and active_model is None:
+                    # Probe the first chunk to detect whether the active model/dimension changed
+                    probe_vecs, probe_model = batch_embed_fn([chunk_texts[0]])
+                    probe_model_clean = (probe_model or "").strip()
+                    if (
+                        probe_vecs is None
+                        or not isinstance(probe_vecs, list)
+                        or len(probe_vecs) != 1
+                        or not probe_vecs[0]
+                        or not probe_model_clean
+                    ):
+                        return existing_meta
+                    if (
+                        probe_model_clean == existing_model
+                        and len(probe_vecs[0]) == existing_dim
+                    ):
+                        return existing_meta
+                    if len(chunk_texts) == 1:
+                        backfill_vectors = probe_vecs
+                        backfill_model = probe_model_clean
+                    else:
+                        rest_vecs, rest_model = _compute_embeddings_in_batches(
+                            chunk_texts[1:], batch_embed_fn
+                        )
+                        if rest_vecs is not None:
+                            backfill_vectors = [probe_vecs[0]] + rest_vecs
+                            backfill_model = rest_model or probe_model_clean
+                else:
+                    backfill_vectors, backfill_model = _compute_embeddings_in_batches(
+                        chunk_texts, batch_embed_fn
+                    )
+            except Exception:
+                _log.debug(
+                    "local_rag.index_document: embedding backfill failed, preserving existing document",
+                    exc_info=True,
+                )
+                return existing_meta
+
+            if (
+                backfill_vectors is None
+                or len(backfill_vectors) != len(existing_chunks)
+                or not backfill_model
+            ):
+                return existing_meta
+
+            update_rows: List[Tuple[bytes, int, float, str, int]] = []
+            for (cid, _txt, _b, _d, _m), vec in zip(existing_chunks, backfill_vectors):
+                if not vec:
+                    return existing_meta
+                norm = _vector_norm(vec)
+                if norm <= 0.0:
+                    return existing_meta
+                update_rows.append(
+                    (_pack_vector(vec), len(vec), norm, backfill_model, cid)
+                )
+
+            now = time.time()
+            with self._lock:
+                conn = self._connect()
+                try:
+                    cur = conn.execute(
+                        "UPDATE documents SET embedding_model = ?, updated_at = ? WHERE id = ?",
+                        (backfill_model, now, existing_meta["id"]),
+                    )
+                    if cur.rowcount == 0:
+                        return existing_meta
+                    conn.executemany(
+                        """
+                        UPDATE chunks
+                        SET embedding = ?, embedding_dim = ?, embedding_norm = ?, embedding_model = ?
+                        WHERE id = ?
+                        """,
+                        update_rows,
+                    )
+                    if norm_col_id is not None:
+                        conn.execute(
+                            "UPDATE collections SET updated_at = ? WHERE id = ?",
+                            (now, norm_col_id),
+                        )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+            return {
+                "id": existing_meta["id"],
+                "collection_id": norm_col_id,
+                "filename": existing_meta["filename"],
+                "file_type": existing_meta["file_type"],
+                "char_count": existing_meta["char_count"],
+                "chunk_count": existing_meta["chunk_count"],
+                "embedding_model": backfill_model,
+                "retrieval_mode": "vector",
+                "deduplicated": False,
+                "backfilled": True,
+            }
 
         drafts = chunk_document_text(
             clean_text, chunk_size=chunk_size, chunk_overlap=chunk_overlap
@@ -813,34 +1028,11 @@ class LocalRAGStore:
         embed_model_used = ""
         if callable(embed_fn):
             try:
-                batch_embed_fn: Optional[EmbedFn] = embed_fn
-                fn_dict = getattr(embed_fn, "__dict__", None)
-                prepare_batch = (
-                    fn_dict.get("prepare_batch") if isinstance(fn_dict, dict) else None
-                )
-                if callable(prepare_batch):
-                    batch_embed_fn = prepare_batch()
-                if callable(batch_embed_fn):
-                    batch_vectors: List[List[float]] = []
-                    batch_size = 16
-                    ok_all = True
-                    for i in range(0, len(drafts), batch_size):
-                        batch_texts = [d.text for d in drafts[i : i + batch_size]]
-                        vecs, model_used = batch_embed_fn(batch_texts)
-                        if (
-                            vecs is None
-                            or not isinstance(vecs, list)
-                            or len(vecs) != len(batch_texts)
-                        ):
-                            ok_all = False
-                            break
-                        batch_vectors.extend(vecs)
-                        if model_used:
-                            embed_model_used = model_used
-                    if ok_all and len(batch_vectors) == len(drafts):
-                        vectors = batch_vectors
-                    else:
-                        embed_model_used = ""
+                batch_embed_fn = _prepare_batch_embed_fn(embed_fn)
+                if batch_embed_fn is not None:
+                    vectors, embed_model_used = _compute_embeddings_in_batches(
+                        [d.text for d in drafts], batch_embed_fn
+                    )
             except Exception:
                 _log.debug(
                     "local_rag.index_document: embedding failed, falling back to FTS5 BM25",
@@ -1065,9 +1257,23 @@ class LocalRAGStore:
                     expected_bytes = q_dim * 4
                     np_dtype = np_mod.dtype("<f4") if np_mod is not None else None
 
-                    # Optional small FTS5 lexical boost for exact section/identifier matches
+                    # Detect whether any chunk in scope lacks a valid embedding matching q_dim
+                    uncovered_row = conn.execute(
+                        f"""
+                        SELECT 1
+                        FROM chunks c
+                        JOIN documents d ON d.id = c.doc_id
+                        WHERE ({scope_sql}) AND (c.embedding IS NULL OR c.embedding_dim != ?)
+                        LIMIT 1
+                        """,
+                        scope_params + [q_dim],
+                    ).fetchone()
+                    has_uncovered_chunks = uncovered_row is not None
+                    rrf_pool_k = max(top_k * 3, 20)
+
+                    # Optional small FTS5 lexical boost for homogeneous vector scope
                     fts_boost: Dict[int, float] = {}
-                    if fts_expr:
+                    if not has_uncovered_chunks and fts_expr:
                         try:
                             bm_rows = conn.execute(
                                 f"""
@@ -1092,7 +1298,8 @@ class LocalRAGStore:
                                 exc_info=True,
                             )
 
-                    # Stream minimal vector rows and keep only top_k candidates in a bounded min-heap
+                    # Stream minimal vector rows and keep top candidates in a bounded min-heap
+                    heap_limit = rrf_pool_k if has_uncovered_chunks else top_k
                     top_heap: List[Tuple[float, int, int, int]] = []
                     first_chunk_embed_model = ""
                     seq = 0
@@ -1130,6 +1337,7 @@ class LocalRAGStore:
                                     np_dtype=np_dtype,
                                 )
                                 if cos is None:
+                                    has_uncovered_chunks = True
                                     continue
                                 cid = int(chunk_id)
                                 cidx = int(chunk_index)
@@ -1143,7 +1351,7 @@ class LocalRAGStore:
                                 )
                                 entry = (norm_score, -cidx, -seq, cid)
                                 seq += 1
-                                if len(top_heap) < top_k:
+                                if len(top_heap) < heap_limit:
                                     heapq.heappush(top_heap, entry)
                                 elif entry > top_heap[0]:
                                     heapq.heapreplace(top_heap, entry)
@@ -1154,47 +1362,205 @@ class LocalRAGStore:
                         top_candidates = sorted(
                             top_heap, key=lambda item: (-item[0], -item[1], -item[2])
                         )
-                        top_ids = [item[3] for item in top_candidates]
-                        id_ph = ",".join("?" for _ in top_ids)
-                        hydrated_rows = conn.execute(
-                            f"""
-                            SELECT c.id, c.doc_id, c.chunk_index, c.heading, c.text,
-                                   d.filename, d.collection_id,
-                                   COALESCE(col.name, '') AS collection_name
-                            FROM chunks c
-                            JOIN documents d ON d.id = c.doc_id
-                            LEFT JOIN collections col ON col.id = d.collection_id
-                            WHERE c.id IN ({id_ph})
-                            """,
-                            top_ids,
-                        ).fetchall()
-                        rows_by_id = {int(r["id"]): r for r in hydrated_rows}
-                        vec_passages: List[Dict[str, Any]] = []
-                        for norm_score, _neg_cidx, _neg_seq, cid in top_candidates:
-                            r = rows_by_id.get(cid)
-                            if r is None:
-                                continue
-                            vec_passages.append(
-                                {
-                                    "chunk_id": cid,
-                                    "doc_id": r["doc_id"],
-                                    "filename": r["filename"],
-                                    "chunk_index": int(r["chunk_index"]),
-                                    "heading": r["heading"] or "",
-                                    "text": r["text"],
-                                    "score": round(norm_score, 4),
-                                    "collection_id": r["collection_id"] or "",
-                                    "collection_name": r["collection_name"] or "",
+
+                        if not has_uncovered_chunks:
+                            # Homogeneous vector scope: keep existing vector path verbatim
+                            top_ids = [item[3] for item in top_candidates]
+                            id_ph = ",".join("?" for _ in top_ids)
+                            hydrated_rows = conn.execute(
+                                f"""
+                                SELECT c.id, c.doc_id, c.chunk_index, c.heading, c.text,
+                                       d.filename, d.collection_id,
+                                       COALESCE(col.name, '') AS collection_name
+                                FROM chunks c
+                                JOIN documents d ON d.id = c.doc_id
+                                LEFT JOIN collections col ON col.id = d.collection_id
+                                WHERE c.id IN ({id_ph})
+                                """,
+                                top_ids,
+                            ).fetchall()
+                            rows_by_id = {int(r["id"]): r for r in hydrated_rows}
+                            vec_passages: List[Dict[str, Any]] = []
+                            for norm_score, _neg_cidx, _neg_seq, cid in top_candidates:
+                                r = rows_by_id.get(cid)
+                                if r is None:
+                                    continue
+                                vec_passages.append(
+                                    {
+                                        "chunk_id": cid,
+                                        "doc_id": r["doc_id"],
+                                        "filename": r["filename"],
+                                        "chunk_index": int(r["chunk_index"]),
+                                        "heading": r["heading"] or "",
+                                        "text": r["text"],
+                                        "score": round(norm_score, 4),
+                                        "collection_id": r["collection_id"] or "",
+                                        "collection_name": r["collection_name"] or "",
+                                        "retrieval_mode": "vector",
+                                    }
+                                )
+                            if vec_passages:
+                                return {
+                                    "passages": vec_passages,
                                     "retrieval_mode": "vector",
+                                    "embedding_model": query_embed_model
+                                    or first_chunk_embed_model,
                                 }
-                            )
-                        if vec_passages:
-                            return {
-                                "passages": vec_passages,
-                                "retrieval_mode": "vector",
-                                "embedding_model": query_embed_model
-                                or first_chunk_embed_model,
-                            }
+                        else:
+                            # Mixed scope: merge vector and full-scope lexical rankings via RRF
+                            lex_ranked: List[Tuple[int, int]] = []
+                            lex_seen: set[int] = set()
+                            has_uncovered_fts_match = False
+                            if fts_expr:
+                                try:
+                                    fts_rows = conn.execute(
+                                        f"""
+                                        SELECT c.id, c.chunk_index, bm25(chunks_fts) AS rank,
+                                               (c.embedding IS NULL OR c.embedding_dim != ?) AS is_uncovered
+                                        FROM chunks_fts
+                                        JOIN chunks c ON c.id = chunks_fts.rowid
+                                        JOIN documents d ON d.id = c.doc_id
+                                        WHERE chunks_fts MATCH ? AND ({scope_sql})
+                                        ORDER BY rank ASC, c.chunk_index ASC
+                                        LIMIT ?
+                                        """,
+                                        [q_dim, fts_expr] + scope_params + [rrf_pool_k],
+                                    ).fetchall()
+                                    for r in fts_rows:
+                                        cid = int(r["id"])
+                                        cidx = int(r["chunk_index"])
+                                        lex_ranked.append((cid, cidx))
+                                        lex_seen.add(cid)
+                                        if r["is_uncovered"]:
+                                            has_uncovered_fts_match = True
+                                except sqlite3.OperationalError:
+                                    _log.debug(
+                                        "local_rag.retrieve: hybrid FTS5 MATCH failed, using token overlap",
+                                        exc_info=True,
+                                    )
+
+                            # Broad-query / substring fallback on uncovered chunks when FTS5 had no uncovered hit
+                            if not has_uncovered_fts_match:
+                                uncovered_fb_rows = conn.execute(
+                                    f"""
+                                    SELECT c.id, c.chunk_index, c.heading, c.text
+                                    FROM chunks c
+                                    JOIN documents d ON d.id = c.doc_id
+                                    WHERE ({scope_sql}) AND (c.embedding IS NULL OR c.embedding_dim != ?)
+                                    ORDER BY c.chunk_index ASC
+                                    LIMIT 250
+                                    """,
+                                    scope_params + [q_dim],
+                                ).fetchall()
+                                scored_uncovered: List[Tuple[float, int, int, int]] = []
+                                for r in uncovered_fb_rows:
+                                    cid = int(r["id"])
+                                    if cid in lex_seen:
+                                        continue
+                                    hay = f"{r['heading']} {r['text']}".lower()
+                                    hits = (
+                                        sum(1 for tok in tokens if tok in hay)
+                                        if tokens
+                                        else 0
+                                    )
+                                    sc = (
+                                        round(min(0.85, hits / max(1, len(tokens))), 4)
+                                        if tokens and hits > 0
+                                        else 0.1
+                                    )
+                                    scored_uncovered.append(
+                                        (sc, int(r["chunk_index"]), cid, hits)
+                                    )
+                                scored_uncovered.sort(
+                                    key=lambda item: (-item[0], item[1], item[2])
+                                )
+                                vec_ids_set = {item[3] for item in top_candidates}
+                                union_count = len(vec_ids_set | lex_seen)
+                                include_zero_hit = not lex_ranked or union_count < top_k
+                                for _sc, cidx, cid, hits in scored_uncovered:
+                                    if len(lex_ranked) >= rrf_pool_k:
+                                        break
+                                    if hits > 0 or include_zero_hit:
+                                        lex_ranked.append((cid, cidx))
+                                        lex_seen.add(cid)
+
+                            # Reciprocal Rank Fusion: sum 1 / (k + rank) across vector and lexical lists
+                            rrf_scores: Dict[int, float] = {}
+                            chunk_indices: Dict[int, int] = {}
+                            for rank, (_norm_sc, neg_cidx, _neg_seq, cid) in enumerate(
+                                top_candidates, start=1
+                            ):
+                                rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (
+                                    _RRF_K + rank
+                                )
+                                chunk_indices[cid] = -neg_cidx
+                            for rank, (cid, cidx) in enumerate(lex_ranked, start=1):
+                                rrf_scores[cid] = rrf_scores.get(cid, 0.0) + 1.0 / (
+                                    _RRF_K + rank
+                                )
+                                chunk_indices.setdefault(cid, cidx)
+
+                            max_possible = (
+                                2.0 if (top_candidates and lex_ranked) else 1.0
+                            ) / (_RRF_K + 1)
+                            ranked_ids = sorted(
+                                rrf_scores.keys(),
+                                key=lambda cid: (
+                                    -rrf_scores[cid],
+                                    chunk_indices.get(cid, 0),
+                                    cid,
+                                ),
+                            )[:top_k]
+
+                            if ranked_ids:
+                                id_ph = ",".join("?" for _ in ranked_ids)
+                                hydrated_rows = conn.execute(
+                                    f"""
+                                    SELECT c.id, c.doc_id, c.chunk_index, c.heading, c.text,
+                                           d.filename, d.collection_id,
+                                           COALESCE(col.name, '') AS collection_name
+                                    FROM chunks c
+                                    JOIN documents d ON d.id = c.doc_id
+                                    LEFT JOIN collections col ON col.id = d.collection_id
+                                    WHERE c.id IN ({id_ph})
+                                    """,
+                                    ranked_ids,
+                                ).fetchall()
+                                rows_by_id = {int(r["id"]): r for r in hydrated_rows}
+                                hybrid_passages: List[Dict[str, Any]] = []
+                                for cid in ranked_ids:
+                                    r = rows_by_id.get(cid)
+                                    if r is None:
+                                        continue
+                                    norm_rrf = round(
+                                        min(
+                                            1.0,
+                                            max(0.0001, rrf_scores[cid] / max_possible),
+                                        ),
+                                        4,
+                                    )
+                                    hybrid_passages.append(
+                                        {
+                                            "chunk_id": cid,
+                                            "doc_id": r["doc_id"],
+                                            "filename": r["filename"],
+                                            "chunk_index": int(r["chunk_index"]),
+                                            "heading": r["heading"] or "",
+                                            "text": r["text"],
+                                            "score": norm_rrf,
+                                            "collection_id": r["collection_id"] or "",
+                                            "collection_name": r["collection_name"]
+                                            or "",
+                                            "retrieval_mode": "hybrid_rrf",
+                                        }
+                                    )
+                                if hybrid_passages:
+                                    return {
+                                        "passages": hybrid_passages,
+                                        "retrieval_mode": "hybrid_rrf",
+                                        "embedding_model": query_embed_model
+                                        or first_chunk_embed_model,
+                                    }
 
                 # 4. Offline SQLite FTS5 BM25 fallback
                 if fts_expr:
