@@ -7948,13 +7948,10 @@ _CLOUD_VISION_MODEL_PATTERNS = (
     "vision",
 )
 
-_KNOWN_VISION_MODEL_TOKENS = _LOCAL_VISION_MODEL_PATTERNS + _CLOUD_VISION_MODEL_PATTERNS
-
 _OLLAMA_VISION_CACHE_LOCK = threading.Lock()
 _OLLAMA_VISION_CAP_CACHE: Dict[str, Tuple[Optional[bool], float, float]] = {}
 _OLLAMA_VISION_CACHE = _OLLAMA_VISION_CAP_CACHE
 _OLLAMA_VISION_CACHE_TTL = 300.0
-_OLLAMA_VISION_CACHE_TTL_SEC = _OLLAMA_VISION_CACHE_TTL
 _OLLAMA_VISION_NEGATIVE_TTL = 15.0
 _OLLAMA_VISION_INFLIGHT: Dict[str, threading.Event] = {}
 _OLLAMA_VISION_GENERATION: int = 0
@@ -8010,17 +8007,6 @@ def _is_image_gen_model_name(model_name: str) -> bool:
     if not name:
         return False
     return any(tok in name for tok in _IMAGE_GEN_MODEL_TOKENS)
-
-
-def _is_known_vision_model_name(model_name: str) -> bool:
-    """Return True if model_name matches a known local or cloud vision-capable model."""
-    name = (model_name or "").strip().lower()
-    if not name or _is_image_gen_model_name(name):
-        return False
-    # Google's gemma3:1b is text-only unless Ollama /api/show explicitly reports vision
-    if name.startswith("gemma3:1b") or name.startswith("gemma-3:1b"):
-        return False
-    return any(tok in name for tok in _KNOWN_VISION_MODEL_TOKENS)
 
 
 def _parse_ollama_show_vision_capability(info: Any) -> Optional[bool]:
@@ -8208,13 +8194,6 @@ def _prefetch_ollama_vision_capabilities(
                     "_prefetch_ollama_vision_capabilities worker suppressed exception",
                     exc_info=True,
                 )
-
-
-def _query_ollama_model_vision_capability(
-    model_name: str, timeout: float = 0.8
-) -> Optional[bool]:
-    """Compatibility alias for _probe_ollama_model_vision()."""
-    return _probe_ollama_model_vision(model_name, timeout=timeout)
 
 
 def is_model_vision_capable(
@@ -12108,19 +12087,6 @@ def _read_zip_member_bounded(
                 )
             chunks.append(chunk)
     return b"".join(chunks)
-
-
-def _image_mime_type(ext: str) -> str:
-    clean = (ext or "").lower().lstrip(".")
-    mapping = {
-        "png": "image/png",
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "webp": "image/webp",
-        "gif": "image/gif",
-        "bmp": "image/bmp",
-    }
-    return mapping.get(clean, "application/octet-stream")
 
 
 def _extract_image_dimensions(raw_bytes: bytes, ext: str) -> Optional[Tuple[int, int]]:
@@ -30443,42 +30409,6 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 self._graceful_close_after_error()
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
-
-    def _drain_small_request_body(self, max_bytes: int = 65536) -> None:
-        """Drain a small unread request body before sending an early error response.
-
-        On Windows (Winsock2), closing a socket while unread request bytes remain
-        in the receive buffer emits a TCP RST (WSAECONNRESET) that can discard
-        the HTTP 401/403/415 response before the client reads it.
-        """
-        if getattr(self, "_body_consumed", False):
-            return
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-        except ValueError:
-            return
-        if length <= 0 or length > max_bytes:
-            return
-        self._body_consumed = True
-        prev_timeout = None
-        try:
-            prev_timeout = self.connection.gettimeout()
-            if prev_timeout is None or prev_timeout > 0.5:
-                self.connection.settimeout(0.5)
-            self.rfile.read(length)
-        except (
-            BrokenPipeError,
-            ConnectionResetError,
-            ConnectionAbortedError,
-            TimeoutError,
-            OSError,
-        ):
-            pass
-        finally:
-            try:
-                self.connection.settimeout(prev_timeout)
-            except OSError:
-                pass
 
     def _send_openai_error(
         self,
