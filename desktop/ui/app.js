@@ -1938,6 +1938,9 @@ async function connectStatusStream(targetMode = "foreground", opts = {}) {
 }
 
 function onAppWindowHidden(source = "unknown") {
+  if (typeof flushChatDrafts === "function") {
+    flushChatDrafts();
+  }
   if (source === "tauri") {
     _tauriWindowHidden = true;
   }
@@ -3412,9 +3415,17 @@ const KEYBOARD_SHORTCUTS = [
 ];
 
 const CHAT_DRAFTS_STORAGE_KEY = "pai_chat_drafts";
+const CHAT_DRAFTS_SAVE_DEBOUNCE_MS = 350;
 let chatDrafts = {};
+let chatDraftsDirty = false;
+let chatDraftsSaveTimer = null;
 
 function loadChatDrafts() {
+  if (chatDraftsSaveTimer !== null) {
+    clearTimeout(chatDraftsSaveTimer);
+    chatDraftsSaveTimer = null;
+  }
+  chatDraftsDirty = false;
   try {
     const raw = localStorage.getItem(CHAT_DRAFTS_STORAGE_KEY);
     if (raw) {
@@ -3431,11 +3442,36 @@ function loadChatDrafts() {
 }
 
 function saveChatDrafts() {
+  chatDraftsDirty = false;
   try {
     localStorage.setItem(CHAT_DRAFTS_STORAGE_KEY, JSON.stringify(chatDrafts));
   } catch (_) {
     // Ignore localStorage quota or privacy mode errors gracefully
   }
+}
+
+function scheduleSaveChatDrafts() {
+  if (chatDraftsSaveTimer === null) {
+    saveChatDrafts();
+  } else {
+    chatDraftsDirty = true;
+    clearTimeout(chatDraftsSaveTimer);
+  }
+  chatDraftsSaveTimer = setTimeout(() => {
+    chatDraftsSaveTimer = null;
+    if (chatDraftsDirty) {
+      saveChatDrafts();
+    }
+  }, CHAT_DRAFTS_SAVE_DEBOUNCE_MS);
+}
+
+function flushChatDrafts() {
+  if (chatDraftsSaveTimer !== null) {
+    clearTimeout(chatDraftsSaveTimer);
+    chatDraftsSaveTimer = null;
+  }
+  if (!chatDraftsDirty) return;
+  saveChatDrafts();
 }
 
 function getChatDraft(sessionId) {
@@ -3460,28 +3496,31 @@ function setChatDraft(sessionId, text) {
     if (!(sessionId in chatDrafts)) return;
     delete chatDrafts[sessionId];
   }
-  saveChatDrafts();
+  scheduleSaveChatDrafts();
 }
 
 function clearChatDraft(sessionId) {
   if (!sessionId) return;
   if (sessionId in chatDrafts) {
     delete chatDrafts[sessionId];
-    saveChatDrafts();
+    chatDraftsDirty = true;
   }
+  flushChatDrafts();
 }
 
 function clearAllChatDrafts() {
   chatDrafts = {};
-  saveChatDrafts();
+  chatDraftsDirty = true;
+  flushChatDrafts();
 }
 
 function resizeChatInput() {
   if (!chatInput) return;
   chatInput.style.height = "auto";
-  const nextH = Math.min(chatInput.scrollHeight, 150);
+  const scrollHeight = chatInput.scrollHeight;
+  const nextH = Math.min(scrollHeight, 150);
   chatInput.style.height = `${Math.max(nextH, 42)}px`;
-  chatInput.style.overflowY = chatInput.scrollHeight > 150 ? "auto" : "hidden";
+  chatInput.style.overflowY = scrollHeight > 150 ? "auto" : "hidden";
 }
 
 function restoreChatDraftForSession(sessionId) {
@@ -8895,9 +8934,11 @@ function initChatHistory() {
   if (!chatHistoryLifecycleBound) {
     chatHistoryLifecycleBound = true;
     window.addEventListener("pagehide", () => {
+      if (typeof flushChatDrafts === "function") flushChatDrafts();
       chatHistoryStore.flushDirty();
     });
     window.addEventListener("beforeunload", (event) => {
+      if (typeof flushChatDrafts === "function") flushChatDrafts();
       chatHistoryStore.flushDirty();
       if (typeof projectEditorState !== "undefined" && projectEditorState && projectEditorState.isDirty) {
         if (event && typeof event.preventDefault === "function") {
@@ -8906,6 +8947,11 @@ function initChatHistory() {
         if (event) {
           event.returnValue = "";
         }
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden" || document.hidden) {
+        if (typeof flushChatDrafts === "function") flushChatDrafts();
       }
     });
   }
@@ -10437,6 +10483,7 @@ function createNewChatSession(render = true) {
   if (activeSessionId && chatInput && !activeIsTemp) {
     setChatDraft(activeSessionId, chatInput.value);
   }
+  if (typeof flushChatDrafts === "function") flushChatDrafts();
   const newId = (isEphemeral ? "temp_session_" : "session_") + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
   const defaultTitle = isEphemeral ? "Temporary Chat" : "New Conversation";
   const newSession = {
@@ -10934,6 +10981,7 @@ async function switchChatSession(id) {
   if (activeSessionId && chatInput && !activeIsTemp) {
     setChatDraft(activeSessionId, chatInput.value);
   }
+  if (typeof flushChatDrafts === "function") flushChatDrafts();
   activeSessionId = id;
   if (!session.ephemeral) {
     try {
