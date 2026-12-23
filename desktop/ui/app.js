@@ -39973,11 +39973,36 @@ async function retryPreloadModel(modelName, triggerBtn = null) {
 function formatFitModeInfo(fitMode) {
   const mode = String(fitMode || "").toUpperCase();
   if (mode === "GPU_FULL") return { label: "GPU Full", cssClass: "fit-gpu fit-gpu-full" };
-  if (mode === "HYBRID_GPU_RAM_OFFLOAD") return { label: "Hybrid Split", cssClass: "fit-hybrid" };
+  if (mode === "GPU_PARTIAL" || mode === "HYBRID_GPU_RAM_OFFLOAD") return { label: "Hybrid Split", cssClass: "fit-hybrid" };
   if (mode === "CPU_RAM_ONLY") return { label: "CPU Only", cssClass: "fit-hybrid" };
   if (mode === "LOW_HEADROOM_WARN") return { label: "Low Headroom", cssClass: "fit-warn fit-low-headroom" };
   if (mode === "INVALID_GGUF") return { label: "Invalid GGUF", cssClass: "fit-warn fit-low-headroom" };
   return { label: "Checking Fit", cssClass: "fit-hybrid" };
+}
+
+function formatLoadSettingsFitMode(fitMode, spillRisk = false) {
+  const mode = String(fitMode || "").toUpperCase();
+  const base = formatFitModeInfo(mode);
+  if (mode === "GPU_FULL") {
+    return spillRisk
+      ? { label: "Fits in GPU memory (spillover risk)", statusClass: "fit-warn", shortLabel: base.label }
+      : { label: "Fits in GPU memory", statusClass: "fit-ok", shortLabel: base.label };
+  }
+  if (mode === "GPU_PARTIAL" || mode === "HYBRID_GPU_RAM_OFFLOAD") {
+    return spillRisk
+      ? { label: "Split across GPU and RAM (spillover risk)", statusClass: "fit-warn", shortLabel: base.label }
+      : { label: "Split across GPU and RAM", statusClass: "fit-warn", shortLabel: base.label };
+  }
+  if (mode === "CPU_RAM_ONLY") {
+    return { label: "CPU memory only", statusClass: "fit-warn", shortLabel: base.label };
+  }
+  if (mode === "LOW_HEADROOM_WARN") {
+    return { label: "Low memory headroom", statusClass: "fit-danger", shortLabel: base.label };
+  }
+  if (mode === "INVALID_GGUF") {
+    return { label: "Unreadable model file", statusClass: "fit-danger", shortLabel: base.label };
+  }
+  return { label: "Checking memory fit...", statusClass: "fit-neutral", shortLabel: base.label };
 }
 
 function formatPopoverCtxTokens(ctxSize) {
@@ -44120,6 +44145,8 @@ const _modelLoadDrawerState = {
   nativeCtx: 32768,
   totalLayers: 32,
   hasCustomOverride: false,
+  status: "idle",
+  loadSeq: 0,
   previewTimer: null,
   previewSeq: 0,
   lastTriggerEl: null,
@@ -44214,13 +44241,196 @@ function _collectLoadSettingsPayload() {
   };
 }
 
-function _renderLoadSettingsFitBar(fit) {
+function _setLoadSettingsReloadNotice(message) {
+  const noticeEl = document.getElementById("load-settings-reload-notice");
+  const textEl = document.getElementById("load-settings-reload-notice-text");
+  if (!noticeEl) return;
+  const clean = String(message || "").trim();
+  if (!clean) {
+    noticeEl.classList.add("hidden");
+    if (textEl) textEl.textContent = "";
+    return;
+  }
+  if (textEl) textEl.textContent = clean;
+  noticeEl.classList.remove("hidden");
+}
+
+function _setLoadSettingsControlsDisabled(disabled) {
+  const controlIds = [
+    "load-settings-ctx-slider",
+    "load-settings-ctx-input",
+    "load-settings-ngl-slider",
+    "load-settings-kv-k",
+    "load-settings-kv-v",
+    "load-settings-flash-attn",
+    "load-settings-kv-offload",
+    "load-settings-idle-ttl",
+    "load-settings-idle-ttl-custom",
+    "load-settings-auto-evict",
+    "btn-load-settings-reset",
+    "btn-load-settings-save",
+    "btn-load-settings-save-load",
+  ];
+  controlIds.forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = Boolean(disabled);
+  });
+}
+
+function _resetLoadSettingsDrawerInputs() {
+  _modelLoadDrawerState.nativeCtx = 32768;
+  _modelLoadDrawerState.totalLayers = 32;
+  _modelLoadDrawerState.hasCustomOverride = false;
+
+  const badgeEl = document.getElementById("load-settings-mode-badge");
+  if (badgeEl) {
+    badgeEl.textContent = "Loading...";
+    badgeEl.classList.remove("is-custom");
+  }
+
+  const nativeCtxEl = document.getElementById("load-settings-native-ctx");
+  if (nativeCtxEl) nativeCtxEl.textContent = "Native max: --";
+
+  const ctxSlider = document.getElementById("load-settings-ctx-slider");
+  const ctxInput = document.getElementById("load-settings-ctx-input");
+  if (ctxSlider) {
+    ctxSlider.max = "32768";
+    ctxSlider.value = "8192";
+  }
+  if (ctxInput) {
+    ctxInput.max = "32768";
+    ctxInput.value = "8192";
+  }
+
+  const nglSlider = document.getElementById("load-settings-ngl-slider");
+  const nglReadout = document.getElementById("load-settings-ngl-readout");
+  if (nglSlider) {
+    nglSlider.max = "32";
+    nglSlider.value = "0";
+  }
+  if (nglReadout) nglReadout.textContent = "-- / -- layers";
+
+  const kvK = document.getElementById("load-settings-kv-k");
+  const kvV = document.getElementById("load-settings-kv-v");
+  if (kvK) kvK.value = "q8_0";
+  if (kvV) kvV.value = "q8_0";
+
+  _setLoadSettingsSwitchState("load-settings-flash-attn", true);
+  _setLoadSettingsSwitchState("load-settings-kv-offload", true);
+  _setLoadSettingsSwitchState("load-settings-auto-evict", true);
+
+  const ttlSel = document.getElementById("load-settings-idle-ttl");
+  const ttlCustom = document.getElementById("load-settings-idle-ttl-custom");
+  if (ttlSel) ttlSel.value = "15";
+  if (ttlCustom) ttlCustom.classList.add("hidden");
+
+  const fitCard = document.getElementById("load-settings-vram-fit-bar");
+  if (fitCard) fitCard.classList.remove("is-unavailable");
+  const vramTextEl = document.getElementById("load-settings-fit-vram-text");
+  if (vramTextEl) vramTextEl.textContent = "Memory estimate";
+  const modeTextEl = document.getElementById("load-settings-fit-mode-text");
+  if (modeTextEl) {
+    modeTextEl.textContent = "Checking memory fit...";
+    modeTextEl.className = "model-load-fit-status fit-neutral";
+  }
+  const fillEl = document.getElementById("load-settings-fit-fill");
+  if (fillEl) {
+    fillEl.style.width = "0%";
+    fillEl.className = "model-load-fit-fill fit-ok";
+  }
+  const progressEl = document.getElementById("load-settings-fit-progress");
+  if (progressEl) progressEl.setAttribute("aria-valuenow", "0");
+  const subtextEl = document.getElementById("load-settings-fit-subtext");
+  if (subtextEl) subtextEl.textContent = "KV Cache: -- · RAM: --";
+  const previewErrRow = document.getElementById("load-settings-preview-error-row");
+  if (previewErrRow) previewErrRow.classList.add("hidden");
+
+  _setLoadSettingsReloadNotice("");
+}
+
+function _setLoadSettingsDrawerState(state, errorMessage = "") {
+  _modelLoadDrawerState.status = state;
+  const drawer = document.getElementById("model-load-settings-drawer");
+  const bodyEl = document.getElementById("load-settings-drawer-body");
+  const errBanner = document.getElementById("load-settings-error-banner");
+  const errText = document.getElementById("load-settings-error-text");
+  const badgeEl = document.getElementById("load-settings-mode-badge");
+  const vramTextEl = document.getElementById("load-settings-fit-vram-text");
+  const modeTextEl = document.getElementById("load-settings-fit-mode-text");
+
+  if (drawer) drawer.setAttribute("data-load-state", state);
+  if (bodyEl) {
+    bodyEl.classList.toggle("is-loading", state === "loading");
+    bodyEl.classList.toggle("is-error", state === "error");
+    bodyEl.setAttribute("aria-busy", state === "loading" ? "true" : "false");
+  }
+
+  if (state === "ready") {
+    _setLoadSettingsControlsDisabled(false);
+    if (errBanner) errBanner.classList.add("hidden");
+  } else if (state === "error") {
+    _setLoadSettingsControlsDisabled(true);
+    if (badgeEl) {
+      badgeEl.textContent = "Unavailable";
+      badgeEl.classList.remove("is-custom");
+    }
+    if (vramTextEl) vramTextEl.textContent = "Memory estimate unavailable";
+    if (modeTextEl) {
+      modeTextEl.textContent = "Load failed";
+      modeTextEl.className = "model-load-fit-status fit-danger";
+    }
+    if (errText) {
+      errText.textContent = errorMessage || "Unable to load model settings.";
+    }
+    if (errBanner) errBanner.classList.remove("hidden");
+  } else {
+    _setLoadSettingsControlsDisabled(true);
+    if (errBanner) errBanner.classList.add("hidden");
+  }
+}
+
+function _renderLoadSettingsPreviewUnavailable(reasonText = "") {
+  const fitCard = document.getElementById("load-settings-vram-fit-bar");
   const vramTextEl = document.getElementById("load-settings-fit-vram-text");
   const modeTextEl = document.getElementById("load-settings-fit-mode-text");
   const fillEl = document.getElementById("load-settings-fit-fill");
   const progressEl = document.getElementById("load-settings-fit-progress");
   const subtextEl = document.getElementById("load-settings-fit-subtext");
+  const previewErrRow = document.getElementById("load-settings-preview-error-row");
+  const previewErrText = document.getElementById("load-settings-preview-error-text");
+
+  if (fitCard) fitCard.classList.add("is-unavailable");
+  if (vramTextEl) vramTextEl.textContent = "Memory preview unavailable";
+  if (modeTextEl) {
+    modeTextEl.textContent = "Estimate stale";
+    modeTextEl.className = "model-load-fit-status fit-warn";
+  }
+  if (fillEl) {
+    fillEl.style.width = "0%";
+    fillEl.className = "model-load-fit-fill fit-warn";
+  }
+  if (progressEl) progressEl.setAttribute("aria-valuenow", "0");
+  if (subtextEl) subtextEl.textContent = "KV Cache: unavailable · Host RAM: unavailable";
+  if (previewErrText) {
+    previewErrText.textContent = reasonText
+      ? `Preview failed: ${reasonText}. You can retry or still save.`
+      : "Could not refresh memory estimate. You can retry or still save.";
+  }
+  if (previewErrRow) previewErrRow.classList.remove("hidden");
+}
+
+function _renderLoadSettingsFitBar(fit) {
+  const fitCard = document.getElementById("load-settings-vram-fit-bar");
+  const vramTextEl = document.getElementById("load-settings-fit-vram-text");
+  const modeTextEl = document.getElementById("load-settings-fit-mode-text");
+  const fillEl = document.getElementById("load-settings-fit-fill");
+  const progressEl = document.getElementById("load-settings-fit-progress");
+  const subtextEl = document.getElementById("load-settings-fit-subtext");
+  const previewErrRow = document.getElementById("load-settings-preview-error-row");
   if (!fit || typeof fit !== "object") return;
+
+  if (fitCard) fitCard.classList.remove("is-unavailable");
+  if (previewErrRow) previewErrRow.classList.add("hidden");
 
   const fitMode = String(fit.fit_mode || "CPU_RAM_ONLY").toUpperCase();
   const vramTotalMb = Number(fit.vram_total_mb || fit.vram_free_mb || 0);
@@ -44242,21 +44452,9 @@ function _renderLoadSettingsFitBar(fit) {
     pct = Math.max(0, Math.min(100, Math.round((ramUsedGb / effRamGb) * 100)));
   }
 
-  let statusClass = "fit-ok";
-  let statusLabel = fitMode;
-  if (fitMode === "LOW_HEADROOM_WARN" || fitMode === "INVALID_GGUF") {
-    statusClass = "fit-danger";
-    statusLabel = `${fitMode} (Spillover / Low Headroom)`;
-  } else if (spillRisk) {
-    statusClass = "fit-warn";
-    statusLabel = `${fitMode} (Spillover Risk)`;
-  } else if (fitMode === "GPU_FULL") {
-    statusClass = "fit-ok";
-    statusLabel = "GPU_FULL (Safe Headroom)";
-  } else {
-    statusClass = "fit-warn";
-    statusLabel = fitMode;
-  }
+  const formatted = formatLoadSettingsFitMode(fitMode, spillRisk);
+  const statusClass = formatted.statusClass;
+  const statusLabel = formatted.label;
 
   if (vramTextEl) {
     vramTextEl.textContent = vramTotalGb > 0
@@ -44330,16 +44528,20 @@ function _applyLoadConfigResponseToDrawer(data) {
   if (data.fit) _renderLoadSettingsFitBar(data.fit);
 }
 
-function _scheduleLoadSettingsFitPreview() {
-  if (!_modelLoadDrawerState.modelName) return;
+function _scheduleLoadSettingsFitPreview(immediate = false) {
+  if (!_modelLoadDrawerState.modelName || _modelLoadDrawerState.status !== "ready") return;
   if (_modelLoadDrawerState.previewTimer) {
     clearTimeout(_modelLoadDrawerState.previewTimer);
+    _modelLoadDrawerState.previewTimer = null;
   }
-  _modelLoadDrawerState.previewTimer = setTimeout(async () => {
+  const runPreview = async () => {
+    _modelLoadDrawerState.previewTimer = null;
+    if (!_modelLoadDrawerState.modelName || _modelLoadDrawerState.status !== "ready") return;
     const seq = ++_modelLoadDrawerState.previewSeq;
+    const targetModel = _modelLoadDrawerState.modelName;
     const payload = _collectLoadSettingsPayload();
     const qs = new URLSearchParams({
-      model: _modelLoadDrawerState.modelName,
+      model: targetModel,
       ctx_size: String(payload.ctx_size),
       n_gpu_layers: String(payload.n_gpu_layers),
       kv_cache_k: payload.kv_cache_k,
@@ -44347,12 +44549,30 @@ function _scheduleLoadSettingsFitPreview() {
       flash_attention: payload.flash_attention ? "1" : "0",
       offload_kv_cache_to_gpu: payload.offload_kv_cache_to_gpu ? "1" : "0",
     });
-    const res = await fetchBridgeJson(`/api/models/load_config?${qs.toString()}`);
-    if (seq !== _modelLoadDrawerState.previewSeq) return;
-    if (res.ok && res.data && res.data.fit) {
-      _renderLoadSettingsFitBar(res.data.fit);
+    let res = null;
+    try {
+      res = await fetchBridgeJson(`/api/models/load_config?${qs.toString()}`);
+    } catch (err) {
+      res = { ok: false, data: { error: err && err.message ? err.message : "Network error" } };
     }
-  }, 120);
+    if (
+      seq !== _modelLoadDrawerState.previewSeq ||
+      _modelLoadDrawerState.status !== "ready" ||
+      _modelLoadDrawerState.modelName !== targetModel
+    ) {
+      return;
+    }
+    if (res && res.ok && res.data && res.data.fit) {
+      _renderLoadSettingsFitBar(res.data.fit);
+    } else {
+      _renderLoadSettingsPreviewUnavailable((res && res.data && res.data.error) || "");
+    }
+  };
+  if (immediate) {
+    void runPreview();
+  } else {
+    _modelLoadDrawerState.previewTimer = setTimeout(runPreview, 120);
+  }
 }
 
 function _initModelLoadSettingsDrawer() {
@@ -44364,14 +44584,32 @@ function _initModelLoadSettingsDrawer() {
     closeBtn.addEventListener("click", () => closeModelLoadSettingsDrawer());
   }
 
+  const retryLoadBtn = document.getElementById("btn-load-settings-retry");
+  if (retryLoadBtn) {
+    retryLoadBtn.addEventListener("click", () => {
+      if (_modelLoadDrawerState.modelName) {
+        void openModelLoadSettingsDrawer(_modelLoadDrawerState.modelName);
+      }
+    });
+  }
+
+  const retryPreviewBtn = document.getElementById("btn-load-settings-preview-retry");
+  if (retryPreviewBtn) {
+    retryPreviewBtn.addEventListener("click", () => {
+      _scheduleLoadSettingsFitPreview(true);
+    });
+  }
+
   const ctxSlider = document.getElementById("load-settings-ctx-slider");
   const ctxInput = document.getElementById("load-settings-ctx-input");
   if (ctxSlider && ctxInput) {
     ctxSlider.addEventListener("input", () => {
+      if (_modelLoadDrawerState.status !== "ready") return;
       ctxInput.value = ctxSlider.value;
       _scheduleLoadSettingsFitPreview();
     });
     ctxInput.addEventListener("input", () => {
+      if (_modelLoadDrawerState.status !== "ready") return;
       const v = parseInt(ctxInput.value, 10);
       if (Number.isFinite(v)) {
         ctxSlider.value = String(Math.max(512, Math.min(_modelLoadDrawerState.nativeCtx, v)));
@@ -44384,6 +44622,7 @@ function _initModelLoadSettingsDrawer() {
   const nglReadout = document.getElementById("load-settings-ngl-readout");
   if (nglSlider) {
     nglSlider.addEventListener("input", () => {
+      if (_modelLoadDrawerState.status !== "ready") return;
       if (nglReadout) {
         nglReadout.textContent = `${nglSlider.value} / ${_modelLoadDrawerState.totalLayers} layers`;
       }
@@ -44400,6 +44639,7 @@ function _initModelLoadSettingsDrawer() {
     const sw = document.getElementById(id);
     if (!sw) return;
     sw.addEventListener("click", () => {
+      if (_modelLoadDrawerState.status !== "ready" || sw.disabled) return;
       const next = sw.getAttribute("aria-checked") !== "true";
       sw.setAttribute("aria-checked", next ? "true" : "false");
       if (id !== "load-settings-auto-evict") {
@@ -44412,6 +44652,7 @@ function _initModelLoadSettingsDrawer() {
   const ttlCustom = document.getElementById("load-settings-idle-ttl-custom");
   if (ttlSel && ttlCustom) {
     ttlSel.addEventListener("change", () => {
+      if (_modelLoadDrawerState.status !== "ready") return;
       if (ttlSel.value === "custom") {
         ttlCustom.classList.remove("hidden");
         ttlCustom.focus();
@@ -44424,68 +44665,84 @@ function _initModelLoadSettingsDrawer() {
   const resetBtn = document.getElementById("btn-load-settings-reset");
   if (resetBtn) {
     resetBtn.addEventListener("click", async () => {
-      if (!_modelLoadDrawerState.modelName) return;
+      if (!_modelLoadDrawerState.modelName || _modelLoadDrawerState.status !== "ready") return;
+      const targetModel = _modelLoadDrawerState.modelName;
       resetBtn.disabled = true;
+      _setLoadSettingsReloadNotice("");
       try {
         const res = await fetchBridgeJson("/api/models/load_config", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model: _modelLoadDrawerState.modelName, reset: true }),
+          body: JSON.stringify({ model: targetModel, reset: true }),
         });
+        if (_modelLoadDrawerState.modelName !== targetModel) return;
         if (res.ok && res.data && res.data.success) {
           _applyLoadConfigResponseToDrawer(res.data);
           if (typeof refreshHardwareFitCache === "function") {
             await refreshHardwareFitCache({ force: true });
           }
-          showToast(`Reset load settings for ${_modelLoadDrawerState.modelName} to Auto profile.`, "success");
+          showToast(`Reset load settings for ${targetModel} to Auto profile.`, "success");
         } else {
           showToast((res.data && res.data.error) || "Failed to reset load settings.", "error");
         }
       } finally {
-        resetBtn.disabled = false;
+        if (_modelLoadDrawerState.status === "ready") {
+          resetBtn.disabled = false;
+        }
       }
     });
   }
 
   const saveHandler = async (loadNow) => {
-    if (!_modelLoadDrawerState.modelName) return;
+    if (!_modelLoadDrawerState.modelName || _modelLoadDrawerState.status !== "ready") return;
+    const targetModel = _modelLoadDrawerState.modelName;
     const btn = document.getElementById(loadNow ? "btn-load-settings-save-load" : "btn-load-settings-save");
     const origText = btn ? btn.textContent : "";
     if (btn) {
       btn.disabled = true;
       btn.textContent = loadNow ? "Loading..." : "Saving...";
     }
+    _setLoadSettingsReloadNotice("");
     try {
       const cfg = _collectLoadSettingsPayload();
       const res = await fetchBridgeJson("/api/models/load_config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: _modelLoadDrawerState.modelName,
+          model: targetModel,
           config: cfg,
           load_now: Boolean(loadNow),
         }),
       });
+      if (_modelLoadDrawerState.modelName !== targetModel) return;
       if (res.ok && res.data && res.data.success) {
         _applyLoadConfigResponseToDrawer(res.data);
         if (typeof refreshHardwareFitCache === "function") {
           await refreshHardwareFitCache({ force: true });
         }
-        if (loadNow && typeof loadInstalledModels === "function") {
+        if (loadNow && res.data.reloading === true && typeof loadInstalledModels === "function") {
           await loadInstalledModels();
         }
-        showToast(
-          loadNow
-            ? `Saved settings & reloading ${_modelLoadDrawerState.modelName}...`
-            : `Saved load settings for ${_modelLoadDrawerState.modelName}.`,
-          "success"
-        );
+        if (loadNow) {
+          if (res.data.reloading === true) {
+            _setLoadSettingsReloadNotice("");
+            showToast(`Saved settings & reloading ${targetModel}...`, "success");
+          } else {
+            const reason = String(res.data.reload_reason || "Model reload did not start.").trim();
+            const noticeMsg = `Settings saved. Model reload did not start: ${reason}`;
+            _setLoadSettingsReloadNotice(noticeMsg);
+            showToast(noticeMsg, "warning");
+          }
+        } else {
+          _setLoadSettingsReloadNotice("");
+          showToast(`Saved load settings for ${targetModel}.`, "success");
+        }
       } else {
         showToast((res.data && res.data.error) || "Failed to save load settings.", "error");
       }
     } finally {
       if (btn) {
-        btn.disabled = false;
+        btn.disabled = _modelLoadDrawerState.status !== "ready";
         btn.textContent = origText;
       }
     }
@@ -44513,8 +44770,16 @@ async function openModelLoadSettingsDrawer(modelName) {
   const drawer = document.getElementById("model-load-settings-drawer");
   if (!drawer) return;
 
+  const targetModel = String(modelName);
+  const seq = ++_modelLoadDrawerState.loadSeq;
+  _modelLoadDrawerState.previewSeq += 1;
+  if (_modelLoadDrawerState.previewTimer) {
+    clearTimeout(_modelLoadDrawerState.previewTimer);
+    _modelLoadDrawerState.previewTimer = null;
+  }
+
   _modelLoadDrawerState.lastTriggerEl = document.activeElement;
-  _modelLoadDrawerState.modelName = String(modelName);
+  _modelLoadDrawerState.modelName = targetModel;
 
   // Coordinate with other right-hand drawers so only one interactive drawer is open
   if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
@@ -44527,27 +44792,47 @@ async function openModelLoadSettingsDrawer(modelName) {
   }
 
   const nameEl = document.getElementById("load-settings-model-name");
-  if (nameEl) nameEl.textContent = String(modelName);
+  if (nameEl) nameEl.textContent = targetModel;
+
+  _resetLoadSettingsDrawerInputs();
+  _setLoadSettingsDrawerState("loading");
 
   drawer.classList.remove("hidden");
   drawer.setAttribute("aria-hidden", "false");
 
-  const res = await fetchBridgeJson(
-    `/api/models/load_config?model=${encodeURIComponent(String(modelName))}`
-  );
-  if (res.ok && res.data && res.data.success) {
-    _applyLoadConfigResponseToDrawer(res.data);
-  } else {
-    showToast((res.data && res.data.error) || "Unable to load model settings.", "error");
-  }
-
   const closeBtn = document.getElementById("btn-close-load-settings-drawer");
   if (closeBtn) closeBtn.focus();
+
+  let res = null;
+  try {
+    res = await fetchBridgeJson(
+      `/api/models/load_config?model=${encodeURIComponent(targetModel)}`
+    );
+  } catch (err) {
+    res = { ok: false, data: { error: err && err.message ? err.message : "Unable to load model settings." } };
+  }
+  if (seq !== _modelLoadDrawerState.loadSeq) return;
+
+  if (res && res.ok && res.data && res.data.success) {
+    _applyLoadConfigResponseToDrawer(res.data);
+    _setLoadSettingsDrawerState("ready");
+  } else {
+    const errMsg = (res && res.data && res.data.error) || "Unable to load model settings.";
+    _setLoadSettingsDrawerState("error", errMsg);
+    showToast(errMsg, "error");
+  }
 }
 
 function closeModelLoadSettingsDrawer(opts = {}) {
   const drawer = document.getElementById("model-load-settings-drawer");
   if (!drawer) return;
+  _modelLoadDrawerState.loadSeq += 1;
+  _modelLoadDrawerState.previewSeq += 1;
+  if (_modelLoadDrawerState.previewTimer) {
+    clearTimeout(_modelLoadDrawerState.previewTimer);
+    _modelLoadDrawerState.previewTimer = null;
+  }
+  _modelLoadDrawerState.status = "idle";
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
   if (
