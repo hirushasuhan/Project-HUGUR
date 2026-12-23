@@ -427,6 +427,16 @@
               <div class="chat-history-list" id="chat-history-list">
                 <!-- Dynamically populated chat sessions -->
               </div>
+              <div class="chat-history-footer">
+                <button type="button" class="btn-open-archived-chats" id="btn-open-archived-chats" title="Manage Archived Chats" aria-label="Manage Archived Chats">
+                  <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <polyline points="21 8 21 21 3 21 3 8"></polyline>
+                    <rect x="1" y="3" width="22" height="5" rx="1"></rect>
+                    <line x1="10" y1="12" x2="14" y2="12"></line>
+                  </svg>
+                  <span>Archived Chats (<span id="archived-chats-count">0</span>)</span>
+                </button>
+              </div>
             </aside>
 
             <!-- Main Chat Container -->
@@ -4946,6 +4956,58 @@
           <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-chat-import-modal">Cancel</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-confirm-chat-import" disabled>Import Chats</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Archived Chats Modal -->
+  <div id="archived-chats-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="archived-chats-modal-title">
+    <div class="modal-card archived-chats-modal-card">
+      <div class="modal-header flex-between archived-chats-modal-header">
+        <div class="archived-chats-header-copy">
+          <h3 class="modal-title" id="archived-chats-modal-title">Archived Chats</h3>
+          <p class="archived-chats-subtitle" id="archived-chats-subtitle">0 archived conversations &middot; Hidden from active sidebar</p>
+        </div>
+        <button type="button" class="btn-close-modal" id="btn-close-archived-chats-modal" title="Close" aria-label="Close Archived Chats modal">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="archived-chats-toolbar">
+        <div class="archived-chats-toolbar-left">
+          <div class="archived-chats-search-wrap">
+            <svg class="archived-chats-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              type="text"
+              id="archived-chats-search"
+              class="archived-chats-search-input"
+              placeholder="Search archived chats..."
+              aria-label="Search archived chats"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+          <div class="archived-chats-sort-wrap">
+            <label for="archived-chats-sort" class="sr-only">Sort archived chats</label>
+            <select id="archived-chats-sort" class="archived-chats-sort-select" aria-label="Sort archived chats">
+              <option value="archivedAt_desc">Sorted by: Archived Date</option>
+              <option value="title_asc">Sorted by: Title (A-Z)</option>
+            </select>
+          </div>
+        </div>
+        <div class="archived-chats-toolbar-actions">
+          <button type="button" class="btn btn-secondary btn-sm archived-chats-toolbar-btn" id="btn-export-archived-chats">Export Archived</button>
+          <button type="button" class="btn btn-secondary btn-sm archived-chats-toolbar-btn" id="btn-unarchive-all-chats">Unarchive All</button>
+        </div>
+      </div>
+      <div class="modal-body archived-chats-modal-body">
+        <div class="archived-chats-list" id="archived-chats-list" role="list" aria-label="Archived conversations"></div>
+      </div>
+      <div class="modal-footer flex-between archived-chats-modal-footer">
+        <span class="archived-chats-footer-note">Archived chats keep all messages and attachments locally.</span>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-done-archived-chats-modal">Done</button>
       </div>
     </div>
   </div>

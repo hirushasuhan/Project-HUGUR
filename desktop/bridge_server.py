@@ -3522,10 +3522,21 @@ class ChatJobManager:
             "title": "Conversation",
             "createdAt": ts_iso,
             "updatedAt": ts_iso,
+            "archived": False,
+            "archivedAt": None,
             "messages": [],
         }
         if isinstance(existing_data, dict):
             data.update(existing_data)
+        data["archived"] = bool(data.get("archived", False))
+        raw_archived_at = data.get("archivedAt")
+        data["archivedAt"] = (
+            str(raw_archived_at)
+            if data["archived"]
+            and isinstance(raw_archived_at, str)
+            and raw_archived_at.strip()
+            else None
+        )
 
         existing_msgs = (
             data.get("messages") if isinstance(data.get("messages"), list) else []
@@ -3600,6 +3611,27 @@ class ChatJobManager:
                 data["pinned"] = bool(meta_overrides["pinned"])
             if "titleEdited" in meta_overrides:
                 data["titleEdited"] = bool(meta_overrides["titleEdited"])
+            if "archived" in meta_overrides:
+                is_archived = bool(meta_overrides["archived"])
+                data["archived"] = is_archived
+                if is_archived:
+                    raw_at = meta_overrides.get("archivedAt")
+                    data["archivedAt"] = (
+                        str(raw_at)
+                        if isinstance(raw_at, str) and raw_at.strip()
+                        else (data.get("archivedAt") or ts_iso)
+                    )
+                else:
+                    data["archivedAt"] = None
+            elif "archivedAt" in meta_overrides:
+                raw_at = meta_overrides.get("archivedAt")
+                data["archivedAt"] = (
+                    str(raw_at)
+                    if data.get("archived")
+                    and isinstance(raw_at, str)
+                    and raw_at.strip()
+                    else None
+                )
         else:
             data["updatedAt"] = ts_iso
 
@@ -4409,6 +4441,17 @@ class ChatJobManager:
                     )
 
             if not wal_path.is_file():
+                if isinstance(existing_data, dict):
+                    normalized = dict(existing_data)
+                    is_arch = bool(normalized.get("archived", False))
+                    normalized["archived"] = is_arch
+                    raw_at = normalized.get("archivedAt")
+                    normalized["archivedAt"] = (
+                        str(raw_at)
+                        if is_arch and isinstance(raw_at, str) and raw_at.strip()
+                        else None
+                    )
+                    return normalized
                 return existing_data
 
             dag = self.load_or_migrate_session_dag(clean_sid)
@@ -4427,6 +4470,156 @@ class ChatJobManager:
                 turn_records=flat_records,
                 meta_overrides=flat_meta,
             )
+
+    def cancel_session_jobs(self, session_id: str) -> int:
+        """Cancels any active/queued generation jobs belonging to `session_id`."""
+        clean_sid = self._validate_session_id(session_id)
+        matching_task_ids: List[str] = []
+        with self.lock:
+            for tid, job in self.jobs.items():
+                if not isinstance(job, dict):
+                    continue
+                job_sid = str(job.get("session_id") or "").strip()
+                if not job_sid:
+                    continue
+                try:
+                    clean_job_sid = self._validate_session_id(job_sid)
+                except ValueError:
+                    continue
+                if clean_job_sid == clean_sid and job.get("status") not in (
+                    "completed",
+                    "error",
+                    "aborted",
+                ):
+                    matching_task_ids.append(tid)
+        cancelled = 0
+        for tid in matching_task_ids:
+            if self.cancel_job(tid):
+                cancelled += 1
+        return cancelled
+
+    def _list_session_ids_on_disk(self) -> List[str]:
+        """Lists unique session IDs backed by flat JSON or WAL files in `sessions_dir`."""
+        seen: set[str] = set()
+        if not self.sessions_dir.is_dir():
+            return []
+        for f in self.sessions_dir.glob("*.json"):
+            if f.name.endswith("_dag.json") or f.name.startswith("."):
+                continue
+            if f.stem:
+                seen.add(f.stem)
+        for wf in self.sessions_dir.glob("*_dag.wal.jsonl"):
+            if wf.name.startswith("."):
+                continue
+            sid = wf.name[: -len("_dag.wal.jsonl")]
+            if sid:
+                seen.add(sid)
+        return sorted(seen)
+
+    def set_session_archived(
+        self,
+        session_id: str,
+        *,
+        archived: Optional[bool] = None,
+        now_iso: Optional[str] = None,
+    ) -> Optional[Tuple[Dict[str, Any], int]]:
+        """Sets or toggles archive metadata on a flat session JSON without deleting messages/attachments."""
+        clean_sid = self._validate_session_id(session_id)
+        ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.get_session_lock(clean_sid):
+            base = self.sessions_dir.resolve()
+            flat_path = (base / f"{clean_sid}.json").resolve()
+            wal_path = (base / f"{clean_sid}_dag.wal.jsonl").resolve()
+            dag_path = (base / f"{clean_sid}_dag.json").resolve()
+            if (
+                not flat_path.is_relative_to(base)
+                or not wal_path.is_relative_to(base)
+                or not dag_path.is_relative_to(base)
+            ):
+                raise ValueError("Invalid session_id.")
+            if (
+                not flat_path.is_file()
+                and not wal_path.is_file()
+                and not dag_path.is_file()
+            ):
+                return None
+
+            loaded = self.load_flat_session(clean_sid)
+            if not isinstance(loaded, dict):
+                dag = self.load_or_migrate_session_dag(clean_sid)
+                loaded = self._build_flat_session_payload(
+                    clean_sid, dag, now_iso=ts_iso
+                )
+
+            current_archived = bool(loaded.get("archived", False))
+            target_archived = (
+                (not current_archived) if archived is None else bool(archived)
+            )
+            cancelled_jobs = 0
+            if target_archived:
+                cancelled_jobs = self.cancel_session_jobs(clean_sid)
+
+            updated = dict(loaded)
+            updated["archived"] = target_archived
+            if target_archived:
+                existing_at = updated.get("archivedAt")
+                updated["archivedAt"] = (
+                    str(existing_at)
+                    if current_archived
+                    and isinstance(existing_at, str)
+                    and existing_at.strip()
+                    else ts_iso
+                )
+            else:
+                updated["archivedAt"] = None
+
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            self._atomic_write_json(flat_path, updated)
+            self.invalidate_session_cache(clean_sid)
+            return updated, cancelled_jobs
+
+    def archive_all_sessions(self, *, now_iso: Optional[str] = None) -> Tuple[int, int]:
+        """Archives every non-archived session on disk, cancelling active jobs first."""
+        ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        archived_count = 0
+        cancelled_total = 0
+        for sid in self._list_session_ids_on_disk():
+            try:
+                loaded = self.load_flat_session(sid)
+                if not isinstance(loaded, dict) or bool(loaded.get("archived", False)):
+                    continue
+                res = self.set_session_archived(sid, archived=True, now_iso=ts_iso)
+                if res is not None:
+                    archived_count += 1
+                    cancelled_total += res[1]
+            except Exception:
+                _log.debug(
+                    "ChatJobManager.archive_all_sessions skipped session %s",
+                    sid,
+                    exc_info=True,
+                )
+        return archived_count, cancelled_total
+
+    def unarchive_all_sessions(self) -> int:
+        """Restores every archived session on disk back to active status."""
+        unarchived_count = 0
+        for sid in self._list_session_ids_on_disk():
+            try:
+                loaded = self.load_flat_session(sid)
+                if not isinstance(loaded, dict) or not bool(
+                    loaded.get("archived", False)
+                ):
+                    continue
+                res = self.set_session_archived(sid, archived=False)
+                if res is not None:
+                    unarchived_count += 1
+            except Exception:
+                _log.debug(
+                    "ChatJobManager.unarchive_all_sessions skipped session %s",
+                    sid,
+                    exc_info=True,
+                )
+        return unarchived_count
 
     def save_compare_user_turn(
         self,
@@ -6457,6 +6650,8 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
         mode="workspace", param_names=("project_path",)
     ),
     ("POST", "/api/sessions/import"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/sessions/archive-all"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/sessions/unarchive-all"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/presets"): _WORKSPACE_FREE_POLICY,
 }
 
@@ -18349,6 +18544,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 }
             )
         elif path == "/api/sessions":
+            status_filter = (
+                (query_params.get("status", ["active"])[0] or "active").strip().lower()
+            )
+            if status_filter not in ("active", "archived", "all"):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Invalid status parameter. Must be 'active', 'archived', or 'all'.",
+                    },
+                    status=400,
+                )
+                return
             sess_mtimes: Dict[str, float] = {}
             for f in _chat_job_manager.sessions_dir.glob("*.json"):
                 if f.name.endswith("_dag.json") or f.name.startswith("."):
@@ -18385,6 +18592,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 try:
                     loaded = _chat_job_manager.load_flat_session(sid)
                     if isinstance(loaded, dict):
+                        is_arch = bool(loaded.get("archived", False))
+                        if status_filter == "active" and is_arch:
+                            continue
+                        if status_filter == "archived" and not is_arch:
+                            continue
                         sess_list.append(loaded)
                 except Exception:
                     _log.debug(
@@ -18616,6 +18828,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return None, None, None
         if len(raw_parts) == 4 and raw_parts[3] == "dag":
             return session_id, "dag", None
+        if len(raw_parts) == 4 and raw_parts[3] == "archive":
+            return session_id, "archive", None
         if (
             len(raw_parts) == 5
             and raw_parts[3] == "branches"
@@ -18670,6 +18884,95 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             _log.exception("Failed to import chat sessions")
             self._send_json(
                 {"success": False, "error": f"Failed to import sessions: {exc}"},
+                status=500,
+            )
+
+    def _handle_session_archive(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "archive":
+            self._send_json(
+                {"success": False, "error": "Invalid session archive route or ID."},
+                status=400,
+            )
+            return
+        if body is not None and not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Request body must be a JSON object."},
+                status=400,
+            )
+            return
+        target_archived: Optional[bool] = None
+        if isinstance(body, dict) and "archived" in body:
+            if not isinstance(body["archived"], bool):
+                self._send_json(
+                    {"success": False, "error": "Field 'archived' must be a boolean."},
+                    status=400,
+                )
+                return
+            target_archived = body["archived"]
+        try:
+            res = _chat_job_manager.set_session_archived(
+                session_id, archived=target_archived
+            )
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            _log.exception("Failed to update session archive state")
+            self._send_json(
+                {
+                    "success": False,
+                    "error": f"Failed to update session archive state: {exc}",
+                },
+                status=500,
+            )
+            return
+        if res is None:
+            self._send_json(
+                {"success": False, "error": "Session not found."}, status=404
+            )
+            return
+        updated, cancelled_jobs = res
+        self._send_json(
+            {
+                "success": True,
+                "session": updated,
+                "archived": bool(updated.get("archived", False)),
+                "archivedAt": updated.get("archivedAt"),
+                "cancelled_jobs": cancelled_jobs,
+            }
+        )
+
+    def _handle_sessions_archive_all(self) -> None:
+        try:
+            archived_count, cancelled_jobs = _chat_job_manager.archive_all_sessions()
+            self._send_json(
+                {
+                    "success": True,
+                    "archived_count": archived_count,
+                    "cancelled_jobs": cancelled_jobs,
+                }
+            )
+        except Exception as exc:
+            _log.exception("Failed to archive all sessions")
+            self._send_json(
+                {"success": False, "error": f"Failed to archive all sessions: {exc}"},
+                status=500,
+            )
+
+    def _handle_sessions_unarchive_all(self) -> None:
+        try:
+            unarchived_count = _chat_job_manager.unarchive_all_sessions()
+            self._send_json(
+                {
+                    "success": True,
+                    "unarchived_count": unarchived_count,
+                }
+            )
+        except Exception as exc:
+            _log.exception("Failed to unarchive all sessions")
+            self._send_json(
+                {"success": False, "error": f"Failed to unarchive all sessions: {exc}"},
                 status=500,
             )
 
@@ -22567,6 +22870,12 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_tools_extract_file(body)
         elif path == "/api/sessions/import":
             self._handle_session_import(body)
+        elif path == "/api/sessions/archive-all":
+            self._handle_sessions_archive_all()
+        elif path == "/api/sessions/unarchive-all":
+            self._handle_sessions_unarchive_all()
+        elif path.startswith("/api/sessions/") and path.endswith("/archive"):
+            self._handle_session_archive(path, body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/switch"):
             self._handle_session_branch_switch(path, body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/fork"):

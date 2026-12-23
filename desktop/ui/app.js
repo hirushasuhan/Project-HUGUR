@@ -2349,8 +2349,13 @@ function evictToastEntry(entry) {
   entry.toast.remove();
 }
 
-function showToast(message, type = "info", title = "", duration = null) {
+function showToast(message, type = "info", title = "", duration = null, options = null) {
   const isAlert = type === "error" || type === "warning";
+  const toastOpts = options && typeof options === "object" ? options : null;
+  const actionLabel =
+    toastOpts && typeof toastOpts.actionLabel === "string" ? toastOpts.actionLabel.trim() : "";
+  const onAction =
+    toastOpts && typeof toastOpts.onAction === "function" ? toastOpts.onAction : null;
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
@@ -2397,7 +2402,9 @@ function showToast(message, type = "info", title = "", duration = null) {
                   type === "error" ? SVG_ICONS.alert :
                   type === "warning" ? SVG_ICONS.alert : SVG_ICONS.info;
 
-  const key = `${type}|${resolvedTitle}|${resolvedMessage}`;
+  const key = actionLabel && onAction
+    ? `${type}|${resolvedTitle}|${resolvedMessage}|${actionLabel}|${Date.now()}`
+    : `${type}|${resolvedTitle}|${resolvedMessage}`;
 
   const existing = activeToasts.get(key);
   if (existing && !existing.dismissed && existing.toast.isConnected) {
@@ -2434,12 +2441,17 @@ function showToast(message, type = "info", title = "", duration = null) {
     toast.setAttribute("aria-atomic", "true");
   }
 
+  const actionHtml = actionLabel && onAction
+    ? `<button type="button" class="toast-action-btn">${escapeHtml(actionLabel)}</button>`
+    : "";
+
   toast.innerHTML = `
     <div class="toast-icon" aria-hidden="true">${iconSvg}</div>
     <div class="toast-body">
       <div class="toast-title">${escapeHtml(resolvedTitle)}</div>
       <div class="toast-msg">${escapeHtml(resolvedMessage)}</div>
     </div>
+    ${actionHtml}
     ${renderAccessibleIconButtonHtml({
       label: "Dismiss notification",
       title: "Dismiss",
@@ -2511,6 +2523,18 @@ function showToast(message, type = "info", title = "", duration = null) {
     entry.remainingMs = delay;
     entry.startTimer(delay);
   };
+
+  const actionBtn = toast.querySelector(".toast-action-btn");
+  if (actionBtn && onAction) {
+    actionBtn.addEventListener("click", () => {
+      entry.dismiss();
+      try {
+        onAction();
+      } catch (err) {
+        console.warn("Toast action callback failed:", err);
+      }
+    });
+  }
 
   const closeBtn = toast.querySelector(".toast-close");
   if (closeBtn) {
@@ -7940,6 +7964,16 @@ const chatHistoryStore = (() => {
       session && typeof session.folderId === "string" && session.folderId.trim()
         ? session.folderId.trim()
         : null;
+    const isArchived = Boolean(session && session.archived);
+    const archivedAt =
+      isArchived && session && typeof session.archivedAt === "string" && session.archivedAt.trim()
+        ? session.archivedAt.trim()
+        : null;
+    const messageCount = Array.isArray(session?.messages)
+      ? session.messages.length
+      : (typeof session?.messageCount === "number" && Number.isFinite(session.messageCount)
+          ? session.messageCount
+          : null);
     const meta = {
       id: session.id,
       title: session.title || "New Conversation",
@@ -7947,6 +7981,9 @@ const chatHistoryStore = (() => {
       updatedAt: session.updatedAt || session.createdAt || new Date().toISOString(),
       pinned: Boolean(session.pinned),
       titleEdited: Boolean(session.titleEdited),
+      archived: isArchived,
+      archivedAt,
+      messageCount,
       searchText,
       searchIndexed,
       folderId,
@@ -9161,18 +9198,28 @@ function initChatHistory() {
     bindChatHistoryTreeKeyboardNav();
   }
 
+  if (typeof initArchivedChatsModal === "function") {
+    initArchivedChatsModal();
+  }
+
   btnClearAllHistory?.addEventListener("click", async () => {
     await ensureChatHistoryReady();
-    const ok = await showPaiConfirm({
+    const choice = await showPaiConfirm({
       title: "Clear Conversation History",
       badge: "Destructive",
       badgeTone: "danger",
-      message: "Are you sure you want to clear all saved conversation history?",
+      message: "Permanently delete all saved conversation history, or archive all active chats to keep messages and attachments locally.",
       confirmText: "Clear History",
+      confirmResult: "clear",
+      secondaryText: "Archive All",
+      secondaryResult: "archive",
       cancelText: "Keep",
+      cancelResult: false,
       danger: true,
     });
-    if (ok) {
+    if (choice === "archive") {
+      await archiveAllChatSessions();
+    } else if (choice === "clear" || choice === true) {
       await clearAllChatSessions();
     }
   });
@@ -9219,17 +9266,23 @@ function initChatHistory() {
     } else if (!chatSessions || chatSessions.length === 0) {
       createNewChatSession(false, { ephemeral: false });
     } else {
-      const targetSession = chatSessions.find(s => s.id === savedActiveId) || chatSessions[0];
-      activeSessionId = targetSession.id;
-      try {
-        localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
-      } catch (_) {}
-      renderChatHistorySidebar();
-      await ensureSessionMessagesLoaded(targetSession);
-      if (activeSessionId === targetSession.id) {
-        loadSessionMessages(targetSession);
-        if (typeof restoreChatDraftForSession === "function") {
-          restoreChatDraftForSession(activeSessionId);
+      const activePool = chatSessions.filter((s) => s && !s.ephemeral && !s.archived);
+      const savedMatch = chatSessions.find((s) => s && s.id === savedActiveId && !s.archived);
+      const targetSession = savedMatch || activePool[0] || null;
+      if (!targetSession) {
+        createNewChatSession(false, { ephemeral: false });
+      } else {
+        activeSessionId = targetSession.id;
+        try {
+          localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
+        } catch (_) {}
+        renderChatHistorySidebar();
+        await ensureSessionMessagesLoaded(targetSession);
+        if (activeSessionId === targetSession.id) {
+          loadSessionMessages(targetSession);
+          if (typeof restoreChatDraftForSession === "function") {
+            restoreChatDraftForSession(activeSessionId);
+          }
         }
       }
     }
@@ -10446,6 +10499,9 @@ function createNewChatSession(render = true) {
     updatedAt: new Date().toISOString(),
     pinned: false,
     titleEdited: false,
+    archived: false,
+    archivedAt: null,
+    messageCount: 0,
     searchText: "",
     searchIndexed: true,
     ephemeral: isEphemeral,
@@ -10983,8 +11039,9 @@ async function deleteChatSession(id, e) {
     }).catch(() => {});
   }
   if (activeSessionId === id) {
-    if (chatSessions.length > 0) {
-      const nextSession = chatSessions[0];
+    const remainingActive = chatSessions.filter((s) => s && !s.ephemeral && !s.archived);
+    if (remainingActive.length > 0) {
+      const nextSession = remainingActive[0];
       activeSessionId = nextSession.id;
       try {
         localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
@@ -11005,6 +11062,12 @@ async function deleteChatSession(id, e) {
     }
   }
   renderChatHistorySidebar();
+  if (typeof renderArchivedChatsModal === "function") {
+    const archModal = document.getElementById("archived-chats-modal");
+    if (archModal && !archModal.classList.contains("hidden")) {
+      renderArchivedChatsModal();
+    }
+  }
   showToast("Conversation deleted", "info");
 }
 
@@ -11034,7 +11097,537 @@ async function clearAllChatSessions() {
     body: JSON.stringify({ clear_all: true, confirm: true }),
   }).catch(() => {});
   createNewChatSession();
+  if (typeof renderArchivedChatsModal === "function") {
+    const archModal = document.getElementById("archived-chats-modal");
+    if (archModal && !archModal.classList.contains("hidden")) {
+      renderArchivedChatsModal();
+    }
+  }
   showToast("All chat history cleared", "info");
+}
+
+// =========================================================================
+// Non-Destructive Chat Archiving & Archived Chats Modal
+// =========================================================================
+let archivedChatsSearchQuery = "";
+let archivedChatsSortMode = "archivedAt_desc";
+let archivedChatsModalBound = false;
+
+function getArchivedChatSessions() {
+  if (!Array.isArray(chatSessions)) return [];
+  return chatSessions.filter((s) => s && !s.ephemeral && Boolean(s.archived));
+}
+
+function updateArchivedChatsCountBadge() {
+  const countEl = document.getElementById("archived-chats-count");
+  const archivedCount = getArchivedChatSessions().length;
+  if (countEl) {
+    countEl.textContent = String(archivedCount);
+  }
+  const btn = document.getElementById("btn-open-archived-chats");
+  if (btn) {
+    btn.setAttribute(
+      "aria-label",
+      `Manage Archived Chats (${archivedCount} archived)`
+    );
+  }
+}
+
+function formatRelativeArchiveTime(isoString) {
+  if (!isoString) return "Archived";
+  const parsed = Date.parse(isoString);
+  if (!Number.isFinite(parsed)) return "Archived";
+  const diffSec = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
+  if (diffSec < 60) return "Archived just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Archived ${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `Archived ${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays === 1) return "Archived 1 day ago";
+  if (diffDays < 7) return `Archived ${diffDays} days ago`;
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffWeeks === 1) return "Archived 1 week ago";
+  if (diffWeeks < 5) return `Archived ${diffWeeks} weeks ago`;
+  const diffMonths = Math.floor(diffDays / 30);
+  if (diffMonths === 1) return "Archived 1 month ago";
+  return `Archived ${diffMonths} months ago`;
+}
+
+async function archiveChatSession(id, e) {
+  e?.stopPropagation();
+  await ensureChatHistoryReady();
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
+  if (!session) return;
+  if (session.ephemeral) {
+    showToast("Temporary chats cannot be archived.", "info");
+    return;
+  }
+  if (session.archived) {
+    showToast("Conversation is already archived.", "info");
+    return;
+  }
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
+    editingSessionId = null;
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      editingSessionReturnSelector = null;
+    }
+  }
+  if (typeof stopChatGenerationForSession === "function" && isSessionGenerating(id)) {
+    stopChatGenerationForSession(id, { silentToast: true });
+  }
+  const nowIso = new Date().toISOString();
+  session.archived = true;
+  session.archivedAt = nowIso;
+  await saveChatSessions(id, { immediate: true });
+
+  fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ archived: true }),
+  }).catch(() => {});
+
+  if (activeSessionId === id) {
+    const remainingActive = chatSessions.filter((s) => s && !s.ephemeral && !s.archived);
+    if (remainingActive.length > 0) {
+      const nextSession = remainingActive[0];
+      activeSessionId = nextSession.id;
+      try {
+        localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
+      } catch (_) {}
+      if (typeof syncPresetFromSession === "function") {
+        syncPresetFromSession(nextSession);
+      }
+      if (typeof restoreChatDraftForSession === "function") {
+        restoreChatDraftForSession(activeSessionId);
+      }
+      await ensureSessionMessagesLoaded(nextSession);
+      if (activeSessionId === nextSession.id) {
+        loadSessionMessages(nextSession);
+      }
+    } else {
+      activeSessionId = null;
+      createNewChatSession(false);
+    }
+  }
+
+  renderChatHistorySidebar();
+  const archModal = document.getElementById("archived-chats-modal");
+  if (archModal && !archModal.classList.contains("hidden")) {
+    renderArchivedChatsModal();
+  }
+
+  const label = session.title || "Conversation";
+  showToast(`Archived "${label}"`, "info", "Conversation Archived", 6000, {
+    actionLabel: "Undo",
+    onAction: () => {
+      unarchiveChatSession(id, null, { silentToast: false });
+    },
+  });
+}
+
+async function unarchiveChatSession(id, e, options = {}) {
+  e?.stopPropagation();
+  await ensureChatHistoryReady();
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
+  if (!session || !session.archived) return;
+  session.archived = false;
+  session.archivedAt = null;
+  await saveChatSessions(id, { immediate: true });
+
+  fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ archived: false }),
+  }).catch(() => {});
+
+  renderChatHistorySidebar();
+  const archModal = document.getElementById("archived-chats-modal");
+  if (archModal && !archModal.classList.contains("hidden")) {
+    renderArchivedChatsModal();
+  }
+  if (!options || !options.silentToast) {
+    showToast(`Restored "${session.title || "Conversation"}"`, "success");
+  }
+}
+
+async function archiveAllChatSessions() {
+  await ensureChatHistoryReady();
+  const targets = Array.isArray(chatSessions)
+    ? chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
+    : [];
+  if (targets.length === 0) {
+    showToast("No active conversations to archive.", "info");
+    return;
+  }
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  if (typeof editingSessionId !== "undefined") {
+    editingSessionId = null;
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      editingSessionReturnSelector = null;
+    }
+  }
+  const nowIso = new Date().toISOString();
+  const archivedIds = [];
+  for (const s of targets) {
+    if (typeof stopChatGenerationForSession === "function" && isSessionGenerating(s.id)) {
+      stopChatGenerationForSession(s.id, { silentToast: true });
+    }
+    s.archived = true;
+    s.archivedAt = nowIso;
+    archivedIds.push(s.id);
+    chatHistoryStore.markDirty(s.id);
+  }
+  await chatHistoryStore.flushDirty();
+
+  fetch(`${API_BASE}/api/sessions/archive-all`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  }).catch(() => {});
+
+  activeSessionId = null;
+  createNewChatSession(false);
+  renderChatHistorySidebar();
+  const archModal = document.getElementById("archived-chats-modal");
+  if (archModal && !archModal.classList.contains("hidden")) {
+    renderArchivedChatsModal();
+  }
+  showToast(
+    `Archived ${archivedIds.length} conversation${archivedIds.length === 1 ? "" : "s"}`,
+    "info",
+    "Archived All Chats",
+    6000,
+    {
+      actionLabel: "Undo",
+      onAction: async () => {
+        for (const sid of archivedIds) {
+          const item = chatSessions.find((s) => s && s.id === sid);
+          if (item && item.archived) {
+            item.archived = false;
+            item.archivedAt = null;
+            chatHistoryStore.markDirty(sid);
+          }
+        }
+        await chatHistoryStore.flushDirty();
+        fetch(`${API_BASE}/api/sessions/unarchive-all`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        }).catch(() => {});
+        renderChatHistorySidebar();
+        const modalEl = document.getElementById("archived-chats-modal");
+        if (modalEl && !modalEl.classList.contains("hidden")) {
+          renderArchivedChatsModal();
+        }
+        showToast("Restored archived conversations", "success");
+      },
+    }
+  );
+}
+
+async function unarchiveAllChatSessions() {
+  await ensureChatHistoryReady();
+  const targets = getArchivedChatSessions();
+  if (targets.length === 0) {
+    showToast("No archived conversations to restore.", "info");
+    return;
+  }
+  for (const s of targets) {
+    s.archived = false;
+    s.archivedAt = null;
+    chatHistoryStore.markDirty(s.id);
+  }
+  await chatHistoryStore.flushDirty();
+
+  fetch(`${API_BASE}/api/sessions/unarchive-all`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  }).catch(() => {});
+
+  renderChatHistorySidebar();
+  const archModal = document.getElementById("archived-chats-modal");
+  if (archModal && !archModal.classList.contains("hidden")) {
+    renderArchivedChatsModal();
+  }
+  showToast(
+    `Restored ${targets.length} archived conversation${targets.length === 1 ? "" : "s"}`,
+    "success"
+  );
+}
+
+async function exportArchivedChatSessions() {
+  await ensureChatHistoryReady();
+  const archivedSessions = getArchivedChatSessions();
+  if (archivedSessions.length === 0) {
+    showToast("No archived conversations to export.", "info");
+    return;
+  }
+  await Promise.all(archivedSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = sanitizeExportFilename(`hugur-archived-chats-${dateTag}`, "hugur-archived-chats") + ".json";
+  const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const jsonText = formatAllSessionsAsJson(archivedSessions, foldersArg);
+  triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
+  showToast(
+    `Exported ${archivedSessions.length} archived conversation${archivedSessions.length === 1 ? "" : "s"} as JSON`,
+    "success"
+  );
+}
+
+function renderArchivedChatsModal() {
+  const listEl = document.getElementById("archived-chats-list");
+  const subtitleEl = document.getElementById("archived-chats-subtitle");
+  const btnExportAll = document.getElementById("btn-export-archived-chats");
+  const btnUnarchiveAll = document.getElementById("btn-unarchive-all-chats");
+  if (!listEl) return;
+
+  const archivedAll = getArchivedChatSessions();
+  const totalCount = archivedAll.length;
+  if (subtitleEl) {
+    subtitleEl.textContent = `${totalCount} archived conversation${totalCount === 1 ? "" : "s"} \u00b7 Hidden from active sidebar`;
+  }
+  if (btnExportAll) btnExportAll.disabled = totalCount === 0;
+  if (btnUnarchiveAll) btnUnarchiveAll.disabled = totalCount === 0;
+
+  const query = String(archivedChatsSearchQuery || "").trim();
+  if (
+    query &&
+    typeof chatHistoryStore !== "undefined" &&
+    typeof chatHistoryStore.needsSearchBackfill === "function" &&
+    chatHistoryStore.needsSearchBackfill(archivedAll)
+  ) {
+    chatHistoryStore.ensureSearchIndexBackfill(() => {
+      const modalEl = document.getElementById("archived-chats-modal");
+      if (modalEl && !modalEl.classList.contains("hidden")) {
+        renderArchivedChatsModal();
+      }
+    });
+  }
+
+  let filtered = archivedAll.slice();
+  if (query) {
+    filtered = filtered.filter((s) =>
+      typeof matchesChatSearch === "function"
+        ? matchesChatSearch(s, query)
+        : String(s.title || "").toLowerCase().includes(query.toLowerCase())
+    );
+  }
+
+  if (archivedChatsSortMode === "title_asc") {
+    filtered.sort((a, b) =>
+      String(a.title || "New Conversation").localeCompare(
+        String(b.title || "New Conversation"),
+        undefined,
+        { sensitivity: "base" }
+      )
+    );
+  } else {
+    filtered.sort((a, b) => {
+      const ta = Date.parse(a.archivedAt || a.updatedAt || a.createdAt || "") || 0;
+      const tb = Date.parse(b.archivedAt || b.updatedAt || b.createdAt || "") || 0;
+      return tb - ta;
+    });
+  }
+
+  listEl.innerHTML = "";
+  if (totalCount === 0) {
+    const empty = document.createElement("div");
+    empty.className = "archived-chats-empty";
+    empty.textContent = "No archived conversations yet.";
+    listEl.appendChild(empty);
+    return;
+  }
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "archived-chats-empty";
+    empty.textContent = "No archived conversations match your search.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  filtered.forEach((session) => {
+    const row = document.createElement("div");
+    row.className = "archived-chat-row";
+    row.setAttribute("role", "listitem");
+    row.dataset.sessionId = session.id;
+
+    const titleText = session.title || "New Conversation";
+    const relTime = formatRelativeArchiveTime(session.archivedAt || session.updatedAt);
+    const msgCount = Array.isArray(session.messages)
+      ? session.messages.length
+      : (typeof session.messageCount === "number" && Number.isFinite(session.messageCount)
+          ? session.messageCount
+          : null);
+    const metaText = msgCount !== null
+      ? `${relTime} \u00b7 ${msgCount} message${msgCount === 1 ? "" : "s"}`
+      : relTime;
+    const snippetText = query && typeof getChatSearchSnippet === "function"
+      ? getChatSearchSnippet(session, query, 88)
+      : "";
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "archived-chat-open-btn";
+    openBtn.setAttribute("aria-label", `Open archived conversation: ${titleText}`);
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "archived-chat-title";
+    titleSpan.textContent = titleText;
+    openBtn.appendChild(titleSpan);
+
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "archived-chat-meta";
+    metaSpan.textContent = metaText;
+    openBtn.appendChild(metaSpan);
+
+    if (snippetText) {
+      const snipSpan = document.createElement("span");
+      snipSpan.className = "archived-chat-snippet";
+      snipSpan.textContent = snippetText;
+      openBtn.appendChild(snipSpan);
+    }
+
+    openBtn.addEventListener("click", async () => {
+      closeArchivedChatsModal({ skipRestoreFocus: true });
+      switchTab("chat");
+      await switchChatSession(session.id);
+      chatInput?.focus();
+    });
+
+    const actions = document.createElement("div");
+    actions.className = "archived-chat-actions";
+
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "btn-archived-restore";
+    restoreBtn.textContent = "Restore";
+    restoreBtn.setAttribute("aria-label", `Restore conversation: ${titleText}`);
+    restoreBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      unarchiveChatSession(session.id, ev);
+    });
+
+    const exportBtn = document.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "btn-archived-icon btn-archived-export";
+    exportBtn.title = "Export as JSON";
+    exportBtn.setAttribute("aria-label", `Export archived conversation as JSON: ${titleText}`);
+    exportBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`;
+    exportBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      exportChatSession(session.id, "json");
+    });
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "btn-archived-icon btn-archived-delete";
+    deleteBtn.title = "Delete permanently";
+    deleteBtn.setAttribute("aria-label", `Delete archived conversation permanently: ${titleText}`);
+    deleteBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
+    deleteBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const confirmed = await showPaiConfirm({
+        title: "Delete Archived Conversation",
+        badge: "Destructive",
+        badgeTone: "danger",
+        message: `Permanently delete "${titleText}" and its attachments? This cannot be undone.`,
+        confirmText: "Delete",
+        cancelText: "Cancel",
+        danger: true,
+      });
+      if (confirmed) {
+        await deleteChatSession(session.id);
+      }
+    });
+
+    actions.appendChild(restoreBtn);
+    actions.appendChild(exportBtn);
+    actions.appendChild(deleteBtn);
+
+    row.appendChild(openBtn);
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  });
+}
+
+async function openArchivedChatsModal() {
+  await ensureChatHistoryReady();
+  const modal = document.getElementById("archived-chats-modal");
+  if (!modal) return;
+  if (typeof closeCommandPalette === "function") {
+    closeCommandPalette({ skipRestoreFocus: true });
+  }
+  const searchInput = document.getElementById("archived-chats-search");
+  const sortSelect = document.getElementById("archived-chats-sort");
+  archivedChatsSearchQuery = "";
+  if (searchInput) searchInput.value = "";
+  if (sortSelect) sortSelect.value = archivedChatsSortMode;
+  renderArchivedChatsModal();
+  modal.classList.remove("hidden");
+  setTimeout(() => {
+    searchInput?.focus();
+  }, 15);
+}
+
+function closeArchivedChatsModal(options = {}) {
+  const modal = document.getElementById("archived-chats-modal");
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
+  modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
+}
+
+function initArchivedChatsModal() {
+  if (archivedChatsModalBound) return;
+  archivedChatsModalBound = true;
+
+  const openBtn = document.getElementById("btn-open-archived-chats");
+  const modal = document.getElementById("archived-chats-modal");
+  const closeBtn = document.getElementById("btn-close-archived-chats-modal");
+  const doneBtn = document.getElementById("btn-done-archived-chats-modal");
+  const searchInput = document.getElementById("archived-chats-search");
+  const sortSelect = document.getElementById("archived-chats-sort");
+  const exportBtn = document.getElementById("btn-export-archived-chats");
+  const unarchiveAllBtn = document.getElementById("btn-unarchive-all-chats");
+
+  openBtn?.addEventListener("click", () => {
+    openArchivedChatsModal();
+  });
+  closeBtn?.addEventListener("click", () => {
+    closeArchivedChatsModal();
+  });
+  doneBtn?.addEventListener("click", () => {
+    closeArchivedChatsModal();
+  });
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      closeArchivedChatsModal();
+    }
+  });
+  searchInput?.addEventListener("input", () => {
+    archivedChatsSearchQuery = searchInput.value || "";
+    renderArchivedChatsModal();
+  });
+  sortSelect?.addEventListener("change", () => {
+    archivedChatsSortMode = sortSelect.value || "archivedAt_desc";
+    renderArchivedChatsModal();
+  });
+  exportBtn?.addEventListener("click", () => {
+    exportArchivedChatSessions();
+  });
+  unarchiveAllBtn?.addEventListener("click", async () => {
+    await unarchiveAllChatSessions();
+  });
 }
 
 function sanitizeAttachmentForStorage(att, includeThumbnail = true) {
@@ -11743,6 +12336,8 @@ function formatSessionAsJson(session) {
     updatedAt: session.updatedAt || null,
     pinned: Boolean(session.pinned),
     titleEdited: Boolean(session.titleEdited),
+    archived: Boolean(session.archived),
+    archivedAt: session.archived ? (session.archivedAt || null) : null,
     folderId:
       session && typeof session.folderId === "string" && session.folderId.trim()
         ? session.folderId.trim()
@@ -14162,6 +14757,13 @@ function createChatHistoryItemElement(session, searchQuery = "") {
             <line x1="12" y1="15" x2="12" y2="3"></line>
           </svg>
         </button>
+        <button type="button" class="btn-session-action btn-archive-session" title="Archive conversation" aria-label="Archive conversation: ${safeTitle}">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polyline points="21 8 21 21 3 21 3 8"></polyline>
+            <rect x="1" y="3" width="22" height="5" rx="1"></rect>
+            <line x1="10" y1="12" x2="14" y2="12"></line>
+          </svg>
+        </button>
         ${renderAccessibleIconButtonHtml({
           label: `Delete conversation: ${sessionTitle}`,
           title: "Delete conversation",
@@ -14218,6 +14820,9 @@ function createChatHistoryItemElement(session, searchQuery = "") {
     e.stopPropagation();
     openRowExportMenu(session.id, btnExport, item);
   });
+
+  const btnArchive = item.querySelector(".btn-archive-session");
+  btnArchive?.addEventListener("click", (e) => archiveChatSession(session.id, e));
 
   const btnDel = item.querySelector(".btn-delete-session");
   btnDel?.addEventListener("click", (e) => deleteChatSession(session.id, e));
@@ -14445,7 +15050,12 @@ function renderChatHistorySidebar(options = {}) {
 
   const foldersList =
     typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
-  const sessionsList = Array.isArray(chatSessions) ? chatSessions.filter((s) => s && !s.ephemeral) : [];
+  const sessionsList = Array.isArray(chatSessions)
+    ? chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
+    : [];
+  if (typeof updateArchivedChatsCountBadge === "function") {
+    updateArchivedChatsCountBadge();
+  }
 
   if (sessionsList.length === 0 && foldersList.length === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No saved conversations</div>`;
@@ -15960,13 +16570,16 @@ function finalizeAbortedChatJob(jobInfo, payload = {}) {
   renderChatHistorySidebar();
 }
 
-function stopCurrentChatGeneration() {
+function stopChatGenerationForSession(sessionId, options = {}) {
+  const targetId = sessionId || activeSessionId;
   const sessionJobs = Array.from(activeChatJobs.values()).filter(
-    (j) => j.targetSessionId === activeSessionId
+    (j) => j.targetSessionId === targetId
   );
   if (sessionJobs.length === 0) {
-    syncSendButtonForActiveSession();
-    return;
+    if (targetId === activeSessionId) {
+      syncSendButtonForActiveSession();
+    }
+    return false;
   }
 
   let stoppedCompare = false;
@@ -15997,10 +16610,17 @@ function stopCurrentChatGeneration() {
     finalizeAbortedChatJob(activeJob);
   });
 
-  showToast(
-    stoppedCompare ? "Stopped all active compare generations" : "Generation stopped for this conversation",
-    "info"
-  );
+  if (!options || !options.silentToast) {
+    showToast(
+      stoppedCompare ? "Stopped all active compare generations" : "Generation stopped for this conversation",
+      "info"
+    );
+  }
+  return true;
+}
+
+function stopCurrentChatGeneration() {
+  stopChatGenerationForSession(activeSessionId, { silentToast: false });
 }
 
 function continueFromPartialResponse(partialText, originalPrompt = "") {
@@ -42983,6 +43603,34 @@ function buildCommandPaletteGroups(rawQuery) {
       },
     },
     {
+      id: "action:archive-current-chat",
+      label: "Archive Current Chat",
+      keywords: "archive hide conversation current thread chat",
+      run: async () => {
+        switchTab("chat");
+        if (activeSessionId) {
+          await archiveChatSession(activeSessionId);
+        }
+      },
+    },
+    {
+      id: "action:archive-all-chats",
+      label: "Archive All Chats",
+      keywords: "archive all bulk hide declutter sidebar chats",
+      run: async () => {
+        switchTab("chat");
+        await archiveAllChatSessions();
+      },
+    },
+    {
+      id: "action:manage-archived-chats",
+      label: "Manage Archived Chats",
+      keywords: "archived chats modal restore unarchive search history",
+      run: () => {
+        openArchivedChatsModal();
+      },
+    },
+    {
       id: "action:shortcuts",
       label: "Keyboard Shortcuts",
       shortcut: "Ctrl+/",
@@ -43024,7 +43672,7 @@ function buildCommandPaletteGroups(rawQuery) {
 
   // 2. SAVED CHATS
   const sessionItems = (chatSessions || [])
-    .filter((s) => s && !s.ephemeral)
+    .filter((s) => s && !s.ephemeral && !s.archived)
     .filter((s) => {
       if (!q) return true;
       if (matches(s.title || "New Conversation", getChatDraft(s.id))) return true;
