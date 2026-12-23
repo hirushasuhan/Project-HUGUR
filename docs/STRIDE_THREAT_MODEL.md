@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — In-Place Chat Continuation Turn Tampering, Overlapping Writes & Selection Quote Injection (B1)
+
+- **Spoofing:** No new authentication surface is added; `POST /api/chat/submit` with `continue_turn_id` retains loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
+- **Tampering:** Crafted `continue_turn_id` values with path-traversal tokens (`..`, `/`, `\`, `\x00`) or length > 128 are rejected with HTTP `400`, unknown turns return HTTP `404`, non-assistant turns return HTTP `400`, and in-place appends execute under `_chat_job_manager.get_session_lock(session_id)` via `dag.edit_turn_in_place` without inserting synthetic user turns. Highlighted message text quoted through `#msg-selection-popover` (`Ask`/`Explain`) or `#desktop-context-menu` (`Quote in Chat`/`Explain Selection`) is formatted as plain-text markdown blockquotes (`> line`) and assigned to `#chat-input.value` without HTML parsing or `innerHTML` sinks.
+- **Repudiation:** Inference `finish_reason` (`"length"`, `"stop"`, `"tool_calls"`) is propagated in `/api/chat/submit` completion payloads and `inference_telemetry`, and truncated responses surface an explicit `Truncated at token limit` status indicator beside `.btn-continue-msg`.
+- **Information disclosure:** Continuation prompts use a bounded tail excerpt (last 1,600 chars) of the existing assistant turn already persisted in the active session DAG; no new external egress or cross-session data paths are introduced.
+- **Denial of service:** `ChatJobManager.has_active_job_for_session()` rejects overlapping continuation submits on an already-generating session with HTTP `409 Conflict`, and the Studio UI disables `.btn-continue-msg` while a session job is active and clamps `#msg-selection-popover` inside viewport bounds.
+- **Elevation of privilege:** No new HTTP routes or workspace/tool permissions are added; `POST /api/chat/submit` retains existing `WorkspaceRoutePolicy(mode="workspace")` and air-gap enforcement.
+
+Residual: any local caller already holding `X-PAI-Token` can invoke `POST /api/chat/submit` with `continue_turn_id` on an existing assistant turn within the same session (`B1`). Verified by `tests/test_chat_continuation_and_popover.py` and `tests/test_desktop_context_menu_a11y.py`.
 
 ## 4. Feature-Change Sync Protocol
 
