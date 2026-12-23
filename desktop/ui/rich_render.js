@@ -132,6 +132,132 @@
     }
   }
 
+  const _MERMAID_DIAGRAM_LABELS = Object.freeze({
+    flowchart: "Mermaid flowchart diagram",
+    "flowchart-v2": "Mermaid flowchart diagram",
+    "flowchart-elk": "Mermaid flowchart diagram",
+    graph: "Mermaid flowchart diagram",
+    sequence: "Mermaid sequence diagram",
+    sequencediagram: "Mermaid sequence diagram",
+    class: "Mermaid class diagram",
+    classdiagram: "Mermaid class diagram",
+    "classdiagram-v2": "Mermaid class diagram",
+    state: "Mermaid state diagram",
+    statediagram: "Mermaid state diagram",
+    "statediagram-v2": "Mermaid state diagram",
+    er: "Mermaid entity-relationship diagram",
+    erdiagram: "Mermaid entity-relationship diagram",
+    gantt: "Mermaid Gantt diagram",
+    pie: "Mermaid pie chart diagram",
+    journey: "Mermaid user journey diagram",
+    gitgraph: "Mermaid git graph diagram",
+    mindmap: "Mermaid mindmap diagram",
+    timeline: "Mermaid timeline diagram",
+    quadrantchart: "Mermaid quadrant chart diagram",
+    xychart: "Mermaid XY chart diagram",
+    "xychart-beta": "Mermaid XY chart diagram",
+    sankey: "Mermaid Sankey diagram",
+    "sankey-beta": "Mermaid Sankey diagram",
+    block: "Mermaid block diagram",
+    "block-beta": "Mermaid block diagram",
+    c4context: "Mermaid C4 diagram",
+    c4container: "Mermaid C4 diagram",
+    c4component: "Mermaid C4 diagram",
+    c4dynamic: "Mermaid C4 diagram",
+    c4deployment: "Mermaid C4 diagram",
+  });
+
+  function _normalizeMermaidLabel(raw) {
+    const cleaned = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!cleaned) return "";
+    return cleaned.length > 160 ? `${cleaned.slice(0, 157)}...` : cleaned;
+  }
+
+  function _labelFromDiagramTypeToken(token) {
+    const normalized = String(token || "").trim().toLowerCase();
+    if (!normalized) return "";
+    if (_MERMAID_DIAGRAM_LABELS[normalized]) {
+      return _MERMAID_DIAGRAM_LABELS[normalized];
+    }
+    const simplified = normalized.replace(/[-_]+/g, " ").trim();
+    if (!simplified) return "";
+    if (simplified.includes("diagram")) {
+      return _normalizeMermaidLabel(`Mermaid ${simplified}`);
+    }
+    return _normalizeMermaidLabel(`Mermaid ${simplified} diagram`);
+  }
+
+  function _extractMermaidAccTitle(source) {
+    const lines = String(source || "").split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("%%")) continue;
+      const match = trimmed.match(/^accTitle\s*:\s*(.+)$/i);
+      if (match && match[1]) {
+        const title = _normalizeMermaidLabel(match[1]);
+        if (title) return title;
+      }
+    }
+    return "";
+  }
+
+  function _extractMermaidKeyword(source) {
+    const withoutDirectives = String(source || "").replace(/%%\{[\s\S]*?\}%%/g, "");
+    const lines = withoutDirectives.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("%%")) continue;
+      if (/^acc(Title|Descr)\b/i.test(trimmed)) continue;
+      const match = trimmed.match(/^([A-Za-z][A-Za-z0-9_-]*)/);
+      if (match && match[1]) {
+        return match[1];
+      }
+    }
+    return "";
+  }
+
+  function _ensureMermaidSvgAccessibleName(targetEl, source) {
+    if (!targetEl || typeof targetEl.querySelector !== "function") return;
+    const svgEl = targetEl.querySelector("svg");
+    if (!svgEl) return;
+
+    const existingAriaLabel = _normalizeMermaidLabel(svgEl.getAttribute("aria-label"));
+    const existingTitleEl = svgEl.querySelector("title");
+    const existingTitleText = existingTitleEl
+      ? _normalizeMermaidLabel(existingTitleEl.textContent)
+      : "";
+
+    let derivedLabel = existingAriaLabel || existingTitleText;
+    if (!derivedLabel) {
+      const accTitle = _extractMermaidAccTitle(source);
+      const roleDesc = _normalizeMermaidLabel(svgEl.getAttribute("aria-roledescription"));
+      const keyword = _extractMermaidKeyword(source);
+      derivedLabel =
+        accTitle ||
+        _labelFromDiagramTypeToken(roleDesc) ||
+        _labelFromDiagramTypeToken(keyword) ||
+        "Mermaid diagram";
+    }
+
+    if (!existingTitleEl) {
+      const titleEl =
+        typeof document.createElementNS === "function"
+          ? document.createElementNS("http://www.w3.org/2000/svg", "title")
+          : document.createElement("title");
+      titleEl.textContent = derivedLabel;
+      svgEl.insertBefore(titleEl, svgEl.firstChild || null);
+    } else if (!existingTitleText) {
+      existingTitleEl.textContent = derivedLabel;
+    }
+
+    if (!existingAriaLabel) {
+      svgEl.setAttribute("aria-label", existingTitleText || derivedLabel);
+    }
+    if (!svgEl.getAttribute("role")) {
+      svgEl.setAttribute("role", "img");
+    }
+  }
+
   async function _hydrateMermaidWrapper(wrapperEl, forceTheme) {
     if (!wrapperEl || typeof document === "undefined") return false;
     if (wrapperEl.getAttribute("data-mermaid-streaming") === "true") return false;
@@ -161,6 +287,7 @@
         throw new Error("Empty Mermaid SVG output");
       }
       targetEl.innerHTML = svgMarkup;
+      _ensureMermaidSvgAccessibleName(targetEl, source);
       if (rendered && typeof rendered.bindFunctions === "function") {
         try {
           rendered.bindFunctions(targetEl);

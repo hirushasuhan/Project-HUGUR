@@ -98,7 +98,7 @@
       if (displayMode) {
         return `<div class="hugur-math hugur-math-display a11y-scroll-region" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-label="Math equation (click to copy LaTeX)" title="Click to copy LaTeX">${rendered}</div>`;
       }
-      return `<span class="hugur-math hugur-math-inline" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" title="Click to copy LaTeX">${rendered}</span>`;
+      return `<span class="hugur-math hugur-math-inline" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-label="Math equation (click to copy LaTeX)" title="Click to copy LaTeX">${rendered}</span>`;
     } catch (_) {
       return null;
     }

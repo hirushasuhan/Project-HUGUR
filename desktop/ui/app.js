@@ -18858,7 +18858,7 @@ function renderVersionSwitcherHtml(sessionMsgRef) {
 
 function bindVersionSwitcherActions(body, botMsgId, sessionMsgRef) {
   if (!body || !sessionMsgRef || !Array.isArray(sessionMsgRef.versions) || sessionMsgRef.versions.length <= 1) return;
-  const switchTo = (delta) => {
+  const switchTo = (delta, triggerSelector) => {
     const total = sessionMsgRef.versions.length;
     const cur = Number.isInteger(sessionMsgRef.activeVersionIndex) ? sessionMsgRef.activeVersionIndex : (total - 1);
     const next = cur + delta;
@@ -18869,11 +18869,34 @@ function bindVersionSwitcherActions(body, botMsgId, sessionMsgRef) {
     const curSes = chatSessions.find(s => s.id === activeSessionId);
     if (curSes) rebuildChatHistoryFromSession(curSes);
     renderAssistantSessionRecord(botMsgId, sessionMsgRef, { preserveScroll: true });
+    const updatedMsgEl = typeof document !== "undefined" ? document.getElementById(botMsgId) : null;
+    if (updatedMsgEl) {
+      const preferredSel = triggerSelector || (delta < 0 ? ".btn-version-prev" : ".btn-version-next");
+      const fallbackSel = preferredSel === ".btn-version-prev" ? ".btn-version-next" : ".btn-version-prev";
+      const preferredBtn = updatedMsgEl.querySelector(preferredSel);
+      const fallbackBtn = updatedMsgEl.querySelector(fallbackSel);
+      const focusTarget =
+        preferredBtn && !preferredBtn.disabled
+          ? preferredBtn
+          : fallbackBtn && !fallbackBtn.disabled
+            ? fallbackBtn
+            : null;
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        focusTarget.focus();
+      }
+    }
+    if (
+      typeof window !== "undefined" &&
+      window.HugurA11y &&
+      typeof window.HugurA11y.announceStatus === "function"
+    ) {
+      window.HugurA11y.announceStatus(`Showing version ${next + 1} of ${total}`, { force: true });
+    }
   };
   const btnPrev = body.querySelector(".btn-version-prev");
   const btnNext = body.querySelector(".btn-version-next");
-  if (btnPrev) btnPrev.addEventListener("click", () => switchTo(-1));
-  if (btnNext) btnNext.addEventListener("click", () => switchTo(1));
+  if (btnPrev) btnPrev.addEventListener("click", () => switchTo(-1, ".btn-version-prev"));
+  if (btnNext) btnNext.addEventListener("click", () => switchTo(1, ".btn-version-next"));
 }
 
 let composerContextBarEventsBound = false;
@@ -38053,6 +38076,27 @@ document.addEventListener("click", (e) => {
   const createFirstFileBtn = e.target.closest("[data-action='create-first-file']");
   if (createFirstFileBtn) {
     if (btnNewFile) btnNewFile.click();
+  }
+});
+
+// Delegated keyboard activation for role="button" KaTeX copy controls (WCAG 2.2 SC 2.1.1)
+document.addEventListener("keydown", (e) => {
+  if (!e || !e.target || typeof e.target.closest !== "function") return;
+  const isEnter = e.key === "Enter";
+  const isSpace = e.key === " " || e.key === "Spacebar";
+  if (!isEnter && !isSpace) return;
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  const mathEl = e.target.closest("[data-action='copy-latex']");
+  if (!mathEl) return;
+  if (isSpace) {
+    e.preventDefault();
+  }
+  if (
+    typeof window !== "undefined" &&
+    window.HugurRichRender &&
+    typeof window.HugurRichRender.handleActionClick === "function"
+  ) {
+    window.HugurRichRender.handleActionClick(mathEl, copyToClipboard);
   }
 });
 
