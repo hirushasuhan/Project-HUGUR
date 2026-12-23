@@ -807,7 +807,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.pr_body is not None:
         pr_body = args.pr_body
-    elif pr_body is None and os.environ.get("PR_BODY") is not None:
+    elif not pr_body and os.environ.get("PR_BODY"):
         pr_body = os.environ.get("PR_BODY")
 
     if args.pr_labels is not None:

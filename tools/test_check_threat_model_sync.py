@@ -378,6 +378,28 @@ class TestExemptions(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("placeholder", out)
 
+    def test_push_event_empty_pr_body_falls_back_to_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "push_event.json"
+            event_file.write_text(
+                json.dumps({"ref": "refs/heads/master"}), encoding="utf-8"
+            )
+            stdout_buf = io.StringIO()
+            saved = {k: os.environ.pop(k) for k in _CI_ENV_VARS if k in os.environ}
+            try:
+                os.environ["GITHUB_EVENT_PATH"] = str(event_file)
+                os.environ["PR_BODY"] = (
+                    "Threat-Model-Exempt: Release version metadata bump only."
+                )
+                with redirect_stdout(stdout_buf):
+                    code = ctms.main(["--changed-files", "desktop/ui/index.html"])
+            finally:
+                for k in _CI_ENV_VARS:
+                    os.environ.pop(k, None)
+                os.environ.update(saved)
+            self.assertEqual(code, 0, stdout_buf.getvalue())
+            self.assertIn("Release version metadata bump only.", stdout_buf.getvalue())
+
     def test_ambient_github_event_env_does_not_leak_into_cli_tests(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             event_file = Path(tmpdir) / "ambient_event.json"
