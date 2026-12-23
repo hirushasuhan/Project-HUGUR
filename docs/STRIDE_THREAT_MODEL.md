@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Unmanaged modal dialog focus escape, disabled-control activation, and invalid ARIA widget semantics (B1)
+
+- **Spoofing:** No new identity, authentication, or network boundary is introduced; modal dialogs and composite widgets operate strictly within the existing `B1` Studio WebView CSP (`script-src 'self'`) without inline event handlers or `eval`.
+- **Tampering:** Broadening `_modalA11yController` (`desktop/ui/app.js`) to match `[role="dialog"][aria-modal="true"]` alongside `.modal-backdrop` and `#chat-interactive-dock`, adding `modal-backdrop` to `#prompt-variables-modal`, and registering `#hub-import-drawer`, `#prompt-variables-modal`, and `#hugur-mcp-app-drawer` in `closeModalById` prevents keyboard focus from leaking to background controls while an active modal or drawer is open, reducing unintended background mutation or confirmation bypass.
+- **Repudiation:** `#prompt-vars-form` validation explicitly marks empty required inputs with `aria-invalid="true"` and `aria-describedby="prompt-vars-error"` (clearing both on user edit or valid submit), and `closePromptVariablesModal({ cancelled: true })` preserves the user's `#chat-input` draft even when restoring focus to a Prompts Drawer trigger button.
+- **Information disclosure:** No new data endpoints or persisted storage fields are exposed; `HugurKeyboardMenu.createRovingRadiogroupController` and `createRovingListboxController` (`desktop/ui/keyboard_menu_helper.js`) operate solely on existing DOM attributes (`tabindex`, `aria-checked`, `aria-selected`) and skip disabled or hidden controls (such as `#btn-mcp-secret-place-cursor` when cursor insertion is unavailable).
+- **Denial of service:** Removing duplicate Escape/Tab handlers on `#hub-import-drawer` and `#prompt-variables-modal`, guarding `agencyCatalogCache` in `renderPresetAgencyPickerList`, and wiring `#hub-import-drawer` tabs through `AriaTabController.createTablist` eliminates keyboard dead-ends, focus traps, and `ReferenceError` crashes in composite widgets; `<div id="hub-watch-folders-list" role="region">` and `<div id="hub-import-drawer" role="dialog">` satisfy WCAG 2.2 SC 4.1.2.
+- **Elevation of privilege:** No new backend permissions or bridge routes are added; disabled controls in `#mcp-secret-placement-group` remain skipped by keyboard navigation and gated by `_mcpSecretModalState.canInsert`.
+
+Residual: dialogs injected dynamically into the DOM after initial load without `.hidden` / `display: none` toggling or a matching `closeModalById` handler rely on fallback `.btn-close-modal` / `.hidden` dismissal on Escape (`B1`). Verified by `tests/test_desktop_widget_a11y_controllers.py`, `tests/test_desktop_modal_a11y.py`, `tests/test_desktop_context_menu_a11y.py`, and `tests/test_prompt_templates_ui.py`.
 
 ## 4. Feature-Change Sync Protocol
 

@@ -7627,7 +7627,7 @@ async function renderPresetAgencyPickerList(query = "") {
   const listEl = document.getElementById("preset-agency-picker-list");
   if (!listEl) return;
   let items = [];
-  if (typeof getFilteredAgencyAgents === "function" && Array.isArray(agencyCatalogCache) && agencyCatalogCache.length > 0) {
+  if (typeof getFilteredAgencyAgents === "function" && typeof agencyCatalogCache !== "undefined" && Array.isArray(agencyCatalogCache) && agencyCatalogCache.length > 0) {
     items = getFilteredAgencyAgents(query, "all", 25);
   } else {
     try {
@@ -7642,20 +7642,51 @@ async function renderPresetAgencyPickerList(query = "") {
     listEl.innerHTML = `<div class="preset-checklist-empty">No matching Agency roles found.</div>`;
     return;
   }
-  listEl.innerHTML = items.map((ag) => `
-    <button type="button" class="preset-agency-option" role="option" data-agency-id="${escapeHtml(ag.id)}">
+  listEl.innerHTML = items.map((ag, idx) => `
+    <button type="button" class="preset-agency-option" role="option" aria-selected="${idx === 0 ? "true" : "false"}" tabindex="${idx === 0 ? "0" : "-1"}" data-agency-id="${escapeHtml(ag.id)}">
       <span>${escapeHtml(ag.name)}</span>
       <span class="preset-agency-option-sub">@${escapeHtml(ag.short_alias || ag.id)} · ${escapeHtml(ag.division || "")}</span>
     </button>
   `).join("");
+  const setSelectedAgencyOption = (targetBtn) => {
+    listEl.querySelectorAll(".preset-agency-option").forEach((el) => {
+      el.setAttribute("aria-selected", el === targetBtn ? "true" : "false");
+    });
+  };
   listEl.querySelectorAll(".preset-agency-option").forEach((btn) => {
     btn.addEventListener("click", () => {
+      setSelectedAgencyOption(btn);
+      if (listEl._rovingListboxController) {
+        listEl._rovingListboxController.sync(btn);
+      }
       cloneAgencyRoleIntoPresetDrawer(btn.getAttribute("data-agency-id"), {
         switchToChat: false,
         fillInPlace: true,
       });
     });
   });
+  if (
+    !listEl._rovingListboxController &&
+    window.HugurKeyboardMenu &&
+    typeof window.HugurKeyboardMenu.createRovingListboxController === "function"
+  ) {
+    listEl._rovingListboxController = window.HugurKeyboardMenu.createRovingListboxController({
+      listbox: listEl,
+      optionSelector: ".preset-agency-option",
+      onSelect: (optEl) => {
+        setSelectedAgencyOption(optEl);
+      },
+      onActivate: (optEl) => {
+        setSelectedAgencyOption(optEl);
+        cloneAgencyRoleIntoPresetDrawer(optEl.getAttribute("data-agency-id"), {
+          switchToChat: false,
+          fillInPlace: true,
+        });
+      },
+    });
+  } else if (listEl._rovingListboxController) {
+    listEl._rovingListboxController.sync();
+  }
 }
 
 function initAssistantPresets() {
@@ -12459,6 +12490,9 @@ function renderChatImportModal() {
       btn.classList.toggle("is-active", active);
       btn.setAttribute("aria-checked", active ? "true" : "false");
     });
+    if (conflictGroup._rovingRadioController) {
+      conflictGroup._rovingRadioController.sync();
+    }
   }
 
   // Large file warning
@@ -12803,14 +12837,28 @@ function initChatImportUi() {
   }
 
   if (conflictGroup) {
-    conflictGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest(".chat-import-seg-btn");
+    const selectConflictMode = (btn) => {
       if (!btn) return;
       const mode = btn.getAttribute("data-conflict-mode");
       if (!mode || mode === chatImportState.conflictMode) return;
       applyConflictModeSelectionDefaults(mode);
       renderChatImportModal();
+    };
+    conflictGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest(".chat-import-seg-btn");
+      selectConflictMode(btn);
     });
+    if (
+      window.HugurKeyboardMenu &&
+      typeof window.HugurKeyboardMenu.createRovingRadiogroupController === "function"
+    ) {
+      conflictGroup._rovingRadioController =
+        window.HugurKeyboardMenu.createRovingRadiogroupController({
+          group: conflictGroup,
+          radioSelector: ".chat-import-seg-btn",
+          onSelect: (btn) => selectConflictMode(btn),
+        });
+    }
   }
 
   // Sidebar .json drag-and-drop support
@@ -26794,6 +26842,9 @@ function setupMcpForm() {
     mcpSecretPlaceholderCode.textContent = `\${VAULT:${clean}}`;
   };
 
+  const mcpSecretPlacementGroup = document.getElementById("mcp-secret-placement-group");
+  let mcpSecretPlacementRadioController = null;
+
   const setMcpSecretPlacement = (mode) => {
     const resolved = (mode === "cursor" && _mcpSecretModalState.canInsert) ? "cursor" : "copy";
     _mcpSecretModalState.placement = resolved;
@@ -26807,6 +26858,9 @@ function setupMcpForm() {
     }
     if (btnSaveMcpSecretModal) {
       btnSaveMcpSecretModal.textContent = resolved === "cursor" ? "Save & Insert" : "Save & Copy";
+    }
+    if (mcpSecretPlacementRadioController) {
+      mcpSecretPlacementRadioController.sync();
     }
   };
 
@@ -26894,6 +26948,22 @@ function setupMcpForm() {
   }
   if (btnMcpPlaceCopy) {
     btnMcpPlaceCopy.addEventListener("click", () => setMcpSecretPlacement("copy"));
+  }
+  if (
+    mcpSecretPlacementGroup &&
+    window.HugurKeyboardMenu &&
+    typeof window.HugurKeyboardMenu.createRovingRadiogroupController === "function"
+  ) {
+    mcpSecretPlacementRadioController =
+      window.HugurKeyboardMenu.createRovingRadiogroupController({
+        group: mcpSecretPlacementGroup,
+        radioSelector: ".mcp-secret-placement-btn",
+        onSelect: (btn) => {
+          const mode = btn.getAttribute("data-placement");
+          if (mode === "cursor" && !_mcpSecretModalState.canInsert) return;
+          if (mode) setMcpSecretPlacement(mode);
+        },
+      });
   }
   btnCloseMcpSecretModal?.addEventListener("click", () => closeMcpSecretModal());
   btnCancelMcpSecretModal?.addEventListener("click", () => closeMcpSecretModal());
@@ -27963,26 +28033,61 @@ function setupModels() {
   const watchFolderErrorBox = document.getElementById("hub-watch-folder-error");
   const btnSubmitWatchFolder = document.getElementById("btn-submit-watch-folder");
   let ggufInspectTimer = null;
-  let hubImportDrawerTriggerEl = null;
+  const hubImportModeToggle = hubImportDrawer
+    ? hubImportDrawer.querySelector(".hub-import-mode-toggle")
+    : null;
+
+  const updateHubImportFooterActions = (mode) => {
+    const isFolder = mode === "folder";
+    if (btnRegisterGguf) btnRegisterGguf.classList.toggle("hidden", isFolder);
+    if (btnSubmitWatchFolder) btnSubmitWatchFolder.classList.toggle("hidden", !isFolder);
+  };
+
+  const hubImportTabController =
+    hubImportModeToggle &&
+    typeof AriaTabController !== "undefined" &&
+    typeof AriaTabController.createTablist === "function"
+      ? AriaTabController.createTablist({
+          container: hubImportModeToggle,
+          tabSelector: ".hub-import-mode-btn",
+          idPrefix: "hub-import-mode",
+          getKey: (tab) => (tab.id === "tab-import-watch-folder" ? "folder" : "single"),
+          getPanel: (key) => (key === "folder" ? panelImportWatchFolder : panelImportSingleGguf),
+          onSelect: (key) => updateHubImportFooterActions(key),
+        })
+      : null;
 
   function switchHubImportMode(mode) {
-    const isFolder = mode === "folder";
+    const targetMode = mode === "folder" ? "folder" : "single";
+    if (hubImportTabController) {
+      hubImportTabController.activate(targetMode, { focus: false, notify: true });
+      return;
+    }
+    const isFolder = targetMode === "folder";
     if (tabImportSingleGguf) {
       tabImportSingleGguf.classList.toggle("active", !isFolder);
       tabImportSingleGguf.setAttribute("aria-selected", !isFolder ? "true" : "false");
+      tabImportSingleGguf.setAttribute("tabindex", !isFolder ? "0" : "-1");
     }
     if (tabImportWatchFolder) {
       tabImportWatchFolder.classList.toggle("active", isFolder);
       tabImportWatchFolder.setAttribute("aria-selected", isFolder ? "true" : "false");
+      tabImportWatchFolder.setAttribute("tabindex", isFolder ? "0" : "-1");
     }
     if (panelImportSingleGguf) panelImportSingleGguf.classList.toggle("hidden", isFolder);
     if (panelImportWatchFolder) panelImportWatchFolder.classList.toggle("hidden", !isFolder);
-    if (btnRegisterGguf) btnRegisterGguf.classList.toggle("hidden", isFolder);
-    if (btnSubmitWatchFolder) btnSubmitWatchFolder.classList.toggle("hidden", !isFolder);
+    updateHubImportFooterActions(targetMode);
   }
 
   function openHubImportDrawer(mode = "single", triggerEl = null) {
-    hubImportDrawerTriggerEl = triggerEl || document.activeElement;
+    if (
+      triggerEl &&
+      triggerEl !== document.activeElement &&
+      typeof triggerEl.focus === "function" &&
+      document.contains(triggerEl)
+    ) {
+      try { triggerEl.focus(); } catch (_) {}
+    }
     switchHubImportMode(mode);
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.remove("hidden");
     if (hubImportDrawer) {
@@ -27997,27 +28102,21 @@ function setupModels() {
   }
 
   function closeHubImportDrawer() {
-    if (hubImportDrawer) hubImportDrawer.classList.add("hidden");
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.add("hidden");
-    if (hubImportDrawerTriggerEl && typeof hubImportDrawerTriggerEl.focus === "function" && document.contains(hubImportDrawerTriggerEl)) {
-      hubImportDrawerTriggerEl.focus();
+    if (hubImportDrawer) {
+      if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+        _modalA11yController.closeModal(hubImportDrawer);
+      } else {
+        hubImportDrawer.classList.add("hidden");
+      }
     }
-    hubImportDrawerTriggerEl = null;
   }
 
   window.openHubImportDrawer = openHubImportDrawer;
   window.closeHubImportDrawer = closeHubImportDrawer;
 
-  if (tabImportSingleGguf) tabImportSingleGguf.addEventListener("click", () => switchHubImportMode("single"));
-  if (tabImportWatchFolder) tabImportWatchFolder.addEventListener("click", () => switchHubImportMode("folder"));
   if (btnCloseHubImportDrawer) btnCloseHubImportDrawer.addEventListener("click", () => closeHubImportDrawer());
   if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.addEventListener("click", () => closeHubImportDrawer());
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && hubImportDrawer && !hubImportDrawer.classList.contains("hidden")) {
-      e.preventDefault();
-      closeHubImportDrawer();
-    }
-  });
 
   document.querySelectorAll('input[name="gguf-runtime"]').forEach((radio) => {
     radio.addEventListener("change", () => {
@@ -42247,7 +42346,7 @@ function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
-  const MANAGED_DIALOG_SELECTOR = ".modal-backdrop, #chat-interactive-dock";
+  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock';
   const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
   const DESTRUCTIVE_MODAL_IDS = new Set([
     "model-delete-confirm-modal",
@@ -42691,6 +42790,24 @@ function setupModalAccessibilityController() {
           return;
         }
         break;
+      case "hub-import-drawer":
+        if (typeof window.closeHubImportDrawer === "function") {
+          window.closeHubImportDrawer();
+          return;
+        }
+        break;
+      case "prompt-variables-modal":
+        if (typeof closePromptVariablesModal === "function") {
+          closePromptVariablesModal({ cancelled: true });
+          return;
+        }
+        break;
+      case "hugur-mcp-app-drawer":
+        if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.closePane === "function") {
+          window.HugurMcpAppHost.closePane();
+          return;
+        }
+        break;
       default:
         break;
     }
@@ -42847,7 +42964,7 @@ function setupModalAccessibilityController() {
 function shouldBlockGlobalShortcutForModal(e) {
   const topModal = _modalA11yController
     ? _modalA11yController.getTopModal()
-    : Array.from(document.querySelectorAll(".modal-backdrop, #chat-interactive-dock"))
+    : Array.from(document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock'))
         .filter(isElementVisibleOverlay)
         .pop() || null;
   if (!topModal) return false;
@@ -45757,6 +45874,8 @@ function insertExpandedPromptIntoComposer(expandedText, options = {}) {
 
 async function invokePromptTemplate(template, options = {}) {
   if (!template || typeof template.content !== "string") return;
+  const fromSlash = Boolean(options.fromSlash);
+  const triggerEl = options.triggerEl || (fromSlash ? chatInput : document.activeElement);
   const priorDraft = chatInput ? chatInput.value : "";
   const parsed = parsePromptTemplateVariables(template.content);
   const { values: sysValues, clipboardStatus } = await resolvePromptSystemVariables(
@@ -45765,7 +45884,7 @@ async function invokePromptTemplate(template, options = {}) {
 
   if (parsed.customVars.length === 0) {
     const expanded = substitutePromptTemplate(template.content, sysValues, {});
-    insertExpandedPromptIntoComposer(expanded, { fromSlash: Boolean(options.fromSlash) });
+    insertExpandedPromptIntoComposer(expanded, { fromSlash });
     return;
   }
 
@@ -45775,7 +45894,8 @@ async function invokePromptTemplate(template, options = {}) {
     sysValues,
     clipboardStatus,
     priorDraft,
-    fromSlash: Boolean(options.fromSlash),
+    fromSlash,
+    triggerEl,
   });
 }
 
@@ -45898,15 +46018,42 @@ function closePromptVariablesModal(options = {}) {
   const modal = document.getElementById("prompt-variables-modal");
   const session = _promptVarsModalSession;
   _promptVarsModalSession = null;
-  if (modal) modal.classList.add("hidden");
 
-  if (options.cancelled && session && chatInput) {
-    // Preserve prior draft text untouched and restore keyboard focus to #chat-input
+  const cancelled = Boolean(options && options.cancelled);
+  const openedFromChatInput = Boolean(
+    session &&
+      (session.fromSlash ||
+        (chatInput && session.triggerEl === chatInput))
+  );
+
+  let closeResult = null;
+  if (modal) {
+    if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+      closeResult = _modalA11yController.closeModal(modal, {
+        skipRestoreFocus: !cancelled || openedFromChatInput,
+      });
+    } else {
+      modal.classList.add("hidden");
+    }
+  }
+
+  if (cancelled && session && chatInput) {
+    // Always preserve prior draft text untouched even when focus returns to a drawer trigger
     chatInput.value = session.priorDraft;
     resizeChatInput();
     setChatDraft(activeSessionId, chatInput.value);
-    chatInput.focus();
-    chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    const previousFocus = closeResult && closeResult.previousFocus;
+    if (openedFromChatInput || (!session.triggerEl && previousFocus === chatInput)) {
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    } else if (
+      session.triggerEl &&
+      session.triggerEl.isConnected &&
+      document.activeElement !== session.triggerEl &&
+      typeof session.triggerEl.focus === "function"
+    ) {
+      try { session.triggerEl.focus(); } catch (_) {}
+    }
   }
 }
 
@@ -46095,7 +46242,7 @@ function renderPromptsDrawerList() {
     runBtn.title = `Run ${tpl.command}`;
     runBtn.setAttribute("aria-label", `Run ${tpl.command}`);
     runBtn.innerHTML = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
-    runBtn.addEventListener("click", () => invokePromptTemplate(tpl, { fromSlash: false }));
+    runBtn.addEventListener("click", () => invokePromptTemplate(tpl, { fromSlash: false, triggerEl: runBtn }));
 
     actions.appendChild(editBtn);
     actions.appendChild(delBtn);
@@ -46585,34 +46732,33 @@ function setupPromptsDrawer() {
         closePromptVariablesModal({ cancelled: true });
       }
     });
-    varsModal.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        closePromptVariablesModal({ cancelled: true });
-        return;
-      }
-      if (e.key === "Tab") {
-        const focusables = Array.from(
-          varsModal.querySelectorAll(
-            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-          )
-        ).filter((el) => el.offsetParent !== null);
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    });
   }
 
   if (varsForm) {
+    const clearPromptVarFieldError = (ctrl) => {
+      if (!ctrl || typeof ctrl.removeAttribute !== "function") return;
+      ctrl.removeAttribute("aria-invalid");
+      if (ctrl.getAttribute("aria-describedby") === "prompt-vars-error") {
+        ctrl.removeAttribute("aria-describedby");
+      }
+    };
+
+    const handlePromptVarEdit = (e) => {
+      const target = e.target;
+      if (!target || typeof target.matches !== "function" || !target.matches("[data-var-name]")) {
+        return;
+      }
+      clearPromptVarFieldError(target);
+      const errEl = document.getElementById("prompt-vars-error");
+      if (errEl && !varsForm.querySelector('[data-var-name][aria-invalid="true"]')) {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
+      }
+    };
+
+    varsForm.addEventListener("input", handlePromptVarEdit);
+    varsForm.addEventListener("change", handlePromptVarEdit);
+
     varsForm.addEventListener("submit", (e) => {
       e.preventDefault();
       if (!_promptVarsModalSession) return;
@@ -46627,6 +46773,10 @@ function setupPromptsDrawer() {
         const val = String(ctrl.value || "");
         if (req && !val.trim()) {
           missing.push(name);
+          ctrl.setAttribute("aria-invalid", "true");
+          ctrl.setAttribute("aria-describedby", "prompt-vars-error");
+        } else {
+          clearPromptVarFieldError(ctrl);
         }
         customValues[name] = val;
       });
@@ -46643,6 +46793,11 @@ function setupPromptsDrawer() {
           firstMissing.focus();
         }
         return;
+      }
+
+      if (errEl) {
+        errEl.textContent = "";
+        errEl.classList.add("hidden");
       }
 
       const session = _promptVarsModalSession;
