@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Accessible-name mismatch (`WCAG 2.2 SC 2.5.3`) across Chat, Documents, Artifact Preview, Mermaid, and display math controls (B1)
+
+- **Spoofing:** Mismatched `aria-label` overrides on `#btn-toggle-temp-chat`, `#btn-save-temp-chat`, `#rag-dropzone`, `#btn-preview-svg-zoom-reset`, `.mermaid-zoom-reset`, and `.hugur-math-display` caused assistive technologies and voice-control engines to expose names that omitted or reworded visible labels, risking unintended control activation or missed commands. Removing overriding `aria-label` attributes, referencing `#rag-dropzone-text` and `#rag-dropzone-target` via `aria-labelledby`/`aria-describedby`, and using `.sr-only` suffix spans align the accessible name with visible text per `G211`, `G208`, and `ARIA16`.
+- **Tampering:** Dynamic zoom updates in `desktop/ui/rich_render.js` (`_applyMermaidZoom`) and `desktop/ui/assets/artifact_preview_host.js` write only `textContent` on dedicated percentage spans (`.mermaid-zoom-label`, `#preview-svg-zoom-label`) without `innerHTML` sinks or inline event handlers; `markdown_core.js` continues escaping LaTeX attributes with `escapeHtml()` and rendering KaTeX with `trust: false`.
+- **Repudiation:** `#btn-toggle-temp-chat` preserves `aria-pressed` state, `#btn-save-temp-chat` reflects dynamic `Saving...` text directly in its accessible name, and `.hugur-math-display` exposes its copy hint via `title` and `aria-describedby="hugur-math-copy-hint"`.
+- **Information disclosure:** No new HTTP endpoints, network requests, or persistent storage fields are added; all markup updates remain strictly within local static WebView assets under `script-src 'self'` CSP.
+- **Denial of service:** Eliminating mismatched `aria-label` overrides unblocks speech-input and assistive-technology activation of Chat, Documents, Artifact Preview, Mermaid, and display math controls; CI enforces `label-content-name-mismatch` (`wcag253`) checks via locked `tools/axe` (`4.14.1`) in `tests/test_desktop_label_in_name_a11y.py`.
+- **Elevation of privilege:** No new Tauri commands, bridge routes, or privilege boundaries are introduced.
+
+Residual: `tests/test_desktop_label_in_name_a11y.py` covers Chat, Temporary Chat, Documents drawer, Artifact Preview SVG controls, Mermaid diagrams, and display math in dark and light themes; newly added interactive widgets outside those surfaces must continue avoiding `F96` `aria-label` overrides. Verified by `tests/test_desktop_label_in_name_a11y.py`, `tests/test_desktop_documents_drawer.py`, `tests/test_artifact_preview_drawer.py`, and `tools/ci_gate_runner.py browser-suite`.
 
 ## 4. Feature-Change Sync Protocol
 

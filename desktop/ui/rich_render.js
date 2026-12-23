@@ -120,7 +120,12 @@
     }
     const resetBtn = wrapperEl.querySelector("[data-action='mermaid-zoom-reset']");
     if (resetBtn) {
-      resetBtn.textContent = `${Math.round(clamped * 100)}%`;
+      const labelEl = resetBtn.querySelector(".mermaid-zoom-label");
+      if (labelEl) {
+        labelEl.textContent = `${Math.round(clamped * 100)}%`;
+      } else {
+        resetBtn.textContent = `${Math.round(clamped * 100)}%`;
+      }
     }
   }
 
