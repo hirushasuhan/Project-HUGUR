@@ -9769,7 +9769,7 @@
     background: var(--btn-primary-bg);
     color: var(--btn-primary-fg);
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--text-2xs);
     font-weight: 600;
     line-height: 1.4;
     flex-shrink: 0;
@@ -9803,8 +9803,8 @@
     background: var(--bg-input);
   }
   .branch-card-delete:hover:not(:disabled) {
-    color: var(--accent-red, #ef4444);
-    border-color: var(--accent-red, #ef4444);
+    color: var(--accent-red);
+    border-color: var(--accent-red);
   }
   .branch-card-action-btn:disabled {
     opacity: 0.35;
