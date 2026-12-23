@@ -8,19 +8,21 @@ Covers:
 
 from __future__ import annotations
 
-import os
+import sys
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-try:
-    from playwright.sync_api import sync_playwright
-except ImportError:
-    sync_playwright = None  # type: ignore[assignment]
-
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.playwright_test_helper import (  # noqa: E402
+    PLAYWRIGHT_UNAVAILABLE_SKIP_REASON,
+    require_sync_playwright,
+)
 
 
 class _QuietUIHandler(SimpleHTTPRequestHandler):
@@ -40,17 +42,12 @@ class _QuietUIHandler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
 
-@unittest.skipIf(
-    sync_playwright is None and os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS") != "1",
-    "Playwright is not installed",
-)
 class TestUILayoutRegressions(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        if sync_playwright is None:
-            raise RuntimeError(
-                "HUGUR_REQUIRE_BROWSER_TESTS=1 but playwright is unavailable"
-            )
+        sync_playwright = require_sync_playwright(
+            skip_reason=PLAYWRIGHT_UNAVAILABLE_SKIP_REASON
+        )
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _QuietUIHandler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
