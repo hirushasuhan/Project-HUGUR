@@ -1167,6 +1167,8 @@ except ImportError:
         verify_mime_and_magic as _vault_verify_mime,
     )
 
+ephemeral_policy = _LazyModuleProxy("ephemeral_policy")
+
 _auto_memory_mod = _LazyModuleProxy("auto_memory")
 AutoMemoryManager = _LazySymbolProxy(_auto_memory_mod, "AutoMemoryManager")
 detect_implicit_preferences = _LazySymbolProxy(
@@ -2933,6 +2935,17 @@ class BridgeEventBus:
     def publish(
         self, ev_type: str, data: Dict[str, Any], background_eligible: bool = False
     ) -> int:
+        if isinstance(data, dict):
+            if data.get("ephemeral") is True:
+                with self.lock:
+                    return self._seq
+            ev_sid = str(data.get("session_id") or "").strip()
+            if ephemeral_policy.is_ephemeral_active(ev_sid):
+                with self.lock:
+                    return self._seq
+        elif ephemeral_policy.is_ephemeral_active():
+            with self.lock:
+                return self._seq
         with self.lock:
             self._seq += 1
             seq = self._seq
@@ -3126,6 +3139,9 @@ class ChatJobManager:
         shared_user_turn_id: str = "",
         ephemeral: bool = False,
     ) -> Dict[str, Any]:
+        is_eph = bool(ephemeral) or ephemeral_policy.is_ephemeral_active(session_id)
+        if is_eph and session_id:
+            ephemeral_policy.register_ephemeral_session(session_id)
         with self.lock:
             self._abort_events[task_id] = threading.Event()
             job = {
@@ -3135,7 +3151,7 @@ class ChatJobManager:
                 "model": model,
                 "compare_group_id": str(compare_group_id or "").strip(),
                 "shared_user_turn_id": str(shared_user_turn_id or "").strip(),
-                "ephemeral": bool(ephemeral),
+                "ephemeral": is_eph,
                 "status": "running",
                 "phase": "Grounding and reasoning in background...",
                 "created_at": time.time(),
@@ -3197,13 +3213,19 @@ class ChatJobManager:
                     "terminal_published"
                 ):
                     job["terminal_published"] = True
-                    terminal_payload = {
-                        "task_id": task_id,
-                        "session_id": job.get("session_id", ""),
-                        "status": st,
-                        "prompt": job.get("prompt", ""),
-                        "error": job.get("error"),
-                    }
+                    is_eph = bool(
+                        job.get("ephemeral")
+                    ) or ephemeral_policy.is_ephemeral_active(
+                        str(job.get("session_id") or "")
+                    )
+                    if not is_eph:
+                        terminal_payload = {
+                            "task_id": task_id,
+                            "session_id": job.get("session_id", ""),
+                            "status": st,
+                            "prompt": job.get("prompt", ""),
+                            "error": job.get("error"),
+                        }
                 self.cond.notify_all()
         if terminal_payload is not None:
             _bridge_event_bus.publish(
@@ -3302,19 +3324,23 @@ class ChatJobManager:
                     },
                 }
             )
+            is_eph = bool(job.get("ephemeral")) or ephemeral_policy.is_ephemeral_active(
+                str(job.get("session_id") or "")
+            )
             if not job.get("terminal_published"):
                 job["terminal_published"] = True
-                cancelled_payload = {
-                    "task_id": task_id,
-                    "session_id": job.get("session_id", ""),
-                    "status": "aborted",
-                    "prompt": job.get("prompt", ""),
-                    "error": "Task stopped by user",
-                    "partial_text": partial_text,
-                    "partial_thinking": partial_thinking,
-                }
+                if not is_eph:
+                    cancelled_payload = {
+                        "task_id": task_id,
+                        "session_id": job.get("session_id", ""),
+                        "status": "aborted",
+                        "prompt": job.get("prompt", ""),
+                        "error": "Task stopped by user",
+                        "partial_text": partial_text,
+                        "partial_thinking": partial_thinking,
+                    }
             if (
-                not job.get("ephemeral")
+                not is_eph
                 and job.get("session_id")
                 and (partial_text.strip() or partial_thinking.strip())
             ):
@@ -3353,7 +3379,9 @@ class ChatJobManager:
             for j in sorted(
                 self.jobs.values(), key=lambda x: x["created_at"], reverse=True
             ):
-                if j.get("ephemeral"):
+                if j.get("ephemeral") or ephemeral_policy.is_ephemeral_active(
+                    str(j.get("session_id") or "")
+                ):
                     continue
                 d = dict(j)
                 events = d.pop("events", None) or []
@@ -4565,6 +4593,8 @@ class ChatJobManager:
         topic_id: str = "",
         regenerate: bool = False,
     ) -> Dict[str, Any]:
+        if ephemeral_policy.is_ephemeral_active(session_id):
+            return {}
         dag_meta: Dict[str, Any] = {}
         try:
             clean_sid = self._validate_session_id(session_id)
@@ -4920,6 +4950,11 @@ class ChatJobManager:
             )
             self._store_cached_entry_locked(clean_sid, entry)
 
+            promoted_attachments = get_attachment_vault().promote_ephemeral_attachments(
+                clean_sid
+            )
+            ephemeral_policy.unregister_ephemeral_session(clean_sid)
+
             tree_snap = dag.serialize_tree_response(include_turns=False)
             return {
                 "success": True,
@@ -4928,10 +4963,23 @@ class ChatJobManager:
                 "ephemeral": False,
                 "promoted_messages": len(normalized_messages),
                 "promoted_turns": len(dag.turns),
+                "promoted_attachments": promoted_attachments,
                 "topic_id": tid,
                 "branches": tree_snap.get("branches", []),
                 "active_path": tree_snap.get("active_path", []),
             }
+
+    def close_ephemeral_session(self, session_id: str) -> Dict[str, Any]:
+        """Clear memory-only attachments and unregister an ephemeral session ID."""
+        clean_sid = self._validate_session_id(session_id)
+        removed_attachments = get_attachment_vault().clear_ephemeral_session(clean_sid)
+        unregistered = ephemeral_policy.unregister_ephemeral_session(clean_sid)
+        return {
+            "success": True,
+            "session_id": clean_sid,
+            "removed_attachments": removed_attachments,
+            "unregistered": unregistered,
+        }
 
     def load_session_history(
         self, session_id: str, max_messages: int = 20
@@ -6351,6 +6399,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/compare/merge"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/sessions/promote"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/sessions/ephemeral/close"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/transcriptions"): _WORKSPACE_FREE_POLICY,
@@ -18897,6 +18946,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_chat_compare_merge(body)
         elif path == "/api/chat/sessions/promote":
             self._handle_promote_chat_session(body)
+        elif path == "/api/chat/sessions/ephemeral/close":
+            self._handle_close_ephemeral_session(body)
         elif path in ("/api/chat/abort", "/api/chat/stop"):
             task_id = (
                 str(body.get("task_id") or "").strip() if isinstance(body, dict) else ""
@@ -19022,6 +19073,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 active_ctx = 16384
 
             try:
+                is_ephemeral = _is_ephemeral_request(body)
+                if is_ephemeral and session_id:
+                    ephemeral_policy.register_ephemeral_session(session_id)
                 vault = get_attachment_vault()
                 meta = vault.save_attachment(
                     session_id=session_id,
@@ -19030,6 +19084,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     declared_mime=declared_mime,
                     context_window=active_ctx,
                     source=source,
+                    ephemeral=is_ephemeral,
                 )
                 resp_payload: Dict[str, Any] = {
                     "success": True,
@@ -19057,12 +19112,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "preview_url": meta["preview_url"],
                     "preview": meta["preview"],
                     "source": meta["source"],
-                    "vault_saved": True,
+                    "vault_saved": bool(meta.get("vault_saved", not is_ephemeral)),
+                    "ephemeral": is_ephemeral,
+                    "storage": meta.get(
+                        "storage", "memory" if is_ephemeral else "disk"
+                    ),
                 }
-                if meta.get("type") != "image" and (
-                    int(meta.get("char_count") or 0) > get_rag_char_budget()
-                    or bool(body.get("index_for_rag", False))
-                    or bool((body.get("collection_id") or "").strip())
+                if (
+                    not is_ephemeral
+                    and meta.get("type") != "image"
+                    and (
+                        int(meta.get("char_count") or 0) > get_rag_char_budget()
+                        or bool(body.get("index_for_rag", False))
+                        or bool((body.get("collection_id") or "").strip())
+                    )
                 ):
                     try:
                         doc_text = (
@@ -22222,7 +22285,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             a_reply = str(body.get("response") or "").strip()
             sess_id = str(body.get("session_id") or "").strip()
             proj_p = str(body.get("project_path") or "").strip()
-            if not u_prompt or not a_reply:
+            is_eph_skill = _is_ephemeral_request(body)
+            if is_eph_skill:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Cannot persist learned skills from an ephemeral chat session.",
+                    },
+                    status=400,
+                )
+            elif not u_prompt or not a_reply:
                 self._send_json(
                     {
                         "success": False,
@@ -22237,6 +22309,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     session_id=sess_id,
                     project_path=proj_p,
                     force_save=True,
+                    ephemeral=is_eph_skill,
                 )
                 if learned is None:
                     self._send_json(
@@ -22721,12 +22794,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self._send_json(parsed, status=400)
                 return
             try:
+                rag_sid = str(body.get("session_id") or "").strip()
                 doc_meta = _local_rag_store.index_document(
                     filename=parsed.get("filename") or fname,
                     text=parsed.get("content") or "",
                     file_type=parsed.get("type") or "txt",
                     collection_id=col_id,
+                    session_id=rag_sid,
                     embed_fn=_compute_local_rag_embeddings,
+                    ephemeral=_is_ephemeral_request(body),
                 )
                 self._send_json(
                     {
@@ -22736,7 +22812,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     },
                     status=201,
                 )
-            except ValueError as exc:
+            except (ValueError, PermissionError) as exc:
                 self._send_json({"success": False, "error": str(exc)}, status=400)
         elif path == "/api/rag/documents/delete":
             doc_id = str(body.get("doc_id") or body.get("id") or "").strip()
@@ -26208,6 +26284,19 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def _execute_chat_pipeline_sync(
         self, body: Dict[str, Any], task_id: Optional[str] = None
     ) -> Dict[str, Any]:
+        """Execute chat completion with propagated ephemeral session policy."""
+        req_sid = (
+            str(body.get("session_id") or "").strip() if isinstance(body, dict) else ""
+        )
+        is_eph = _is_ephemeral_request(body)
+        with ephemeral_policy.ephemeral_context(is_eph, req_sid):
+            return PAIBridgeHandler._execute_chat_pipeline_sync_impl(
+                self, body, task_id=task_id
+            )
+
+    def _execute_chat_pipeline_sync_impl(
+        self, body: Dict[str, Any], task_id: Optional[str] = None
+    ) -> Dict[str, Any]:
         """Execute chat completion, optionally ground in project files & fact-check."""
         raw_prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
@@ -27660,45 +27749,52 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             max(len(d_att["content"]), int(d_att.get("char_count") or 0))
             for d_att in pending_doc_attachments
         )
-        should_use_rag = (
-            bool(active_collection_ids)
-            or any(d_att.get("rag_doc_id") for d_att in pending_doc_attachments)
-            or (total_doc_chars > rag_char_budget)
+        should_use_rag = bool(active_collection_ids) or (
+            not is_ephemeral
+            and (
+                any(d_att.get("rag_doc_id") for d_att in pending_doc_attachments)
+                or (total_doc_chars > rag_char_budget)
+            )
         )
 
-        if should_use_rag and (pending_doc_attachments or active_collection_ids):
+        if should_use_rag and (
+            (not is_ephemeral and pending_doc_attachments) or active_collection_ids
+        ):
             rag_doc_ids: List[str] = []
             session_id_for_rag = str(body.get("session_id") or "").strip()
-            for d_att in pending_doc_attachments:
-                existing_doc_id = str(d_att.get("rag_doc_id") or "").strip()
-                if existing_doc_id and _local_rag_store.get_document(existing_doc_id):
-                    rag_doc_ids.append(existing_doc_id)
-                    continue
-                a_content = d_att["content"]
-                if not a_content and d_att.get("attachment_id"):
-                    a_content = (
-                        vault.load_document_text(
-                            d_att["session_id"], d_att["attachment_id"]
+            if not is_ephemeral:
+                for d_att in pending_doc_attachments:
+                    existing_doc_id = str(d_att.get("rag_doc_id") or "").strip()
+                    if existing_doc_id and _local_rag_store.get_document(
+                        existing_doc_id
+                    ):
+                        rag_doc_ids.append(existing_doc_id)
+                        continue
+                    a_content = d_att["content"]
+                    if not a_content and d_att.get("attachment_id"):
+                        a_content = (
+                            vault.load_document_text(
+                                d_att["session_id"], d_att["attachment_id"]
+                            )
+                            or ""
+                        ).strip()
+                    if not a_content:
+                        continue
+                    try:
+                        idx_res = _local_rag_store.index_document(
+                            filename=d_att["name"] or "document.txt",
+                            text=a_content,
+                            file_type=d_att["type"] or "txt",
+                            session_id=session_id_for_rag,
+                            embed_fn=_compute_local_rag_embeddings,
                         )
-                        or ""
-                    ).strip()
-                if not a_content:
-                    continue
-                try:
-                    idx_res = _local_rag_store.index_document(
-                        filename=d_att["name"] or "document.txt",
-                        text=a_content,
-                        file_type=d_att["type"] or "txt",
-                        session_id=session_id_for_rag,
-                        embed_fn=_compute_local_rag_embeddings,
-                    )
-                    rag_doc_ids.append(idx_res["id"])
-                except Exception:
-                    _log.debug(
-                        "_execute_chat_pipeline_sync: failed indexing attachment %s for RAG",
-                        d_att["name"],
-                        exc_info=True,
-                    )
+                        rag_doc_ids.append(idx_res["id"])
+                    except Exception:
+                        _log.debug(
+                            "_execute_chat_pipeline_sync: failed indexing attachment %s for RAG",
+                            d_att["name"],
+                            exc_info=True,
+                        )
 
             rag_top_k = max(1, min(12, int(body.get("rag_top_k") or 6)))
             rag_res = _local_rag_store.retrieve(
@@ -27727,7 +27823,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     f"{enveloped_ctx}\n\n"
                 )
             # Documents were handled by Local SQLite RAG; keep image_att_notes for the later block.
-            pending_doc_attachments = []
+            if not is_ephemeral:
+                pending_doc_attachments = []
 
         # Resolve document attachments against ctx_size (Inline vs Local Auto-Chunk Retrieval)
         resolved_att_blocks: List[str] = list(image_att_notes)
@@ -28950,21 +29047,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "PAIBridgeHandler._execute_chat_pipeline_sync (line 9641) suppressed exception",
                     exc_info=True,
                 )
-            try:
-                distilled = _skill_learner.learn_from_chat_turn(
-                    user_prompt=raw_prompt,
-                    assistant_reply=reply_text,
-                    session_id=session_id_val,
-                    project_path=project_path,
-                    force_save=False,
-                )
-                if distilled is not None:
-                    learned_skill_info = asdict(distilled)
-            except Exception:
-                _log.debug(
-                    "PAIBridgeHandler._execute_chat_pipeline_sync (line 9653) suppressed exception",
-                    exc_info=True,
-                )
+            if not is_ephemeral:
+                try:
+                    distilled = _skill_learner.learn_from_chat_turn(
+                        user_prompt=raw_prompt,
+                        assistant_reply=reply_text,
+                        session_id=session_id_val,
+                        project_path=project_path,
+                        force_save=False,
+                        ephemeral=is_ephemeral,
+                    )
+                    if distilled is not None:
+                        learned_skill_info = asdict(distilled)
+                except Exception:
+                    _log.debug(
+                        "PAIBridgeHandler._execute_chat_pipeline_sync (line 9653) suppressed exception",
+                        exc_info=True,
+                    )
 
         fallback_elapsed_ms = (
             round((time.monotonic() - turn_t0) * 1000.0, 1)
@@ -29326,6 +29425,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         model = body.get("model") or get_current_model()
         compare_group_id = str(body.get("compare_group_id") or "").strip()
         is_ephemeral = _is_ephemeral_request(body)
+        if is_ephemeral and session_id:
+            ephemeral_policy.register_ephemeral_session(session_id)
 
         user_rec = {
             "role": "user",
@@ -29345,6 +29446,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         handler_self = self
 
         def _async_worker():
+            with ephemeral_policy.ephemeral_context(is_ephemeral, session_id):
+                _async_worker_body()
+
+        def _async_worker_body():
             t0 = time.monotonic()
             try:
                 cur_job = _chat_job_manager.get_job(task_id)
@@ -29463,6 +29568,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "session_" + str(int(time.time() * 1000))
         )
         is_ephemeral = _is_ephemeral_request(body)
+        if is_ephemeral and session_id:
+            ephemeral_policy.register_ephemeral_session(session_id)
         compare_group_id = f"cmp_{uuid.uuid4().hex[:10]}"
         user_rec = {
             "role": "user",
@@ -29545,6 +29652,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 needs_lock: bool,
             ):
                 def _compare_worker():
+                    with ephemeral_policy.ephemeral_context(is_ephemeral, session_id):
+                        _compare_worker_body()
+
+                def _compare_worker_body():
                     t0 = time.monotonic()
                     try:
                         if _chat_job_manager.is_job_aborted(tid_w):
@@ -29871,6 +29982,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         self._send_json(result, status=200)
 
+    def _handle_close_ephemeral_session(self, body: Dict[str, Any]) -> None:
+        """Clear memory-only attachments and unregister a discarded ephemeral chat session."""
+        if not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Invalid JSON body"}, status=400
+            )
+            return
+        session_id = str(body.get("session_id") or "").strip()
+        if not session_id:
+            self._send_json(
+                {"success": False, "error": "session_id is required"}, status=400
+            )
+            return
+        try:
+            result = _chat_job_manager.close_ephemeral_session(session_id)
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        self._send_json(result, status=200)
+
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
         task_prompt = str(body.get("task") or "").strip()
@@ -30039,8 +30170,13 @@ def _should_queue_local_compare_models(
 
 
 def _is_ephemeral_request(body: Any) -> bool:
-    """Return True only when a chat request explicitly opts into ephemeral mode."""
-    return isinstance(body, dict) and body.get("ephemeral") is True
+    """Return True when a request opts into ephemeral mode or targets a registered ephemeral session."""
+    if not isinstance(body, dict):
+        return ephemeral_policy.is_ephemeral_active()
+    if body.get("ephemeral") is True:
+        return True
+    sid = str(body.get("session_id") or "").strip()
+    return ephemeral_policy.is_ephemeral_active(sid)
 
 
 def _persist_chat_turn_and_enrich(

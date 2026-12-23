@@ -788,6 +788,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
 
+### T145 — Ephemeral Session Persistence & SSE Broadcast Leakage Across Shared Sinks (B1 / B7)
+
+- **Spoofing:** `POST /api/chat/sessions/ephemeral/close` and `POST /api/chat/parse_file` retain B1 loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, `_WORKSPACE_FREE_POLICY`, and `_validate_session_id` path-traversal rejection.
+- **Tampering:** `research/ephemeral_policy.py` enforces fail-closed semantics: once a `session_id` is registered in `EphemeralSessionRegistry`, subsequent requests or helpers cannot downgrade it to persistent mode by omitting `ephemeral: true` until explicitly promoted via `promote_ephemeral_session` or closed/expired.
+- **Repudiation:** Explicit promotion (`POST /api/chat/sessions/promote`) atomically transfers memory-only attachments to disk and unregisters the session ID, returning `promoted_attachments`, while `POST /api/chat/sessions/ephemeral/close` returns `removed_attachments` and `unregistered`.
+- **Information disclosure:** Enforces ephemeral isolation at all four shared sinks: `SkillDistiller.learn_from_chat_turn` and `_upsert_learned_skill` skip `SKILL.md` / `pai-plugin.json` writes; `BridgeEventBus.publish` and `ChatJobManager.{update_job,cancel_job}` suppress `chat_job` SSE broadcasts while preserving `list_jobs` filtering; `AttachmentVault` stores ephemeral uploads strictly in RAM without creating directories under `~/.pai/attachments`; and `LocalRAGStore.index_document` fails closed with `PermissionError` while `/api/chat/parse_file` and `_execute_chat_pipeline_sync` skip RAG indexing for ephemeral documents.
+- **Denial of service:** Memory-only ephemeral attachments in `AttachmentVault` enforce existing `max_file_bytes` (50 MiB) and `max_session_bytes` (250 MiB) quotas under `_mem_lock` and expire automatically by TTL (`7200 s` default) or on session close to bound RAM usage.
+- **Elevation of privilege:** No new privilege surface or persistent write paths are introduced for unpromoted temporary sessions; normal non-ephemeral sessions keep existing disk persistence, skill distillation, RAG indexing, and SSE notifications intact.
+
+Residual: active ephemeral transcripts and attachments remain in process RAM until session close, TTL expiry, or process exit; encrypting persistent storage for standard saved sessions is out of scope. Verified by `research/tests/test_ephemeral_session_isolation.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
