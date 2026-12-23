@@ -5380,13 +5380,41 @@
     overflow: auto;
   }
   .mcp-json-error {
-    padding: 6px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
     border-top: 1px solid var(--status-danger-border);
     background: var(--status-danger-bg);
     color: var(--accent-red);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     line-height: 1.4;
+  }
+  .mcp-json-error-text {
+    min-width: 0;
+    flex: 1;
+  }
+  .mcp-json-restore-btn {
+    padding: 4px 10px;
+    min-height: 28px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-base);
+    border: 1px solid var(--status-danger-border-strong);
+    color: var(--accent-red);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .mcp-json-restore-btn:hover {
+    background: var(--status-danger-bg);
+    border-color: var(--accent-red);
   }
   .mcp-pane-footer {
     min-height: 46px;
@@ -5467,6 +5495,59 @@
     border-color: var(--status-info-border);
     background: var(--status-info-bg);
     color: var(--text-main);
+  }
+  .mcp-server-pill-badge.error {
+    border-color: var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--accent-red);
+  }
+  .mcp-server-error-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--accent-red);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+  }
+  .mcp-server-error-main {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .mcp-server-error-copy {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+  .mcp-server-error-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--accent-red);
+  }
+  .mcp-server-error-text {
+    min-width: 0;
+    word-break: break-word;
+  }
+  .mcp-server-error-reason {
+    font-family: var(--font-mono);
+  }
+  .mcp-retry-connect-btn {
+    min-height: 28px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .mcp-bridge-offline-note {
+    color: var(--accent-red);
   }
   .mcp-inspector-server-bar {
     display: flex;

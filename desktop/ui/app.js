@@ -25276,15 +25276,9 @@ function setupSkills() {
       const presetKey = btn.dataset.preset;
       const p = MCP_PRESETS[presetKey];
       if (!p || !mcpJsonEditor) return;
-      let doc = { mcpServers: {} };
-      try {
-        const parsed = JSON.parse(mcpJsonEditor.value || "{}");
-        if (parsed && typeof parsed === "object" && parsed.mcpServers && typeof parsed.mcpServers === "object") {
-          doc = parsed;
-        }
-      } catch (_) {
-        doc = { mcpServers: {} };
-      }
+      const guard = parseMcpEditorConfigForMerge("inserting a preset");
+      if (!guard.ok || !guard.doc) return;
+      const doc = guard.doc;
 
       const entry = {};
       if (p.transport === "sse" || p.transport === "http" || p.transport === "streamable_http") {
@@ -25950,6 +25944,8 @@ async function loadMcpVerifiedRegistry(refreshLive = false) {
 let _mcpStudioServers = [];
 let _mcpStudioLiveTools = [];
 let _mcpStudioProbeCache = {};
+let _mcpServerErrors = {};
+let _mcpLastValidJsonSnapshot = "";
 let _mcpSelectedServerName = "";
 let _mcpExpandedToolKeys = new Set();
 let _mcpDetectedSecrets = [];
@@ -26218,6 +26214,88 @@ function detectPlaintextSecretsInMcpJson(configObj) {
   return findings;
 }
 
+function renderMcpJsonErrorBar(message, { showRestore = false } = {}) {
+  if (!mcpJsonErrorBar) return;
+  mcpJsonErrorBar.innerHTML = "";
+  const msg = String(message || "").trim();
+  if (!msg) {
+    mcpJsonErrorBar.classList.add("hidden");
+    return;
+  }
+  const textEl = document.createElement("span");
+  textEl.className = "mcp-json-error-text";
+  textEl.textContent = msg;
+  mcpJsonErrorBar.appendChild(textEl);
+
+  const canRestore = Boolean(
+    showRestore &&
+    _mcpLastValidJsonSnapshot &&
+    mcpJsonEditor &&
+    mcpJsonEditor.value !== _mcpLastValidJsonSnapshot
+  );
+  if (canRestore) {
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.id = "btn-mcp-restore-last-saved";
+    restoreBtn.className = "mcp-json-restore-btn";
+    restoreBtn.textContent = "Restore Last Saved";
+    restoreBtn.addEventListener("click", () => {
+      if (!mcpJsonEditor || !_mcpLastValidJsonSnapshot) return;
+      mcpJsonEditor.value = _mcpLastValidJsonSnapshot;
+      lintMcpJsonEditor();
+      if (typeof mcpJsonEditor.focus === "function") {
+        mcpJsonEditor.focus();
+      }
+      showToast("Restored last saved mcp.json configuration.", "info", "MCP Config Restored");
+    });
+    mcpJsonErrorBar.appendChild(restoreBtn);
+  }
+  mcpJsonErrorBar.classList.remove("hidden");
+}
+
+function parseMcpEditorConfigForMerge(actionLabel = "modifying mcp.json") {
+  if (!mcpJsonEditor) return { ok: false, doc: null };
+  const raw = String(mcpJsonEditor.value || "");
+  if (!raw.trim()) {
+    return { ok: true, doc: { mcpServers: {} } };
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    lintMcpJsonEditor();
+    renderMcpJsonErrorBar(
+      `Fix JSON syntax before ${actionLabel} (${err.message}).`,
+      { showRestore: true }
+    );
+    showToast(`Fix JSON syntax before ${actionLabel}. Existing edits were preserved.`, "warning", "Invalid mcp.json");
+    if (typeof mcpJsonEditor.focus === "function") {
+      mcpJsonEditor.focus();
+    }
+    return { ok: false, doc: null };
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    Array.isArray(parsed) ||
+    !parsed.mcpServers ||
+    typeof parsed.mcpServers !== "object" ||
+    Array.isArray(parsed.mcpServers)
+  ) {
+    lintMcpJsonEditor();
+    renderMcpJsonErrorBar(
+      `Fix mcp.json structure before ${actionLabel}: root must contain an "mcpServers" object.`,
+      { showRestore: true }
+    );
+    showToast(`Fix mcp.json structure before ${actionLabel}. Existing edits were preserved.`, "warning", "Invalid mcp.json");
+    if (typeof mcpJsonEditor.focus === "function") {
+      mcpJsonEditor.focus();
+    }
+    return { ok: false, doc: null };
+  }
+  return { ok: true, doc: parsed };
+}
+
 function lintMcpJsonEditor() {
   if (!mcpJsonEditor) return { valid: false, parsed: null, secrets: [] };
   const raw = mcpJsonEditor.value || "";
@@ -26230,10 +26308,7 @@ function lintMcpJsonEditor() {
       mcpJsonStatusBadge.textContent = "INVALID JSON";
       mcpJsonStatusBadge.className = "mcp-status-badge invalid";
     }
-    if (mcpJsonErrorBar) {
-      mcpJsonErrorBar.textContent = `JSON syntax error: ${err.message}`;
-      mcpJsonErrorBar.classList.remove("hidden");
-    }
+    renderMcpJsonErrorBar(`JSON syntax error: ${err.message}`, { showRestore: true });
     if (mcpSecretWarningBanner) mcpSecretWarningBanner.classList.add("hidden");
     return { valid: false, parsed: null, secrets: [] };
   }
@@ -26244,20 +26319,14 @@ function lintMcpJsonEditor() {
       mcpJsonStatusBadge.textContent = "INVALID SCHEMA";
       mcpJsonStatusBadge.className = "mcp-status-badge invalid";
     }
-    if (mcpJsonErrorBar) {
-      mcpJsonErrorBar.textContent = 'Root must be a JSON object containing an "mcpServers" object.';
-      mcpJsonErrorBar.classList.remove("hidden");
-    }
+    renderMcpJsonErrorBar('Root must be a JSON object containing an "mcpServers" object.', { showRestore: true });
     if (mcpSecretWarningBanner) mcpSecretWarningBanner.classList.add("hidden");
     return { valid: false, parsed: null, secrets: [] };
   }
 
   const secrets = detectPlaintextSecretsInMcpJson(parsed);
   _mcpDetectedSecrets = secrets;
-  if (mcpJsonErrorBar) {
-    mcpJsonErrorBar.textContent = "";
-    mcpJsonErrorBar.classList.add("hidden");
-  }
+  renderMcpJsonErrorBar("");
 
   if (secrets.length > 0) {
     if (mcpJsonStatusBadge) {
@@ -26340,6 +26409,7 @@ function renderMcpInspector() {
     : "";
 
   const servers = getInspectorServerList();
+  const serverErrors = (typeof _mcpServerErrors !== "undefined" && _mcpServerErrors) ? _mcpServerErrors : {};
   const enabledCount = _mcpStudioServers.filter((s) => s.enabled !== false).length;
   const liveCount = _mcpStudioServers.filter((s) => s.live_connected).length;
 
@@ -26404,15 +26474,20 @@ function renderMcpInspector() {
       btn.dataset.server = srv.name;
 
       const probe = _mcpStudioProbeCache[srv.name];
+      const srvErr = serverErrors[srv.name];
       let badgeCls = "mcp-server-pill-badge";
       let badgeTxt = srv.enabled === false ? "DISABLED" : "OFFLINE";
       if (srv.live_connected) {
         badgeCls += " live";
         badgeTxt = `LIVE · ${Number(srv.tools_count || 0)} tools`;
+      } else if (srvErr && srvErr.message) {
+        badgeCls += " error";
+        badgeTxt = srvErr.source === "probe" ? "PROBE ERR" : "ERROR";
       } else if (probe && probe.ok) {
         badgeCls += " probed";
         badgeTxt = `PROBED · ${Number(probe.tools_count || 0)} tools`;
       } else if (probe && !probe.ok) {
+        badgeCls += " error";
         badgeTxt = "PROBE ERR";
       }
 
@@ -26532,14 +26607,59 @@ function renderMcpInspector() {
   }
 
   mcpInspectorToolsList.innerHTML = "";
+  const selectedIsSaved = Boolean(selectedSrv && _mcpStudioServers.some((s) => s.name === selectedSrv.name));
+  const selectedProbe = _mcpSelectedServerName ? _mcpStudioProbeCache[_mcpSelectedServerName] : null;
+  const selectedRecordedErr = _mcpSelectedServerName ? serverErrors[_mcpSelectedServerName] : null;
+  const activeServerError = (selectedRecordedErr && selectedRecordedErr.message)
+    ? selectedRecordedErr
+    : (selectedProbe && !selectedProbe.ok && selectedProbe.error
+      ? { message: selectedProbe.error, source: "probe" }
+      : null);
+
+  if (activeServerError && !filterQ && (!selectedSrv || !selectedSrv.live_connected)) {
+    const errBanner = document.createElement("div");
+    errBanner.className = "mcp-server-error-banner";
+    errBanner.setAttribute("role", "alert");
+    const errPrefix = activeServerError.source === "probe"
+      ? "Probe failed for"
+      : "Could not connect to";
+    const retryLabel = selectedIsSaved ? "Retry Connection" : "Retry Probe";
+    errBanner.innerHTML = `
+      <div class="mcp-server-error-main">
+        <div class="mcp-server-error-copy">
+          <svg class="mcp-server-error-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+            <line x1="12" y1="9" x2="12" y2="13"></line>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <span class="mcp-server-error-text">${escapeHtml(errPrefix)} <strong>${escapeHtml(_mcpSelectedServerName)}</strong>: <span class="mcp-server-error-reason">${escapeHtml(activeServerError.message)}</span></span>
+        </div>
+        <button type="button" class="mcp-toolbar-btn mcp-retry-connect-btn">${escapeHtml(retryLabel)}</button>
+      </div>
+    `;
+    const retryBtn = errBanner.querySelector(".mcp-retry-connect-btn");
+    if (retryBtn) {
+      const targetServer = _mcpSelectedServerName;
+      retryBtn.addEventListener("click", () => {
+        if (selectedIsSaved) {
+          if (typeof connectMcpServer === "function") {
+            connectMcpServer(targetServer, retryBtn);
+          }
+        } else if (typeof btnMcpProbeChanges !== "undefined" && btnMcpProbeChanges) {
+          btnMcpProbeChanges.click();
+        }
+      });
+    }
+    mcpInspectorToolsList.appendChild(errBanner);
+  }
+
   if (!_mcpSelectedServerName) {
     mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">Add an MCP server in <code>mcp.json</code> to inspect its tools and JSON input schemas.</div>`;
   } else if (tools.length === 0) {
-    const probe = _mcpStudioProbeCache[_mcpSelectedServerName];
     if (filterQ) {
       mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools matched "<code>${escapeHtml(filterQ)}</code>" on <strong>${escapeHtml(_mcpSelectedServerName)}</strong>.</div>`;
-    } else if (probe && !probe.ok && probe.error) {
-      mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">Probe failed for <strong>${escapeHtml(_mcpSelectedServerName)}</strong>:<br/><code>${escapeHtml(probe.error)}</code></div>`;
+    } else if (activeServerError && (!selectedSrv || !selectedSrv.live_connected)) {
+      // Inline error banner already rendered above with direct retry action.
     } else if (selectedSrv && !selectedSrv.live_connected) {
       mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty"><strong>${escapeHtml(_mcpSelectedServerName)}</strong> is not connected yet. Click <strong>Connect</strong>, <strong>Probe Changes</strong>, or <strong>Validate &amp; Apply</strong> to discover tools and schemas.</div>`;
     } else {
@@ -26646,13 +26766,20 @@ async function loadMcpServers(preserveEditorText = false) {
     updateMcpVaultStorageCopy(cfgData);
     const srvList = cfgData.servers || [];
     _mcpStudioServers = srvList;
+    srvList.forEach((s) => {
+      if (s && s.name && s.live_connected) {
+        delete _mcpServerErrors[s.name];
+      }
+    });
     if (typeof TrustStateStore !== "undefined") {
       TrustStateStore.mcpServers = Array.isArray(srvList) ? srvList : [];
       TrustStateStore.renderMcpPolicyMatrix();
     }
     mcpInstalledNamesSet = new Set(srvList.map((s) => String(s.name || "").toLowerCase()));
+    const formattedCfg = JSON.stringify(cfgData.config || { mcpServers: {} }, null, 2);
+    _mcpLastValidJsonSnapshot = formattedCfg;
     if (mcpJsonEditor && (!preserveEditorText || !mcpJsonEditor.value.trim())) {
-      mcpJsonEditor.value = JSON.stringify(cfgData.config || { mcpServers: {} }, null, 2);
+      mcpJsonEditor.value = formattedCfg;
       lintMcpJsonEditor();
     }
     if (toolsRes.ok && toolsRes.data && toolsRes.data.success && Array.isArray(toolsRes.data.tools)) {
@@ -26664,7 +26791,24 @@ async function loadMcpServers(preserveEditorText = false) {
     return;
   }
   console.error("Failed to load MCP studio config:", cfgRes.message || cfgRes.status);
+  if (mcpInspectorServerStrip) {
+    if (typeof mcpInspectorServerStrip.removeAttribute === "function") {
+      mcpInspectorServerStrip.removeAttribute("role");
+      mcpInspectorServerStrip.removeAttribute("aria-label");
+    }
+    mcpInspectorServerStrip.innerHTML = `<div class="mcp-inspector-empty-inline mcp-bridge-offline-note">Bridge offline — unable to load MCP servers.</div>`;
+  }
+  if (mcpInspectorServerBar) {
+    mcpInspectorServerBar.classList.add("hidden");
+  }
+  if (mcpInspectorSummary) {
+    mcpInspectorSummary.textContent = "Bridge offline";
+  }
   if (mcpInspectorToolsList) {
+    if (typeof mcpInspectorToolsList.removeAttribute === "function") {
+      mcpInspectorToolsList.removeAttribute("role");
+      mcpInspectorToolsList.removeAttribute("aria-labelledby");
+    }
     renderPanelErrorState(mcpInspectorToolsList, {
       message: formatPanelErrorMessage("MCP servers", cfgRes),
       onRetry: () => loadMcpServers(preserveEditorText),
@@ -26674,12 +26818,49 @@ async function loadMcpServers(preserveEditorText = false) {
     BridgeConnectionStore.registerFailedPanel("mcp-servers", () => loadMcpServers(preserveEditorText));
   }
   const registryGrid = document.getElementById("mcp-verified-registry-grid");
-  if (registryGrid && (registryGrid.querySelector(".loading-spinner") || registryGrid.children.length === 0)) {
+  if (registryGrid && (registryGrid.querySelector(".loading-spinner") || registryGrid.children.length === 0 || String(registryGrid.textContent || "").includes("Loading"))) {
     renderPanelErrorState(registryGrid, {
       message: formatPanelErrorMessage("the verified MCP registry", cfgRes),
       onRetry: () => loadMcpVerifiedRegistry(false),
       panelKey: "mcp-registry",
     });
+  }
+}
+
+async function connectMcpServer(srvName, triggerBtn = null) {
+  if (!srvName) return;
+  if (btnMcpInspectorConnect) {
+    btnMcpInspectorConnect.disabled = true;
+    btnMcpInspectorConnect.textContent = "Connecting...";
+  }
+  if (triggerBtn && triggerBtn !== btnMcpInspectorConnect) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Connecting...";
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/mcp/connect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: srvName, confirm: true }),
+    });
+    const d = await res.json();
+    if (d.success) {
+      delete _mcpStudioProbeCache[srvName];
+      delete _mcpServerErrors[srvName];
+      showToast(`"${srvName}" live (${d.live.tools_count} tools, ${d.live.resources_count} resources)`, "success");
+      await loadMcpServers(true);
+      syncDynamicMcpPromptsToSlashCommands();
+    } else {
+      const errMsg = String(d.error || "Connection failed.");
+      _mcpServerErrors[srvName] = { message: errMsg, source: "connect" };
+      showToast(`Failed to connect "${srvName}": ${errMsg}`, "error");
+    }
+  } catch (err) {
+    const errMsg = String((err && err.message) || "Connection request failed.");
+    _mcpServerErrors[srvName] = { message: errMsg, source: "connect" };
+    showToast(`Connect error: ${errMsg}`, "error");
+  } finally {
+    renderMcpInspector();
   }
 }
 
@@ -26710,6 +26891,11 @@ function setupMcpForm() {
         ev.target.value = "";
         return;
       }
+      const preGuard = parseMcpEditorConfigForMerge("importing a file");
+      if (!preGuard.ok || !preGuard.doc) {
+        ev.target.value = "";
+        return;
+      }
       const reader = new FileReader();
       reader.onload = () => {
         try {
@@ -26718,15 +26904,9 @@ function setupMcpForm() {
             showToast('Imported file must contain a top-level "mcpServers" object.', "error");
             return;
           }
-          let current = { mcpServers: {} };
-          try {
-            const existing = JSON.parse(mcpJsonEditor.value || "{}");
-            if (existing && typeof existing === "object" && existing.mcpServers && typeof existing.mcpServers === "object" && !Array.isArray(existing.mcpServers)) {
-              current = existing;
-            }
-          } catch (_) {
-            // Fall back to fresh object if current editor text is empty or invalid
-          }
+          const guard = parseMcpEditorConfigForMerge("importing a file");
+          if (!guard.ok || !guard.doc) return;
+          const current = guard.doc;
           const importedNames = Object.keys(imported.mcpServers);
           if (importedNames.length === 0) {
             showToast("Imported mcp.json contains no server entries.", "warning");
@@ -27037,16 +27217,6 @@ function setupMcpForm() {
         );
         return;
       }
-      const ok = await showPaiConfirm({
-        title: "Probe MCP Changes (Read-Only)",
-        badge: "Probe",
-        badgeTone: "info",
-        message: "Run a read-only initialize + tools/list probe against changed or enabled servers in mcp.json?",
-        safety: "Probes never execute tools, scrub host environment variables, and close transient transports immediately after discovery.",
-        confirmText: "Run Read-Only Probe",
-        cancelText: "Cancel",
-      });
-      if (!ok) return;
 
       btnMcpProbeChanges.disabled = true;
       btnMcpProbeChanges.textContent = "Probing...";
@@ -27058,16 +27228,23 @@ function setupMcpForm() {
         });
         const d = await res.json();
         if (!d.success) {
-          if (mcpJsonErrorBar) {
-            mcpJsonErrorBar.textContent = d.error || "Probe validation failed";
-            mcpJsonErrorBar.classList.remove("hidden");
-          }
+          renderMcpJsonErrorBar(d.error || "Probe validation failed");
           showToast(d.error || "Probe failed", "error");
           return;
         }
         const results = Array.isArray(d.results) ? d.results : [];
         results.forEach((r) => {
-          if (r && r.name) _mcpStudioProbeCache[r.name] = r;
+          if (r && r.name) {
+            _mcpStudioProbeCache[r.name] = r;
+            if (r.ok) {
+              delete _mcpServerErrors[r.name];
+            } else {
+              _mcpServerErrors[r.name] = {
+                message: String(r.error || "Probe failed."),
+                source: "probe",
+              };
+            }
+          }
         });
         if (results.length > 0 && results[0].name) {
           _mcpSelectedServerName = results[0].name;
@@ -27116,6 +27293,7 @@ function setupMcpForm() {
       }
 
       btnMcpValidateApply.disabled = true;
+      btnMcpValidateApply.textContent = "Validating...";
       try {
         // 1. Dry-run validate & compute server diff
         const dryRes = await fetch(`${API_BASE}/api/mcp/config_json`, {
@@ -27125,10 +27303,7 @@ function setupMcpForm() {
         });
         const dryData = await dryRes.json();
         if (!dryData.success) {
-          if (mcpJsonErrorBar) {
-            mcpJsonErrorBar.textContent = dryData.error || "Validation failed";
-            mcpJsonErrorBar.classList.remove("hidden");
-          }
+          renderMcpJsonErrorBar(dryData.error || "Validation failed");
           showToast(dryData.error || "mcp.json validation failed", "error");
           return;
         }
@@ -27152,6 +27327,7 @@ function setupMcpForm() {
         if (!ok) return;
 
         // 2. Apply & reconnect changed servers
+        btnMcpValidateApply.textContent = "Applying...";
         const applyRes = await fetch(`${API_BASE}/api/mcp/config_json`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -27163,11 +27339,31 @@ function setupMcpForm() {
           return;
         }
 
+        _mcpLastValidJsonSnapshot = JSON.stringify(lint.parsed, null, 2);
+
+        if (Array.isArray(diff.removed)) {
+          diff.removed.forEach((removedName) => {
+            delete _mcpServerErrors[removedName];
+            delete _mcpStudioProbeCache[removedName];
+          });
+        }
+
         const recon = applyData.reconnect_results || {};
         const reconNames = Object.keys(recon);
         const reconOk = reconNames.filter((n) => recon[n] && recon[n].connected);
         const reconErr = reconNames.filter((n) => !recon[n] || !recon[n].connected);
-        if (reconOk.length > 0) {
+        reconOk.forEach((n) => {
+          delete _mcpServerErrors[n];
+        });
+        reconErr.forEach((n) => {
+          const detail = recon[n] && recon[n].error ? String(recon[n].error) : "Failed to connect server.";
+          _mcpServerErrors[n] = { message: detail, source: "reconnect" };
+        });
+        if (reconErr.length > 0) {
+          if (!_mcpSelectedServerName || !reconErr.includes(_mcpSelectedServerName)) {
+            _mcpSelectedServerName = reconErr[0];
+          }
+        } else if (reconOk.length > 0) {
           _mcpSelectedServerName = reconOk[0];
         }
         reconNames.forEach((n) => {
@@ -27192,6 +27388,7 @@ function setupMcpForm() {
         showToast(`Apply error: ${err.message}`, "error");
       } finally {
         btnMcpValidateApply.disabled = false;
+        btnMcpValidateApply.textContent = "Validate & Apply";
       }
     });
   }
@@ -27204,38 +27401,7 @@ function setupMcpForm() {
     btnMcpInspectorConnect.addEventListener("click", async () => {
       const srvName = _mcpSelectedServerName;
       if (!srvName) return;
-      const ok = await showPaiConfirm({
-        title: "Connect Live MCP Server",
-        badge: "MCP",
-        badgeTone: "info",
-        message: `Connect and discover live tools/resources/prompts from "${srvName}"?`,
-        safety: `Child environment variables are scrubbed to strict allowlists; any vaulted token stays in Local Secret Vault (${getMcpVaultStoragePhrase()}).`,
-        confirmText: "Connect Live",
-        cancelText: "Cancel",
-      });
-      if (!ok) return;
-      btnMcpInspectorConnect.disabled = true;
-      btnMcpInspectorConnect.textContent = "Connecting...";
-      try {
-        const res = await fetch(`${API_BASE}/api/mcp/connect`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: srvName, confirm: true }),
-        });
-        const d = await res.json();
-        if (d.success) {
-          delete _mcpStudioProbeCache[srvName];
-          showToast(`"${srvName}" live (${d.live.tools_count} tools, ${d.live.resources_count} resources)`, "success");
-          await loadMcpServers(true);
-          syncDynamicMcpPromptsToSlashCommands();
-        } else {
-          showToast(`Failed to connect "${srvName}": ${d.error || "Error"}`, "error");
-        }
-      } catch (err) {
-        showToast(`Connect error: ${err.message}`, "error");
-      } finally {
-        renderMcpInspector();
-      }
+      await connectMcpServer(srvName, btnMcpInspectorConnect);
     });
   }
 }

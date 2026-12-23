@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — MCP Studio silent config wipe on invalid JSON, dropped per-server errors, DOM injection & offline strip drift (B1)
+
+- **Spoofing:** No new identity, route, or authentication surface is introduced; `/api/mcp/config_json`, `/api/mcp/probe`, and `/api/mcp/connect` retain existing loopback `Host`/`Origin`, `X-PAI-Token`/`X-HUGUR-Token`, and `confirm: true` enforcement on `B1`.
+- **Tampering:** Clicking `.btn-mcp-preset` or importing a file via `#mcp-json-file-input` while `#mcp-json-editor` contained invalid JSON previously fell back to `{ mcpServers: {} }` and overwrote existing server entries. `parseMcpEditorConfigForMerge()` now blocks destructive merges on non-empty invalid JSON or invalid schema, preserves user text, focuses `#mcp-json-editor`, and renders an inline recovery bar (`renderMcpJsonErrorBar`) with explicit opt-in `Restore Last Saved` backed by `_mcpLastValidJsonSnapshot`. Untrusted server names and connection/probe failure reasons in `_mcpServerErrors` are rendered strictly via `escapeHtml`/`textContent` under `script-src 'self'` CSP, preventing DOM/script injection.
+- **Repudiation:** `btnMcpValidateApply` now surfaces `Validating...` and `Applying...` progress states while preserving the diff confirmation modal (`showPaiConfirm`) before mutating saved config, and `_mcpServerErrors` preserves per-server `recon[n].error`, `d.error`, and failed probe reasons across `loadMcpServers` refreshes until that server connects or probes cleanly.
+- **Information disclosure:** Plaintext secret detection (`detectPlaintextSecretsInMcpJson`) and Local Secret Vault migration guardrails remain enforced before `Probe Changes` and `Validate & Apply`; no secrets are logged or written into `_mcpServerErrors`.
+- **Denial of service:** Removing blocking jargon confirmation modals from read-only `Probe Changes` and saved-server `Connect` eliminates repeated modal friction while preserving single-flight disabled states (`Probing...` / `Connecting...`); `loadMcpServers` error handling clears `#mcp-inspector-server-strip` to a concise `Bridge offline` notice so `Loading MCP servers...` never lingers above the error card, and `#mcp-json-editor` uses real HTML newline entities (`&#10;`) in its placeholder.
+- **Elevation of privilege:** No new backend endpoints or privilege expansions; read-only `/api/mcp/probe` and saved-server `/api/mcp/connect` remain scoped to authenticated `B1` sessions with server-side command/environment scrubbing and ToolFirewall enforcement.
+
+Residual: `confirm: true` on `/api/mcp/probe` and `/api/mcp/connect` remains a caller-supplied UI interlock for callers already holding `X-PAI-Token`, and server-supplied error strings are displayed verbatim (escaped) in the inspector. Verified by `tests/test_mcp_studio_guardrails.py`.
 
 ## 4. Feature-Change Sync Protocol
 
