@@ -788,6 +788,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
 
+### T145 — Sandboxed Artifact Preview Diagnostic Bridge, Copy Source, and Live Theme Sync (B1)
+
+- **Spoofing:** Untrusted windows or stale preview renders could attempt to inject fake diagnostic banner messages into the host window. `HugurArtifactPreviewHost` (`desktop/ui/assets/artifact_preview_host.js`) validates `ev.source === frame.contentWindow` and a per-render random `_renderToken` regenerated on every artifact render and reload before accepting any `hugur-preview-diagnostic` payload.
+- **Tampering:** Malicious HTML/SVG artifacts could throw exceptions or trigger CSP violations containing HTML/script markup to attempt host DOM XSS, or attempt to override `STRICT_PREVIEW_CSP`. All diagnostic summaries and detail rows in `#artifact-preview-diagnostics` (`desktop/ui/index.html`) are rendered strictly via `textContent` and `createElement` (never `innerHTML`), `STRICT_PREVIEW_CSP` remains unchanged and precedes the injected bridge script, and `sandbox="allow-scripts"` is enforced on every render without `allow-same-origin` or `allow-top-navigation`.
+- **Repudiation:** Blocked external assets (`securitypolicyviolation`) and uncaught runtime/promise errors are surfaced inline with plain-language counts, directives, blocked URIs, line numbers, a `View Source` action, and `aria-live="polite"` status updates, eliminating silent blank-preview failures.
+- **Information disclosure:** The diagnostic bridge only forwards bounded, truncated event metadata (`directive`, `blockedUri`, `message`, `lineNumber`) from the iframe to `window.parent`; outbound network requests remain blocked by `STRICT_PREVIEW_CSP` (`connect-src 'none'`), and `#btn-preview-copy` copies only the user's clean bundled `downloadCode || sourceCode`.
+- **Denial of service:** Both the iframe bridge (`M = 120` post cap) and host (`MAX_DIAGNOSTICS_PER_RENDER = 50` stored entries, plus duplicate CSP aggregation by `(directive, blockedUri)`) bound memory and DOM growth against error-looping preview scripts; live theme synchronization updates CSS custom properties in place via `hugur-preview-theme` without reloading `srcdoc`.
+- **Elevation of privilege:** No new HTTP routes, Tauri commands, or iframe sandbox permissions are added; `window.parent.document` and `window.__TAURI__` remain inaccessible from the opaque-origin preview iframe.
+
+Residual: an untrusted script executing inside the active preview iframe can read the per-render token in its own `srcdoc` and post up to 50 bounded plain-text diagnostic entries for that active render. Verified by `tests/test_artifact_preview_drawer.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
