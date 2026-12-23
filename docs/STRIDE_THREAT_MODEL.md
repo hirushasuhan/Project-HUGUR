@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Assistant-message KaTeX keyboard delegation, Mermaid SVG accessible naming, and version-switcher focus/live-region DOM hygiene (B1)
+
+- **Spoofing:** Inline KaTeX `role="button"` spans lacked an explicit `aria-label` and hydrated Mermaid `<svg>` diagrams lacked `<title>` / `aria-label`, obscuring control purpose and diagram identity for assistive technology users. `desktop/ui/markdown_core.js` now adds `aria-label="Math equation (click to copy LaTeX)"` on inline math spans, and `desktop/ui/rich_render.js` derives deterministic accessible names from `accTitle`, `aria-roledescription`, or the diagram keyword (falling back to `Mermaid diagram`) without overwriting existing `accTitle` labels.
+- **Tampering:** Untrusted model-generated Mermaid `accTitle` text could attempt HTML/SVG injection if inserted via `innerHTML`. `_ensureMermaidSvgAccessibleName` in `desktop/ui/rich_render.js` constructs `<title>` using `document.createElementNS("http://www.w3.org/2000/svg", "title")` with `.textContent` only and sets `aria-label` via `setAttribute` with a 160-character cap under `script-src 'self'` CSP and Mermaid `securityLevel: "strict"`.
+- **Repudiation:** Switching response versions previously replaced the message DOM silently without live-region status feedback. `bindVersionSwitcherActions` in `desktop/ui/app.js` now announces `Showing version <n> of <total>` via `window.HugurA11y.announceStatus` (`role="status"`, `aria-live="polite"`, `textContent`-only).
+- **Information disclosure:** No new HTTP routes, storage channels, or external egress are introduced; delegated `keydown` activation (`Enter`/`Space`) only copies the already-rendered `data-latex` attribute on explicit user keypresses without modifier keys (`altKey`/`ctrlKey`/`metaKey`).
+- **Denial of service:** Pressing `Space` on a focused `[data-action='copy-latex']` control calls `e.preventDefault()` to prevent involuntary viewport scrolling, Mermaid accessible label normalization collapses whitespace and caps length at 160 characters, and `bindVersionSwitcherActions` restores focus to the clicked button (or its enabled sibling when reaching the first/last version) so keyboard users do not lose focus position on version switches.
+- **Elevation of privilege:** No new backend permissions, Tauri commands, or bridge capabilities are added; all changes remain confined to client-side DOM rendering and keyboard event handling on `B1`.
+
+Residual: clipboard writes remain subject to browser/WebView clipboard permissions, and Mermaid rendering of untrusted model output continues to rely on Mermaid `securityLevel: "strict"` and the WebView CSP (`B1`). Verified by `tests/test_keyboard_diagram_version_switcher_a11y.py`.
 
 ## 4. Feature-Change Sync Protocol
 
