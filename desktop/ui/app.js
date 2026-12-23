@@ -45103,6 +45103,16 @@ async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsg
   const targetSessionId = activeSessionId;
   const modelsToCompare = [...compareModels].slice(0, COMPARE_MAX_MODELS);
   const cardId = "compare-" + Date.now();
+  const activeInfParams = getActiveSessionInferenceParams();
+  const structuredGuard =
+    typeof ensureStructuredOutputValidBeforeSend === "function"
+      ? ensureStructuredOutputValidBeforeSend(activeInfParams)
+      : { ok: true };
+  if (!structuredGuard.ok) {
+    syncSendButtonForActiveSession();
+    renderChatHistorySidebar();
+    return;
+  }
 
   let effectiveHistory = [];
   try {
@@ -45148,7 +45158,6 @@ async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsg
 
   const uiModeSelect = document.getElementById("select-openui-mode");
   const uiModeVal = (uiModeSelect && uiModeSelect.value) || localStorage.getItem("hugur_openui_mode") || "auto";
-  const activeInfParams = getActiveSessionInferenceParams();
   const payload = {
     prompt: promptToSend,
     model: modelsToCompare[0],
@@ -45168,8 +45177,27 @@ async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsg
     max_tokens: activeInfParams.max_tokens,
     num_ctx: activeInfParams.num_ctx,
     custom_system_prompt: activeInfParams.custom_system_prompt,
+    response_format: activeInfParams.response_format,
     collection_ids: [...activeRagCollectionIds],
   };
+  if (typeof activePresetId !== "undefined" && activePresetId) {
+    payload.preset_id = activePresetId;
+    const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+    if (presetObj) {
+      const defaultParams = typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object" && DEFAULT_CHAT_INFERENCE_PARAMS
+        ? DEFAULT_CHAT_INFERENCE_PARAMS
+        : { temperature: 0.3, top_p: 0.9, max_tokens: null };
+      if (payload.temperature === defaultParams.temperature && presetObj.temperature !== undefined && presetObj.temperature !== null) {
+        payload.temperature = presetObj.temperature;
+      }
+      if (payload.top_p === defaultParams.top_p && presetObj.top_p !== undefined && presetObj.top_p !== null) {
+        payload.top_p = presetObj.top_p;
+      }
+      if ((payload.max_tokens === null || payload.max_tokens === undefined) && presetObj.max_tokens !== undefined && presetObj.max_tokens !== null) {
+        payload.max_tokens = presetObj.max_tokens;
+      }
+    }
+  }
   if (typeof isTemporarySession === "function" && isTemporarySession(targetSessionId)) {
     payload.ephemeral = true;
   }
@@ -45297,19 +45325,24 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
           cardEl.setAttribute("data-turn-id", col.turnId);
         }
         if (r.topic_routing && Array.isArray(r.topic_routing.branches)) {
-          activeDagState = {
-            ...activeDagState,
-            sessionId: jobInfo.targetSessionId,
-            activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
-            branches: r.topic_routing.branches,
-            activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
-          };
-          renderBranchesDrawer();
+          const isTargetActive = activeSessionId === jobInfo.targetSessionId;
           if (Array.isArray(r.dag_active_path) && r.dag_active_path.length > 0) {
             syncLocalSessionFromDagPath(jobInfo.targetSessionId, r.dag_active_path, { forceSave: true });
-            chatHistory = r.dag_active_path
-              .filter((n) => n && (n.role === "user" || n.role === "assistant"))
-              .map((n) => ({ role: n.role, content: n.content || "" }));
+          }
+          if (isTargetActive) {
+            activeDagState = {
+              ...activeDagState,
+              sessionId: jobInfo.targetSessionId,
+              activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
+              branches: r.topic_routing.branches,
+              activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
+            };
+            renderBranchesDrawer();
+            if (Array.isArray(r.dag_active_path) && r.dag_active_path.length > 0) {
+              chatHistory = r.dag_active_path
+                .filter((n) => n && (n.role === "user" || n.role === "assistant"))
+                .map((n) => ({ role: n.role, content: n.content || "" }));
+            }
           }
         }
         _applyCompareColumnUiState(cardEl, colIdx);
@@ -45331,22 +45364,48 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
       }
     };
 
+    const processSseBlock = (blk) => {
+      if (!blk || !blk.trim() || blk.startsWith(":")) return;
+      let evName = "message";
+      const dataLines = [];
+      for (const line of blk.split(/\r?\n/)) {
+        if (line.startsWith("event:")) evName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length > 0) handleEvent(evName, dataLines.join("\n"));
+    };
+
     while (!finished) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        sseBuf += decoder.decode();
+        if (sseBuf.trim()) {
+          for (const blk of sseBuf.split(/\r?\n\r?\n/)) {
+            processSseBlock(blk);
+            if (finished) break;
+          }
+          sseBuf = "";
+        }
+        break;
+      }
       sseBuf += decoder.decode(value, { stream: true });
       const blocks = sseBuf.split(/\r?\n\r?\n/);
       sseBuf = blocks.pop() || "";
       for (const blk of blocks) {
-        if (!blk.trim() || blk.startsWith(":")) continue;
-        let evName = "message";
-        const dataLines = [];
-        for (const line of blk.split(/\r?\n/)) {
-          if (line.startsWith("event:")) evName = line.slice(6).trim();
-          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-        }
-        if (dataLines.length > 0) handleEvent(evName, dataLines.join("\n"));
+        processSseBlock(blk);
+        if (finished) break;
       }
+    }
+    if (!finished) {
+      activeChatJobs.delete(taskId);
+      if (jobInfo.abortController?.signal?.aborted) {
+        col.status = "aborted";
+      } else {
+        col.status = "error";
+        col.error = col.error || "Stream ended unexpectedly";
+      }
+      _applyCompareColumnUiState(cardEl, colIdx);
+      syncSendButtonForActiveSession();
     }
   } catch (err) {
     activeChatJobs.delete(taskId);
