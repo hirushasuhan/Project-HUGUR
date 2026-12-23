@@ -3403,7 +3403,9 @@ const KEYBOARD_SHORTCUTS = [
   { keys: "Ctrl+B", desc: "Toggle collapsible left sidebar rail", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+D", desc: "Toggle Dark / Light monochrome theme", category: "Navigation & Workspace" },
   { keys: "Ctrl+Shift+L", desc: "Toggle Developer Logs drawer", category: "Navigation & Workspace" },
+  { keys: "Ctrl+Shift+F", desc: "Search saved chats in sidebar", category: "Navigation & Workspace" },
   { keys: "Ctrl+1..8", desc: "Switch workspace tabs (when focus is outside text inputs)", category: "Navigation & Workspace" },
+  { keys: "Ctrl+F", desc: "Find in active chat conversation", category: "Chat & Composer" },
   { keys: "Enter", desc: "Send chat message", category: "Chat & Composer" },
   { keys: "Shift+Enter", desc: "Insert a newline in the chat composer", category: "Chat & Composer" },
   { keys: "ArrowUp", desc: "Edit your last sent message (when chat composer is empty)", category: "Chat & Composer" },
@@ -10801,6 +10803,9 @@ function loadSessionMessages(session) {
 
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
+  }
+  if (typeof clearChatFindHighlights === "function") {
+    clearChatFindHighlights();
   }
   messagesList.setAttribute("data-session-id", session.id || "");
   _ignoreProgrammaticMessagesScroll = true;
@@ -38392,6 +38397,16 @@ function setupDesktopContextMenu() {
       closeShortcutsHelpModal();
       return;
     }
+    const chatFindBar = document.getElementById("chat-find-bar");
+    const hasModalBackdrop = Array.from(document.querySelectorAll(".modal-backdrop")).some(isElementVisibleOverlay);
+    if (!hasModalBackdrop && isElementVisibleOverlay(chatFindBar)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof closeChatFindBar === "function") {
+        closeChatFindBar({ restoreFocus: true });
+      }
+      return;
+    }
     if (hasOpenOverlayForEscape()) {
       e.__hugurEscapeHandledOverlay = true;
     }
@@ -38429,6 +38444,24 @@ function setupDesktopContextMenu() {
       e.preventDefault();
       toggleCommandPalette();
       return;
+    }
+
+    // 2a. In-Chat Find Bar: Ctrl + F / Cmd + F (only on Chat tab; let Projects editor handle its own find)
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+      if (currentTab === "chat" && typeof openChatFindBar === "function") {
+        e.preventDefault();
+        openChatFindBar();
+        return;
+      }
+    }
+
+    // 2a-ii. Sidebar Saved Chats Search: Ctrl + Shift + F / Cmd + Shift + F
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+      if (typeof focusSidebarChatSearch === "function") {
+        e.preventDefault();
+        focusSidebarChatSearch();
+        return;
+      }
     }
 
     // 2b. New Chat Session: Ctrl + N / Cmd + N
@@ -42896,6 +42929,394 @@ function isEditableKeyboardTarget(target) {
   return Boolean(target.closest('[contenteditable="true"]'));
 }
 
+// === IN-CHAT FIND BAR START ===
+const CHAT_FIND_MAX_MATCHES = 2000;
+const CHAT_FIND_REINDEX_DEBOUNCE_MS = 120;
+const CHAT_FIND_SKIP_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "TEXTAREA",
+  "INPUT",
+  "SELECT",
+  "BUTTON",
+  "SVG",
+  "MATH",
+  "IFRAME",
+  "OBJECT",
+  "CANVAS",
+  "TEMPLATE",
+]);
+
+const chatFindState = {
+  isOpen: false,
+  query: "",
+  matches: [],
+  activeIndex: -1,
+  reindexTimer: null,
+  isMutating: false,
+  observer: null,
+  returnFocusEl: null,
+  initialized: false,
+};
+
+function getChatFindElements() {
+  return {
+    bar: document.getElementById("chat-find-bar"),
+    input: document.getElementById("chat-find-input"),
+    countEl: document.getElementById("chat-find-count"),
+    prevBtn: document.getElementById("btn-chat-find-prev"),
+    nextBtn: document.getElementById("btn-chat-find-next"),
+    closeBtn: document.getElementById("btn-chat-find-close"),
+    list: document.getElementById("messages-list"),
+  };
+}
+
+function shouldSkipChatFindElement(el) {
+  if (!el || el.nodeType !== 1) return true;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (CHAT_FIND_SKIP_TAGS.has(tag)) return true;
+  if (el.shadowRoot) return true;
+  if (typeof el.getAttribute === "function") {
+    if (el.getAttribute("contenteditable") === "true") return true;
+    if (el.getAttribute("role") === "button") return true;
+    if (el.getAttribute("data-openui-root") !== null) return true;
+  }
+  if (el.classList && typeof el.classList.contains === "function") {
+    if (
+      el.classList.contains("openui-host") ||
+      el.classList.contains("btn-copy-code") ||
+      el.classList.contains("code-block-header") ||
+      el.classList.contains("msg-actions") ||
+      el.classList.contains("chat-find-bar") ||
+      el.classList.contains("chat-find-match")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectChatFindTextNodes(root, out) {
+  const results = Array.isArray(out) ? out : [];
+  if (!root || !root.childNodes) return results;
+  const children = Array.from(root.childNodes);
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (!child) continue;
+    if (child.nodeType === 3) {
+      if (child.nodeValue && child.nodeValue.length > 0) {
+        results.push(child);
+      }
+    } else if (child.nodeType === 1) {
+      if (!shouldSkipChatFindElement(child)) {
+        collectChatFindTextNodes(child, results);
+      }
+    }
+  }
+  return results;
+}
+
+function updateChatFindUi() {
+  const { countEl, prevBtn, nextBtn } = getChatFindElements();
+  const total = chatFindState.matches.length;
+  const hasQuery = chatFindState.query.length > 0;
+  if (countEl) {
+    if (!hasQuery) {
+      countEl.textContent = "";
+      countEl.classList?.remove("is-empty-result");
+    } else if (total === 0) {
+      countEl.textContent = "0 of 0";
+      countEl.classList?.add("is-empty-result");
+    } else {
+      countEl.textContent = `${chatFindState.activeIndex + 1} of ${total}`;
+      countEl.classList?.remove("is-empty-result");
+    }
+  }
+  if (prevBtn) prevBtn.disabled = total === 0;
+  if (nextBtn) nextBtn.disabled = total === 0;
+}
+
+function clearChatFindHighlights() {
+  const { list } = getChatFindElements();
+  const affectedParents = new Set();
+  chatFindState.isMutating = true;
+  try {
+    if (list && typeof list.querySelectorAll === "function") {
+      const marks = Array.from(list.querySelectorAll("mark.chat-find-match"));
+      for (let i = 0; i < marks.length; i++) {
+        const mark = marks[i];
+        const parent = mark.parentNode;
+        if (!parent) continue;
+        affectedParents.add(parent);
+        while (mark.firstChild) {
+          parent.insertBefore(mark.firstChild, mark);
+        }
+        parent.removeChild(mark);
+      }
+      affectedParents.forEach((parent) => {
+        if (typeof parent.normalize === "function") {
+          parent.normalize();
+        }
+      });
+    }
+  } finally {
+    chatFindState.isMutating = false;
+  }
+  chatFindState.matches = [];
+  chatFindState.activeIndex = -1;
+  updateChatFindUi();
+}
+
+function setActiveChatFindMatch(index, opts) {
+  const total = chatFindState.matches.length;
+  if (total === 0) {
+    chatFindState.activeIndex = -1;
+    updateChatFindUi();
+    return null;
+  }
+  if (chatFindState.activeIndex >= 0 && chatFindState.activeIndex < total) {
+    chatFindState.matches[chatFindState.activeIndex]?.classList?.remove("is-active");
+  }
+  const wrapped = ((index % total) + total) % total;
+  chatFindState.activeIndex = wrapped;
+  const activeMark = chatFindState.matches[wrapped];
+  if (activeMark) {
+    activeMark.classList?.add("is-active");
+    if (!(opts && opts.skipScroll) && typeof activeMark.scrollIntoView === "function") {
+      activeMark.scrollIntoView({ block: "center" });
+    }
+  }
+  updateChatFindUi();
+  return activeMark || null;
+}
+
+function applyChatFindHighlights(rawQuery, opts) {
+  const query = String(rawQuery || "");
+  const prevIndex = chatFindState.activeIndex;
+  chatFindState.query = query;
+  clearChatFindHighlights();
+  if (!query) {
+    return 0;
+  }
+  const { list } = getChatFindElements();
+  if (!list || typeof list.querySelectorAll !== "function") {
+    updateChatFindUi();
+    return 0;
+  }
+
+  const lowerQuery = query.toLowerCase();
+  const queryLen = query.length;
+  const matches = [];
+  const bodies = Array.from(list.querySelectorAll(".msg-body"));
+
+  chatFindState.isMutating = true;
+  try {
+    for (let b = 0; b < bodies.length && matches.length < CHAT_FIND_MAX_MATCHES; b++) {
+      const textNodes = collectChatFindTextNodes(bodies[b]);
+      for (let t = 0; t < textNodes.length && matches.length < CHAT_FIND_MAX_MATCHES; t++) {
+        const node = textNodes[t];
+        const parent = node.parentNode;
+        if (!parent) continue;
+        const text = node.nodeValue || "";
+        const lowerText = text.toLowerCase();
+        let searchPos = 0;
+        let matchIdx = lowerText.indexOf(lowerQuery, searchPos);
+        if (matchIdx === -1) continue;
+
+        const frag = document.createDocumentFragment();
+        let lastEnd = 0;
+        while (matchIdx !== -1 && matches.length < CHAT_FIND_MAX_MATCHES) {
+          if (matchIdx > lastEnd) {
+            frag.appendChild(document.createTextNode(text.slice(lastEnd, matchIdx)));
+          }
+          const mark = document.createElement("mark");
+          mark.className = "chat-find-match";
+          mark.textContent = text.slice(matchIdx, matchIdx + queryLen);
+          frag.appendChild(mark);
+          matches.push(mark);
+          lastEnd = matchIdx + queryLen;
+          searchPos = lastEnd;
+          matchIdx = lowerText.indexOf(lowerQuery, searchPos);
+        }
+        if (lastEnd < text.length) {
+          frag.appendChild(document.createTextNode(text.slice(lastEnd)));
+        }
+        parent.insertBefore(frag, node);
+        parent.removeChild(node);
+      }
+    }
+  } finally {
+    chatFindState.isMutating = false;
+  }
+
+  chatFindState.matches = matches;
+  if (matches.length > 0) {
+    const nextIdx = opts && opts.preserveIndex && prevIndex >= 0
+      ? Math.min(prevIndex, matches.length - 1)
+      : 0;
+    setActiveChatFindMatch(nextIdx, { skipScroll: Boolean(opts && opts.skipScroll) });
+  } else {
+    chatFindState.activeIndex = -1;
+    updateChatFindUi();
+  }
+  return matches.length;
+}
+
+function stepChatFindMatch(delta) {
+  if (!chatFindState.matches.length) return null;
+  const step = Number(delta) || 1;
+  return setActiveChatFindMatch(chatFindState.activeIndex + step, { skipScroll: false });
+}
+
+function scheduleChatFindReindex() {
+  if (!chatFindState.isOpen || !chatFindState.query || chatFindState.isMutating) return;
+  if (chatFindState.reindexTimer) {
+    clearTimeout(chatFindState.reindexTimer);
+  }
+  chatFindState.reindexTimer = setTimeout(() => {
+    chatFindState.reindexTimer = null;
+    if (!chatFindState.isOpen || !chatFindState.query || chatFindState.isMutating) return;
+    applyChatFindHighlights(chatFindState.query, { preserveIndex: true, skipScroll: true });
+  }, CHAT_FIND_REINDEX_DEBOUNCE_MS);
+}
+
+function stopChatFindObserver() {
+  if (chatFindState.reindexTimer) {
+    clearTimeout(chatFindState.reindexTimer);
+    chatFindState.reindexTimer = null;
+  }
+  if (chatFindState.observer) {
+    try {
+      chatFindState.observer.disconnect();
+    } catch (_) {}
+    chatFindState.observer = null;
+  }
+}
+
+function startChatFindObserver() {
+  stopChatFindObserver();
+  if (typeof MutationObserver === "undefined") return;
+  const { list } = getChatFindElements();
+  if (!list) return;
+  chatFindState.observer = new MutationObserver(() => {
+    if (!chatFindState.isMutating) {
+      scheduleChatFindReindex();
+    }
+  });
+  chatFindState.observer.observe(list, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+}
+
+function openChatFindBar(initialQuery, opts) {
+  const { bar, input } = getChatFindElements();
+  if (!bar || !input) return false;
+  initChatFindBar();
+  if (!chatFindState.isOpen) {
+    const active = document.activeElement;
+    if (active && typeof bar.contains === "function" && !bar.contains(active)) {
+      chatFindState.returnFocusEl = active;
+    }
+  }
+  chatFindState.isOpen = true;
+  bar.classList.remove("hidden");
+  bar.inert = false;
+  bar.setAttribute("aria-hidden", "false");
+  if (typeof initialQuery === "string") {
+    input.value = initialQuery;
+  }
+  if (typeof input.focus === "function") {
+    input.focus();
+  }
+  if (typeof input.select === "function") {
+    input.select();
+  }
+  startChatFindObserver();
+  applyChatFindHighlights(input.value, {
+    preserveIndex: false,
+    skipScroll: Boolean(opts && opts.skipScroll),
+  });
+  return true;
+}
+
+function closeChatFindBar(opts) {
+  const { bar } = getChatFindElements();
+  stopChatFindObserver();
+  chatFindState.isOpen = false;
+  chatFindState.query = "";
+  clearChatFindHighlights();
+  if (bar) {
+    bar.classList.add("hidden");
+    bar.inert = true;
+    bar.setAttribute("aria-hidden", "true");
+  }
+  const shouldRestore = !(opts && opts.restoreFocus === false);
+  const returnTarget = chatFindState.returnFocusEl;
+  chatFindState.returnFocusEl = null;
+  if (shouldRestore) {
+    if (returnTarget && returnTarget.isConnected && typeof returnTarget.focus === "function") {
+      returnTarget.focus();
+    } else {
+      const composer = document.getElementById("chat-input");
+      if (composer && typeof composer.focus === "function") {
+        composer.focus();
+      }
+    }
+  }
+}
+
+function focusSidebarChatSearch() {
+  if (typeof switchTab === "function" && typeof currentTab !== "undefined" && currentTab !== "chat") {
+    switchTab("chat");
+  }
+  const sidebar = document.getElementById("chat-history-sidebar");
+  if (sidebar && sidebar.classList.contains("collapsed")) {
+    if (typeof setChatHistoryCollapsed === "function") {
+      setChatHistoryCollapsed(false);
+    } else {
+      sidebar.classList.remove("collapsed");
+      sidebar.inert = false;
+      sidebar.setAttribute("aria-hidden", "false");
+    }
+  }
+  const searchInput = document.getElementById("chat-history-search");
+  if (searchInput && typeof searchInput.focus === "function") {
+    searchInput.focus();
+    if (typeof searchInput.select === "function") {
+      searchInput.select();
+    }
+    return true;
+  }
+  return false;
+}
+
+function initChatFindBar() {
+  if (chatFindState.initialized) return;
+  const { input, prevBtn, nextBtn, closeBtn } = getChatFindElements();
+  if (!input) return;
+  chatFindState.initialized = true;
+  input.addEventListener("input", () => {
+    applyChatFindHighlights(input.value, { preserveIndex: false, skipScroll: false });
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      stepChatFindMatch(e.shiftKey ? -1 : 1);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeChatFindBar({ restoreFocus: true });
+    }
+  });
+  prevBtn?.addEventListener("click", () => stepChatFindMatch(-1));
+  nextBtn?.addEventListener("click", () => stepChatFindMatch(1));
+  closeBtn?.addEventListener("click", () => closeChatFindBar({ restoreFocus: true }));
+}
+// === IN-CHAT FIND BAR END ===
+
 function isElementVisibleOverlay(el) {
   if (!el) return false;
   if (el.classList.contains("hidden") || el.hasAttribute("hidden")) return false;
@@ -42912,6 +43333,7 @@ function hasOpenOverlayForEscape() {
   if (isElementVisibleOverlay(document.getElementById("custom-model-menu"))) return true;
   if (isElementVisibleOverlay(document.getElementById("engine-health-popover"))) return true;
   if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("chat-find-bar"))) return true;
   if (isElementVisibleOverlay(document.getElementById("clarification-dock"))) return true;
   const secDrawer = document.getElementById("security-verification-drawer");
   if (secDrawer && !secDrawer.classList.contains("collapsed")) return true;
@@ -43042,10 +43464,14 @@ function buildCommandPaletteGroups(rawQuery) {
         label: s.title || "New Conversation",
         sub: bodySnippet || undefined,
         meta,
-        run: () => {
+        run: async () => {
           switchTab("chat");
-          switchChatSession(s.id);
-          chatInput?.focus();
+          await switchChatSession(s.id);
+          if (q && bodySnippet && typeof openChatFindBar === "function") {
+            openChatFindBar(String(rawQuery || "").trim());
+          } else {
+            chatInput?.focus();
+          }
         },
       };
     });

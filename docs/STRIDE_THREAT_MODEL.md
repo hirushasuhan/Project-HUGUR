@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — In-chat find bar DOM injection, ReDoS, DOM bloat, and shortcut/Escape hijacking (B1)
+
+- **Spoofing:** No new identity, authentication, or backend API surface is introduced; `#chat-find-bar` runs entirely in the local desktop WebView (`B1`) and scopes `Ctrl+F`/`Cmd+F` strictly to `currentTab === "chat"` so non-chat workspaces such as the Projects editor retain their own find handling.
+- **Tampering:** `applyChatFindHighlights()` walks only text nodes inside `#messages-list .msg-body`, skips `<script>`, `<style>`, interactive controls (`<button>`, `<input>`, `<textarea>`, `<select>`, `[role="button"]`, `[contenteditable="true"]`), and OpenUI shadow hosts (`.openui-host`, `[data-openui-root]`, `el.shadowRoot`), and wraps matches exclusively via `document.createTextNode` + `document.createElement("mark")` (`mark.textContent = ...`, zero `innerHTML` writes), preventing XSS or widget DOM corruption from untrusted assistant output or user search strings.
+- **Repudiation:** `#chat-find-bar` registers in `hasOpenOverlayForEscape()` and the capture-phase `Escape` handler (below active `.modal-backdrop` modals) so pressing `Escape` dismisses the find bar and restores focus without silently aborting active chat generation; closing, clearing the query, or running `loadSessionMessages()` unwraps all `<mark class="chat-find-match">` nodes and calls `parent.normalize()` to restore original text nodes.
+- **Information disclosure:** Search queries remain strictly in-memory in `chatFindState` (never persisted to disk or transmitted over loopback/network), and match highlighting is confined to the currently rendered active session in `#messages-list`.
+- **Denial of service:** Matching uses literal case-insensitive `String.prototype.indexOf` (no dynamic `RegExp` compilation or catastrophic backtracking), caps created highlight elements at `CHAT_FIND_MAX_MATCHES` (`2000`), and debounces `MutationObserver` re-indexing during token streaming by `120 ms` (`CHAT_FIND_REINDEX_DEBOUNCE_MS`) while ignoring its own DOM mutations (`chatFindState.isMutating`).
+- **Elevation of privilege:** No new Tauri commands, bridge HTTP routes, or capability grants are added; existing CSP (`script-src 'self'`) and OpenUI shadow-root isolation remain intact.
+
+Residual: matches beyond the first `2000` occurrences in unusually large threads are omitted from highlighting to keep DOM updates responsive (`B1`). Verified by `desktop/scripts/test_chat_find_bar.py` and `tools/test_chat_find_bar_js.js`.
 
 ## 4. Feature-Change Sync Protocol
 

@@ -95,6 +95,12 @@
     --status-info-bg: rgba(255, 255, 255, 0.06);
     --status-info-border: rgba(255, 255, 255, 0.22);
 
+    /* In-Chat Find Match Highlights */
+    --chat-find-match-bg: rgba(255, 255, 255, 0.16);
+    --chat-find-match-fg: #ffffff;
+    --chat-find-active-bg: #fbbf24;
+    --chat-find-active-fg: #0a0a0a;
+
     --window-close-bg: #e81123;
     --window-close-fg: #ffffff;
 
@@ -260,6 +266,12 @@
     --status-info-fg: #262626;
     --status-info-bg: rgba(0, 0, 0, 0.04);
     --status-info-border: rgba(0, 0, 0, 0.18);
+
+    /* In-Chat Find Match Highlights (Light Mode) */
+    --chat-find-match-bg: rgba(0, 0, 0, 0.1);
+    --chat-find-match-fg: #000000;
+    --chat-find-active-bg: #f59e0b;
+    --chat-find-active-fg: #000000;
 
     --window-close-bg: #e81123;
     --window-close-fg: #ffffff;
