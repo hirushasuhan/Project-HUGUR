@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,7 @@ DRIFT_WORKFLOW_PATH = WORKFLOWS_DIR / "ruleset-drift-audit.yml"
 RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 PRE_COMMIT_CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
+AGENTS_PATH = REPO_ROOT / "AGENTS.md"
 CONTRIBUTING_PATH = REPO_ROOT / "CONTRIBUTING.md"
 DOD_PATH = REPO_ROOT / "docs" / "DEFINITION_OF_DONE.md"
 FREEZE_PATH = REPO_ROOT / "docs" / "FREEZE_CHECKLIST.md"
@@ -182,6 +184,100 @@ def extract_desktop_ci_gate_bash_script(workflow_text: str) -> str:
     if not script:
         raise AssertionError("Extracted empty bash script from desktop-ci-gate job")
     return script
+
+
+def extract_pre_commit_hook_block(pre_commit_text: str, hook_id: str) -> str | None:
+    """Return the indented YAML body for a local hook in .pre-commit-config.yaml."""
+    match = re.search(
+        rf"^\s*- id:\s*{re.escape(hook_id)}\s*\n(?P<body>(?:        .*\n?)*)",
+        pre_commit_text,
+        flags=re.MULTILINE,
+    )
+    return match.group("body") if match else None
+
+
+def find_pre_commit_static_guard_violations(pre_commit_text: str) -> list[str]:
+    """Verify required CI static guard hooks exist with strict configuration."""
+    violations: list[str] = []
+
+    codeowners_body = extract_pre_commit_hook_block(
+        pre_commit_text, "check-codeowners-parity"
+    )
+    if codeowners_body is None:
+        violations.append(
+            "check-codeowners-parity hook missing from .pre-commit-config.yaml"
+        )
+    else:
+        if "entry: python tools/check_codeowners_parity.py" not in codeowners_body:
+            violations.append(
+                "check-codeowners-parity must invoke `python tools/check_codeowners_parity.py`"
+            )
+        if "language: system" not in codeowners_body:
+            violations.append("check-codeowners-parity must use `language: system`")
+        if "pass_filenames: false" not in codeowners_body:
+            violations.append(
+                "check-codeowners-parity must set `pass_filenames: false`"
+            )
+        if re.search(r"^\s+files:", codeowners_body, flags=re.MULTILINE):
+            violations.append(
+                "check-codeowners-parity must omit a narrow `files:` filter"
+            )
+
+    trust_root_body = extract_pre_commit_hook_block(pre_commit_text, "check-trust-root")
+    expected_trust_root_files = (
+        r"files: ^(research/(trust\.json|updater\.py)"
+        r"|docs/CONSTITUTION\.md|\.github/CODEOWNERS|tools/check_trust_root\.py)$"
+    )
+    if trust_root_body is None:
+        violations.append("check-trust-root hook missing from .pre-commit-config.yaml")
+    else:
+        if "entry: python tools/check_trust_root.py" not in trust_root_body:
+            violations.append(
+                "check-trust-root must invoke `python tools/check_trust_root.py`"
+            )
+        if "language: system" not in trust_root_body:
+            violations.append("check-trust-root must use `language: system`")
+        if "pass_filenames: false" not in trust_root_body:
+            violations.append("check-trust-root must set `pass_filenames: false`")
+        if expected_trust_root_files not in trust_root_body:
+            violations.append(
+                "check-trust-root must define the expected trust-root `files:` filter"
+            )
+
+    stylelint_body = extract_pre_commit_hook_block(pre_commit_text, "ui-stylelint")
+    expected_stylelint_files = (
+        r"files: ^(desktop/ui/.*\.css|\.stylelintrc\.json"
+        r"|tools/stylelint/package(-lock)?\.json)$"
+    )
+    if stylelint_body is None:
+        violations.append("ui-stylelint hook missing from .pre-commit-config.yaml")
+    else:
+        if "language: system" not in stylelint_body:
+            violations.append("ui-stylelint must use `language: system`")
+        if "pass_filenames: false" not in stylelint_body:
+            violations.append("ui-stylelint must set `pass_filenames: false`")
+        if expected_stylelint_files not in stylelint_body:
+            violations.append(
+                "ui-stylelint must define the expected CSS/Stylelint `files:` filter"
+            )
+        if "npx --yes" in stylelint_body:
+            violations.append("ui-stylelint must not invoke floating `npx --yes`")
+        if (
+            "tools/stylelint/node_modules/stylelint/bin/stylelint.mjs"
+            not in stylelint_body
+            and "stylelint.cmd" not in stylelint_body
+        ):
+            violations.append(
+                "ui-stylelint must invoke the locked tools/stylelint binary"
+            )
+        if "desktop/ui/**/*.css" not in stylelint_body:
+            violations.append("ui-stylelint must lint `desktop/ui/**/*.css`")
+        if "npm ci --prefix tools/stylelint" not in stylelint_body:
+            violations.append(
+                "ui-stylelint must emit a fail-closed `npm ci --prefix tools/stylelint` instruction"
+            )
+
+    return violations
 
 
 class TestCiGateWorkflow(unittest.TestCase):
@@ -359,6 +455,117 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("language: system", hook_body)
         self.assertIn(r"files: ^(research|desktop|tools)/.*\.py$", hook_body)
         self.assertIn("pass_filenames: false", hook_body)
+
+    def test_pre_commit_and_agents_md_enforce_ci_static_guards(self) -> None:
+        for job_id in ("ui-stylelint", "trust-root-guard", "codeowners-parity"):
+            self.assertIn(job_id, self.ci_gate_block)
+
+        pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
+        self.assertEqual(
+            find_pre_commit_static_guard_violations(pre_commit_text),
+            [],
+            "Pre-commit static guard parity check failed",
+        )
+
+        # Negative control: ui-stylelint hook fails closed with setup guidance when
+        # tools/stylelint/node_modules/ is not installed.
+        stylelint_body = extract_pre_commit_hook_block(pre_commit_text, "ui-stylelint")
+        self.assertIsNotNone(stylelint_body)
+        assert stylelint_body is not None
+        entry_match = re.search(
+            r"^\s+entry:\s*(.+)$", stylelint_body, flags=re.MULTILINE
+        )
+        self.assertIsNotNone(entry_match, "ui-stylelint hook missing entry:")
+        assert entry_match is not None
+        cmd = shlex.split(entry_match.group(1).strip())
+        if cmd and cmd[0] in ("python", "python3"):
+            cmd[0] = sys.executable
+        with tempfile.TemporaryDirectory() as empty_dir:
+            proc = subprocess.run(
+                cmd,
+                cwd=empty_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(
+            proc.returncode,
+            0,
+            "ui-stylelint hook must fail closed when tools/stylelint/node_modules/ is absent",
+        )
+        combined_output = f"{proc.stdout}\n{proc.stderr}"
+        self.assertIn(
+            "npm ci --prefix tools/stylelint",
+            combined_output,
+            f"ui-stylelint failure must instruct contributors to install locked Stylelint; got: {combined_output!r}",
+        )
+
+        # AGENTS.md must document all three guards and companion test suites.
+        agents_text = AGENTS_PATH.read_text(encoding="utf-8")
+        pre_commit_line_match = re.search(
+            r"^pre-commit run --all-files.*$", agents_text, flags=re.MULTILINE
+        )
+        self.assertIsNotNone(
+            pre_commit_line_match,
+            "AGENTS.md must document `pre-commit run --all-files`",
+        )
+        assert pre_commit_line_match is not None
+        pre_commit_line = pre_commit_line_match.group(0)
+        for hook_id in ("check-codeowners-parity", "check-trust-root", "ui-stylelint"):
+            self.assertIn(
+                hook_id,
+                pre_commit_line,
+                f"AGENTS.md pre-commit summary must mention {hook_id}",
+            )
+
+        for required_doc_token in (
+            "check_codeowners_parity.py",
+            "test_check_codeowners_parity.py",
+            "check_trust_root.py",
+            "test_ci_gate_workflow.py",
+            "test_check_ruleset_drift.py",
+            "npm ci --prefix tools/stylelint",
+            "desktop/ui/**/*.css",
+            "test_ui_stylelint_gate.py",
+        ):
+            self.assertIn(
+                required_doc_token,
+                agents_text,
+                f"AGENTS.md must document `{required_doc_token}`",
+            )
+
+    def test_pre_commit_static_guard_validator_negative_controls(self) -> None:
+        pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
+        for hook_id in ("check-codeowners-parity", "check-trust-root", "ui-stylelint"):
+            with self.subTest(removed_hook=hook_id):
+                mutated = re.sub(
+                    rf"^\s*- id:\s*{re.escape(hook_id)}\s*\n(?:        .*\n?)*",
+                    "",
+                    pre_commit_text,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                self.assertNotEqual(mutated, pre_commit_text)
+                violations = find_pre_commit_static_guard_violations(mutated)
+                self.assertTrue(
+                    any(hook_id in v for v in violations),
+                    f"Removing {hook_id} must trigger a violation; got {violations}",
+                )
+
+        with self.subTest(case="floating_npx_rejected"):
+            mutated = re.sub(
+                r"(^\s*- id:\s*ui-stylelint\s*\n(?:        .*\n?)*?^\s+entry:\s*).*$",
+                r'\1npx --yes stylelint "desktop/ui/**/*.css"',
+                pre_commit_text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            self.assertNotEqual(mutated, pre_commit_text)
+            violations = find_pre_commit_static_guard_violations(mutated)
+            self.assertTrue(
+                any("npx --yes" in v for v in violations),
+                f"Floating npx --yes must trigger a violation; got {violations}",
+            )
 
     def test_live_network_step_remains_informational(self) -> None:
         py_block = extract_job_block(self.workflow_text, "python-research")
