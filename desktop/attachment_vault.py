@@ -26,13 +26,27 @@ import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-try:
-    import ephemeral_policy as _ephemeral_policy
-except ModuleNotFoundError:
-    try:
-        from research import ephemeral_policy as _ephemeral_policy
-    except ModuleNotFoundError:
-        _ephemeral_policy = None  # type: ignore[assignment]
+_EPHEMERAL_POLICY_UNSET = object()
+_ephemeral_policy_mod: Any = _EPHEMERAL_POLICY_UNSET
+_ephemeral_policy_lock = threading.Lock()
+
+
+def _get_ephemeral_policy() -> Any:
+    """Lazily import ephemeral_policy so cold-importing attachment_vault does not load research.*."""
+    global _ephemeral_policy_mod
+    if _ephemeral_policy_mod is _EPHEMERAL_POLICY_UNSET:
+        with _ephemeral_policy_lock:
+            if _ephemeral_policy_mod is _EPHEMERAL_POLICY_UNSET:
+                try:
+                    import ephemeral_policy as _mod
+                except ModuleNotFoundError:
+                    try:
+                        from research import ephemeral_policy as _mod
+                    except ModuleNotFoundError:
+                        _mod = None
+                _ephemeral_policy_mod = _mod
+    return _ephemeral_policy_mod
+
 
 MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB per file
 MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024  # 250 MiB per session
@@ -1654,22 +1668,20 @@ def _generate_image_thumbnail(raw_bytes: bytes, ext: str) -> Tuple[bytes, str]:
         return raw_bytes, EXT_TO_MIME.get(ext, "image/png")
 
 
-DEFAULT_EPHEMERAL_ATTACHMENT_TTL_SECONDS = (
-    _ephemeral_policy.DEFAULT_EPHEMERAL_TTL_SECONDS
-    if _ephemeral_policy is not None
-    else 7200.0
-)
+DEFAULT_EPHEMERAL_ATTACHMENT_TTL_SECONDS = 7200.0
 
 
 def _is_ephemeral_policy_active(session_id: Optional[str] = None) -> bool:
-    if _ephemeral_policy is None:
+    ep = _get_ephemeral_policy()
+    if ep is None:
         return False
-    return bool(_ephemeral_policy.is_ephemeral_active(session_id))
+    return bool(ep.is_ephemeral_active(session_id))
 
 
 def _register_ephemeral_policy_session(session_id: str) -> None:
-    if _ephemeral_policy is not None and session_id:
-        _ephemeral_policy.register_ephemeral_session(session_id)
+    ep = _get_ephemeral_policy()
+    if ep is not None and session_id:
+        ep.register_ephemeral_session(session_id)
 
 
 class AttachmentVault:
@@ -1696,19 +1708,18 @@ class AttachmentVault:
         self._mem_lock = threading.RLock()
         self._mem_sessions: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._mem_session_timestamps: Dict[str, float] = {}
+        ep = _get_ephemeral_policy()
         self._ephemeral_ttl_seconds: float = (
             float(ephemeral_ttl_seconds)
             if ephemeral_ttl_seconds is not None and ephemeral_ttl_seconds > 0
             else (
-                _ephemeral_policy.get_ephemeral_registry().ttl_seconds
-                if _ephemeral_policy is not None
+                ep.get_ephemeral_registry().ttl_seconds
+                if ep is not None
                 else DEFAULT_EPHEMERAL_ATTACHMENT_TTL_SECONDS
             )
         )
-        if _ephemeral_policy is not None:
-            _ephemeral_policy.register_expire_callback(
-                self.clear_ephemeral_session, weak=True
-            )
+        if ep is not None:
+            ep.register_expire_callback(self.clear_ephemeral_session, weak=True)
 
     def purge_expired_ephemeral_sessions(
         self, now: Optional[float] = None

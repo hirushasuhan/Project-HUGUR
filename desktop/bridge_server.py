@@ -1167,10 +1167,7 @@ except ImportError:
         verify_mime_and_magic as _vault_verify_mime,
     )
 
-try:
-    import ephemeral_policy
-except ModuleNotFoundError:
-    from research import ephemeral_policy
+ephemeral_policy = _LazyModuleProxy("ephemeral_policy")
 
 _auto_memory_mod = _LazyModuleProxy("auto_memory")
 AutoMemoryManager = _LazySymbolProxy(_auto_memory_mod, "AutoMemoryManager")
@@ -26293,7 +26290,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
         is_eph = _is_ephemeral_request(body)
         with ephemeral_policy.ephemeral_context(is_eph, req_sid):
-            return self._execute_chat_pipeline_sync_impl(body, task_id=task_id)
+            return PAIBridgeHandler._execute_chat_pipeline_sync_impl(
+                self, body, task_id=task_id
+            )
 
     def _execute_chat_pipeline_sync_impl(
         self, body: Dict[str, Any], task_id: Optional[str] = None
