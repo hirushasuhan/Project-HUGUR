@@ -24,18 +24,19 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 _log = logging.getLogger("hugur.linux_portal")
 
-_TRUSTED_BIN_DIRS: Tuple[str, ...] = (
+_TRUSTED_BIN_DIRS: tuple[str, ...] = (
     "/usr/bin",
     "/bin",
     "/usr/local/bin",
 )
 
-_TRUSTED_RESOLVED_ROOTS: Tuple[str, ...] = (
+_TRUSTED_RESOLVED_ROOTS: tuple[str, ...] = (
     "/usr/bin",
     "/bin",
     "/usr/local/bin",
@@ -49,7 +50,7 @@ _TRUSTED_RESOLVED_ROOTS: Tuple[str, ...] = (
 )
 
 _CAP_CACHE_LOCK = threading.Lock()
-_CAP_CACHE: Optional[Dict[str, Any]] = None
+_CAP_CACHE: dict[str, Any] | None = None
 _CAP_CACHE_TS: float = 0.0
 _CAP_CACHE_TTL_SEC = 15.0
 
@@ -73,10 +74,10 @@ def _is_within_roots(resolved_path: str, allowed_roots: Sequence[str]) -> bool:
 
 def resolve_trusted_linux_binary_candidates(
     candidates: Sequence[str | os.PathLike[str]],
-    allowed_roots: Optional[Sequence[str]] = None,
+    allowed_roots: Sequence[str] | None = None,
     require_root_owner: bool = True,
-    allowed_uid: Optional[int] = None,
-) -> Optional[Path]:
+    allowed_uid: int | None = None,
+) -> Path | None:
     """Resolves the first T53-safe Linux executable from explicit candidate paths.
 
     Follows standard distro symlinks (e.g., /usr/bin -> /bin or alternatives) ONLY if
@@ -130,10 +131,10 @@ def resolve_trusted_linux_binary_candidates(
 
 def _resolve_trusted_linux_binary(
     name: str,
-    search_dirs: Optional[Sequence[str]] = None,
-    allowed_roots: Optional[Sequence[str]] = None,
+    search_dirs: Sequence[str] | None = None,
+    allowed_roots: Sequence[str] | None = None,
     require_root_owner: bool = True,
-) -> Optional[Path]:
+) -> Path | None:
     """Resolves a Linux system binary with T53-safe symlink verification.
 
     Follows standard distro symlinks (e.g., /usr/bin -> /bin or alternatives) ONLY if
@@ -322,7 +323,7 @@ def is_portal_available() -> bool:
     return _dbus_name_has_owner_or_activatable("org.freedesktop.portal.Desktop")
 
 
-def is_notifications_available() -> Tuple[bool, str]:
+def is_notifications_available() -> tuple[bool, str]:
     """Returns (available, backend_name) for Linux desktop notifications."""
     if not sys.platform.startswith("linux"):
         return (
@@ -340,7 +341,7 @@ def is_notifications_available() -> Tuple[bool, str]:
     return False, "unavailable"
 
 
-def is_tray_supported() -> Tuple[bool, str]:
+def is_tray_supported() -> tuple[bool, str]:
     """Checks whether the active Linux desktop session supports system tray (StatusNotifierWatcher)."""
     if sys.platform == "win32":
         return True, ""
@@ -393,7 +394,7 @@ def is_tray_supported() -> Tuple[bool, str]:
     )
 
 
-def get_linux_desktop_capabilities(force_refresh: bool = False) -> Dict[str, Any]:
+def get_linux_desktop_capabilities(force_refresh: bool = False) -> dict[str, Any]:
     """Returns cached Linux desktop capabilities for /api/system/capabilities."""
     global _CAP_CACHE, _CAP_CACHE_TS
     now = time.monotonic()
@@ -448,7 +449,7 @@ def get_linux_desktop_capabilities(force_refresh: bool = False) -> Dict[str, Any
     return caps
 
 
-def _parse_portal_response_output(output: str) -> Tuple[Optional[str], str]:
+def _parse_portal_response_output(output: str) -> tuple[str | None, str]:
     """Parses gdbus monitor output for org.freedesktop.portal.Request.Response.
 
     Response code 0 = success, 1 = user cancelled, 2 = other error.
@@ -480,7 +481,7 @@ def _open_folder_via_xdg_portal(
     title: str,
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     """Invokes org.freedesktop.portal.FileChooser.OpenFile(directory=true) via trusted gdbus."""
     if not is_dbus_session_available():
         return None, "unavailable"
@@ -489,7 +490,7 @@ def _open_folder_via_xdg_portal(
         return None, "unavailable"
 
     token = f"hugur_{secrets.token_hex(8)}"
-    opts: List[str] = [
+    opts: list[str] = [
         f"'handle_token': <'{token}'>",
         "'directory': <true>",
         "'modal': <true>",
@@ -504,7 +505,7 @@ def _open_folder_via_xdg_portal(
     clean_title = _escape_gvariant_string(title or "Select Folder")
 
     # Monitor portal Request responses before invoking OpenFile so we don't miss fast signals
-    mon_proc: Optional[subprocess.Popen] = None
+    mon_proc: subprocess.Popen | None = None
     try:
         mon_proc = subprocess.Popen(
             [
@@ -550,7 +551,7 @@ def _open_folder_via_xdg_portal(
         req_path = m_req.group(1) if m_req else token
 
         deadline = time.monotonic() + max(5.0, float(timeout))
-        collected: List[str] = []
+        collected: list[str] = []
         assert mon_proc.stdout is not None
         import select
 
@@ -588,7 +589,7 @@ def _open_folder_via_zenity(
     title: str,
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     zenity = _resolve_trusted_linux_binary("zenity")
     if zenity is None:
         return None, "unavailable"
@@ -626,7 +627,7 @@ def _open_folder_via_kdialog(
     title: str,
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     kdialog = _resolve_trusted_linux_binary("kdialog")
     if kdialog is None:
         return None, "unavailable"
@@ -666,7 +667,7 @@ def _open_folder_via_tkinter(
     title: str,
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     if detect_session_type() == "headless":
         return None, "unavailable"
     tmp_path = ""
@@ -730,7 +731,7 @@ def open_portal_folder_dialog(
     title: str = "Select Project Workspace Folder",
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     """Opens a native Linux folder picker using XDG Desktop Portal with fallback chain.
 
     Order:

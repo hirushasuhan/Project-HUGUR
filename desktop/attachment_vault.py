@@ -23,7 +23,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB per file
 MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024  # 250 MiB per session
@@ -81,7 +81,7 @@ DOCUMENT_EXTENSIONS = frozenset(
     }
 )
 
-EXT_TO_MIME: Dict[str, str] = {
+EXT_TO_MIME: dict[str, str] = {
     "png": "image/png",
     "jpg": "image/jpeg",
     "jpeg": "image/jpeg",
@@ -208,7 +208,7 @@ def _is_symlink_or_reparse(path: Path) -> bool:
     return False
 
 
-def sanitize_session_id(session_id: Optional[str]) -> str:
+def sanitize_session_id(session_id: str | None) -> str:
     """Validate or sanitize a session ID strictly to ``[A-Za-z0-9_-]{1,80}``."""
     raw = str(session_id or "").strip()
     if not raw:
@@ -225,7 +225,7 @@ def sanitize_session_id(session_id: Optional[str]) -> str:
     return raw
 
 
-def validate_attachment_id(attachment_id: Optional[str]) -> str:
+def validate_attachment_id(attachment_id: str | None) -> str:
     """Strictly validate a 32-char lowercase hex UUID attachment identifier."""
     raw = str(attachment_id or "").strip().lower()
     if not _ATTACHMENT_ID_RE.match(raw):
@@ -233,7 +233,7 @@ def validate_attachment_id(attachment_id: Optional[str]) -> str:
     return raw
 
 
-def sanitize_display_filename(filename: Optional[str]) -> str:
+def sanitize_display_filename(filename: str | None) -> str:
     """Extract a safe display basename (never used directly as a vault directory path)."""
     raw = str(filename or "document.txt").replace("\\", "/").split("/")[-1].strip()
     raw = re.sub(r"[\x00-\x1f\x7f]+", "", raw)
@@ -243,7 +243,7 @@ def sanitize_display_filename(filename: Optional[str]) -> str:
     return raw[:180]
 
 
-def _sanitize_declared_mime(declared_mime: Optional[str]) -> str:
+def _sanitize_declared_mime(declared_mime: str | None) -> str:
     """Validate a caller-supplied MIME type token; reject CRLF/control/whitespace and active web types."""
     if not isinstance(declared_mime, str) or not declared_mime:
         return "text/plain"
@@ -274,8 +274,8 @@ def _is_valid_raster_image_bytes(data: bytes, mime: str) -> bool:
 
 
 def verify_mime_and_magic(
-    filename: str, raw_bytes: bytes, declared_mime: Optional[str] = None
-) -> Tuple[str, str]:
+    filename: str, raw_bytes: bytes, declared_mime: str | None = None
+) -> tuple[str, str]:
     """Verify file extension and magic bytes. Returns ``(ext, verified_mime)`` or raises ``VaultSecurityError``."""
     safe_name = sanitize_display_filename(filename)
     ext = safe_name.rsplit(".", 1)[-1].lower() if "." in safe_name else "txt"
@@ -354,7 +354,7 @@ def estimate_tokens(text: str, is_image: bool = False, byte_size: int = 0) -> in
     return max(1, (len(text) + 3) // 4)
 
 
-def _sheet_sort_key(path_name: str) -> Tuple[int, str]:
+def _sheet_sort_key(path_name: str) -> tuple[int, str]:
     m = re.search(r"sheet(\d+)\.xml$", path_name, re.IGNORECASE)
     return (int(m.group(1)) if m else 999999, path_name)
 
@@ -376,7 +376,7 @@ def _read_zip_member_bounded(
             f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
         )
 
-    chunks: List[bytes] = []
+    chunks: list[bytes] = []
     total = 0
     with z.open(member_name, "r") as src:
         while True:
@@ -394,11 +394,11 @@ def _read_zip_member_bounded(
 
 def _resolve_xlsx_sheet_names(
     z: zipfile.ZipFile, max_meta_bytes: int = 2 * 1024 * 1024
-) -> Dict[str, str]:
+) -> dict[str, str]:
     """Map archive worksheet paths (e.g. 'xl/worksheets/sheet9.xml') to human-readable sheet names."""
-    mapping: Dict[str, str] = {}
+    mapping: dict[str, str] = {}
     try:
-        rels: Dict[str, str] = {}
+        rels: dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in z.namelist():
             rel_bytes = _read_zip_member_bounded(
                 z, "xl/_rels/workbook.xml.rels", max_meta_bytes
@@ -434,14 +434,14 @@ def _resolve_xlsx_sheet_names(
 def _parse_xlsx_structured(
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_ARCHIVE_TOTAL_DECOMP_BYTES,
-) -> Tuple[str, List[Dict[str, Any]], int]:
+) -> tuple[str, list[dict[str, Any]], int]:
     """Parse ALL sheets of an .xlsx workbook into structured sections with streaming byte caps."""
-    sections: List[Dict[str, Any]] = []
-    full_parts: List[str] = []
+    sections: list[dict[str, Any]] = []
+    full_parts: list[str] = []
     remaining_budget = max_decomp_bytes
 
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
-        shared_strings: List[str] = []
+        shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in z.namelist():
             ss_bytes = _read_zip_member_bounded(
                 z, "xl/sharedStrings.xml", remaining_budget
@@ -471,10 +471,10 @@ def _parse_xlsx_structured(
             sheet_bytes = _read_zip_member_bounded(z, sheet_path, remaining_budget)
             remaining_budget -= len(sheet_bytes)
             stree = ET.fromstring(sheet_bytes)
-            sheet_rows: List[str] = []
+            sheet_rows: list[str] = []
             for row in stree.iter():
                 if row.tag.endswith("row"):
-                    cols: List[str] = []
+                    cols: list[str] = []
                     for c in row.iter():
                         if c.tag.endswith("c"):
                             t_attr = c.attrib.get("t")
@@ -627,9 +627,9 @@ def _looks_like_binary_cid_bytes(data: bytes) -> bool:
     return False
 
 
-def _extract_pdf_objects(raw_bytes: bytes) -> Dict[int, bytes]:
+def _extract_pdf_objects(raw_bytes: bytes) -> dict[int, bytes]:
     """Extract indirect PDF objects keyed by object number without crossing stream contents."""
-    objs: Dict[int, bytes] = {}
+    objs: dict[int, bytes] = {}
     obj_header_re = re.compile(rb"(?<![0-9])(\d+)\s+\d+\s+obj\b")
     pos = 0
     n = len(raw_bytes)
@@ -663,7 +663,7 @@ def _extract_pdf_objects(raw_bytes: bytes) -> Dict[int, bytes]:
     return objs
 
 
-def _extract_stream_payload(obj_body: bytes) -> Optional[bytes]:
+def _extract_stream_payload(obj_body: bytes) -> bytes | None:
     """Extract the raw stream bytes from an indirect PDF object body, if present."""
     m = re.search(rb"(?<!end)stream(?:\r\n|\n|\r)", obj_body)
     if not m:
@@ -684,7 +684,7 @@ def _decompress_pdf_stream_bounded(
     stream_bytes: bytes,
     remaining_budget: int,
     max_decomp_bytes: int,
-) -> Tuple[bytes, int, bool]:
+) -> tuple[bytes, int, bool]:
     """Decompress a PDF stream with strict cumulative cap; returns (data, remaining_budget, was_flate)."""
     stream_cap = min(MAX_PDF_STREAM_DECOMP_BYTES, remaining_budget)
     try:
@@ -707,9 +707,9 @@ def _parse_tounicode_cmap(
     cmap_bytes: bytes,
     max_entries: int = _MAX_PDF_CMAP_ENTRIES,
     max_range_span: int = _MAX_PDF_CMAP_RANGE_SPAN,
-) -> Tuple[Dict[bytes, str], Tuple[int, ...]]:
+) -> tuple[dict[bytes, str], tuple[int, ...]]:
     """Parse a PDF /ToUnicode CMap stream into ({src_bytes: unicode_str}, code_widths_desc)."""
-    cmap: Dict[bytes, str] = {}
+    cmap: dict[bytes, str] = {}
     widths = set()
 
     for block in re.finditer(
@@ -796,10 +796,10 @@ def _parse_tounicode_cmap(
 
 
 def _map_bytes_with_cmap(
-    data: bytes, cmap: Dict[bytes, str], widths: Tuple[int, ...]
+    data: bytes, cmap: dict[bytes, str], widths: tuple[int, ...]
 ) -> str:
     """Translate raw CID bytes into Unicode text using a parsed /ToUnicode CMap."""
-    out: List[str] = []
+    out: list[str] = []
     i = 0
     n = len(data)
     while i < n:
@@ -822,7 +822,7 @@ def _map_bytes_with_cmap(
     return "".join(out)
 
 
-def _extract_pdf_dict_section(body: bytes, key: bytes) -> Optional[bytes]:
+def _extract_pdf_dict_section(body: bytes, key: bytes) -> bytes | None:
     """Extract the balanced << ... >> dictionary immediately following ``key``."""
     m = re.search(re.escape(key) + rb"\s*<<", body)
     if not m:
@@ -847,8 +847,8 @@ def _extract_pdf_dict_section(body: bytes, key: bytes) -> Optional[bytes]:
 
 def _decode_pdf_content_string(
     raw_bytes: bytes,
-    active_cmap: Optional[Tuple[Dict[bytes, str], Tuple[int, ...]]],
-) -> Tuple[str, bool]:
+    active_cmap: tuple[dict[bytes, str], tuple[int, ...]] | None,
+) -> tuple[str, bool]:
     """Decode one PDF string operand using the active CMap if available.
 
     Returns ``(decoded_text, saw_unmapped_binary_cid)``.
@@ -867,20 +867,20 @@ def _decode_pdf_content_string(
 
 def _tokenize_pdf_content_stream(
     content: bytes,
-    font_cmaps: Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]],
-) -> Tuple[str, bool]:
+    font_cmaps: dict[bytes, tuple[dict[bytes, str], tuple[int, ...]]],
+) -> tuple[str, bool]:
     """Linear single-pass PDF content stream text extractor with CMap, Tf, Tm/Td/T* support.
 
     Returns ``(extracted_text, saw_unmapped_binary_cid)``.
     """
-    out_parts: List[str] = []
-    operands: List[Tuple[str, Any]] = []
-    current_font: Optional[bytes] = None
+    out_parts: list[str] = []
+    operands: list[tuple[str, Any]] = []
+    current_font: bytes | None = None
     in_array = False
-    array_items: List[Tuple[str, Any]] = []
+    array_items: list[tuple[str, Any]] = []
     saw_binary_cid = False
-    last_y: Optional[float] = None
-    last_x: Optional[float] = None
+    last_y: float | None = None
+    last_x: float | None = None
 
     def _emit_break(new_line: bool) -> None:
         if not out_parts:
@@ -1054,14 +1054,14 @@ def _tokenize_pdf_content_stream(
 
 def _resolve_page_font_cmaps(
     page_body: bytes,
-    objs: Dict[int, bytes],
-    cmap_cache: Dict[int, Tuple[Dict[bytes, str], Tuple[int, ...]]],
+    objs: dict[int, bytes],
+    cmap_cache: dict[int, tuple[dict[bytes, str], tuple[int, ...]]],
     remaining_budget: int,
     max_decomp_bytes: int,
-) -> Tuple[Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]], int]:
+) -> tuple[dict[bytes, tuple[dict[bytes, str], tuple[int, ...]]], int]:
     """Resolve /Resources -> /Font -> /ToUnicode CMap mappings for a PDF page."""
-    font_cmaps: Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]] = {}
-    res_dict: Optional[bytes] = None
+    font_cmaps: dict[bytes, tuple[dict[bytes, str], tuple[int, ...]]] = {}
+    res_dict: bytes | None = None
     m_res_ref = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R\b", page_body)
     if m_res_ref:
         res_dict = objs.get(int(m_res_ref.group(1)))
@@ -1070,7 +1070,7 @@ def _resolve_page_font_cmaps(
     if not res_dict:
         return font_cmaps, remaining_budget
 
-    font_dict: Optional[bytes] = None
+    font_dict: bytes | None = None
     m_font_ref = re.search(rb"/Font\s+(\d+)\s+\d+\s+R\b", res_dict)
     if m_font_ref:
         font_dict = objs.get(int(m_font_ref.group(1)))
@@ -1112,7 +1112,7 @@ def _parse_pdf_structured(
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_PDF_TOTAL_DECOMP_BYTES,
     max_streams: int = MAX_PDF_STREAM_COUNT,
-) -> Tuple[str, List[Dict[str, Any]], int]:
+) -> tuple[str, list[dict[str, Any]], int]:
     """Parse full PDF text into page-level structured sections within cumulative decompression bounds."""
     if max_decomp_bytes < 0:
         raise VaultSecurityError(
@@ -1126,8 +1126,8 @@ def _parse_pdf_structured(
         import pypdf  # type: ignore
 
         reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
-        sections: List[Dict[str, Any]] = []
-        parts: List[str] = []
+        sections: list[dict[str, Any]] = []
+        parts: list[str] = []
         total_chars = 0
         for idx, page in enumerate(reader.pages, start=1):
             if idx > max_streams:
@@ -1171,13 +1171,13 @@ def _parse_pdf_structured(
                 )
             sections = []
             parts = []
-            cmap_cache: Dict[int, Tuple[Dict[bytes, str], Tuple[int, ...]]] = {}
+            cmap_cache: dict[int, tuple[dict[bytes, str], tuple[int, ...]]] = {}
             streams_seen = 0
             for page_num, (_oid, page_body) in enumerate(page_objs, start=1):
                 font_cmaps, remaining_budget = _resolve_page_font_cmaps(
                     page_body, objs, cmap_cache, remaining_budget, max_decomp_bytes
                 )
-                content_ids: List[int] = []
+                content_ids: list[int] = []
                 m_carr = re.search(rb"/Contents\s*\[([^\]]+)\]", page_body)
                 if m_carr:
                     content_ids = [
@@ -1188,7 +1188,7 @@ def _parse_pdf_structured(
                     m_cref = re.search(rb"/Contents\s+(\d+)\s+\d+\s+R\b", page_body)
                     if m_cref:
                         content_ids = [int(m_cref.group(1))]
-                page_chunks: List[str] = []
+                page_chunks: list[str] = []
                 for cid in content_ids:
                     streams_seen += 1
                     if streams_seen > max_streams:
@@ -1289,14 +1289,14 @@ def _parse_pdf_structured(
 
 def _parse_docx_structured(
     raw_bytes: bytes, max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES
-) -> Tuple[str, List[Dict[str, Any]]]:
+) -> tuple[str, list[dict[str, Any]]]:
     """Parse .docx XML paragraphs with streaming zip-bomb decompression cap."""
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
         if "word/document.xml" not in z.namelist():
             return "", []
         xml_content = _read_zip_member_bounded(z, "word/document.xml", max_decomp_bytes)
         tree = ET.fromstring(xml_content)
-        paragraphs: List[str] = []
+        paragraphs: list[str] = []
         for elem in tree.iter():
             if elem.tag.endswith("p"):
                 p_text = "".join(
@@ -1315,12 +1315,12 @@ def parse_document_full(
     filename: str,
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Parse uploaded document completely into structured sections without silent 40k/3-sheet truncation."""
     safe_name = sanitize_display_filename(filename)
     ext = safe_name.rsplit(".", 1)[-1].lower() if "." in safe_name else "txt"
     text = ""
-    sections: List[Dict[str, Any]] = []
+    sections: list[dict[str, Any]] = []
     page_count = 0
     sheet_count = 0
 
@@ -1417,7 +1417,7 @@ def parse_document_full(
 
 def _split_markdown_or_text_sections(
     text: str, default_title: str
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Split text/markdown by headings when present, otherwise return a single section."""
     clean = text.strip()
     if not clean:
@@ -1428,7 +1428,7 @@ def _split_markdown_or_text_sections(
     matches = list(heading_re.finditer(clean))
     if len(matches) < 2:
         return [{"title": default_title, "text": clean}]
-    sections: List[Dict[str, Any]] = []
+    sections: list[dict[str, Any]] = []
     if matches[0].start() > 0:
         preamble = clean[: matches[0].start()].strip()
         if preamble:
@@ -1444,13 +1444,13 @@ def _split_markdown_or_text_sections(
 
 
 def build_document_chunks(
-    sections: List[Dict[str, Any]],
+    sections: list[dict[str, Any]],
     fallback_text: str = "",
     chunk_chars: int = 1400,
     overlap_chars: int = 180,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Split structured document sections into overlapping chunks suitable for local BM25 retrieval."""
-    chunks: List[Dict[str, Any]] = []
+    chunks: list[dict[str, Any]] = []
     effective_sections = (
         sections
         if sections
@@ -1507,7 +1507,7 @@ def build_document_chunks(
     return chunks
 
 
-def _tokenize_for_bm25(text: str) -> List[str]:
+def _tokenize_for_bm25(text: str) -> list[str]:
     return [
         w.lower()
         for w in _TOKEN_WORD_RE.findall(text or "")
@@ -1516,11 +1516,11 @@ def _tokenize_for_bm25(text: str) -> List[str]:
 
 
 def score_and_select_chunks(
-    chunks: List[Dict[str, Any]],
+    chunks: list[dict[str, Any]],
     query: str,
     token_budget: int = 4000,
     top_k: int = 8,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Local-first BM25 + section-title boost retriever with zero external dependencies."""
     if not chunks:
         return []
@@ -1555,8 +1555,8 @@ def score_and_select_chunks(
         return selected
 
     n_docs = len(chunks)
-    doc_tokens: List[List[str]] = []
-    df: Dict[str, int] = {}
+    doc_tokens: list[list[str]] = []
+    df: dict[str, int] = {}
     total_len = 0
 
     for ch in chunks:
@@ -1571,11 +1571,11 @@ def score_and_select_chunks(
     k1 = 1.5
     b = 0.75
 
-    scored: List[Tuple[float, int]] = []
+    scored: list[tuple[float, int]] = []
     for idx, ch in enumerate(chunks):
         toks = doc_tokens[idx]
         dl = max(1, len(toks))
-        tf_map: Dict[str, int] = {}
+        tf_map: dict[str, int] = {}
         for t in toks:
             tf_map[t] = tf_map.get(t, 0) + 1
 
@@ -1607,7 +1607,7 @@ def score_and_select_chunks(
 
     scored.sort(key=lambda item: (-item[0], item[1]))
 
-    chosen: List[Tuple[int, Dict[str, Any]]] = []
+    chosen: list[tuple[int, dict[str, Any]]] = []
     used_tokens = 0
     for sc, idx in scored:
         if len(chosen) >= top_k:
@@ -1629,7 +1629,7 @@ def score_and_select_chunks(
     return [ch for _, ch in chosen]
 
 
-def _generate_image_thumbnail(raw_bytes: bytes, ext: str) -> Tuple[bytes, str]:
+def _generate_image_thumbnail(raw_bytes: bytes, ext: str) -> tuple[bytes, str]:
     """Generate a compact PNG thumbnail (max 160x120) for UI preview; fallback safely if Pillow unavailable."""
     try:
         from PIL import Image  # type: ignore
@@ -1650,7 +1650,7 @@ class AttachmentVault:
 
     def __init__(
         self,
-        root_dir: Optional[Path] = None,
+        root_dir: Path | None = None,
         max_file_bytes: int = MAX_ATTACHMENT_FILE_BYTES,
         max_session_bytes: int = MAX_SESSION_VAULT_BYTES,
     ) -> None:
@@ -1716,7 +1716,7 @@ class AttachmentVault:
                 )
         return target
 
-    def _safe_attachment_file(self, att_dir: Path, filename: str) -> Optional[Path]:
+    def _safe_attachment_file(self, att_dir: Path, filename: str) -> Path | None:
         if (
             not filename
             or "/" in filename
@@ -1763,10 +1763,10 @@ class AttachmentVault:
         filename: str,
         raw_bytes: bytes,
         *,
-        declared_mime: Optional[str] = None,
+        declared_mime: str | None = None,
         context_window: int = 16384,
         source: str = "picker",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Validate, parse/thumbnail, and persist an uploaded attachment to the local vault."""
         if not isinstance(raw_bytes, (bytes, bytearray)):
             raise VaultSecurityError("Attachment payload must be bytes.")
@@ -1851,7 +1851,7 @@ class AttachmentVault:
                 else:
                     recommended_fit_mode = "inline"
 
-            meta: Dict[str, Any] = {
+            meta: dict[str, Any] = {
                 "attachment_id": attachment_id,
                 "session_id": clean_sid,
                 "filename": safe_name,
@@ -1891,7 +1891,7 @@ class AttachmentVault:
 
     def get_metadata(
         self, session_id: str, attachment_id: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         try:
             att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         except VaultSecurityError:
@@ -1906,7 +1906,7 @@ class AttachmentVault:
 
     def load_image_base64(
         self, session_id: str, attachment_id: str
-    ) -> Optional[Tuple[str, str]]:
+    ) -> tuple[str, str] | None:
         """Load full-resolution image bytes from vault as ``(base64_ascii, mime_type)``."""
         meta = self.get_metadata(session_id, attachment_id)
         if not meta or meta.get("type") != "image":
@@ -1921,7 +1921,7 @@ class AttachmentVault:
 
     def load_thumbnail_bytes(
         self, session_id: str, attachment_id: str
-    ) -> Optional[Tuple[bytes, str]]:
+    ) -> tuple[bytes, str] | None:
         """Load cached raster image thumbnail bytes and MIME type for authenticated loopback serving."""
         meta = self.get_metadata(session_id, attachment_id)
         if not meta or meta.get("type") != "image":
@@ -1949,7 +1949,7 @@ class AttachmentVault:
             return None
         return data, mime
 
-    def load_document_text(self, session_id: str, attachment_id: str) -> Optional[str]:
+    def load_document_text(self, session_id: str, attachment_id: str) -> str | None:
         """Load full parsed document text from vault."""
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         parsed_path = self._safe_attachment_file(att_dir, "parsed.txt")
@@ -1964,7 +1964,7 @@ class AttachmentVault:
         query: str,
         token_budget: int = 4000,
         top_k: int = 8,
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Retrieve top-k relevant document chunks locally for query-time context injection."""
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         chunks_path = self._safe_attachment_file(att_dir, "chunks.json")
@@ -2012,7 +2012,7 @@ class AttachmentVault:
         shutil.rmtree(ses_dir, ignore_errors=True)
         return count
 
-    def clear_all_sessions(self, keep_session_ids: Optional[List[str]] = None) -> int:
+    def clear_all_sessions(self, keep_session_ids: list[str] | None = None) -> int:
         """Remove all attachment session directories (or all except ``keep_session_ids``)."""
         root_resolved = self._ensure_root()
         keep_set = set()
@@ -2033,7 +2033,7 @@ class AttachmentVault:
         return removed
 
 
-_DEFAULT_VAULT: Optional[AttachmentVault] = None
+_DEFAULT_VAULT: AttachmentVault | None = None
 
 
 def get_attachment_vault() -> AttachmentVault:

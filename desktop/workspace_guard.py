@@ -14,8 +14,9 @@ path validation, static web preview, and autonomous agent endpoints:
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 try:
     from research import ingest
@@ -28,7 +29,7 @@ def _norm_key(p: Path) -> str:
     return os.path.normcase(os.path.normpath(str(p)))
 
 
-def validate_path_syntax(path_str: str) -> Optional[str]:
+def validate_path_syntax(path_str: str) -> str | None:
     """Validate path string syntax; return an error message or None if valid."""
     if not path_str or not path_str.strip():
         return "Path cannot be empty."
@@ -61,7 +62,7 @@ def is_path_within_root(candidate: Path, root: Path) -> bool:
         return False
 
 
-def has_symlink_component(target: Path, root: Optional[Path] = None) -> bool:
+def has_symlink_component(target: Path, root: Path | None = None) -> bool:
     """Return True if target or any existing intermediate component inside root is a symlink/reparse."""
     try:
         if os.path.lexists(str(target)) and ingest._is_symlink_or_reparse(str(target)):
@@ -97,11 +98,11 @@ def has_symlink_component(target: Path, root: Optional[Path] = None) -> bool:
 
 
 def collect_registered_workspace_roots(
-    load_projects_fn: Callable[[], Dict[str, Any]],
+    load_projects_fn: Callable[[], dict[str, Any]],
     connected_folders_mgr: Any = None,
-) -> List[Path]:
+) -> list[Path]:
     """Collect deduplicated resolved Path roots from projects.json and ConnectedFoldersManager."""
-    raw_candidates: List[str] = []
+    raw_candidates: list[str] = []
 
     try:
         data = load_projects_fn() or {}
@@ -122,7 +123,7 @@ def collect_registered_workspace_roots(
         except Exception:
             pass
 
-    roots: List[Path] = []
+    roots: list[Path] = []
     seen: set[str] = set()
     for raw in raw_candidates:
         try:
@@ -148,10 +149,10 @@ def collect_registered_workspace_roots(
 def resolve_registered_workspace(
     candidate_path: str,
     *,
-    load_projects_fn: Callable[[], Dict[str, Any]],
+    load_projects_fn: Callable[[], dict[str, Any]],
     connected_folders_mgr: Any = None,
     require_existing_dir: bool = True,
-) -> Tuple[Optional[Path], int, Optional[str]]:
+) -> tuple[Path | None, int, str | None]:
     """Resolve candidate_path and verify it is inside a registered workspace root.
 
     Returns (resolved_path, http_status, error_message).
@@ -172,7 +173,7 @@ def resolve_registered_workspace(
         return None, 400, "Invalid workspace path."
 
     roots = collect_registered_workspace_roots(load_projects_fn, connected_folders_mgr)
-    matched_root: Optional[Path] = None
+    matched_root: Path | None = None
     for root in roots:
         if is_path_within_root(resolved, root):
             matched_root = root
@@ -198,7 +199,7 @@ def resolve_registered_workspace(
 
 def _has_symlink_or_reparse_ancestor(raw_path: Path) -> bool:
     """Return True if raw_path or any existing ancestor component is a symlink or reparse point."""
-    candidates: List[Path] = []
+    candidates: list[Path] = []
     seen: set[str] = set()
 
     def _collect(p: Path) -> None:
@@ -228,7 +229,7 @@ def validate_registration_workspace_path(
     *,
     require_existing_dir: bool = False,
     require_absolute: bool = False,
-) -> Tuple[Optional[Path], int, Optional[str]]:
+) -> tuple[Path | None, int, str | None]:
     """Validate a workspace path submitted to an explicit registration endpoint.
 
     Enforces path syntax checks (HTTP 400), optional absolute-path requirement (HTTP 400),
@@ -261,10 +262,10 @@ def resolve_workspace_file(
     workspace_path: str,
     rel_file: str,
     *,
-    load_projects_fn: Callable[[], Dict[str, Any]],
+    load_projects_fn: Callable[[], dict[str, Any]],
     connected_folders_mgr: Any = None,
     must_exist: bool = False,
-) -> Tuple[Optional[Path], Optional[Path], int, Optional[str]]:
+) -> tuple[Path | None, Path | None, int, str | None]:
     """Resolve a relative file path inside a registered workspace with secret and symlink guards.
 
     Returns (workspace_root, resolved_target, http_status, error_message).
@@ -321,11 +322,11 @@ def resolve_workspace_file(
 
 
 def validate_local_directory_path(
-    candidate_path: Union[str, os.PathLike[str], None],
+    candidate_path: str | os.PathLike[str] | None,
     *,
     require_existing_dir: bool = False,
     expand_user: bool = True,
-) -> Optional[Path]:
+) -> Path | None:
     """Validate a local directory path (no empty, control chars, UNC, ADS colons, or symlinks).
 
     Returns the resolved Path on success, or None if validation fails.
