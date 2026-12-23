@@ -718,8 +718,9 @@ function addMessage(document, messagesList, buildFn) {
   const paletteSlice = APP_JS_SRC.slice(paletteIdx, paletteIdx + 1400);
   assert.ok(
     paletteSlice.includes("await switchChatSession(s.id)") &&
+      paletteSlice.includes("if (q && bodySnippet && typeof openChatFindBar === \"function\")") &&
       paletteSlice.includes("openChatFindBar(String(rawQuery || \"\").trim())"),
-    "Command Palette Saved Chat selection must hand off active search query to openChatFindBar"
+    "Command Palette Saved Chat selection must hand off body-matched search queries to openChatFindBar while preserving #chat-input focus for title-only matches"
   );
 }
 

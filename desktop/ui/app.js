@@ -43467,7 +43467,7 @@ function buildCommandPaletteGroups(rawQuery) {
         run: async () => {
           switchTab("chat");
           await switchChatSession(s.id);
-          if (q && typeof openChatFindBar === "function") {
+          if (q && bodySnippet && typeof openChatFindBar === "function") {
             openChatFindBar(String(rawQuery || "").trim());
           } else {
             chatInput?.focus();
