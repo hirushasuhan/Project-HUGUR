@@ -14,7 +14,8 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 try:
     import _bootstrap  # noqa: F401
@@ -187,6 +188,52 @@ print(json.dumps({"status": status, "body": body, "loaded": loaded}))
             f"/api/health triggered research imports: {data['loaded']}",
         )
 
+    def test_atexit_shutdown_does_not_load_memory_optimizer_or_research_modules(
+        self,
+    ) -> None:
+        script = """
+import atexit, json, sys
+import desktop.bridge_server as bs
+
+atexit._run_exitfuncs()
+
+proxy_resolved = bs.memory_optimizer._peek_resolved() is not None
+loaded_research = sorted(
+    k for k in sys.modules if k == "research" or k.startswith("research.")
+)
+bare_loaded = "memory_optimizer" in sys.modules
+print(json.dumps({
+    "proxy_resolved": proxy_resolved,
+    "loaded_research": loaded_research,
+    "bare_loaded": bare_loaded,
+}))
+"""
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertFalse(
+            data["proxy_resolved"],
+            "atexit shutdown should not resolve unloaded memory_optimizer proxy",
+        )
+        self.assertEqual(
+            data["loaded_research"],
+            [],
+            f"atexit shutdown triggered research imports: {data['loaded_research']}",
+        )
+        self.assertFalse(
+            data["bare_loaded"],
+            "atexit shutdown should not import bare memory_optimizer",
+        )
+
 
 class TestBridgeLazyProxySemantics(unittest.TestCase):
     """Verify proxy thread safety, isinstance, dual-mode resolution, and mock.patch.object."""
@@ -304,6 +351,95 @@ class TestBridgeLazyProxySemantics(unittest.TestCase):
         decoded = json.loads(payload)
         self.assertIn("virtual_models", decoded)
         self.assertIn("agency_presets", decoded)
+
+    def test_lazy_module_proxy_peek_resolved_without_loading(self) -> None:
+        loaded_sentinel = SimpleNamespace(marker="loaded")
+        loader = MagicMock(return_value=loaded_sentinel)
+        proxy = bridge_server._LazyModuleProxy("fake_module", loader=loader)
+
+        self.assertIsNone(proxy._peek_resolved())
+        loader.assert_not_called()
+
+        self.assertEqual(proxy.marker, "loaded")
+        loader.assert_called_once_with("fake_module")
+        self.assertIs(proxy._peek_resolved(), loaded_sentinel)
+
+        singleton_sentinel = SimpleNamespace(wake_waiters=MagicMock())
+        factory = MagicMock(return_value=singleton_sentinel)
+        singleton_proxy = bridge_server._LazySingletonProxy(factory)
+        self.assertIsNone(singleton_proxy._peek_resolved())
+        factory.assert_not_called()
+
+        with patch.object(bridge_server, "_runtime_lifecycle_mgr", singleton_proxy):
+            bridge_server._wake_runtime_lifecycle_waiters()
+            factory.assert_not_called()
+            singleton_sentinel.wake_waiters.assert_not_called()
+
+            _ = singleton_proxy._lazy_resolve()
+            self.assertIs(singleton_proxy._peek_resolved(), singleton_sentinel)
+            bridge_server._wake_runtime_lifecycle_waiters()
+            singleton_sentinel.wake_waiters.assert_called_once()
+
+    def test_shutdown_telemetry_skips_unloaded_proxy_and_invokes_when_loaded(
+        self,
+    ) -> None:
+        # 1. Unloaded proxy and not in sys.modules -> loader not called
+        loader = MagicMock()
+        unloaded_proxy = bridge_server._LazyModuleProxy(
+            "memory_optimizer", loader=loader
+        )
+        with (
+            patch.object(bridge_server, "memory_optimizer", unloaded_proxy),
+            patch.object(
+                bridge_server._runtime_telemetry_broadcaster, "shutdown"
+            ) as m_bcast,
+            patch.dict(sys.modules, {}, clear=False),
+        ):
+            sys.modules.pop("research.memory_optimizer", None)
+            sys.modules.pop("memory_optimizer", None)
+            bridge_server._shutdown_runtime_telemetry_resources()
+            m_bcast.assert_called_once_with(wait_timeout=1.0)
+            loader.assert_not_called()
+            self.assertIsNone(unloaded_proxy._peek_resolved())
+
+        # 2. Resolved _LazyModuleProxy -> invokes shutdown_default_probe_pool(wait=False)
+        resolved_shutdown = MagicMock()
+        resolved_mod = SimpleNamespace(shutdown_default_probe_pool=resolved_shutdown)
+        resolved_proxy = bridge_server._LazyModuleProxy(
+            "memory_optimizer", loader=lambda _name: resolved_mod
+        )
+        _ = resolved_proxy._lazy_resolve()
+        with (
+            patch.object(bridge_server, "memory_optimizer", resolved_proxy),
+            patch.object(bridge_server._runtime_telemetry_broadcaster, "shutdown"),
+        ):
+            bridge_server._shutdown_runtime_telemetry_resources()
+            resolved_shutdown.assert_called_once_with(wait=False)
+
+        # 3. Unloaded proxy but module present in sys.modules -> invokes shutdown
+        sys_mod_shutdown = MagicMock()
+        sys_mod = SimpleNamespace(shutdown_default_probe_pool=sys_mod_shutdown)
+        unloaded_proxy_2 = bridge_server._LazyModuleProxy(
+            "memory_optimizer", loader=MagicMock()
+        )
+        with (
+            patch.object(bridge_server, "memory_optimizer", unloaded_proxy_2),
+            patch.object(bridge_server._runtime_telemetry_broadcaster, "shutdown"),
+            patch.dict(sys.modules, {"research.memory_optimizer": sys_mod}),
+        ):
+            bridge_server._shutdown_runtime_telemetry_resources()
+            sys_mod_shutdown.assert_called_once_with(wait=False)
+            self.assertIsNone(unloaded_proxy_2._peek_resolved())
+
+        # 4. Non-proxy test double -> invokes shutdown_default_probe_pool(wait=False)
+        double_shutdown = MagicMock()
+        test_double = SimpleNamespace(shutdown_default_probe_pool=double_shutdown)
+        with (
+            patch.object(bridge_server, "memory_optimizer", test_double),
+            patch.object(bridge_server._runtime_telemetry_broadcaster, "shutdown"),
+        ):
+            bridge_server._shutdown_runtime_telemetry_resources()
+            double_shutdown.assert_called_once_with(wait=False)
 
 
 class TestBridgeServerLiveStartup(unittest.TestCase):
