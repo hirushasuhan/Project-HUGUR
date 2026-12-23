@@ -145,7 +145,9 @@ jobs:
           # single PR or push cannot weaken the guard script to bypass checks. Residual
           # boundary: GitHub Actions still loads this workflow YAML from the PR merge
           # commit on `on: pull_request`; `.github/rulesets/master-ci-gate.json`
-          # CODEOWNERS review is the secondary defense against workflow YAML tampering.
+          # enables `require_code_owner_review` to protect workflow YAML against
+          # non-admin pull requests while a narrow `RepositoryRole` admin (`actor_id: 5`)
+          # `pull_request` bypass supports solo maintenance.
           run_base_guard() {
             BASE_REF="$1"
             BASE_GUARD="$(mktemp "${RUNNER_TEMP:-/tmp}/check_trust_root_base.XXXXXX.py")"
