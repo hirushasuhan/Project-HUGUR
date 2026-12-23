@@ -26409,6 +26409,7 @@ function renderMcpInspector() {
     : "";
 
   const servers = getInspectorServerList();
+  const serverErrors = (typeof _mcpServerErrors !== "undefined" && _mcpServerErrors) ? _mcpServerErrors : {};
   const enabledCount = _mcpStudioServers.filter((s) => s.enabled !== false).length;
   const liveCount = _mcpStudioServers.filter((s) => s.live_connected).length;
 
@@ -26473,7 +26474,7 @@ function renderMcpInspector() {
       btn.dataset.server = srv.name;
 
       const probe = _mcpStudioProbeCache[srv.name];
-      const srvErr = _mcpServerErrors[srv.name];
+      const srvErr = serverErrors[srv.name];
       let badgeCls = "mcp-server-pill-badge";
       let badgeTxt = srv.enabled === false ? "DISABLED" : "OFFLINE";
       if (srv.live_connected) {
@@ -26608,7 +26609,7 @@ function renderMcpInspector() {
   mcpInspectorToolsList.innerHTML = "";
   const selectedIsSaved = Boolean(selectedSrv && _mcpStudioServers.some((s) => s.name === selectedSrv.name));
   const selectedProbe = _mcpSelectedServerName ? _mcpStudioProbeCache[_mcpSelectedServerName] : null;
-  const selectedRecordedErr = _mcpSelectedServerName ? _mcpServerErrors[_mcpSelectedServerName] : null;
+  const selectedRecordedErr = _mcpSelectedServerName ? serverErrors[_mcpSelectedServerName] : null;
   const activeServerError = (selectedRecordedErr && selectedRecordedErr.message)
     ? selectedRecordedErr
     : (selectedProbe && !selectedProbe.ok && selectedProbe.error
@@ -26641,8 +26642,10 @@ function renderMcpInspector() {
       const targetServer = _mcpSelectedServerName;
       retryBtn.addEventListener("click", () => {
         if (selectedIsSaved) {
-          connectMcpServer(targetServer, retryBtn);
-        } else if (btnMcpProbeChanges) {
+          if (typeof connectMcpServer === "function") {
+            connectMcpServer(targetServer, retryBtn);
+          }
+        } else if (typeof btnMcpProbeChanges !== "undefined" && btnMcpProbeChanges) {
           btnMcpProbeChanges.click();
         }
       });
