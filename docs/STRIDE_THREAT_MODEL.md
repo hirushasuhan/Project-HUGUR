@@ -788,6 +788,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
 
+### T145 — Linux capability probe subprocess fan-out, serial timeout amplification & stale ownership cache (B1/B5)
+
+- **Spoofing:** `GET /api/system/capabilities` retains existing `B1` loopback `Host`/`Origin` and `X-PAI-Token` authentication, `desktop/linux_portal.py` continues to resolve `gdbus` exclusively via T53-hardened `_resolve_trusted_linux_binary("gdbus")`, and `research/service_manager.py` preserves `_get_linux_systemctl_path()` and loopback-only proxy-bypassed HTTP requests to `127.0.0.1:11434`.
+- **Tampering:** `get_ownership_info()` returns defensive `dict(...)` copies so callers cannot mutate shared cache entries, tracks a monotonic invalidation generation (`_ownership_cache_generation`) under `self._ownership_cache_lock` so in-flight probes started before `invalidate_ownership_cache()` cannot repopulate stale state, and keeps `switch_model_storage` and `start_service` calling `inspect_linux_ollama_service()` directly for fresh state.
+- **Repudiation:** Per-probe exception handlers in `desktop/bridge_server.py` (`get_system_capabilities`) and warning logs in `research/service_manager.py` remain intact, and `get_linux_desktop_capabilities` degrades deterministically to explicit backend names (`zenity`, `kdialog`, `tkinter`, `notify-send`, or `unavailable`) when session D-Bus fails.
+- **Information disclosure:** No new fields, endpoints, or sensitive host metadata are exposed; `_parse_gdbus_name_list` parses only single-quoted D-Bus service names from `ListNames`/`ListActivatableNames` without inspecting process command lines or environment secrets.
+- **Denial of service:** Batching D-Bus discovery into at most 2 `gdbus` calls (skipping `ListActivatableNames` whenever `ListNames` fails or both portal and notification names are owned), parallelizing `inspect_linux_ollama_service` with a bounded `ThreadPoolExecutor(max_workers=3)`, caching `get_ownership_info` for 15.0s (`_OWNERSHIP_CACHE_TTL_SEC`) with lifecycle invalidation, and running ownership and desktop probes concurrently under `ThreadPoolExecutor(max_workers=2)` reduce worst-case cold subprocesses from 9 to 4, warm subprocesses from 2 to 0, and worst-case timeout budget from 13.2s to 2.4s.
+- **Elevation of privilege:** No new privileges or external executables are introduced; `subprocess.run` continues to run with `shell=False`, `stdin=subprocess.DEVNULL`, explicit timeouts, and T53 root-owned trusted-root binary verification.
+
+Residual: external Ollama daemon starts or stops performed outside HUGUR can remain cached in `get_ownership_info()` for up to 15.0s unless `force_refresh=True` or a HUGUR lifecycle mutation (`start_service`, `stop_service`, `switch_model_storage`, `_update_systemd_user_models_path`) runs; path-based T53 binary checks retain the existing Linux check-then-exec TOCTOU residual documented in `T53`. Verified by `research/tests/test_linux_integration.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

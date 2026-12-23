@@ -18,6 +18,7 @@ Invariants Enforced:
 from __future__ import annotations
 
 import atexit
+import concurrent.futures
 import ipaddress
 import json
 import logging
@@ -25,6 +26,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -41,6 +43,7 @@ logger = logging.getLogger("pai.service_manager")
 
 OLLAMA_LOOPBACK_ENDPOINT = "http://127.0.0.1:11434"
 OLLAMA_MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB response read cap
+_OWNERSHIP_CACHE_TTL_SEC = 15.0
 DEFAULT_CONSENT_MODE = "ask"
 ALLOWED_CONSENT_MODES = ("ask", "always", "never")
 
@@ -477,6 +480,10 @@ class OllamaServiceManager:
         self.child_process: Optional[subprocess.Popen] = None
         self.child_pid: Optional[int] = None
         self._atexit_registered = False
+        self._ownership_cache_lock = threading.Lock()
+        self._ownership_cache: Optional[Dict[str, Any]] = None
+        self._ownership_cache_ts: float = 0.0
+        self._ownership_cache_generation: int = 0
 
     @classmethod
     def get_instance(cls, **kwargs) -> "OllamaServiceManager":
@@ -545,14 +552,21 @@ class OllamaServiceManager:
         except (EOFError, KeyboardInterrupt):
             return False
 
+    def invalidate_ownership_cache(self) -> None:
+        """Clears cached ownership probe results so lifecycle mutations observe fresh state."""
+        with self._ownership_cache_lock:
+            self._ownership_cache = None
+            self._ownership_cache_ts = 0.0
+            self._ownership_cache_generation += 1
+
     def inspect_linux_ollama_service(self) -> Dict[str, Any]:
         """Inspects Linux Ollama ownership across systemd (user & system units) and HUGUR child PID."""
         systemd_ok = is_systemd_available()
-        running = self.is_running(timeout=0.8)
 
         if self.child_pid is not None and (
             self.child_process is None or self.child_process.poll() is None
         ):
+            running = self.is_running(timeout=0.8)
             return {
                 "mode": "hugur-managed",
                 "unit_name": None,
@@ -562,8 +576,35 @@ class OllamaServiceManager:
                 "pid": self.child_pid,
             }
 
+        user_props: Optional[Dict[str, str]] = None
+        sys_props: Optional[Dict[str, str]] = None
         if systemd_ok:
-            user_props = _query_systemd_unit_props("ollama.service", user_scope=True)
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=3, thread_name_prefix="hugur-ollama-probe"
+            ) as pool:
+                fut_running = pool.submit(self.is_running, 0.8)
+                fut_user = pool.submit(
+                    _query_systemd_unit_props, "ollama.service", True
+                )
+                fut_sys = pool.submit(
+                    _query_systemd_unit_props, "ollama.service", False
+                )
+                try:
+                    running = bool(fut_running.result())
+                except Exception:
+                    running = False
+                try:
+                    user_props = fut_user.result()
+                except Exception:
+                    user_props = None
+                try:
+                    sys_props = fut_sys.result()
+                except Exception:
+                    sys_props = None
+        else:
+            running = self.is_running(timeout=0.8)
+
+        if systemd_ok:
             if user_props and user_props.get("LoadState") == "loaded":
                 u_state = user_props.get("ActiveState", "inactive")
                 u_pid_raw = user_props.get("MainPID", "0")
@@ -582,7 +623,6 @@ class OllamaServiceManager:
                         "pid": u_pid,
                     }
 
-            sys_props = _query_systemd_unit_props("ollama.service", user_scope=False)
             if sys_props and sys_props.get("LoadState") == "loaded":
                 s_state = sys_props.get("ActiveState", "inactive")
                 s_pid_raw = sys_props.get("MainPID", "0")
@@ -620,27 +660,44 @@ class OllamaServiceManager:
             "pid": None,
         }
 
-    def get_ownership_info(self) -> Dict[str, Any]:
+    def get_ownership_info(self, force_refresh: bool = False) -> Dict[str, Any]:
         """Cross-platform Ollama service ownership summary for /api/system/capabilities."""
+        now = time.monotonic()
+        with self._ownership_cache_lock:
+            if (
+                not force_refresh
+                and self._ownership_cache is not None
+                and (now - self._ownership_cache_ts) < _OWNERSHIP_CACHE_TTL_SEC
+            ):
+                return dict(self._ownership_cache)
+            gen = self._ownership_cache_generation
+
         if sys.platform.startswith("linux"):
-            return self.inspect_linux_ollama_service()
-        running = self.is_running(timeout=0.5)
-        if self.child_pid is not None and (
-            self.child_process is None or self.child_process.poll() is None
-        ):
-            mode = "hugur-managed"
-        elif running:
-            mode = "external-process"
+            info = self.inspect_linux_ollama_service()
         else:
-            mode = "stopped"
-        return {
-            "mode": mode,
-            "unit_name": None,
-            "unit_scope": None,
-            "active_state": "active" if running else "inactive",
-            "systemd_available": False,
-            "pid": self.child_pid,
-        }
+            running = self.is_running(timeout=0.5)
+            if self.child_pid is not None and (
+                self.child_process is None or self.child_process.poll() is None
+            ):
+                mode = "hugur-managed"
+            elif running:
+                mode = "external-process"
+            else:
+                mode = "stopped"
+            info = {
+                "mode": mode,
+                "unit_name": None,
+                "unit_scope": None,
+                "active_state": "active" if running else "inactive",
+                "systemd_available": False,
+                "pid": self.child_pid,
+            }
+
+        with self._ownership_cache_lock:
+            if self._ownership_cache_generation == gen:
+                self._ownership_cache = dict(info)
+                self._ownership_cache_ts = time.monotonic()
+        return dict(info)
 
     def _update_systemd_user_models_path(
         self, resolved_models: str, readiness_timeout: float = 10.0
@@ -687,8 +744,10 @@ class OllamaServiceManager:
             logger.warning(
                 "Failed to reload/restart systemd --user ollama.service: %s", exc
             )
+            self.invalidate_ownership_cache()
             return False
 
+        self.invalidate_ownership_cache()
         deadline = time.monotonic() + readiness_timeout
         while time.monotonic() < deadline:
             if self.is_running(timeout=0.5):
@@ -700,62 +759,75 @@ class OllamaServiceManager:
         self, models_path: str, readiness_timeout: float = 10.0
     ) -> Dict[str, Any]:
         """Switches OLLAMA_MODELS cleanly across HUGUR-managed daemons and Linux systemd units."""
-        resolved = str(Path(models_path).resolve())
-        os.environ["OLLAMA_MODELS"] = resolved
+        self.invalidate_ownership_cache()
+        try:
+            resolved = str(Path(models_path).resolve())
+            os.environ["OLLAMA_MODELS"] = resolved
 
-        if sys.platform.startswith("linux"):
-            ownership = self.inspect_linux_ollama_service()
-            mode = ownership["mode"]
+            if sys.platform.startswith("linux"):
+                ownership = self.inspect_linux_ollama_service()
+                mode = ownership["mode"]
 
-            if mode == "systemd-system":
-                return {
-                    "ok": False,
-                    "mode": "systemd-system",
-                    "requires_remediation": True,
-                    "remediation": build_systemd_dropin_remediation(resolved),
-                }
+                if mode == "systemd-system":
+                    return {
+                        "ok": False,
+                        "mode": "systemd-system",
+                        "requires_remediation": True,
+                        "remediation": build_systemd_dropin_remediation(resolved),
+                    }
 
-            if mode == "systemd-user":
-                ok = self._update_systemd_user_models_path(
-                    resolved, readiness_timeout=readiness_timeout
-                )
-                return {
-                    "ok": ok,
-                    "mode": "systemd-user",
-                    "requires_remediation": False,
-                    "remediation": None,
-                }
+                if mode == "systemd-user":
+                    ok = self._update_systemd_user_models_path(
+                        resolved, readiness_timeout=readiness_timeout
+                    )
+                    return {
+                        "ok": ok,
+                        "mode": "systemd-user",
+                        "requires_remediation": False,
+                        "remediation": None,
+                    }
 
-            if mode == "hugur-managed":
-                self.stop_service()
-                time.sleep(0.3)
+                if mode == "hugur-managed":
+                    self.stop_service()
+                    time.sleep(0.3)
+                    ok = self.start_service(readiness_timeout=readiness_timeout)
+                    return {
+                        "ok": ok,
+                        "mode": "hugur-managed",
+                        "requires_remediation": False,
+                        "remediation": None,
+                    }
+
+                if mode == "external-process":
+                    return {
+                        "ok": False,
+                        "mode": "external-process",
+                        "requires_remediation": True,
+                        "remediation": {
+                            "requires_manual_remediation": True,
+                            "ownership_mode": "external-process",
+                            "summary": (
+                                "An externally started Ollama daemon is currently listening on 127.0.0.1:11434. "
+                                "Restart it with OLLAMA_MODELS set to the new directory to avoid port conflicts."
+                            ),
+                            "commands": [
+                                f'OLLAMA_MODELS="{resolved}" OLLAMA_HOST="127.0.0.1:11434" ollama serve',
+                            ],
+                        },
+                    }
+
+                # mode == "stopped"
                 ok = self.start_service(readiness_timeout=readiness_timeout)
                 return {
                     "ok": ok,
-                    "mode": "hugur-managed",
+                    "mode": "hugur-managed" if ok else "stopped",
                     "requires_remediation": False,
                     "remediation": None,
                 }
 
-            if mode == "external-process":
-                return {
-                    "ok": False,
-                    "mode": "external-process",
-                    "requires_remediation": True,
-                    "remediation": {
-                        "requires_manual_remediation": True,
-                        "ownership_mode": "external-process",
-                        "summary": (
-                            "An externally started Ollama daemon is currently listening on 127.0.0.1:11434. "
-                            "Restart it with OLLAMA_MODELS set to the new directory to avoid port conflicts."
-                        ),
-                        "commands": [
-                            f'OLLAMA_MODELS="{resolved}" OLLAMA_HOST="127.0.0.1:11434" ollama serve',
-                        ],
-                    },
-                }
-
-            # mode == "stopped"
+            # Non-Linux fallback (Windows / macOS)
+            if self.child_pid is not None:
+                self.stop_service()
             ok = self.start_service(readiness_timeout=readiness_timeout)
             return {
                 "ok": ok,
@@ -763,17 +835,8 @@ class OllamaServiceManager:
                 "requires_remediation": False,
                 "remediation": None,
             }
-
-        # Non-Linux fallback (Windows / macOS)
-        if self.child_pid is not None:
-            self.stop_service()
-        ok = self.start_service(readiness_timeout=readiness_timeout)
-        return {
-            "ok": ok,
-            "mode": "hugur-managed" if ok else "stopped",
-            "requires_remediation": False,
-            "remediation": None,
-        }
+        finally:
+            self.invalidate_ownership_cache()
 
     def start_service(self, readiness_timeout: float = 10.0) -> bool:
         """
@@ -781,106 +844,111 @@ class OllamaServiceManager:
         On Linux with a loaded systemd --user ollama.service unit, delegates to systemctl --user start.
         Tracks child process and PID. Waits until loopback endpoint is ready.
         """
-        # Step 1: If already running, preserve any live HUGUR-owned child handle;
-        # only clear handles when no live HUGUR-owned child exists (external service).
-        if self.is_running(timeout=1.0):
-            if self.child_process is None or self.child_process.poll() is not None:
-                self.child_process = None
-                self.child_pid = None
-            return True
-
-        # Step 1b: On Linux, check systemd user unit before spawning a competing daemon
-        if (
-            sys.platform.startswith("linux")
-            and self.executable_path is None
-            and is_systemd_available()
-        ):
-            ownership = self.inspect_linux_ollama_service()
-            if ownership["mode"] == "systemd-user":
-                systemctl = _get_linux_systemctl_path()
-                if systemctl is not None:
-                    try:
-                        subprocess.run(
-                            [str(systemctl), "--user", "start", "ollama.service"],
-                            stdin=subprocess.DEVNULL,
-                            capture_output=True,
-                            text=True,
-                            timeout=10.0,
-                        )
-                        deadline = time.monotonic() + readiness_timeout
-                        while time.monotonic() < deadline:
-                            if self.is_running(timeout=0.5):
-                                return True
-                            time.sleep(0.25)
-                    except Exception as exc:
-                        logger.warning(
-                            "systemctl --user start ollama.service failed: %s", exc
-                        )
-
-        # Step 2: Locate executable without searching PATH
-        target_exe = self.get_target_executable()
-        if not target_exe or not target_exe.is_file():
-            logger.warning(
-                "Ollama executable not found at official path (%s)", target_exe
-            )
-            return False
-
-        # Step 3: Authenticode verification on Windows PE binaries
-        if self.verify_authenticode and (
-            sys.platform == "win32" or target_exe.suffix.lower() == ".exe"
-        ):
-            from pai_setup import verify_authenticode_publisher
-
-            verify_authenticode_publisher(target_exe)
-
-        # Step 4: Launch 'ollama serve' as child process (own POSIX process group on Linux)
-        cmd = [str(target_exe), "serve"]
-        popen_kwargs: Dict[str, Any] = {
-            "env": get_service_environment(),
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
-        }
-        if sys.platform != "win32":
-            popen_kwargs["start_new_session"] = True
-
+        self.invalidate_ownership_cache()
         try:
-            proc = subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
-            self.child_process = proc
-            self.child_pid = proc.pid
-
-            # Register lifecycle cleanup handlers
-            if not self._atexit_registered:
-                atexit.register(self.stop_service)
-                self._atexit_registered = True
-        except Exception as e:
-            logger.error("Failed to spawn Ollama daemon: %s", e)
-            self.child_process = None
-            self.child_pid = None
-            return False
-
-        # Step 5: Wait for loopback readiness
-        start_time = time.monotonic()
-        while time.monotonic() - start_time < readiness_timeout:
-            if self.is_running(timeout=0.5):
+            # Step 1: If already running, preserve any live HUGUR-owned child handle;
+            # only clear handles when no live HUGUR-owned child exists (external service).
+            if self.is_running(timeout=1.0):
+                if self.child_process is None or self.child_process.poll() is not None:
+                    self.child_process = None
+                    self.child_pid = None
                 return True
-            if proc.poll() is not None:
-                # Process exited prematurely
-                logger.error(
-                    "Ollama process %d exited prematurely with code %s",
-                    proc.pid,
-                    proc.returncode,
+
+            # Step 1b: On Linux, check systemd user unit before spawning a competing daemon
+            if (
+                sys.platform.startswith("linux")
+                and self.executable_path is None
+                and is_systemd_available()
+            ):
+                ownership = self.inspect_linux_ollama_service()
+                if ownership["mode"] == "systemd-user":
+                    systemctl = _get_linux_systemctl_path()
+                    if systemctl is not None:
+                        try:
+                            subprocess.run(
+                                [str(systemctl), "--user", "start", "ollama.service"],
+                                stdin=subprocess.DEVNULL,
+                                capture_output=True,
+                                text=True,
+                                timeout=10.0,
+                            )
+                            deadline = time.monotonic() + readiness_timeout
+                            while time.monotonic() < deadline:
+                                if self.is_running(timeout=0.5):
+                                    return True
+                                time.sleep(0.25)
+                        except Exception as exc:
+                            logger.warning(
+                                "systemctl --user start ollama.service failed: %s", exc
+                            )
+
+            # Step 2: Locate executable without searching PATH
+            target_exe = self.get_target_executable()
+            if not target_exe or not target_exe.is_file():
+                logger.warning(
+                    "Ollama executable not found at official path (%s)", target_exe
                 )
+                return False
+
+            # Step 3: Authenticode verification on Windows PE binaries
+            if self.verify_authenticode and (
+                sys.platform == "win32" or target_exe.suffix.lower() == ".exe"
+            ):
+                from pai_setup import verify_authenticode_publisher
+
+                verify_authenticode_publisher(target_exe)
+
+            # Step 4: Launch 'ollama serve' as child process (own POSIX process group on Linux)
+            cmd = [str(target_exe), "serve"]
+            popen_kwargs: Dict[str, Any] = {
+                "env": get_service_environment(),
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            if sys.platform != "win32":
+                popen_kwargs["start_new_session"] = True
+
+            try:
+                proc = subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
+                self.child_process = proc
+                self.child_pid = proc.pid
+
+                # Register lifecycle cleanup handlers
+                if not self._atexit_registered:
+                    atexit.register(self.stop_service)
+                    self._atexit_registered = True
+            except Exception as e:
+                logger.error("Failed to spawn Ollama daemon: %s", e)
                 self.child_process = None
                 self.child_pid = None
                 return False
-            time.sleep(0.25)
 
-        # Timed out waiting for readiness
-        logger.error(
-            "Timed out waiting for Ollama service readiness (%ss)", readiness_timeout
-        )
-        self.stop_service()
-        return False
+            # Step 5: Wait for loopback readiness
+            start_time = time.monotonic()
+            while time.monotonic() - start_time < readiness_timeout:
+                if self.is_running(timeout=0.5):
+                    return True
+                if proc.poll() is not None:
+                    # Process exited prematurely
+                    logger.error(
+                        "Ollama process %d exited prematurely with code %s",
+                        proc.pid,
+                        proc.returncode,
+                    )
+                    self.child_process = None
+                    self.child_pid = None
+                    return False
+                time.sleep(0.25)
+
+            # Timed out waiting for readiness
+            logger.error(
+                "Timed out waiting for Ollama service readiness (%ss)",
+                readiness_timeout,
+            )
+            self.stop_service()
+            return False
+        finally:
+            self.invalidate_ownership_cache()
 
     def stop_service(self) -> None:
         """
@@ -973,6 +1041,7 @@ class OllamaServiceManager:
 
         self.child_process = None
         self.child_pid = None
+        self.invalidate_ownership_cache()
 
     def ensure_service_running(self) -> Tuple[bool, str]:
         """

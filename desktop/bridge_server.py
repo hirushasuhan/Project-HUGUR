@@ -11836,29 +11836,29 @@ def get_system_hardware_info() -> Dict[str, Any]:
 
 def get_system_capabilities() -> Dict[str, Any]:
     """Returns host OS, desktop environment, portal, tray, and Ollama service ownership capabilities."""
-    try:
-        ownership = _get_ollama_service_manager().get_ownership_info()
-    except Exception:
-        ownership = {
-            "mode": "stopped",
-            "unit_name": None,
-            "unit_scope": None,
-            "active_state": "inactive",
-            "systemd_available": False,
-            "pid": None,
-        }
 
-    default_models_path = get_model_storage_path()
+    def _probe_ownership() -> Dict[str, Any]:
+        try:
+            return _get_ollama_service_manager().get_ownership_info()
+        except Exception:
+            return {
+                "mode": "stopped",
+                "unit_name": None,
+                "unit_scope": None,
+                "active_state": "inactive",
+                "systemd_available": False,
+                "pid": None,
+            }
 
-    if sys.platform.startswith("linux"):
+    def _probe_linux_desktop_caps() -> Dict[str, Any]:
         try:
             try:
                 from desktop import linux_portal
             except ImportError:
                 import linux_portal
-            caps = linux_portal.get_linux_desktop_capabilities()
+            return linux_portal.get_linux_desktop_capabilities()
         except Exception:
-            caps = {
+            return {
                 "os_family": "linux",
                 "platform": sys.platform,
                 "desktop_environment": "Linux",
@@ -11871,12 +11871,27 @@ def get_system_capabilities() -> Dict[str, Any]:
                 "tray_supported": False,
                 "tray_reason": "Linux desktop portal helper unavailable.",
             }
+
+    if sys.platform.startswith("linux"):
+        import concurrent.futures
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="hugur-sys-caps"
+        ) as pool:
+            fut_ownership = pool.submit(_probe_ownership)
+            fut_caps = pool.submit(_probe_linux_desktop_caps)
+            default_models_path = get_model_storage_path()
+            ownership = fut_ownership.result()
+            caps = fut_caps.result()
         return {
             "success": True,
             **caps,
             "ollama_service_ownership": ownership,
             "default_model_storage_path": default_models_path,
         }
+
+    ownership = _probe_ownership()
+    default_models_path = get_model_storage_path()
 
     if sys.platform == "win32":
         return {
