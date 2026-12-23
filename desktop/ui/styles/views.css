@@ -9551,7 +9551,7 @@
     border: none;
     color: var(--status-warn-fg);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--text-xs);
     font-weight: 500;
     text-align: left;
     cursor: pointer;
@@ -9587,7 +9587,7 @@
     border: none;
     border-radius: var(--radius-xs);
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--text-2xs);
     cursor: pointer;
     transition: color var(--trans-fast);
   }
@@ -9616,7 +9616,7 @@
     max-height: 150px;
     overflow-y: auto;
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--text-xs);
     line-height: 1.45;
     color: var(--text-secondary);
     user-select: text;
