@@ -898,6 +898,7 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "packaging/release_artifacts.json",
             "docs/CONSTITUTION.md",
             "tools/package_release.py",
+            "tools/release_manifest.py",
             "tools/verify_release_archive.py",
             "tools/check_release_version.py",
             "tools/detect_desktop_ci_changes.py",
@@ -1061,6 +1062,18 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             (
                 "release_artifacts_missing",
                 lambda r: (r / "packaging" / "release_artifacts.json").unlink(),
+            ),
+            (
+                "release_artifacts_non_list_category",
+                lambda r: (r / "packaging" / "release_artifacts.json").write_text(
+                    json.dumps(
+                        {
+                            "research_data_files": ["extra_catalog.json"],
+                            "required_paths": {"runtime_metadata": "not-a-list"},
+                        }
+                    ),
+                    encoding="utf-8",
+                ),
             ),
             (
                 "desktop_py_syntax_error",
