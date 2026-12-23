@@ -198,13 +198,6 @@ def _unpack_vector_array(blob: Any, expected_bytes: int) -> Optional[Sequence[fl
     return struct.unpack(f"<{dim}f", blob)
 
 
-def _unpack_vector(blob: bytes, dim: int) -> Tuple[float, ...]:
-    """Unpack little-endian float32 bytes into a tuple of floats."""
-    if not blob or dim <= 0 or len(blob) != dim * 4:
-        return ()
-    return struct.unpack(f"<{dim}f", blob)
-
-
 def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     """Compute cosine similarity between two equal-length vectors."""
     if not a or not b or len(a) != len(b):

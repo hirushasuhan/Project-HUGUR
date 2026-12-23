@@ -2020,11 +2020,6 @@ class HubDownloadManager:
     def _get_default_target_dir_path(self) -> Path:
         return self._get_storage_root() / "gguf"
 
-    def _get_default_target_dir(self) -> Path:
-        target = self._get_default_target_dir_path()
-        target.mkdir(parents=True, exist_ok=True)
-        return target
-
     def _get_allowed_target_roots(self) -> List[Tuple[Path, Path]]:
         """Return deduplicated (raw_root, resolved_root) pairs for approved model roots."""
         candidates: List[Path] = [self._get_storage_root()]
