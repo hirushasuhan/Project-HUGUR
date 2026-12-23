@@ -1956,7 +1956,7 @@
               </div>
 
               <div id="hub-detected-folders-bar" class="hub-detected-bar hidden"></div>
-              <div id="hub-watch-folders-list" class="hub-watch-chips" aria-label="Linked Watch Folders"></div>
+              <div id="hub-watch-folders-list" class="hub-watch-chips" role="region" aria-label="Linked Watch Folders"></div>
             </div>
             <!-- Indexed External GGUF Models -->
             <div class="hub-local-section">
@@ -2046,7 +2046,7 @@
 
           <!-- Unified Import Local Model Slide-Over Drawer (Single GGUF File | Watch Folder) -->
           <div id="hub-import-drawer-backdrop" class="hub-import-drawer-backdrop hidden" aria-hidden="true"></div>
-          <aside id="hub-import-drawer" class="hub-import-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="hub-import-drawer-title">
+          <div id="hub-import-drawer" class="hub-import-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="hub-import-drawer-title">
             <div class="hub-import-drawer-body">
               <div class="hub-import-drawer-header">
                 <h2 id="hub-import-drawer-title" class="hub-import-drawer-title">Import Local Model</h2>
@@ -2056,8 +2056,8 @@
               </div>
 
               <div class="hub-import-mode-toggle" role="tablist" aria-label="Local model import mode">
-                <button type="button" id="tab-import-single-gguf" class="hub-import-mode-btn active" role="tab" aria-selected="true" aria-controls="panel-import-single-gguf">Single GGUF File</button>
-                <button type="button" id="tab-import-watch-folder" class="hub-import-mode-btn" role="tab" aria-selected="false" aria-controls="panel-import-watch-folder">Watch Folder</button>
+                <button type="button" id="tab-import-single-gguf" class="hub-import-mode-btn active" role="tab" aria-selected="true" tabindex="0" aria-controls="panel-import-single-gguf">Single GGUF File</button>
+                <button type="button" id="tab-import-watch-folder" class="hub-import-mode-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="panel-import-watch-folder">Watch Folder</button>
               </div>
 
               <!-- Mode 1: Single GGUF File -->
@@ -2112,7 +2112,7 @@
               <button type="button" id="btn-register-gguf" class="btn btn-primary hub-import-submit-btn">Register Local Model</button>
               <button type="button" id="btn-submit-watch-folder" class="btn btn-primary hub-import-submit-btn hidden">Add Watch Folder</button>
             </div>
-          </aside>
+          </div>
 
           <!-- Fine-Tuning Lab (Opt-in via Settings -> Labs & Optional Modules) -->
           <div class="glass-card mt-4 hidden" id="finetune-lab-card">
@@ -4687,10 +4687,10 @@
           <div class="mcp-secret-field">
             <span class="mcp-secret-label" id="mcp-secret-placement-label">Placement</span>
             <div class="mcp-secret-placement-group" id="mcp-secret-placement-group" role="radiogroup" aria-labelledby="mcp-secret-placement-label">
-              <button type="button" id="btn-mcp-secret-place-cursor" class="mcp-secret-placement-btn active" role="radio" aria-checked="true" data-placement="cursor">
+              <button type="button" id="btn-mcp-secret-place-cursor" class="mcp-secret-placement-btn active" role="radio" aria-checked="true" tabindex="0" data-placement="cursor">
                 Insert at cursor (inside string)
               </button>
-              <button type="button" id="btn-mcp-secret-place-copy" class="mcp-secret-placement-btn" role="radio" aria-checked="false" data-placement="copy">
+              <button type="button" id="btn-mcp-secret-place-copy" class="mcp-secret-placement-btn" role="radio" aria-checked="false" tabindex="-1" data-placement="copy">
                 Copy placeholder only
               </button>
             </div>
@@ -4860,7 +4860,7 @@
   </div>
 
   <!-- Fill Prompt Variables Modal -->
-  <div id="prompt-variables-modal" class="prompt-variables-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prompt-vars-modal-title">
+  <div id="prompt-variables-modal" class="modal-backdrop prompt-variables-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="prompt-vars-modal-title">
     <div class="prompt-variables-modal-card">
       <div class="prompt-vars-modal-header">
         <h2 class="prompt-vars-modal-title" id="prompt-vars-modal-title">
@@ -4929,9 +4929,9 @@
         <div class="chat-import-section" id="chat-import-conflict-section">
           <div class="chat-import-section-label">Duplicate Handling</div>
           <div class="chat-import-segmented" id="chat-import-conflict-group" role="radiogroup" aria-label="Duplicate Handling">
-            <button type="button" class="chat-import-seg-btn is-active" role="radio" aria-checked="true" data-conflict-mode="skip">Skip duplicates</button>
-            <button type="button" class="chat-import-seg-btn" role="radio" aria-checked="false" data-conflict-mode="keep_both">Keep both</button>
-            <button type="button" class="chat-import-seg-btn" role="radio" aria-checked="false" data-conflict-mode="overwrite">Overwrite existing</button>
+            <button type="button" class="chat-import-seg-btn is-active" role="radio" aria-checked="true" tabindex="0" data-conflict-mode="skip">Skip duplicates</button>
+            <button type="button" class="chat-import-seg-btn" role="radio" aria-checked="false" tabindex="-1" data-conflict-mode="keep_both">Keep both</button>
+            <button type="button" class="chat-import-seg-btn" role="radio" aria-checked="false" tabindex="-1" data-conflict-mode="overwrite">Overwrite existing</button>
           </div>
         </div>
 

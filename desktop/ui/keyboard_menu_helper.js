@@ -388,8 +388,224 @@
     };
   }
 
+  function createRovingRadiogroupController(options) {
+    const {
+      group,
+      radiogroup,
+      radioSelector = '[role="radio"]',
+      onSelect = null,
+    } = options || {};
+    const container = group || radiogroup;
+
+    if (!container) return null;
+
+    function getAllRadios() {
+      return Array.from(container.querySelectorAll(radioSelector));
+    }
+
+    function getEnabledRadios() {
+      return getAllRadios().filter(
+        (el) =>
+          !el.disabled &&
+          el.getAttribute("aria-disabled") !== "true" &&
+          !el.classList.contains("hidden") &&
+          !el.hasAttribute("hidden")
+      );
+    }
+
+    function sync(preferredRadio = null) {
+      const allRadios = getAllRadios();
+      const enabledRadios = getEnabledRadios();
+      if (enabledRadios.length === 0) {
+        allRadios.forEach((radio) => radio.setAttribute("tabindex", "-1"));
+        return null;
+      }
+
+      const activeRadio =
+        preferredRadio && enabledRadios.includes(preferredRadio)
+          ? preferredRadio
+          : enabledRadios.find((r) => r.getAttribute("aria-checked") === "true") ||
+            enabledRadios[0];
+
+      allRadios.forEach((radio) => {
+        radio.setAttribute("tabindex", radio === activeRadio ? "0" : "-1");
+      });
+      return activeRadio;
+    }
+
+    function handleKeydown(e) {
+      if (container.getAttribute("role") !== "radiogroup") return;
+      const radios = getEnabledRadios();
+      if (radios.length === 0) return;
+
+      const currentIndex = radios.indexOf(document.activeElement);
+      if (currentIndex === -1) return;
+
+      if (e.key === " ") {
+        e.preventDefault();
+        const currentRadio = radios[currentIndex];
+        sync(currentRadio);
+        if (typeof onSelect === "function") {
+          onSelect(currentRadio, currentIndex);
+        }
+        return;
+      }
+
+      let nextIndex = null;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+        nextIndex = (currentIndex + 1) % radios.length;
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        nextIndex = (currentIndex - 1 + radios.length) % radios.length;
+      } else if (e.key === "Home") {
+        nextIndex = 0;
+      } else if (e.key === "End") {
+        nextIndex = radios.length - 1;
+      }
+
+      if (nextIndex === null) return;
+      e.preventDefault();
+
+      const nextRadio = radios[nextIndex];
+      sync(nextRadio);
+      if (typeof nextRadio.focus === "function") {
+        nextRadio.focus();
+      }
+      if (typeof onSelect === "function") {
+        onSelect(nextRadio, nextIndex);
+      }
+    }
+
+    function handleFocusIn(e) {
+      const radios = getEnabledRadios();
+      if (e.target && radios.includes(e.target)) {
+        sync(e.target);
+      }
+    }
+
+    container.addEventListener("keydown", handleKeydown);
+    container.addEventListener("focusin", handleFocusIn);
+    sync();
+
+    return {
+      sync,
+      destroy: function () {
+        container.removeEventListener("keydown", handleKeydown);
+        container.removeEventListener("focusin", handleFocusIn);
+      },
+    };
+  }
+
+  function createRovingListboxController(options) {
+    const {
+      listbox,
+      optionSelector = '[role="option"]',
+      onSelect = null,
+      onActivate = null,
+    } = options || {};
+
+    if (!listbox) return null;
+
+    function getAllOptions() {
+      return Array.from(listbox.querySelectorAll(optionSelector));
+    }
+
+    function getEnabledOptions() {
+      return getAllOptions().filter(
+        (el) =>
+          !el.disabled &&
+          el.getAttribute("aria-disabled") !== "true" &&
+          !el.classList.contains("hidden") &&
+          !el.hasAttribute("hidden")
+      );
+    }
+
+    function sync(preferredOption = null) {
+      const allOptions = getAllOptions();
+      const enabledOptions = getEnabledOptions();
+      if (enabledOptions.length === 0) {
+        allOptions.forEach((opt) => opt.setAttribute("tabindex", "-1"));
+        return null;
+      }
+
+      const activeOption =
+        preferredOption && enabledOptions.includes(preferredOption)
+          ? preferredOption
+          : enabledOptions.find((o) => o.getAttribute("aria-selected") === "true") ||
+            enabledOptions[0];
+
+      allOptions.forEach((opt) => {
+        opt.setAttribute("tabindex", opt === activeOption ? "0" : "-1");
+      });
+      return activeOption;
+    }
+
+    function handleKeydown(e) {
+      if (listbox.getAttribute("role") !== "listbox") return;
+      const opts = getEnabledOptions();
+      if (opts.length === 0) return;
+
+      const currentIndex = opts.indexOf(document.activeElement);
+      if (currentIndex === -1) return;
+
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        const activeOpt = opts[currentIndex];
+        if (typeof onActivate === "function") {
+          onActivate(activeOpt, currentIndex, e);
+        } else if (typeof activeOpt.click === "function") {
+          activeOpt.click();
+        }
+        return;
+      }
+
+      let nextIndex = null;
+      if (e.key === "ArrowDown") {
+        nextIndex = (currentIndex + 1) % opts.length;
+      } else if (e.key === "ArrowUp") {
+        nextIndex = (currentIndex - 1 + opts.length) % opts.length;
+      } else if (e.key === "Home") {
+        nextIndex = 0;
+      } else if (e.key === "End") {
+        nextIndex = opts.length - 1;
+      }
+
+      if (nextIndex === null) return;
+      e.preventDefault();
+
+      const nextOption = opts[nextIndex];
+      sync(nextOption);
+      if (typeof nextOption.focus === "function") {
+        nextOption.focus();
+      }
+      if (typeof onSelect === "function") {
+        onSelect(nextOption, nextIndex);
+      }
+    }
+
+    function handleFocusIn(e) {
+      const opts = getEnabledOptions();
+      if (e.target && opts.includes(e.target)) {
+        sync(e.target);
+      }
+    }
+
+    listbox.addEventListener("keydown", handleKeydown);
+    listbox.addEventListener("focusin", handleFocusIn);
+    sync();
+
+    return {
+      sync,
+      destroy: function () {
+        listbox.removeEventListener("keydown", handleKeydown);
+        listbox.removeEventListener("focusin", handleFocusIn);
+      },
+    };
+  }
+
   global.HugurKeyboardMenu = {
     createCompositeMenuController,
     createRovingTablistController,
+    createRovingRadiogroupController,
+    createRovingListboxController,
   };
 })(window);
