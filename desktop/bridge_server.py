@@ -1055,6 +1055,7 @@ verify_text_claims = _LazySymbolProxy(_fact_checker_mod, "verify_text_claims")
 
 _internet_service_mod = _LazyModuleProxy("internet_service")
 fetch_live_weather = _LazySymbolProxy(_internet_service_mod, "fetch_live_weather")
+fetch_url_text = _LazySymbolProxy(_internet_service_mod, "fetch_url_text")
 filter_relevant_citations = _LazySymbolProxy(
     _internet_service_mod, "filter_relevant_citations"
 )
@@ -6352,6 +6353,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/chat/compare/merge"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/sessions/promote"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/attach_url"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/transcriptions"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/speech"): _WORKSPACE_FREE_POLICY,
@@ -19108,6 +19110,220 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "success": False,
                         "filename": fname,
                         "error": f"Failed to persist attachment: {exc}",
+                    },
+                    status=500,
+                )
+        # 1b-url. Fetch Public Webpage URL & Persist Extracted Text into Local Vault
+        elif path == "/api/chat/attach_url":
+            raw_url = str(body.get("url") or "").strip()
+            session_id = body.get("session_id") or "default_session"
+            req_model = str(body.get("model") or get_current_model() or "").strip()
+
+            if not raw_url:
+                self._send_json(
+                    {
+                        "success": False,
+                        "code": "INVALID_URL",
+                        "error": "Please provide a webpage URL to attach.",
+                    },
+                    status=400,
+                )
+                return
+
+            if not is_internet_enabled():
+                self._send_json(
+                    {
+                        "success": False,
+                        "code": "INTERNET_DISABLED",
+                        "error": (
+                            "Internet access is disabled in HUGUR settings. "
+                            "Enable Online mode to attach web pages."
+                        ),
+                    },
+                    status=403,
+                )
+                return
+
+            target_url = raw_url
+            if target_url.lower().startswith("www."):
+                target_url = "https://" + target_url
+            parsed_url = urllib.parse.urlparse(target_url)
+            if parsed_url.scheme not in ("http", "https") or not parsed_url.hostname:
+                self._send_json(
+                    {
+                        "success": False,
+                        "code": "INVALID_URL",
+                        "error": "Invalid URL: only public http:// and https:// webpage URLs are supported.",
+                    },
+                    status=400,
+                )
+                return
+
+            ok_fetch, fetched_text_or_err = fetch_url_text(
+                target_url, max_chars=256 * 1024, timeout=8.0
+            )
+            if not ok_fetch:
+                err_msg = str(fetched_text_or_err or "Failed to fetch URL.").strip()
+                err_lower = err_msg.lower()
+                if "internet access is disabled" in err_lower:
+                    status_code = 403
+                    err_code = "INTERNET_DISABLED"
+                elif "rejected by outbound policy" in err_lower:
+                    status_code = 403
+                    err_code = "URL_POLICY_REJECTED"
+                elif "invalid url" in err_lower:
+                    status_code = 400
+                    err_code = "INVALID_URL"
+                else:
+                    status_code = 400
+                    err_code = "URL_FETCH_FAILED"
+                self._send_json(
+                    {
+                        "success": False,
+                        "url": target_url,
+                        "code": err_code,
+                        "error": err_msg,
+                    },
+                    status=status_code,
+                )
+                return
+
+            extracted_text = str(fetched_text_or_err or "").strip()
+            if not extracted_text:
+                self._send_json(
+                    {
+                        "success": False,
+                        "url": target_url,
+                        "code": "EMPTY_PAGE",
+                        "error": "No readable text content was extracted from this webpage.",
+                    },
+                    status=400,
+                )
+                return
+
+            host_part = parsed_url.netloc or parsed_url.hostname or "webpage"
+            path_part = (parsed_url.path or "").strip("/")
+            display_name = f"{host_part}/{path_part}" if path_part else host_part
+            if len(display_name) > 120:
+                display_name = display_name[:117] + "..."
+            safe_slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", display_name).strip("._-")
+            if not safe_slug:
+                safe_slug = "webpage"
+            safe_filename = f"{safe_slug[:120]}.txt"
+
+            stored_text = f"Source URL: {target_url}\n\n{extracted_text}"
+            raw_bytes = stored_text.encode("utf-8")
+
+            try:
+                active_ctx = _get_adaptive_budget(
+                    is_cloud=bool(is_cloud_model(req_model)),
+                    deep_mode=False,
+                    has_project=False,
+                ).num_ctx
+            except Exception:
+                _log.debug(
+                    "/api/chat/attach_url: fallback context window for %s",
+                    req_model,
+                    exc_info=True,
+                )
+                active_ctx = 16384
+
+            try:
+                vault = get_attachment_vault()
+                meta = vault.save_attachment(
+                    session_id=session_id,
+                    filename=safe_filename,
+                    raw_bytes=raw_bytes,
+                    declared_mime="text/plain",
+                    context_window=active_ctx,
+                    source="url",
+                )
+                resp_payload: Dict[str, Any] = {
+                    "success": True,
+                    "attachment_id": meta["attachment_id"],
+                    "session_id": meta["session_id"],
+                    "filename": meta["filename"],
+                    "display_name": display_name,
+                    "url": target_url,
+                    "type": meta["type"],
+                    "mime_type": meta["mime_type"],
+                    "size": meta["size"],
+                    "char_count": meta["char_count"],
+                    "token_estimate": meta["token_estimate"],
+                    "estimated_tokens": meta["token_estimate"],
+                    "truncated": False,
+                    "truncation_reason": "",
+                    "total_sheets": None,
+                    "parsed_sheets": None,
+                    "page_count": meta["page_count"],
+                    "sheet_count": meta["sheet_count"],
+                    "chunk_count": meta["chunk_count"],
+                    "fit_mode": meta["fit_mode"],
+                    "recommended_fit_mode": meta["recommended_fit_mode"],
+                    "exceeds_window": meta["exceeds_window"],
+                    "context_window": meta["context_window"],
+                    "thumbnail_url": meta["thumbnail_url"],
+                    "preview_url": meta["preview_url"],
+                    "preview": meta["preview"],
+                    "source": "url",
+                    "vault_saved": True,
+                }
+                if int(meta.get("char_count") or 0) > get_rag_char_budget():
+                    try:
+                        doc_text = (
+                            vault.load_document_text(
+                                meta["session_id"], meta["attachment_id"]
+                            )
+                            or ""
+                        )
+                        if doc_text.strip():
+                            idx_meta = _local_rag_store.index_document(
+                                filename=display_name,
+                                text=doc_text,
+                                file_type="txt",
+                                collection_id=None,
+                                session_id=str(meta.get("session_id") or "").strip(),
+                                embed_fn=_compute_local_rag_embeddings,
+                            )
+                            resp_payload["rag_doc_id"] = idx_meta["id"]
+                            resp_payload["chunk_count"] = max(
+                                int(meta.get("chunk_count") or 0),
+                                int(idx_meta.get("chunk_count") or 0),
+                            )
+                            resp_payload["auto_rag"] = True
+                            resp_payload["retrieval_mode"] = idx_meta["retrieval_mode"]
+                            resp_payload["embedding_model"] = idx_meta[
+                                "embedding_model"
+                            ]
+                    except Exception as exc:
+                        _log.debug(
+                            "/api/chat/attach_url: auto-RAG indexing failed: %s",
+                            exc,
+                            exc_info=True,
+                        )
+                self._send_json(resp_payload)
+            except VaultSecurityError as exc:
+                self._send_json(
+                    {
+                        "success": False,
+                        "url": target_url,
+                        "code": "VAULT_ERROR",
+                        "error": str(exc),
+                    },
+                    status=400,
+                )
+            except Exception:
+                _log.debug(
+                    "/api/chat/attach_url: failed to persist URL attachment for %s",
+                    target_url,
+                    exc_info=True,
+                )
+                self._send_json(
+                    {
+                        "success": False,
+                        "url": target_url,
+                        "code": "PERSIST_FAILED",
+                        "error": "Failed to save webpage attachment to local vault.",
                     },
                     status=500,
                 )

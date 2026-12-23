@@ -729,6 +729,15 @@
                 <div id="mention-agents-list" class="slash-popup-list" role="listbox" aria-label="Specialist agency agents"></div>
               </div>
 
+              <!-- Floating #Context Mentions Popup (Saved RAG Collections & Web URLs) -->
+              <div id="context-mentions-popup" class="slash-commands-popup context-mentions-popup hidden">
+                <div class="slash-popup-header">
+                  <span class="slash-popup-title" id="context-popup-title">Context Mentions (#)</span>
+                  <span class="slash-popup-hint">Up/Down navigate &bull; Enter attach &bull; Esc close</span>
+                </div>
+                <div id="context-mentions-list" class="slash-popup-list" role="listbox" aria-label="Context mentions"></div>
+              </div>
+
               <!-- Screen-reader live region for autocomplete match counts and empty notices -->
               <div id="chat-autocomplete-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
@@ -838,7 +847,7 @@
                   aria-autocomplete="list"
                   aria-haspopup="listbox"
                   aria-expanded="false"
-                  placeholder="Ask anything, paste images (Ctrl+V), drop large files to auto-chunk, or type @ /..."
+                  placeholder="Ask anything, paste images (Ctrl+V), drop large files to auto-chunk, or type @ / #..."
                   rows="1"
                 ></textarea>
                 <!-- Inline Local Dictation Recording Bar (shown while recording) -->
