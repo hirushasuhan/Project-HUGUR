@@ -93,6 +93,10 @@ function makeFakeEl(tag) {
       if (!listeners[ev]) listeners[ev] = [];
       listeners[ev].push(fn);
     },
+    removeEventListener: (ev, fn) => {
+      if (!listeners[ev]) return;
+      listeners[ev] = listeners[ev].filter((item) => item !== fn);
+    },
     dispatchEvent: (ev) => {
       const name = typeof ev === "string" ? ev : ev.type;
       const list = (listeners[name] || []).slice();
@@ -142,7 +146,7 @@ class FakeCustomEvent {
   }
 }
 
-function loadOpenUIHost() {
+function loadOpenUIHost(opts = {}) {
   const head = makeFakeEl("head");
   const docEl = makeFakeEl("html");
   docEl.setAttribute("data-theme", "dark");
@@ -161,6 +165,17 @@ function loadOpenUIHost() {
     querySelectorAll: () => [],
   };
   const alerts = [];
+  const scheduledTimers = [];
+  let nextTimerId = 1;
+  const fakeSetTimeout = (fn, ms) => {
+    const id = nextTimerId++;
+    scheduledTimers.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  const fakeClearTimeout = (id) => {
+    const t = scheduledTimers.find((item) => item.id === id);
+    if (t) t.cleared = true;
+  };
   const sandbox = {
     console,
     Map,
@@ -176,21 +191,28 @@ function loadOpenUIHost() {
     Promise,
     Proxy,
     JSON,
+    setTimeout: opts.useFakeTimers ? fakeSetTimeout : setTimeout,
+    clearTimeout: opts.useFakeTimers ? fakeClearTimeout : clearTimeout,
     CustomEvent: FakeCustomEvent,
     document: doc,
+    HugurMarkdownCore: {
+      stripScriptsMarker: (dsl) => String(dsl || "").split("]]>openui:scripts")[0],
+      parseHybridSegments: () => [],
+      hasOpenUISegments: () => false,
+    },
     HugurA11y: { announceAlert: (msg) => alerts.push(msg) },
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.runInNewContext(HOST_JS_SRC, sandbox, { filename: HOST_JS_PATH });
-  return { host: sandbox.HugurOpenUIHost, sandbox, createdAssets, alerts };
+  return { host: sandbox.HugurOpenUIHost, sandbox, createdAssets, alerts, head, scheduledTimers };
 }
 
 (async () => {
   let passed = 0;
 
-  // Test 1: Pending load renders monochrome skeleton + loading state, then failure renders error fallback with Retry Load and single collapsed disclosure, then Retry Load recovers to ready
-  const { host, sandbox, createdAssets, alerts } = loadOpenUIHost();
+  // Test 1: Pending load renders monochrome skeleton + loading state, then failure renders plain-language error fallback with Retry and collapsed source/diagnostics disclosure
+  const { host, sandbox, createdAssets, alerts } = loadOpenUIHost({ useFakeTimers: true });
   const slot = makeFakeEl("div");
   const stateEvents = [];
   slot.addEventListener("hugur-openui-state-change", (ev) => {
@@ -215,25 +237,31 @@ function loadOpenUIHost() {
   assert.equal(host.getSlotState(slot), "error", "Slot state must transition to 'error' on bundle load failure");
   assert.equal(slot.getAttribute("aria-busy"), "false", "Slot must clear aria-busy on error");
   assert.ok(slot.querySelector(".hugur-openui-error-fallback"), "Error fallback card must be rendered");
+  const topEl = slot.querySelector(".hugur-openui-error-top");
+  assert.equal(topEl.querySelector(".hugur-openui-error-code"), null, "ERR_* badge must not appear in card header");
+  const descEl = slot.querySelector(".hugur-openui-error-desc");
+  assert.ok(descEl && !descEl.textContent.includes("OpenUI bundle"), "Header copy must not expose internal OpenUI bundle jargon");
   const retryBtn = slot.querySelector(".hugur-openui-retry-btn");
-  assert.ok(retryBtn && retryBtn.textContent === "Retry Load", "Retry Load button must be present");
+  assert.ok(retryBtn && retryBtn.textContent === "Retry", "Retry button must be present");
   const detailsEls = slot.querySelectorAll("details");
   assert.equal(detailsEls.length, 1, "Fallback must contain exactly one collapsed source disclosure");
   assert.ok(!detailsEls[0].open && !detailsEls[0].getAttribute("open"), "Source disclosure must start collapsed");
+  const diagCode = detailsEls[0].querySelector(".hugur-openui-error-code");
+  assert.ok(diagCode && diagCode.textContent === "ERR_BUNDLE_LOAD", "Diagnostic code must be inside collapsed disclosure");
   const preEl = slot.querySelector("pre");
   assert.ok(preEl && preEl.textContent === hostileDsl, "Hostile DSL must remain literal textContent");
   assert.ok(alerts.length >= 1, "Screen reader alert must be announced on fallback");
   passed += 1;
-  console.log("ok - OpenUI slot renders loading skeleton, transitions to error fallback with Retry Load + collapsed disclosure, and preserves hostile DSL as textContent");
+  console.log("ok - OpenUI slot renders loading skeleton, transitions to plain-language error fallback with Retry + collapsed diagnostics, and preserves hostile DSL as textContent");
 
-  // Test 2: Clicking Retry Load transitions back to loading, then mounts React and transitions to ready
+  // Test 2: Clicking Retry transitions back to loading, then mounts React and transitions to ready
   let renderedElements = 0;
   retryBtn.dispatchEvent("click");
-  assert.equal(host.getSlotState(slot), "loading", "Clicking Retry Load must transition slot back to loading");
-  assert.ok(slot.querySelector(".hugur-openui-skeleton"), "Clicking Retry Load must display skeleton loader");
+  assert.equal(host.getSlotState(slot), "loading", "Clicking Retry must transition slot back to loading");
+  assert.ok(slot.querySelector(".hugur-openui-skeleton"), "Clicking Retry must display skeleton loader");
 
   const retryScript = createdAssets.filter((a) => a.tagName === "SCRIPT").pop();
-  assert.ok(retryScript && retryScript !== scriptEl, "Retry Load must append a fresh bundle script");
+  assert.ok(retryScript && retryScript !== scriptEl, "Retry must append a fresh bundle script");
   sandbox.__HugurOpenUI = {
     React: { createElement: (type, props, ...children) => ({ type, props, children }) },
     Renderer: function Renderer() {},
@@ -248,11 +276,71 @@ function loadOpenUIHost() {
   retryScript.dispatchEvent("load");
   await new Promise((r) => setImmediate(r));
 
-  assert.equal(host.getSlotState(slot), "ready", "Successful Retry Load must transition slot to ready");
-  assert.equal(renderedElements, 1, "React root must render after Retry Load succeeds");
+  assert.equal(host.getSlotState(slot), "ready", "Successful Retry must transition slot to ready");
+  assert.equal(renderedElements, 1, "React root must render after Retry succeeds");
   assert.deepEqual(stateEvents, ["loading", "error", "loading", "ready"], "Lifecycle state events must fire in exact order");
   passed += 1;
-  console.log("ok - Clicking Retry Load re-runs ensureLoaded and recovers slot to ready state");
+  console.log("ok - Clicking Retry re-runs ensureLoaded and recovers slot to ready state");
+
+  // Test 3: Stalled stylesheet or bundle script times out after 10s, removes stalled tags, shows plain-language timeout card, and Retry recovers
+  {
+    const env = loadOpenUIHost({ useFakeTimers: true });
+    const timeoutSlot = makeFakeEl("div");
+    env.host.mountOrUpdate(timeoutSlot, { response: "root = Card([])", isStreaming: false });
+    assert.equal(env.host.getSlotState(timeoutSlot), "loading");
+    assert.equal(env.scheduledTimers.length, 2, "Both stylesheet and bundle script must register 10s timeout timers");
+    assert.ok(env.scheduledTimers.every((t) => t.ms === 10000), "Asset timeout timers must be 10000ms");
+
+    const stalledLink = env.createdAssets.find((a) => a.tagName === "LINK");
+    const stalledScript = env.createdAssets.find((a) => a.tagName === "SCRIPT");
+    assert.equal(stalledLink.parentNode, env.head);
+    assert.equal(stalledScript.parentNode, env.head);
+
+    // Fire both 10s timeout callbacks
+    for (const t of env.scheduledTimers) {
+      if (!t.cleared) t.fn();
+    }
+    await new Promise((r) => setImmediate(r));
+
+    assert.equal(stalledLink.parentNode, null, "Stalled stylesheet link must be removed from DOM on timeout");
+    assert.equal(stalledScript.parentNode, null, "Stalled bundle script must be removed from DOM on timeout");
+    assert.equal(env.host.getSlotState(timeoutSlot), "error");
+    assert.equal(timeoutSlot.getAttribute("aria-busy"), "false");
+    assert.equal(timeoutSlot.querySelector(".hugur-openui-skeleton"), null, "Loading skeleton must be cleared on timeout");
+    assert.equal(timeoutSlot.querySelector(".hugur-openui-error-title").textContent, "Interactive view timed out");
+    assert.equal(
+      timeoutSlot.querySelector(".hugur-openui-error-desc").textContent,
+      "This view took too long to load. Try loading it again or inspect the raw source below."
+    );
+    assert.equal(
+      timeoutSlot.querySelector(".hugur-openui-error-top").querySelector(".hugur-openui-error-code"),
+      null,
+      "Header must not show raw ERR_BUNDLE_TIMEOUT badge"
+    );
+    const details = timeoutSlot.querySelector("details");
+    assert.equal(details.querySelector(".hugur-openui-error-code").textContent, "ERR_BUNDLE_TIMEOUT");
+
+    // Retry after timeout recovers cleanly
+    const timeoutRetryBtn = timeoutSlot.querySelector(".hugur-openui-retry-btn");
+    timeoutRetryBtn.dispatchEvent("click");
+    assert.equal(env.host.getSlotState(timeoutSlot), "loading");
+    const freshLink = env.createdAssets.filter((a) => a.tagName === "LINK").pop();
+    const freshScript = env.createdAssets.filter((a) => a.tagName === "SCRIPT").pop();
+    env.sandbox.__HugurOpenUI = {
+      React: { createElement: (type, props, ...children) => ({ type, props, children }) },
+      Renderer: function Renderer() {},
+      ErrorBoundary: function ErrorBoundary() {},
+      ThemeProvider: function ThemeProvider() {},
+      hugurFullLibrary: {},
+      createRoot: () => ({ render: () => {}, unmount: () => {} }),
+    };
+    freshLink.dispatchEvent("load");
+    freshScript.dispatchEvent("load");
+    await new Promise((r) => setImmediate(r));
+    assert.equal(env.host.getSlotState(timeoutSlot), "ready", "Retry after timeout must recover to ready");
+    passed += 1;
+    console.log("ok - Stalled OpenUI assets time out after 10s, remove stalled tags, render plain-language timeout card, and recover on Retry");
+  }
 
   console.log(`\nSUCCESS: ${passed} JavaScript OpenUI Host tests passed.`);
 })().catch((err) => {

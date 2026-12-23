@@ -235,6 +235,7 @@
 
   const _OPENUI_STYLE_HREF = "assets/openui/openui-styles.css?v=20261210";
   const _OPENUI_BUNDLE_SRC = "assets/openui/openui-bundle.min.js?v=20261210";
+  const _OPENUI_ASSET_TIMEOUT_MS = 10000;
 
   let _loadPromise = null;
   let _stylesLoaded = false;
@@ -279,6 +280,7 @@
       return;
     }
     delete containerEl._hugurFallbackResponse;
+    delete containerEl._hugurFallbackErrorCode;
     const skel = document.createElement("div");
     skel.className = "hugur-openui-skeleton";
     skel.setAttribute("role", "status");
@@ -314,8 +316,8 @@
 
   function _formatErrorCode(err) {
     const msg = String((err && err.message) || err || "").toLowerCase();
+    if (msg.includes("timeout") || msg.includes("timed out")) return "ERR_BUNDLE_TIMEOUT";
     if (msg.includes("stylesheet") || msg.includes("css")) return "ERR_STYLESHEET_LOAD";
-    if (msg.includes("timeout")) return "ERR_BUNDLE_TIMEOUT";
     if (msg.includes("bundle")) return "ERR_BUNDLE_LOAD";
     return "ERR_OPENUI_LOAD";
   }
@@ -325,10 +327,12 @@
     const safeOpts = opts || {};
     const normalizedResponse = stripScriptsMarker(safeOpts.response || "");
     const errorCode = _formatErrorCode(err);
+    const isTimeout = errorCode === "ERR_BUNDLE_TIMEOUT";
     _setSlotState(containerEl, "error");
 
     if (
       containerEl._hugurFallbackResponse === normalizedResponse &&
+      containerEl._hugurFallbackErrorCode === errorCode &&
       containerEl.querySelector &&
       containerEl.querySelector(".hugur-openui-error-fallback")
     ) {
@@ -338,7 +342,10 @@
     const card = document.createElement("section");
     card.className = "hugur-openui-error-fallback";
     card.setAttribute("role", "region");
-    card.setAttribute("aria-label", "OpenUI Interactive View Error");
+    card.setAttribute(
+      "aria-label",
+      isTimeout ? "Interactive view timed out" : "Interactive view could not load"
+    );
 
     const top = document.createElement("div");
     top.className = "hugur-openui-error-top";
@@ -356,23 +363,20 @@
 
     const title = document.createElement("strong");
     title.className = "hugur-openui-error-title";
-    title.textContent = "Interactive view could not load";
+    title.textContent = isTimeout
+      ? "Interactive view timed out"
+      : "Interactive view could not load";
 
     const desc = document.createElement("p");
     desc.className = "hugur-openui-error-desc";
-    desc.textContent = "The OpenUI bundle could not be loaded right now.";
+    desc.textContent = isTimeout
+      ? "This view took too long to load. Try loading it again or inspect the raw source below."
+      : "This view couldn't be loaded right now. Try loading it again or inspect the raw source below.";
 
     textWrap.appendChild(title);
     textWrap.appendChild(desc);
     headLeft.appendChild(icon);
     headLeft.appendChild(textWrap);
-
-    const codeBadge = document.createElement("span");
-    codeBadge.className = "hugur-openui-error-code";
-    codeBadge.textContent = errorCode;
-
-    top.appendChild(headLeft);
-    top.appendChild(codeBadge);
 
     const actions = document.createElement("div");
     actions.className = "hugur-openui-error-actions";
@@ -380,7 +384,7 @@
     const retryBtn = document.createElement("button");
     retryBtn.type = "button";
     retryBtn.className = "btn btn-primary btn-sm hugur-openui-retry-btn";
-    retryBtn.textContent = "Retry Load";
+    retryBtn.textContent = "Retry";
     retryBtn.addEventListener("click", () => {
       if (retryBtn.getAttribute("aria-busy") === "true") return;
       retryBtn.setAttribute("aria-busy", "true");
@@ -399,30 +403,116 @@
     });
     actions.appendChild(retryBtn);
 
+    top.appendChild(headLeft);
+    top.appendChild(actions);
+
     const details = document.createElement("details");
     details.className = "hugur-openui-source-details";
     const summary = document.createElement("summary");
-    summary.textContent = "View OpenUI Source";
+    summary.textContent = "View source & technical details";
+
+    const diagRow = document.createElement("div");
+    diagRow.className = "hugur-openui-error-diag";
+    const diagLabel = document.createElement("span");
+    diagLabel.className = "hugur-openui-error-diag-label";
+    diagLabel.textContent = "Diagnostic code:";
+    const codeBadge = document.createElement("span");
+    codeBadge.className = "hugur-openui-error-code";
+    codeBadge.textContent = errorCode;
+    diagRow.appendChild(diagLabel);
+    diagRow.appendChild(codeBadge);
+
     const pre = document.createElement("pre");
     pre.className = "hugur-openui-source-pre a11y-scroll-region";
     pre.setAttribute("tabindex", "0");
     pre.setAttribute("role", "region");
-    pre.setAttribute("aria-label", "OpenUI fallback source");
+    pre.setAttribute("aria-label", "Interactive view fallback source");
     pre.textContent = normalizedResponse;
     details.appendChild(summary);
+    details.appendChild(diagRow);
     details.appendChild(pre);
 
     card.appendChild(top);
-    card.appendChild(actions);
     card.appendChild(details);
     containerEl.replaceChildren(card);
     containerEl._hugurFallbackResponse = normalizedResponse;
+    containerEl._hugurFallbackErrorCode = errorCode;
 
     if (global.HugurA11y && typeof global.HugurA11y.announceAlert === "function") {
       global.HugurA11y.announceAlert(
-        "OpenUI interactive renderer failed to load. You can retry loading or view the collapsed OpenUI source."
+        isTimeout
+          ? "Interactive view timed out. You can retry loading or view the collapsed source and technical details."
+          : "Interactive view could not load. You can retry loading or view the collapsed source and technical details."
       );
     }
+  }
+
+  function _getAssetTimeoutMs() {
+    if (
+      typeof global.__HUGUR_OPENUI_TIMEOUT_MS__ === "number" &&
+      Number.isFinite(global.__HUGUR_OPENUI_TIMEOUT_MS__) &&
+      global.__HUGUR_OPENUI_TIMEOUT_MS__ > 0
+    ) {
+      return global.__HUGUR_OPENUI_TIMEOUT_MS__;
+    }
+    return _OPENUI_ASSET_TIMEOUT_MS;
+  }
+
+  function _scheduleAssetTimeout(fn, ms) {
+    const fnSet = typeof global.setTimeout === "function"
+      ? global.setTimeout
+      : typeof setTimeout === "function"
+        ? setTimeout
+        : null;
+    return fnSet ? fnSet(fn, ms) : null;
+  }
+
+  function _clearAssetTimeout(timerId) {
+    if (timerId === null || timerId === undefined) return;
+    const fnClear = typeof global.clearTimeout === "function"
+      ? global.clearTimeout
+      : typeof clearTimeout === "function"
+        ? clearTimeout
+        : null;
+    if (fnClear) fnClear(timerId);
+  }
+
+  function _attachStylesheetListeners(linkEl, resolve, reject) {
+    let settled = false;
+    const timeoutMs = _getAssetTimeoutMs();
+    const cleanup = () => {
+      if (timerId !== null) {
+        _clearAssetTimeout(timerId);
+        timerId = null;
+      }
+      if (typeof linkEl.removeEventListener === "function") {
+        linkEl.removeEventListener("load", onLoad);
+        linkEl.removeEventListener("error", onError);
+      }
+    };
+    const onLoad = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      _stylesLoaded = true;
+      resolve(true);
+    };
+    const onError = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { linkEl.remove(); } catch (_) {}
+      reject(new Error(`Failed to load OpenUI stylesheet: ${_OPENUI_STYLE_HREF}`));
+    };
+    let timerId = _scheduleAssetTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try { linkEl.remove(); } catch (_) {}
+      reject(new Error(`OpenUI stylesheet load timeout after ${timeoutMs}ms: ${_OPENUI_STYLE_HREF}`));
+    }, timeoutMs);
+    linkEl.addEventListener("load", onLoad, { once: true });
+    linkEl.addEventListener("error", onError, { once: true });
   }
 
   function _loadOpenUIStylesheet() {
@@ -438,14 +528,7 @@
         return Promise.resolve(true);
       }
       return new Promise((resolve, reject) => {
-        existing.addEventListener("load", () => {
-          _stylesLoaded = true;
-          resolve(true);
-        }, { once: true });
-        existing.addEventListener("error", () => {
-          try { existing.remove(); } catch (_) {}
-          reject(new Error(`Failed to load OpenUI stylesheet: ${_OPENUI_STYLE_HREF}`));
-        }, { once: true });
+        _attachStylesheetListeners(existing, resolve, reject);
       });
     }
 
@@ -454,14 +537,7 @@
       link.rel = "stylesheet";
       link.href = _OPENUI_STYLE_HREF;
       link.setAttribute("data-hugur-openui-styles", "1");
-      link.addEventListener("load", () => {
-        _stylesLoaded = true;
-        resolve(true);
-      }, { once: true });
-      link.addEventListener("error", () => {
-        try { link.remove(); } catch (_) {}
-        reject(new Error(`Failed to load OpenUI stylesheet: ${_OPENUI_STYLE_HREF}`));
-      }, { once: true });
+      _attachStylesheetListeners(link, resolve, reject);
 
       const styleCssLink = document.head.querySelector('link[rel="stylesheet"][href*="style.css"]');
       if (styleCssLink && styleCssLink.parentNode === document.head) {
@@ -489,18 +565,47 @@
       script.src = _OPENUI_BUNDLE_SRC;
       script.async = true;
       script.setAttribute("data-hugur-openui-bundle", "1");
-      script.addEventListener("load", () => {
+
+      let settled = false;
+      const timeoutMs = _getAssetTimeoutMs();
+      const cleanup = () => {
+        if (timerId !== null) {
+          _clearAssetTimeout(timerId);
+          timerId = null;
+        }
+        if (typeof script.removeEventListener === "function") {
+          script.removeEventListener("load", onLoad);
+          script.removeEventListener("error", onError);
+        }
+      };
+      const onLoad = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         if (Host.isAvailable()) {
           resolve(true);
         } else {
           try { script.remove(); } catch (_) {}
           reject(new Error("OpenUI bundle loaded without initializing window.__HugurOpenUI"));
         }
-      }, { once: true });
-      script.addEventListener("error", () => {
+      };
+      const onError = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         try { script.remove(); } catch (_) {}
         reject(new Error(`Failed to load OpenUI bundle: ${_OPENUI_BUNDLE_SRC}`));
-      }, { once: true });
+      };
+      let timerId = _scheduleAssetTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        try { script.remove(); } catch (_) {}
+        reject(new Error(`OpenUI bundle load timeout after ${timeoutMs}ms: ${_OPENUI_BUNDLE_SRC}`));
+      }, timeoutMs);
+
+      script.addEventListener("load", onLoad, { once: true });
+      script.addEventListener("error", onError, { once: true });
       document.head.appendChild(script);
     });
   }
@@ -586,6 +691,7 @@
       if (!record) {
         containerEl.classList.add("hugur-openui-slot");
         delete containerEl._hugurFallbackResponse;
+        delete containerEl._hugurFallbackErrorCode;
         if (typeof containerEl.replaceChildren === "function") {
           containerEl.replaceChildren();
         }
@@ -698,6 +804,9 @@
         }
         if (node && "_hugurFallbackResponse" in node) {
           delete node._hugurFallbackResponse;
+        }
+        if (node && "_hugurFallbackErrorCode" in node) {
+          delete node._hugurFallbackErrorCode;
         }
         if (node && typeof node.removeAttribute === "function") {
           node.removeAttribute("data-openui-state");

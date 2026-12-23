@@ -352,21 +352,21 @@
       '<div class="mermaid-header-left">',
       '<span class="code-lang font-mono-target">mermaid</span>',
       '<div class="mermaid-view-toggle" role="group" aria-label="Mermaid display mode">',
-      '<button type="button" class="mermaid-toggle-btn active" data-action="mermaid-view-diagram" aria-pressed="true">Diagram</button>',
-      '<button type="button" class="mermaid-toggle-btn" data-action="mermaid-view-source" aria-pressed="false">Source</button>',
+      '<button type="button" class="mermaid-toggle-btn" data-action="mermaid-view-diagram" aria-pressed="false">Diagram</button>',
+      '<button type="button" class="mermaid-toggle-btn active" data-action="mermaid-view-source" aria-pressed="true">Source</button>',
       "</div>",
       "</div>",
       '<div class="mermaid-header-controls">',
-      '<div class="mermaid-zoom-group" role="group" aria-label="Diagram zoom controls">',
+      '<div class="mermaid-zoom-group hidden" role="group" aria-label="Diagram zoom controls">',
       '<button type="button" class="mermaid-zoom-btn" data-action="mermaid-zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>',
       '<button type="button" class="mermaid-zoom-btn mermaid-zoom-reset" data-action="mermaid-zoom-reset" title="Reset zoom" aria-label="Reset zoom">100%</button>',
       '<button type="button" class="mermaid-zoom-btn" data-action="mermaid-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>',
       "</div>",
-      '<span class="mermaid-header-divider" aria-hidden="true"></span>',
+      '<span class="mermaid-header-divider hidden" aria-hidden="true"></span>',
       '<button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy Mermaid source"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>',
       "</div>",
     ].join("");
-    return `<div class="code-block-wrapper mermaid-block-wrapper" data-mermaid-rendered="false" data-mermaid-view="diagram" data-mermaid-zoom="1"${streamingAttr}><div class="code-block-header mermaid-block-header">${headerHtml}</div><div class="mermaid-diagram-view a11y-scroll-region hidden" tabindex="0" role="region" aria-label="Mermaid diagram"><div class="mermaid-render-target"></div></div><div class="mermaid-error-banner hidden" role="alert"></div>${sourceRegion}</div>`;
+    return `<div class="code-block-wrapper mermaid-block-wrapper" data-mermaid-rendered="false" data-mermaid-view="source" data-mermaid-zoom="1"${streamingAttr}><div class="code-block-header mermaid-block-header">${headerHtml}</div><div class="mermaid-diagram-view a11y-scroll-region hidden" tabindex="0" role="region" aria-label="Mermaid diagram"><div class="mermaid-render-target"></div></div><div class="mermaid-error-banner hidden" role="alert"></div>${sourceRegion}</div>`;
   }
 
   function _buildCodeBlockHtml(lang, code, isClosed = true) {
