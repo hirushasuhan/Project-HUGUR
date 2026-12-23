@@ -3291,12 +3291,13 @@
                           <th scope="col">Endpoint</th>
                           <th scope="col">Model</th>
                           <th scope="col">Status</th>
+                          <th scope="col" class="dev-col-right">Tokens</th>
                           <th scope="col" class="dev-col-right">Latency</th>
                         </tr>
                       </thead>
                       <tbody id="dev-logs-tbody">
                         <tr>
-                          <td colspan="6" class="dev-logs-empty">No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions.</td>
+                          <td colspan="7" class="dev-logs-empty">No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions.</td>
                         </tr>
                       </tbody>
                     </table>
@@ -3305,6 +3306,58 @@
               </div>
             </div>
           </div>
+
+          <!-- Right-Docked Request Inspector Slide-Over Drawer -->
+          <aside id="dev-request-inspector" class="dev-inspector-drawer hidden" role="dialog" aria-modal="false" aria-labelledby="dev-inspector-title" aria-hidden="true">
+            <div class="dev-inspector-header">
+              <h2 id="dev-inspector-title">Request Inspector</h2>
+              <button type="button" id="dev-inspector-close-btn" class="dev-inspector-close-btn" aria-label="Close Request Inspector" title="Close Inspector">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M6 18L18 6M6 6l12 12" stroke-linecap="round" stroke-linejoin="round"></path>
+                </svg>
+              </button>
+            </div>
+
+            <div class="dev-inspector-meta">
+              <div class="dev-inspector-meta-left">
+                <span id="dev-inspector-endpoint" class="dev-inspector-endpoint">--</span>
+                <span id="dev-inspector-status" class="dev-inspector-status-badge">--</span>
+              </div>
+              <div class="dev-inspector-meta-right">
+                <span id="dev-inspector-latency">--</span>
+                <span class="dev-inspector-sep" aria-hidden="true">&middot;</span>
+                <span id="dev-inspector-model" class="dev-inspector-model">--</span>
+              </div>
+            </div>
+
+            <div class="dev-inspector-tokens" id="dev-inspector-tokens">
+              Prompt <strong id="dev-inspector-prompt-tok">0</strong>
+              <span class="dev-inspector-sep" aria-hidden="true">&middot;</span>
+              Completion <strong id="dev-inspector-completion-tok">0</strong>
+              <span class="dev-inspector-sep" aria-hidden="true">&middot;</span>
+              Total <strong id="dev-inspector-total-tok">0</strong>
+              <span class="dev-inspector-sep" aria-hidden="true">&middot;</span>
+              Finish: <strong id="dev-inspector-finish-reason">--</strong>
+            </div>
+
+            <div id="dev-inspector-notice" class="dev-inspector-notice hidden" role="status"></div>
+
+            <div class="dev-inspector-tabs" role="tablist" aria-label="Request inspector sections">
+              <button type="button" id="dev-inspector-tab-request" class="dev-inspector-tab active" data-dev-inspector-tab="request" role="tab" aria-selected="true" aria-controls="dev-inspector-panel" tabindex="0">Request</button>
+              <button type="button" id="dev-inspector-tab-response" class="dev-inspector-tab" data-dev-inspector-tab="response" role="tab" aria-selected="false" aria-controls="dev-inspector-panel" tabindex="-1">Response</button>
+              <button type="button" id="dev-inspector-tab-tools" class="dev-inspector-tab" data-dev-inspector-tab="tools" role="tab" aria-selected="false" aria-controls="dev-inspector-panel" tabindex="-1">Tools</button>
+              <button type="button" id="dev-inspector-tab-headers" class="dev-inspector-tab" data-dev-inspector-tab="headers" role="tab" aria-selected="false" aria-controls="dev-inspector-panel" tabindex="-1">Headers</button>
+            </div>
+
+            <div id="dev-inspector-panel" class="dev-inspector-body" role="tabpanel" aria-labelledby="dev-inspector-tab-request" tabindex="0">
+              <pre id="dev-inspector-code" class="dev-inspector-code"></pre>
+            </div>
+
+            <div class="dev-inspector-footer">
+              <button type="button" id="dev-inspector-copy-json-btn" class="dev-secondary-btn">Copy JSON</button>
+              <button type="button" id="dev-inspector-copy-curl-btn" class="dev-copy-url-btn">Copy as cURL</button>
+            </div>
+          </aside>
         </section>
 
         <!-- 10. PAI COWORK & AI TEAM WORKSTATION (Consolidated Unified Powerhouse) -->
