@@ -89,7 +89,9 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: desktop/openui_bundle/package-lock.json
+          cache-dependency-path: |
+            desktop/openui_bundle/package-lock.json
+            desktop/rich_bundle/package-lock.json
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -103,6 +105,27 @@ jobs:
       - name: Build OpenUI Bundle
         working-directory: desktop/openui_bundle
         run: npm run build
+
+      - name: Install Rich Bundle Dependencies
+        working-directory: desktop/rich_bundle
+        run: npm ci
+
+      - name: Build Rich Bundle
+        working-directory: desktop/rich_bundle
+        run: npm run build
+
+      - name: Verify Rich Bundle Vendor Assets Are Up To Date
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- desktop/ui/assets/vendor
+          untracked="$(git ls-files --others --exclude-standard -- desktop/ui/assets/vendor)"
+          if [ -n "$untracked" ]; then
+            echo "ERROR: Untracked files detected under desktop/ui/assets/vendor after rich bundle build:"
+            echo "$untracked"
+            echo "Run 'cd desktop/rich_bundle && npm ci && npm run build' and commit the updated vendor assets."
+            exit 1
+          fi
 
       - name: Validate Tauri Config and Capabilities Schema
         run: |

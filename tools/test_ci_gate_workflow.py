@@ -26,7 +26,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
 DESKTOP_WORKFLOW_PATH = WORKFLOWS_DIR / "desktop-ci.yml"
+RELEASE_WORKFLOW_PATH = WORKFLOWS_DIR / "release.yml"
 DRIFT_WORKFLOW_PATH = WORKFLOWS_DIR / "ruleset-drift-audit.yml"
+DEPENDABOT_PATH = REPO_ROOT / ".github" / "dependabot.yml"
+AGENTS_PATH = REPO_ROOT / "AGENTS.md"
 RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 PRE_COMMIT_CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
@@ -835,6 +838,168 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}", changes_block
         )
         self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", changes_block)
+
+    def _extract_step_run_script(self, job_block: str, step_name: str) -> str:
+        marker = f"- name: {step_name}"
+        self.assertIn(marker, job_block)
+        step_text = job_block.split(marker, 1)[1]
+        lines = step_text.splitlines()
+        run_idx = None
+        run_indent = 0
+        for idx, line in enumerate(lines):
+            m = re.match(r"^(\s+)run:\s*\|\s*$", line)
+            if m:
+                run_idx = idx
+                run_indent = len(m.group(1))
+                break
+        self.assertIsNotNone(run_idx, f"Could not extract run script for {step_name!r}")
+        assert run_idx is not None
+        script_lines: list[str] = []
+        for line in lines[run_idx + 1 :]:
+            if line.strip() == "":
+                script_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= run_indent:
+                break
+            script_lines.append(line)
+        return textwrap.dedent("\n".join(script_lines)).strip()
+
+    def test_desktop_frontend_builds_rich_bundle_and_checks_vendor_drift(self) -> None:
+        frontend_block = extract_job_block(
+            self.workflow_text, "desktop-frontend-and-config"
+        )
+        # Preserve bounded timeout and fail-closed enforcement (no continue-on-error).
+        self.assertIn("timeout-minutes: 15", frontend_block)
+        self.assertNotIn("continue-on-error: true", frontend_block)
+
+        # Node cache must cover both openui_bundle and rich_bundle lockfiles.
+        self.assertIn("desktop/openui_bundle/package-lock.json", frontend_block)
+        self.assertIn("desktop/rich_bundle/package-lock.json", frontend_block)
+
+        # Rich bundle install, build, and vendor drift check must run before Playwright tests.
+        install_idx = frontend_block.find("Install Rich Bundle Dependencies")
+        build_idx = frontend_block.find("Build Rich Bundle")
+        drift_idx = frontend_block.find(
+            "Verify Rich Bundle Vendor Assets Are Up To Date"
+        )
+        playwright_idx = frontend_block.find(
+            "Run Desktop UI Playwright Browser Test Suite"
+        )
+        self.assertGreater(install_idx, -1)
+        self.assertGreater(build_idx, install_idx)
+        self.assertGreater(drift_idx, build_idx)
+        self.assertGreater(playwright_idx, drift_idx)
+
+        self.assertIn("working-directory: desktop/rich_bundle", frontend_block)
+        self.assertIn(
+            "git diff --exit-code -- desktop/ui/assets/vendor", frontend_block
+        )
+        self.assertIn(
+            "git ls-files --others --exclude-standard -- desktop/ui/assets/vendor",
+            frontend_block,
+        )
+
+        # Execute the exact extracted drift script against clean, modified, and untracked repos.
+        drift_script = self._extract_step_run_script(
+            frontend_block, "Verify Rich Bundle Vendor Assets Are Up To Date"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            vendor_dir = repo / "desktop" / "ui" / "assets" / "vendor"
+            vendor_dir.mkdir(parents=True)
+            (vendor_dir / "hljs.min.js").write_text(
+                "window.hljs={};\n", encoding="utf-8"
+            )
+
+            def _git(*git_args: str) -> None:
+                subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "initial vendor assets")
+
+            # Positive control: clean vendor directory passes.
+            proc_clean = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_clean.returncode,
+                0,
+                f"Clean vendor dir should pass: stdout={proc_clean.stdout!r} stderr={proc_clean.stderr!r}",
+            )
+
+            # Negative control 1: modified tracked vendor file fails closed.
+            (vendor_dir / "hljs.min.js").write_text(
+                "window.hljs={stale:true};\n", encoding="utf-8"
+            )
+            proc_dirty = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty.returncode,
+                0,
+                "Modified vendor file must fail the drift check",
+            )
+            _git("checkout", "--", "desktop/ui/assets/vendor/hljs.min.js")
+
+            # Negative control 2: untracked vendor file fails closed.
+            (vendor_dir / "unexpected.woff2").write_bytes(b"font")
+            proc_untracked = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_untracked.returncode,
+                0,
+                "Untracked vendor file must fail the drift check",
+            )
+            self.assertIn("unexpected.woff2", proc_untracked.stdout)
+
+    def test_release_dependabot_and_agents_rich_bundle_parity(self) -> None:
+        release_text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+        build_release_block = extract_job_block(release_text, "build-and-release")
+        self.assertIn("desktop/openui_bundle/package-lock.json", build_release_block)
+        self.assertIn("desktop/rich_bundle/package-lock.json", build_release_block)
+        self.assertNotIn("continue-on-error: true", build_release_block)
+
+        rich_idx = build_release_block.find("working-directory: desktop/rich_bundle")
+        pkg_idx = build_release_block.find("python tools/package_release.py")
+        self.assertGreater(rich_idx, -1)
+        self.assertGreater(pkg_idx, rich_idx)
+
+        dependabot_text = DEPENDABOT_PATH.read_text(encoding="utf-8")
+        self.assertIn('directory: "/desktop/rich_bundle"', dependabot_text)
+        rich_dep_section = dependabot_text.split(
+            'directory: "/desktop/rich_bundle"', 1
+        )[1].split("  - package-ecosystem:", 1)[0]
+        self.assertIn('interval: "weekly"', rich_dep_section)
+        self.assertIn('- "dependencies"', rich_dep_section)
+        self.assertIn('- "javascript"', rich_dep_section)
+        self.assertIn("rich-bundle-minor-and-patch:", rich_dep_section)
+
+        agents_text = AGENTS_PATH.read_text(encoding="utf-8")
+        self.assertIn("desktop/rich_bundle", agents_text)
+        self.assertIn("git diff --exit-code -- desktop/ui/assets/vendor", agents_text)
 
 
 class TestDesktopCiPathFilter(unittest.TestCase):

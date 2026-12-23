@@ -370,6 +370,17 @@ def package_release(
                 f"(run 'npm ci && npm run build' in desktop/openui_bundle)"
             )
 
+    rich_vendor_required = artifact_manifest.get("required_paths", {}).get(
+        "rich_vendor_assets", []
+    )
+    for rel_asset in rich_vendor_required:
+        staged_asset = staging_dir / rel_asset
+        if not staged_asset.is_file() or staged_asset.stat().st_size == 0:
+            raise FileNotFoundError(
+                f"Required rich vendor asset missing or empty: {rel_asset} "
+                f"(run 'npm ci && npm run build' in desktop/rich_bundle)"
+            )
+
     # 5. Copy bridge_server.py, asset_manifest.py & root files
     for fname in DESKTOP_BACKEND_FILES:
         src_f = repo_root / "desktop" / fname

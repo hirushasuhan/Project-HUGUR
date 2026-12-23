@@ -788,6 +788,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
 
+### T145 — Stale, drifted, or missing vendored rich Markdown assets in Desktop CI and release packaging (B8)
+
+- **Spoofing:** No new runtime origin, CDN, or authentication boundary is introduced; Highlight.js, KaTeX, and Mermaid remain self-hosted under `desktop/ui/assets/vendor/` and Tauri `'self'` CSP (`T130`), while `.github/dependabot.yml` monitors `/desktop/rich_bundle` weekly so upstream security patches are tracked alongside `/desktop/openui_bundle`.
+- **Tampering:** Unverified or stale edits to `desktop/rich_bundle` or `desktop/ui/assets/vendor/` could previously ship silently because Desktop CI and release workflows omitted `desktop/rich_bundle`. `.github/workflows/desktop-ci.yml` (`desktop-frontend-and-config`) now caches `desktop/rich_bundle/package-lock.json`, runs `npm ci` and `npm run build`, and enforces `git diff --exit-code -- desktop/ui/assets/vendor` plus an untracked-file check fail-closed without `continue-on-error: true`. `.github/workflows/release.yml` (`build-and-release`) rebuilds `desktop/rich_bundle` before `tools/package_release.py`, and `packaging/release_artifacts.json` (`rich_vendor_assets`) plus `tools/package_release.py` and `tools/verify_release_archive.py` fail closed if any required vendor asset is missing or empty.
+- **Repudiation:** Drift and missing-asset failures emit explicit non-zero CI exits and actionable rebuild instructions (`cd desktop/rich_bundle && npm ci && npm run build`) documented in `AGENTS.md`.
+- **Information disclosure:** All 24 Highlight.js, KaTeX, Mermaid, and `.woff2` font assets remain bundled locally inside release archives with zero external network fetches at runtime.
+- **Denial of service:** Failing closed during packaging and archive verification prevents broken releases missing `hljs.min.js`, `katex.min.js`, `katex.min.css`, or `mermaid.min.js` from reaching users, while keeping `desktop-frontend-and-config` within its bounded 15-minute job timeout.
+- **Elevation of privilege:** No new runtime permissions, Tauri commands, or bot auto-commit privileges are granted; Dependabot PRs still require maintainer rebuilds and standard CI/CODEOWNERS review.
+
+Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoints (`hljs.min.js`, `katex.min.js`, `katex.min.css`, `mermaid.min.js` under both `ui/assets/vendor/` and `assets/vendor/`) rather than enumerating all 20 individual KaTeX `.woff2` font filenames, and Dependabot PRs for `/desktop/rich_bundle` require a maintainer to regenerate and commit `desktop/ui/assets/vendor/` before merge. Verified by `tools/test_release_packaging.py` and `tools/test_ci_gate_workflow.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
