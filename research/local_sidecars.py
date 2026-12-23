@@ -35,7 +35,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 try:
     from research import (
@@ -1268,6 +1268,290 @@ def _iter_safe_gguf_files(
     return found
 
 
+GGUF_SHARD_RE = re.compile(
+    r"^(?P<base>.+?)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$",
+    re.IGNORECASE,
+)
+
+_GGUF_SHARD_STEM_RE = re.compile(
+    r"^(?P<base>.+?)-\d{5}-of-\d{5}$",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class GGUFBundle:
+    """Grouped local GGUF model bundle (single file or multi-shard split) with optional mmproj."""
+
+    base_name: str
+    primary_path: Path
+    shard_paths: List[Path]
+    shard_count: int
+    total_bytes: int
+    mmproj_path: str = ""
+    is_complete: bool = True
+    missing_parts: Tuple[int, ...] = ()
+
+
+def _normalize_gguf_base_name(name: str) -> str:
+    """Normalizes a GGUF model name or filename stem by stripping any split-shard suffix."""
+    cleaned = str(name or "").strip()
+    if cleaned.lower().endswith(".gguf"):
+        m_file = GGUF_SHARD_RE.match(cleaned)
+        if m_file:
+            return m_file.group("base").strip().lower()
+        cleaned = cleaned[:-5]
+    m_stem = _GGUF_SHARD_STEM_RE.match(cleaned)
+    if m_stem:
+        return m_stem.group("base").strip().lower()
+    return cleaned.lower()
+
+
+def _select_companion_mmproj(base_name: str, mmproj_candidates: Sequence[Path]) -> str:
+    """Selects the best companion mmproj file in the same directory for a model bundle."""
+    if not mmproj_candidates:
+        return ""
+    if len(mmproj_candidates) == 1:
+        return str(mmproj_candidates[0])
+    base_low = base_name.lower()
+    for cand in mmproj_candidates:
+        if base_low and base_low in cand.name.lower():
+            return str(cand)
+    return str(mmproj_candidates[0])
+
+
+def group_gguf_bundles(
+    gguf_files: Sequence[Path],
+    *,
+    include_incomplete: bool = False,
+    is_symlink_fn: Optional[Callable[[str], bool]] = None,
+) -> List[GGUFBundle]:
+    """Groups GGUF files by parent directory and shard base name, pairing companion mmproj files.
+
+    Excludes ``mmproj`` files from standalone model entries, rejects symlinks/reparse points
+    on every shard and ``mmproj`` file, sums byte totals across all shards, and skips
+    incomplete split bundles unless ``include_incomplete=True``.
+    """
+    sym_check = is_symlink_fn or ingest._is_symlink_or_reparse
+    by_dir: Dict[Path, List[Path]] = {}
+    for gf in gguf_files:
+        p = Path(gf)
+        if p.is_symlink() or sym_check(str(p)):
+            continue
+        by_dir.setdefault(p.parent, []).append(p)
+
+    bundles: List[GGUFBundle] = []
+    for _parent_dir, raw_files in by_dir.items():
+        dir_files = sorted(raw_files, key=lambda f: f.name.lower())
+        mmproj_candidates = [f for f in dir_files if "mmproj" in f.name.lower()]
+
+        shard_map: Dict[str, List[Tuple[int, int, str, Path]]] = {}
+        standalone_files: List[Path] = []
+
+        for gf in dir_files:
+            if "mmproj" in gf.name.lower():
+                continue
+            m_shard = GGUF_SHARD_RE.match(gf.name)
+            if m_shard:
+                base_raw = m_shard.group("base")
+                bkey = base_raw.lower()
+                shard_map.setdefault(bkey, []).append(
+                    (
+                        int(m_shard.group("part")),
+                        int(m_shard.group("total")),
+                        base_raw,
+                        gf,
+                    )
+                )
+            else:
+                standalone_files.append(gf)
+
+        for gf in standalone_files:
+            try:
+                st_size = gf.stat().st_size
+            except OSError:
+                continue
+            base_name = gf.stem
+            bundles.append(
+                GGUFBundle(
+                    base_name=base_name,
+                    primary_path=gf,
+                    shard_paths=[gf],
+                    shard_count=1,
+                    total_bytes=st_size,
+                    mmproj_path=_select_companion_mmproj(base_name, mmproj_candidates),
+                    is_complete=True,
+                    missing_parts=(),
+                )
+            )
+
+        for _bkey, sparts in shard_map.items():
+            sparts.sort(key=lambda t: (t[0], t[3].name.lower()))
+            expected_total = max(1, max(t[1] for t in sparts))
+            present_parts: set[int] = set()
+            valid_shards: List[Tuple[int, str, Path, int]] = []
+            for part_idx, _total_idx, base_raw, sp in sparts:
+                if part_idx < 1 or part_idx > expected_total:
+                    continue
+                try:
+                    st_size = sp.stat().st_size
+                except OSError:
+                    continue
+                if part_idx not in present_parts:
+                    present_parts.add(part_idx)
+                    valid_shards.append((part_idx, base_raw, sp, st_size))
+
+            if not valid_shards:
+                continue
+
+            missing = tuple(
+                idx for idx in range(1, expected_total + 1) if idx not in present_parts
+            )
+            is_complete = len(missing) == 0 and len(valid_shards) == expected_total
+            if not is_complete and not include_incomplete:
+                continue
+
+            primary_path = valid_shards[0][2]
+            base_name = valid_shards[0][1]
+            shard_paths = [item[2] for item in valid_shards]
+            total_bytes = sum(item[3] for item in valid_shards)
+            bundles.append(
+                GGUFBundle(
+                    base_name=base_name,
+                    primary_path=primary_path,
+                    shard_paths=shard_paths,
+                    shard_count=max(len(shard_paths), expected_total),
+                    total_bytes=total_bytes,
+                    mmproj_path=_select_companion_mmproj(base_name, mmproj_candidates),
+                    is_complete=is_complete,
+                    missing_parts=missing,
+                )
+            )
+
+    return bundles
+
+
+def resolve_gguf_bundle_for_load(
+    model_path: Path,
+    mmproj_path: Optional[Path] = None,
+    *,
+    is_symlink_fn: Optional[Callable[[str], bool]] = None,
+) -> Tuple[bool, str, int, List[Path]]:
+    """Validates a GGUF model (plus sibling shards and optional mmproj) and computes total load bytes.
+
+    Rejects symlinks/reparse points on the target model, every sibling shard, and any active
+    ``mmproj`` file, and fails closed if a split GGUF bundle is missing any shard.
+    """
+    sym_check = is_symlink_fn or ingest._is_symlink_or_reparse
+    target_gguf = Path(model_path)
+
+    if (
+        not target_gguf.is_file()
+        or target_gguf.is_symlink()
+        or sym_check(str(target_gguf))
+    ):
+        return False, "Invalid or symlinked GGUF model path rejected.", 0, []
+
+    mmproj_bytes = 0
+    if mmproj_path is not None:
+        target_mmproj = Path(mmproj_path)
+        if (
+            not target_mmproj.is_file()
+            or target_mmproj.is_symlink()
+            or sym_check(str(target_mmproj))
+        ):
+            return (
+                False,
+                "Invalid or symlinked mmproj projector path rejected.",
+                0,
+                [],
+            )
+        try:
+            mmproj_bytes = target_mmproj.stat().st_size
+        except OSError as exc:
+            return False, f"Failed to stat mmproj projector file: {exc}", 0, []
+
+    m_shard = GGUF_SHARD_RE.match(target_gguf.name)
+    if not m_shard:
+        try:
+            total_bytes = target_gguf.stat().st_size + mmproj_bytes
+        except OSError as exc:
+            return False, f"Failed to stat GGUF model file: {exc}", 0, []
+        return True, "", total_bytes, [target_gguf]
+
+    base_name = m_shard.group("base")
+    base_low = base_name.lower()
+    expected_total = int(m_shard.group("total"))
+    if expected_total < 1:
+        return (
+            False,
+            f"Invalid split GGUF shard total in '{target_gguf.name}'.",
+            0,
+            [],
+        )
+
+    parent_dir = target_gguf.parent
+    if not parent_dir.is_dir() or parent_dir.is_symlink() or sym_check(str(parent_dir)):
+        return False, "Invalid or symlinked GGUF parent directory rejected.", 0, []
+
+    matched_parts: Dict[int, Tuple[Path, int]] = {}
+    try:
+        with os.scandir(parent_dir) as it:
+            entries = sorted(it, key=lambda e: e.name.lower())
+    except OSError as exc:
+        return False, f"Failed to scan GGUF shard directory: {exc}", 0, []
+
+    for entry in entries:
+        if not entry.name.lower().endswith(".gguf"):
+            continue
+        m_sib = GGUF_SHARD_RE.match(entry.name)
+        if not m_sib or m_sib.group("base").lower() != base_low:
+            continue
+        sib_path = Path(entry.path)
+        if sib_path.is_symlink() or sym_check(str(sib_path)):
+            return (
+                False,
+                f"Invalid or symlinked GGUF shard path rejected: {entry.name}",
+                0,
+                [],
+            )
+        if not entry.is_file(follow_symlinks=False):
+            continue
+        sib_part = int(m_sib.group("part"))
+        sib_total = int(m_sib.group("total"))
+        if sib_total > expected_total:
+            expected_total = sib_total
+        if sib_part < 1 or sib_part > expected_total:
+            continue
+        try:
+            sib_size = sib_path.stat().st_size
+        except OSError as exc:
+            return (
+                False,
+                f"Failed to stat GGUF shard '{entry.name}': {exc}",
+                0,
+                [],
+            )
+        matched_parts.setdefault(sib_part, (sib_path, sib_size))
+
+    missing = [idx for idx in range(1, expected_total + 1) if idx not in matched_parts]
+    if missing:
+        missing_str = ", ".join(str(idx) for idx in missing)
+        return (
+            False,
+            f"Incomplete split GGUF bundle '{base_name}': missing shard(s) {missing_str} of {expected_total}.",
+            0,
+            [],
+        )
+
+    ordered_shards = [matched_parts[idx][0] for idx in range(1, expected_total + 1)]
+    total_bytes = (
+        sum(matched_parts[idx][1] for idx in range(1, expected_total + 1))
+        + mmproj_bytes
+    )
+    return True, "", total_bytes, ordered_shards
+
+
 class SidecarRuntimeManager:
     """Manages local llama.cpp (Ternary Bonsai 2.5 + GGUF) and stable-diffusion.cpp processes & models."""
 
@@ -1586,7 +1870,8 @@ class SidecarRuntimeManager:
     def list_installed_gguf_models(self) -> List[Dict[str, Any]]:
         """Scans configured model storage, ~/.pai/models/gguf, and external GGUF roots for GGUF weights."""
         out: List[Dict[str, Any]] = []
-        seen: set[str] = set()
+        seen_names: set[str] = set()
+        seen_paths: set[str] = set()
         meta_by_file = {m["filename"].lower(): m for m in BONSAI_MODEL_CATALOG}
         ext_norm_set: set[str] = set()
         for ext_r in self.external_gguf_roots:
@@ -1610,35 +1895,54 @@ class SidecarRuntimeManager:
             else:
                 managed_dirs.append(gdir)
 
+        def _canonical_path_key(path_val: Path | str) -> str:
+            return os.path.normcase(str(self._canonical_model_path(path_val)))
+
         def _scan_dir_list(dir_list: List[Path], *, is_external: bool) -> None:
             max_depth = 3 if is_external else 1
             for gdir in dir_list:
-                for f in _iter_safe_gguf_files(gdir, max_depth=max_depth):
+                gguf_files = _iter_safe_gguf_files(gdir, max_depth=max_depth)
+                for bundle in group_gguf_bundles(gguf_files):
+                    f = bundle.primary_path
                     if ingest._is_symlink_or_reparse(str(f)):
                         continue
                     gguf_meta = model_resource_manager.inspect_gguf_metadata(f)
                     if is_external and not gguf_meta.get("valid"):
                         continue
-                    meta = meta_by_file.get(f.name.lower())
-                    name = meta["name"] if meta else f.stem.lower()
-                    if name.lower() in seen or name in seen:
+                    meta = (
+                        meta_by_file.get(f.name.lower())
+                        if (not is_external and bundle.shard_count == 1)
+                        else None
+                    )
+                    name = meta["name"] if meta else bundle.base_name
+                    norm_name = _normalize_gguf_base_name(name)
+                    norm_base = _normalize_gguf_base_name(bundle.base_name)
+                    path_key = _canonical_path_key(f)
+                    if (
+                        path_key in seen_paths
+                        or norm_name in seen_names
+                        or norm_base in seen_names
+                    ):
                         continue
-                    seen.add(name.lower())
-                    try:
-                        raw_bytes = f.stat().st_size
-                    except OSError:
-                        continue
+                    seen_paths.add(path_key)
+                    seen_names.add(norm_name)
+                    seen_names.add(norm_base)
+
+                    raw_bytes = bundle.total_bytes
                     size_gb = round(raw_bytes / (1024**3), 2)
                     file_size_gb = (
                         float(gguf_meta["file_size_gb"])
-                        if gguf_meta.get("valid")
+                        if (bundle.shard_count == 1 and gguf_meta.get("valid"))
                         else round(raw_bytes / (1024**3), 3)
                     )
                     entry: Dict[str, Any] = {
                         "name": name,
                         "path": str(f),
+                        "size_bytes": raw_bytes,
                         "size_gb": size_gb,
                         "file_size_gb": file_size_gb,
+                        "shard_count": bundle.shard_count,
+                        "shard_paths": [str(sp) for sp in bundle.shard_paths],
                         "runtime": meta.get("runtime", "llama.cpp")
                         if meta
                         else "llama.cpp",
@@ -1647,7 +1951,7 @@ class SidecarRuntimeManager:
                         "is_external": is_external,
                         "external": is_external,
                         "source_root": str(gdir),
-                        "mmproj_path": "",
+                        "mmproj_path": bundle.mmproj_path,
                         "category": (
                             meta.get(
                                 "category", "Coding & Agentic Reasoning (Ternary 27B)"
@@ -1663,7 +1967,9 @@ class SidecarRuntimeManager:
                     if gguf_meta.get("valid"):
                         entry["arch"] = str(gguf_meta.get("arch") or "llama")
                         entry["native_ctx"] = int(gguf_meta.get("native_ctx") or 8192)
-                        entry["gguf_name"] = str(gguf_meta.get("name") or f.stem)
+                        entry["gguf_name"] = str(
+                            gguf_meta.get("name") or bundle.base_name
+                        )
                     out.append(entry)
 
         _scan_dir_list(managed_dirs, is_external=False)
@@ -1683,15 +1989,32 @@ class SidecarRuntimeManager:
                     continue
                 if ingest._is_symlink_or_reparse(ipath):
                     continue
-                if iname.lower() in seen or iname in seen:
+                path_key = _canonical_path_key(ipath)
+                norm_name = _normalize_gguf_base_name(iname)
+                if path_key in seen_paths or norm_name in seen_names:
                     continue
-                seen.add(iname.lower())
+                seen_paths.add(path_key)
+                seen_names.add(norm_name)
+                raw_mmproj = str(im.get("mmproj_path") or "").strip()
+                if raw_mmproj and (
+                    not Path(raw_mmproj).is_file()
+                    or Path(raw_mmproj).is_symlink()
+                    or ingest._is_symlink_or_reparse(raw_mmproj)
+                ):
+                    raw_mmproj = ""
+                im_size_bytes = int(im.get("size_bytes") or 0)
+                im_size_gb = float(im.get("size_gb") or 0.0)
+                if im_size_bytes <= 0 and im_size_gb > 0.0:
+                    im_size_bytes = int(round(im_size_gb * (1024**3)))
                 out.append(
                     {
                         "name": iname,
                         "path": ipath,
-                        "size_gb": round(float(im.get("size_gb") or 0.0), 2),
-                        "file_size_gb": float(im.get("size_gb") or 0.0),
+                        "size_bytes": im_size_bytes,
+                        "size_gb": round(im_size_gb, 2),
+                        "file_size_gb": im_size_gb,
+                        "shard_count": int(im.get("shard_count") or 1),
+                        "shard_paths": list(im.get("shard_paths") or [ipath]),
                         "runtime": str(
                             im.get("preferred_runtime")
                             or im.get("runtime")
@@ -1703,7 +2026,7 @@ class SidecarRuntimeManager:
                         "arch": str(im.get("arch") or "llama"),
                         "native_ctx": int(im.get("native_ctx") or 8192),
                         "gguf_name": str(im.get("gguf_name") or iname),
-                        "mmproj_path": str(im.get("mmproj_path") or ""),
+                        "mmproj_path": raw_mmproj,
                         "watch_folder": str(im.get("watch_folder") or ""),
                         "source_root": str(im.get("watch_folder") or ""),
                         "is_external": True,
@@ -1906,21 +2229,13 @@ class SidecarRuntimeManager:
                             "Install a GGUF model from Model Manager to auto-provision llama-server."
                         )
 
-                    if not target_gguf.is_file() or ingest._is_symlink_or_reparse(
-                        str(target_gguf)
-                    ):
-                        return False, "Invalid or symlinked GGUF model path rejected."
+                    ok_bundle, bundle_err, bundle_bytes, _bundle_shards = (
+                        resolve_gguf_bundle_for_load(target_gguf, target_mmproj)
+                    )
+                    if not ok_bundle:
+                        return False, bundle_err
 
-                    if target_mmproj is not None:
-                        if not target_mmproj.is_file() or ingest._is_symlink_or_reparse(
-                            str(target_mmproj)
-                        ):
-                            return (
-                                False,
-                                "Invalid or symlinked mmproj projector path rejected.",
-                            )
-
-                    size_gb = max(1.0, target_gguf.stat().st_size / (1024**3))
+                    size_gb = max(1.0, bundle_bytes / (1024**3))
                     # Pre-inference memory reclaim: evict idle Ollama models & trim buffers before checking admission
                     try:
                         try:

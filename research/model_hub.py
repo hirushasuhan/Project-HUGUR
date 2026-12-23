@@ -72,10 +72,7 @@ ALLOWED_HUB_HOST_SUFFIXES = (
     "registry.ollama.ai",
 )
 
-SHARD_RE = re.compile(
-    r"^(?P<base>.+?)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$",
-    re.IGNORECASE,
-)
+SHARD_RE = local_sidecars.GGUF_SHARD_RE
 
 PARAM_SIZE_RE = re.compile(r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*[bB](?![A-Za-z0-9])")
 
@@ -1692,122 +1689,70 @@ class LocalGGUFIndexer:
                 capped_any = capped_any or was_capped
 
                 # Group by parent directory to associate mmproj files & split shards cleanly
-                by_dir: Dict[Path, List[Path]] = {}
-                for gf in gguf_files:
-                    by_dir.setdefault(gf.parent, []).append(gf)
+                for bundle in local_sidecars.group_gguf_bundles(gguf_files):
+                    gf = bundle.primary_path
+                    shard_count = bundle.shard_count
+                    shard_paths = [str(sp) for sp in bundle.shard_paths]
+                    total_bytes = bundle.total_bytes
+                    mmproj_path = bundle.mmproj_path
+                    norm_p = str(gf)
+                    seen_paths_in_targets.add(norm_p)
+                    try:
+                        st = gf.stat()
+                    except OSError:
+                        continue
+                    mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                    prev = existing_models.get(norm_p)
 
-                for parent_dir, dir_files in by_dir.items():
-                    mmproj_candidates = [
-                        f for f in dir_files if "mmproj" in f.name.lower()
-                    ]
-                    mmproj_path = str(mmproj_candidates[0]) if mmproj_candidates else ""
+                    if (
+                        not force
+                        and isinstance(prev, dict)
+                        and prev.get("mtime_ns") == mtime_ns
+                        and prev.get("size_bytes") == total_bytes
+                        and prev.get("shard_count", 1) == shard_count
+                        and prev.get("mmproj_path", "") == mmproj_path
+                    ):
+                        skipped_unchanged += 1
+                        continue
 
-                    # Separate split shards from standalone GGUFs
-                    shard_map: Dict[str, List[Tuple[int, int, Path]]] = {}
-                    primary_files: List[
-                        Tuple[Path, int, List[str], int]
-                    ] = []  # (path, shard_count, shard_paths, total_bytes)
+                    meta = model_resource_manager.inspect_gguf_metadata(gf)
+                    if not meta.get("valid"):
+                        invalid_count += 1
+                        continue
 
-                    for gf in dir_files:
-                        if "mmproj" in gf.name.lower():
-                            continue
-                        m_shard = SHARD_RE.match(gf.name)
-                        if m_shard:
-                            bkey = m_shard.group("base").lower()
-                            shard_map.setdefault(bkey, []).append(
-                                (
-                                    int(m_shard.group("part")),
-                                    int(m_shard.group("total")),
-                                    gf,
-                                )
-                            )
-                        else:
-                            try:
-                                st = gf.stat()
-                                primary_files.append((gf, 1, [str(gf)], st.st_size))
-                            except OSError:
-                                continue
+                    parsed_count += 1
+                    display_name = bundle.base_name
+                    quant = _extract_quant_from_filename(gf.name)
+                    size_gb = round(total_bytes / (1024**3), 3)
+                    pref_rt = (
+                        runtime_prefs.get(display_name.lower())
+                        or runtime_prefs.get(norm_p.lower())
+                        or "llama.cpp"
+                    )
 
-                    for _bkey, sparts in shard_map.items():
-                        sparts.sort(key=lambda t: t[0])
-                        first_path = sparts[0][2]
-                        total_expected = max(len(sparts), sparts[0][1])
-                        total_bytes = 0
-                        s_paths: List[str] = []
-                        for _p, _t, sp in sparts:
-                            try:
-                                total_bytes += sp.stat().st_size
-                                s_paths.append(str(sp))
-                            except OSError:
-                                pass
-                        primary_files.append(
-                            (first_path, total_expected, s_paths, total_bytes)
-                        )
-
-                    for gf, shard_count, shard_paths, total_bytes in primary_files:
-                        norm_p = str(gf)
-                        seen_paths_in_targets.add(norm_p)
-                        try:
-                            st = gf.stat()
-                        except OSError:
-                            continue
-                        mtime_ns = int(
-                            getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
-                        )
-                        prev = existing_models.get(norm_p)
-
-                        if (
-                            not force
-                            and isinstance(prev, dict)
-                            and prev.get("mtime_ns") == mtime_ns
-                            and prev.get("size_bytes") == total_bytes
-                            and prev.get("shard_count", 1) == shard_count
-                            and prev.get("mmproj_path", "") == mmproj_path
-                        ):
-                            skipped_unchanged += 1
-                            continue
-
-                        meta = model_resource_manager.inspect_gguf_metadata(gf)
-                        if not meta.get("valid"):
-                            invalid_count += 1
-                            continue
-
-                        parsed_count += 1
-                        display_name = gf.stem
-                        m_sh = SHARD_RE.match(gf.name)
-                        if m_sh:
-                            display_name = m_sh.group("base")
-                        quant = _extract_quant_from_filename(gf.name)
-                        size_gb = round(total_bytes / (1024**3), 3)
-                        pref_rt = (
-                            runtime_prefs.get(display_name.lower())
-                            or runtime_prefs.get(norm_p.lower())
-                            or "llama.cpp"
-                        )
-
-                        existing_models[norm_p] = {
-                            "id": display_name.lower(),
-                            "name": display_name,
-                            "gguf_name": str(meta.get("name") or display_name),
-                            "path": norm_p,
-                            "watch_folder": wf_norm,
-                            "mtime_ns": mtime_ns,
-                            "size_bytes": total_bytes,
-                            "size_gb": size_gb,
-                            "quantization": quant,
-                            "arch": str(meta.get("arch") or "llama"),
-                            "num_layers": int(meta.get("num_layers") or 32),
-                            "native_ctx": int(meta.get("native_ctx") or 8192),
-                            "num_heads": int(meta.get("num_heads") or 32),
-                            "num_kv_heads": int(meta.get("num_kv_heads") or 8),
-                            "shard_count": shard_count,
-                            "shard_paths": shard_paths,
-                            "mmproj_path": mmproj_path,
-                            "has_vision": bool(mmproj_path)
-                            or ("vision" in _infer_capabilities(display_name)),
-                            "preferred_runtime": pref_rt,
-                            "indexed_at": time.time(),
-                        }
+                    existing_models[norm_p] = {
+                        "id": display_name.lower(),
+                        "name": display_name,
+                        "gguf_name": str(meta.get("name") or display_name),
+                        "path": norm_p,
+                        "watch_folder": wf_norm,
+                        "mtime_ns": mtime_ns,
+                        "size_bytes": total_bytes,
+                        "size_gb": size_gb,
+                        "quantization": quant,
+                        "arch": str(meta.get("arch") or "llama"),
+                        "num_layers": int(meta.get("num_layers") or 32),
+                        "native_ctx": int(meta.get("native_ctx") or 8192),
+                        "num_heads": int(meta.get("num_heads") or 32),
+                        "num_kv_heads": int(meta.get("num_kv_heads") or 8),
+                        "shard_count": shard_count,
+                        "shard_paths": shard_paths,
+                        "mmproj_path": mmproj_path,
+                        "has_vision": bool(mmproj_path)
+                        or ("vision" in _infer_capabilities(display_name)),
+                        "preferred_runtime": pref_rt,
+                        "indexed_at": time.time(),
+                    }
 
             # Prune deleted files belonging to scanned target folders
             target_set = set()
