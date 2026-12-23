@@ -1853,6 +1853,13 @@
     opacity: 0.45;
     cursor: not-allowed;
   }
+  .chat-opt-row.is-compare-paused {
+    cursor: not-allowed;
+    opacity: 0.65;
+  }
+  .chat-opt-row.is-compare-paused:hover .chat-opt-label {
+    color: var(--text-secondary);
+  }
 
   .chat-opt-select-row {
     display: flex;
@@ -2900,6 +2907,130 @@
   }
   .composer-audio-notice-dismiss:hover {
     border-color: var(--border-control);
+  }
+
+  /* Compare Mode Forwarded / Paused Status Bar */
+  .composer-compare-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding: 6px 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: var(--text-xs);
+    line-height: 1.35;
+  }
+  .composer-compare-status-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .composer-compare-status-label {
+    font-weight: 600;
+    color: var(--text-main);
+    white-space: nowrap;
+  }
+  .composer-compare-status-chips {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .composer-compare-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .composer-compare-chip.is-forwarded {
+    background: var(--status-success-bg);
+    border-color: var(--status-success-border);
+    color: var(--status-success-fg);
+  }
+  .composer-compare-chip.is-paused {
+    background: var(--status-warn-bg);
+    border-color: var(--status-warn-border);
+    color: var(--status-warn-fg);
+  }
+
+  /* Inline Pre-Send Validation Banner */
+  .composer-validation-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    padding: 8px 12px;
+    background: var(--status-danger-bg);
+    border: 1px solid var(--status-danger-border);
+    border-radius: var(--radius-sm);
+    color: var(--status-danger-fg);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+  }
+  .composer-validation-banner-copy {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+  }
+  .composer-validation-banner-icon {
+    flex-shrink: 0;
+  }
+  .composer-validation-banner-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .composer-validation-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .composer-validation-action-btn {
+    min-height: var(--target-min-size);
+    white-space: nowrap;
+  }
+  .composer-validation-dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    padding: 2px 6px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    color: inherit;
+    cursor: pointer;
+    font-size: var(--text-base);
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .composer-validation-dismiss:hover {
+    border-color: var(--border-control);
+  }
+  .composer-validation-dismiss:focus-visible,
+  .composer-validation-action-btn:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
   }
 
   .chat-form.is-recording {
