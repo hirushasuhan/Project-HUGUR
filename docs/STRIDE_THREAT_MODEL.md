@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Cowork null-payload bridge crashes, unconfirmed memory deletion, silent failure masking, and fabricated task handoff evidence (B1)
+
+- **Spoofing:** No new authentication surface or route is added; all `/api/cowork/*` endpoints retain `B1` loopback `Host`/`Origin` validation, per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement, and `BRIDGE_API_WORKSPACE_POLICIES` registration checks (including `WorkspaceRoutePolicy(mode="registration")` on `/api/cowork/folders/connect`).
+- **Tampering:** Previously, clicking the inner `×` `<span>` inside `.btn-del-mem` sent `null` values to `/api/cowork/memory/delete` while clicking the outer button edge deleted persistent memory without confirmation, and `.btn-handoff-task` injected fabricated verification commands (`python -m unittest research/tests/test_thinking_and_cowork.py`) into persisted author handoff artifacts. Click handlers now resolve attributes from `e.currentTarget` / `e.target.closest("button")`, memory deletions require explicit `showPaiConfirm` confirmation naming the memory key and category, and `#cowork-handoff-modal` requires user review/confirmation before posting to `/api/cowork/tasks/handoff` with an empty default verified-commands field (`textContent` rendering for task metadata).
+- **Repudiation:** Routing folder mount/disconnect, writing-style calibration/reset, memory deletion, and task handoff through `runBridgeAction` eliminates false success toasts when HTTP errors or `success: false` payloads occur; failed `loadCoworkData` panels (`cowork-folders`, `cowork-memory`, `cowork-voice`, `cowork-tasks`) render `renderPanelErrorState` alert banners with per-panel `Retry` controls instead of empty placeholders.
+- **Information disclosure:** Hardcoded `http://127.0.0.1:8765` URLs are removed from Cowork UI handlers in favor of relative `/api/cowork/*` paths via `fetchBridgeJson`/`runBridgeAction`, and bridge HTTP `400` validation errors return concise field-level JSON messages without Python tracebacks.
+- **Denial of service:** `_extract_cowork_str` and `_extract_cowork_str_list` in `desktop/bridge_server.py` reject `null`, missing, or wrong-typed JSON fields on `/api/cowork/memory/delete`, `/api/cowork/memory/save`, `/api/cowork/folders/connect`, `/api/cowork/folders/disconnect`, `/api/cowork/tasks/handoff`, and `/api/cowork/tasks/cancel` with HTTP `400` JSON errors instead of raising unhandled `AttributeError` exceptions.
+- **Elevation of privilege:** No new backend permissions or route expansions; `/api/cowork/folders/connect` continues to enforce workspace registration containment (`B1`/`B3`).
+
+Residual: authenticated local processes holding `X-PAI-Token` retain direct loopback access to `/api/cowork/*` endpoints (`B1`). Verified by `tests/test_cowork_actions_validation_recovery.py`.
 
 ## 4. Feature-Change Sync Protocol
 

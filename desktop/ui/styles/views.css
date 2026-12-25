@@ -13579,7 +13579,8 @@
   }
 
   /* Fill Prompt Variables Modal */
-  .prompt-variables-modal-backdrop {
+  .prompt-variables-modal-backdrop,
+  .cowork-handoff-modal-backdrop {
     position: fixed;
     inset: 0;
     z-index: var(--z-modal);
@@ -13591,8 +13592,24 @@
     backdrop-filter: blur(2px);
   }
 
-  .prompt-variables-modal-backdrop.hidden {
+  .prompt-variables-modal-backdrop.hidden,
+  .cowork-handoff-modal-backdrop.hidden {
     display: none;
+  }
+
+  .cowork-handoff-modal-card {
+    width: 100%;
+    max-width: 600px;
+  }
+
+  .cowork-handoff-summary {
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
 
   .prompt-variables-modal-card {

@@ -3010,6 +3010,61 @@ class BridgeEventBus:
 _bridge_event_bus = BridgeEventBus()
 
 
+def _extract_cowork_str(
+    body: Any,
+    field: str,
+    *,
+    required: bool = False,
+    default: str = "",
+    allow_null: bool = True,
+) -> tuple[str, str | None]:
+    """Safely extract and trim a string field from a JSON request body.
+
+    Returns ``(value, error_message)`` without raising ``AttributeError`` on
+    ``None`` or non-string JSON values.
+    """
+    if not isinstance(body, dict) or field not in body:
+        if required:
+            return "", f"Missing required field '{field}'."
+        return default, None
+
+    raw = body.get(field)
+    if raw is None:
+        if required or not allow_null:
+            return "", f"Field '{field}' must be a non-empty string."
+        return default, None
+
+    if not isinstance(raw, str):
+        return "", f"Field '{field}' must be a string."
+
+    trimmed = raw.strip()
+    if not trimmed:
+        if required or not allow_null:
+            return "", f"Field '{field}' must be a non-empty string."
+        return default, None
+
+    return trimmed, None
+
+
+def _extract_cowork_str_list(body: Any, field: str) -> tuple[list[str], str | None]:
+    """Safely extract an optional list of non-empty trimmed strings from a JSON body."""
+    if not isinstance(body, dict) or field not in body or body.get(field) is None:
+        return [], None
+
+    raw = body.get(field)
+    if not isinstance(raw, list):
+        return [], f"Field '{field}' must be a list of strings."
+
+    result: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            return [], f"All items in '{field}' must be strings."
+        trimmed = item.strip()
+        if trimmed:
+            result.append(trimmed)
+    return result, None
+
+
 def _publish_cowork_event(task_id: str, action: str = "update") -> None:
     """Publish a Cowork task state transition over the multiplexed SSE bus."""
     try:
@@ -22384,54 +22439,116 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=404,
                 )
         elif path == "/api/cowork/tasks/cancel":
-            tid = body.get("task_id", "").strip()
-            reason = body.get("reason", "Cancelled by user.").strip()
-            ok_x = _cowork_orchestrator.cancel_task(tid, reason=reason)
-            if ok_x:
-                _publish_cowork_event(tid, action="cancel")
-            self._send_json(
-                {
-                    "success": ok_x,
-                    "task_id": tid,
-                    "status": "CANCELLED" if ok_x else "NOT_FOUND",
-                }
+            tid, tid_err = _extract_cowork_str(body, "task_id", required=True)
+            reason, reason_err = _extract_cowork_str(
+                body, "reason", required=False, default="Cancelled by user."
             )
+            if tid_err or reason_err:
+                self._send_json(
+                    {"success": False, "error": tid_err or reason_err}, status=400
+                )
+            else:
+                ok_x = _cowork_orchestrator.cancel_task(
+                    tid, reason=reason or "Cancelled by user."
+                )
+                if ok_x:
+                    _publish_cowork_event(tid, action="cancel")
+                    self._send_json(
+                        {
+                            "success": True,
+                            "task_id": tid,
+                            "status": "CANCELLED",
+                        }
+                    )
+                else:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "task_id": tid,
+                            "status": "NOT_FOUND",
+                            "error": f"Task not found: {tid}",
+                        }
+                    )
         # 22. Cowork Connect Folder
         elif path == "/api/cowork/folders/connect":
-            host_p = body.get("path", "").strip()
-            name = body.get("name", "").strip()
-            try:
-                cf = _connected_folders_mgr.connect_folder(
-                    host_p, name=name if name else None
+            host_p, path_err = _extract_cowork_str(body, "path", required=True)
+            name, name_err = _extract_cowork_str(
+                body, "name", required=False, default=""
+            )
+            if path_err or name_err:
+                self._send_json(
+                    {"success": False, "error": path_err or name_err}, status=400
                 )
-                self._send_json({"success": True, "folder": asdict(cf)})
-            except Exception as e:
-                self._send_json({"success": False, "error": str(e)}, status=400)
+            else:
+                try:
+                    cf = _connected_folders_mgr.connect_folder(
+                        host_p, name=name if name else None
+                    )
+                    self._send_json({"success": True, "folder": asdict(cf)})
+                except Exception as e:
+                    self._send_json({"success": False, "error": str(e)}, status=400)
         # 23. Cowork Disconnect Folder
         elif path == "/api/cowork/folders/disconnect":
-            fid = body.get("folder_id", "").strip()
-            ok_dc = _connected_folders_mgr.disconnect_folder(fid)
-            self._send_json({"success": ok_dc, "folder_id": fid})
+            fid, fid_err = _extract_cowork_str(body, "folder_id", required=True)
+            if fid_err:
+                self._send_json({"success": False, "error": fid_err}, status=400)
+            else:
+                ok_dc = _connected_folders_mgr.disconnect_folder(fid)
+                if ok_dc:
+                    self._send_json({"success": True, "folder_id": fid})
+                else:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "folder_id": fid,
+                            "error": f"Folder not found: {fid}",
+                        }
+                    )
         # 24. Cowork Auto-Memory Save
         elif path == "/api/cowork/memory/save":
-            mt = body.get("mem_type", "user").strip()
-            k = body.get("key", "").strip()
-            c = body.get("content", "").strip()
-            src = body.get("source", "user")
-            if not k or not c:
+            mt, mt_err = _extract_cowork_str(
+                body, "mem_type", required=False, default="user", allow_null=False
+            )
+            k, k_err = _extract_cowork_str(body, "key", required=True)
+            c, c_err = _extract_cowork_str(body, "content", required=True)
+            src, src_err = _extract_cowork_str(
+                body, "source", required=False, default="user"
+            )
+            if mt_err or k_err or c_err or src_err:
                 self._send_json(
-                    {"success": False, "error": "Key and content are required."},
+                    {
+                        "success": False,
+                        "error": mt_err or k_err or c_err or src_err,
+                    },
                     status=400,
                 )
             else:
-                entry = _auto_memory_mgr.save(mem_type=mt, key=k, content=c, source=src)
+                entry = _auto_memory_mgr.save(
+                    mem_type=mt or "user", key=k, content=c, source=src or "user"
+                )
                 self._send_json({"success": True, "entry": asdict(entry)})
         # 25. Cowork Auto-Memory Delete
         elif path == "/api/cowork/memory/delete":
-            mt = body.get("mem_type", "user").strip()
-            k = body.get("key", "").strip()
-            ok_d = _auto_memory_mgr.delete(mem_type=mt, key=k)
-            self._send_json({"success": ok_d, "key": k})
+            mt, mt_err = _extract_cowork_str(
+                body, "mem_type", required=False, default="user", allow_null=False
+            )
+            k, k_err = _extract_cowork_str(body, "key", required=True)
+            if mt_err or k_err:
+                self._send_json(
+                    {"success": False, "error": mt_err or k_err}, status=400
+                )
+            else:
+                ok_d = _auto_memory_mgr.delete(mem_type=mt or "user", key=k)
+                if ok_d:
+                    self._send_json({"success": True, "key": k})
+                else:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "key": k,
+                            "error": f"Memory entry not found: {k}",
+                        }
+                    )
         elif path == "/api/github/token":
             tok = str(body.get("token") or "")
             ok_tok, msg_tok = github_tools.save_github_token(tok)
@@ -22463,7 +22580,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 26b. Cowork Writing Voice Profile Reset / Delete
         elif path == "/api/cowork/voice/delete":
             ok_del = _stylometry_analyzer.delete_profile()
-            self._send_json({"success": ok_del})
+            if ok_del:
+                self._send_json({"success": True})
+            else:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "No writing style profile found to reset.",
+                    }
+                )
         # 27. Cowork Model Council Deliberation (Perplexity Model Council Pattern)
         elif path == "/api/cowork/council":
             c_prompt = body.get("prompt", "").strip()
@@ -22480,22 +22605,29 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json({"success": False, "error": str(e)}, status=500)
         # 28. Cowork Author Handoff Generation (Cursor Author Handoff Pattern)
         elif path == "/api/cowork/tasks/handoff":
-            tid = body.get("task_id", "").strip()
-            decisions = body.get("decisions", [])
-            risks = body.get("risks", [])
-            verified = body.get("verified", [])
-            handoff = _cowork_orchestrator.generate_author_handoff(
-                task_id=tid,
-                decisions=decisions,
-                risks=risks,
-                verified_commands=verified,
-            )
-            if handoff:
-                self._send_json({"success": True, "task_id": tid, "handoff": handoff})
+            tid, tid_err = _extract_cowork_str(body, "task_id", required=True)
+            decisions, dec_err = _extract_cowork_str_list(body, "decisions")
+            risks, risk_err = _extract_cowork_str_list(body, "risks")
+            verified, ver_err = _extract_cowork_str_list(body, "verified")
+            val_err = tid_err or dec_err or risk_err or ver_err
+            if val_err:
+                self._send_json({"success": False, "error": val_err}, status=400)
             else:
-                self._send_json(
-                    {"success": False, "error": f"Task not found: {tid}"}, status=404
+                handoff = _cowork_orchestrator.generate_author_handoff(
+                    task_id=tid,
+                    decisions=decisions,
+                    risks=risks,
+                    verified_commands=verified,
                 )
+                if handoff:
+                    self._send_json(
+                        {"success": True, "task_id": tid, "handoff": handoff}
+                    )
+                else:
+                    self._send_json(
+                        {"success": False, "error": f"Task not found: {tid}"},
+                        status=404,
+                    )
         # 16. Software Updates
         elif path == "/api/update/check":
             channel = body.get("channel", "stable") if body else "stable"
