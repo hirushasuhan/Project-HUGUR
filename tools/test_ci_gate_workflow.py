@@ -387,7 +387,7 @@ class TestCiGateWorkflow(unittest.TestCase):
 
     def test_ci_gate_event_aware_threat_model_sync_gating(self) -> None:
         base = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
-        base["release-preflight"] = {"result": "skipped"}
+        base["release-preflight"] = {"result": "success"}
 
         # pull_request and push: threat-model-sync=success passes; skipped and failure MUST fail closed.
         pr_pass = dict(base, **{"threat-model-sync": {"result": "success"}})
@@ -449,6 +449,105 @@ class TestCiGateWorkflow(unittest.TestCase):
                     0,
                     f"ci-gate must fail closed when EVENT_NAME={bad_event!r}",
                 )
+
+    def test_release_preflight_runs_version_and_pin_checks_unconditionally(
+        self,
+    ) -> None:
+        preflight_block = extract_job_block(self.workflow_text, "release-preflight")
+        self.assertIsNone(
+            re.search(r"^    if:\s*", preflight_block, flags=re.MULTILINE),
+            "release-preflight must not have a job-level if: condition",
+        )
+        self.assertNotIn(
+            "continue-on-error: true",
+            preflight_block,
+            "release-preflight checks must fail closed without continue-on-error",
+        )
+
+        # Split job steps by 6-space-indented `- name:` markers.
+        step_matches = list(
+            re.finditer(
+                r"^      - name:\s*(.+?)\s*$", preflight_block, flags=re.MULTILINE
+            )
+        )
+        steps: dict[str, str] = {}
+        for idx, match in enumerate(step_matches):
+            start = match.start()
+            end = (
+                step_matches[idx + 1].start()
+                if idx + 1 < len(step_matches)
+                else len(preflight_block)
+            )
+            steps[match.group(1)] = preflight_block[start:end]
+
+        self.assertIn("Run Secret Leak Scanner", steps)
+        secret_step = steps["Run Secret Leak Scanner"]
+        self.assertIn(
+            "if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}",
+            secret_step,
+        )
+        self.assertIn("python tools/check_secrets.py", secret_step)
+
+        self.assertIn("Verify Release Version Alignment", steps)
+        version_step = steps["Verify Release Version Alignment"]
+        self.assertIsNone(
+            re.search(r"^\s+if:\s*", version_step, flags=re.MULTILINE),
+            "Verify Release Version Alignment must run unconditionally",
+        )
+        self.assertIn("RELEASE_VERSION: ${{ inputs.release_version }}", version_step)
+        self.assertIn(
+            'python tools/check_release_version.py --version "$RELEASE_VERSION"',
+            version_step,
+        )
+        self.assertIn("python tools/check_release_version.py", version_step)
+
+        self.assertIn("Verify Freeze Pin Consistency", steps)
+        pin_step = steps["Verify Freeze Pin Consistency"]
+        self.assertIsNone(
+            re.search(r"^\s+if:\s*", pin_step, flags=re.MULTILINE),
+            "Verify Freeze Pin Consistency must run unconditionally",
+        )
+        self.assertIn("python tools/check_pins.py", pin_step)
+        self.assertNotIn(
+            "--require-binary",
+            pin_step,
+            "release-preflight runs on ubuntu-latest without a built pai-core.exe",
+        )
+
+    def test_ci_gate_requires_release_preflight_success_all_events(self) -> None:
+        base = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
+        base["threat-model-sync"] = {"result": "success"}
+
+        for event_name in ("pull_request", "push", "workflow_call"):
+            with self.subTest(event_name=event_name, release_preflight="success"):
+                payload = dict(base, **{"release-preflight": {"result": "success"}})
+                proc, summary = self._run_gate_script(
+                    json.dumps(payload), event_name=event_name
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected pass on {event_name} when release-preflight succeeds: stderr={proc.stderr!r}",
+                )
+                self.assertIn("| `release-preflight` | `success` | PASS |", summary)
+
+            for bad_result in ("skipped", "failure", "cancelled"):
+                with self.subTest(event_name=event_name, release_preflight=bad_result):
+                    payload = dict(
+                        base, **{"release-preflight": {"result": bad_result}}
+                    )
+                    proc, summary = self._run_gate_script(
+                        json.dumps(payload), event_name=event_name
+                    )
+                    self.assertNotEqual(
+                        proc.returncode,
+                        0,
+                        f"ci-gate must fail closed when release-preflight={bad_result} on {event_name}",
+                    )
+                    self.assertIn(f"release-preflight={bad_result}", proc.stdout)
+                    self.assertIn(
+                        f"| `release-preflight` | `{bad_result}` | FAIL |", summary
+                    )
 
     def test_windows_ci_push_guards_wired_for_threat_model_and_trust_root(self) -> None:
         tms_block = extract_job_block(self.workflow_text, "threat-model-sync")
