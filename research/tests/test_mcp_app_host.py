@@ -364,6 +364,9 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         js_text = (REPO_ROOT / "desktop" / "ui" / "mcp_app_host.js").read_text(
             encoding="utf-8"
         )
+        sanitizer_text = (REPO_ROOT / "desktop" / "ui" / "csp_sanitizer.js").read_text(
+            encoding="utf-8"
+        )
         # Must never forward untrusted msg.params.confirm directly
         self.assertNotIn("msg.params.confirm", js_text)
         # Must call _callToolWithStatus(..., false) first and prompt via showPaiConfirm
@@ -371,18 +374,20 @@ class TestMcpAppHostAndSecurity(unittest.TestCase):
         self.assertIn("data.needs_confirmation === true", js_text)
         self.assertIn("global.showPaiConfirm", js_text)
         self.assertIn("_callToolWithStatus(toolName, toolArgs, true)", js_text)
-        # Must inject CSP meta tag before assigning srcdoc
+        # Must inject CSP meta tag via shared HugurCspSanitizer before assigning srcdoc
         self.assertIn(
             "this._iframeEl.srcdoc = this._injectCspMeta(res.html, res.csp_header);",
             js_text,
         )
-        self.assertIn('http-equiv="Content-Security-Policy"', js_text)
+        self.assertIn("HugurCspSanitizer", js_text)
+        self.assertIn('http-equiv="Content-Security-Policy"', sanitizer_text)
         # Must preserve sandbox="allow-scripts" without allow-same-origin and built-in ui://hugur/ native renderer
         self.assertIn('frame.setAttribute("sandbox", "allow-scripts")', js_text)
         self.assertNotIn("allow-same-origin", js_text.split("const Host =")[1])
         self.assertIn('String(uri).startsWith("ui://hugur/")', js_text)
-        # Must use DOMParser with tokenizer fallback (not regex <head> matching)
-        self.assertIn("DOMParser", js_text)
+        # Must use DOMParser with tokenizer fallback in shared sanitizer (not regex <head> matching)
+        self.assertIn("DOMParser", sanitizer_text)
+        self.assertIn("injectCspMetaTokenizer", sanitizer_text)
         self.assertIn("_injectCspMetaTokenizer", js_text)
 
     def test_negative_control_t50_inject_csp_meta_resists_comments_raw_text_and_unclosed_comments(

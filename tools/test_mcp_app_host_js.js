@@ -16,15 +16,20 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
+const SANITIZER_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "csp_sanitizer.js");
+const SANITIZER_JS_SRC = fs.readFileSync(SANITIZER_JS_PATH, "utf8");
 const HOST_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "mcp_app_host.js");
 const HOST_JS_SRC = fs.readFileSync(HOST_JS_PATH, "utf8");
+const PREVIEW_HOST_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "assets", "artifact_preview_host.js");
+const PREVIEW_HOST_JS_SRC = fs.readFileSync(PREVIEW_HOST_JS_PATH, "utf8");
 
-function loadHost(extraGlobals) {
+function makeBaseSandbox(extraGlobals) {
   const sandbox = Object.assign(
     {
       console,
       URL,
       Set,
+      Map,
       Array,
       Object,
       String,
@@ -46,9 +51,25 @@ function loadHost(extraGlobals) {
   );
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  return sandbox;
+}
+
+function loadHost(extraGlobals) {
+  const sandbox = makeBaseSandbox(extraGlobals);
+  vm.runInNewContext(SANITIZER_JS_SRC, sandbox, { filename: SANITIZER_JS_PATH });
+  assert.ok(sandbox.HugurCspSanitizer, "HugurCspSanitizer must be attached to global");
   vm.runInNewContext(HOST_JS_SRC, sandbox, { filename: HOST_JS_PATH });
   assert.ok(sandbox.HugurMcpAppHost, "HugurMcpAppHost must be attached to global");
   return sandbox.HugurMcpAppHost;
+}
+
+function loadPreviewHost(extraGlobals) {
+  const sandbox = makeBaseSandbox(extraGlobals);
+  vm.runInNewContext(SANITIZER_JS_SRC, sandbox, { filename: SANITIZER_JS_PATH });
+  assert.ok(sandbox.HugurCspSanitizer, "HugurCspSanitizer must be attached to global");
+  vm.runInNewContext(PREVIEW_HOST_JS_SRC, sandbox, { filename: PREVIEW_HOST_JS_PATH });
+  assert.ok(sandbox.HugurArtifactPreviewHost, "HugurArtifactPreviewHost must be attached to global");
+  return sandbox.HugurArtifactPreviewHost;
 }
 
 /**
@@ -429,6 +450,76 @@ runTest("DOMParser primary path falls back to strict default policy on CRLF cspH
   const cspMetas = parsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
   assert.equal(cspMetas.length, 1);
   assert.equal(cspMetas[0].content, hostWithDom._DEFAULT_CSP_POLICY);
+});
+
+runTest("DOMParser exception falls back to tokenizer and still strips attacker CSP meta", () => {
+  class ThrowingDomParser {
+    parseFromString() {
+      throw new Error("Simulated DOMParser failure");
+    }
+  }
+  const hostWithThrowingDom = loadHost({ DOMParser: ThrowingDomParser });
+  const rendered = hostWithThrowingDom._injectCspMeta(
+    '<!-- <head> --><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><meta http-equiv="Content-Security-Policy-Report-Only" content="connect-src *"></head><body>hi</body></html>',
+    HOST_POLICY
+  );
+  const parsed = parseActiveMetaTags(rendered);
+  const cspMetas = parsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
+  assert.equal(cspMetas.length, 1);
+  assert.equal(cspMetas[0].inHead, true);
+  assert.equal(cspMetas[0].content, HOST_POLICY);
+  assert.ok(!rendered.includes("default-src *"));
+  assert.ok(!rendered.includes("connect-src *"));
+});
+
+runTest("HugurArtifactPreviewHost._injectCspMeta strips adversarial attacker CSP metas and enforces STRICT_PREVIEW_CSP", () => {
+  const previewHost = loadPreviewHost();
+  const adversarialCases = [
+    '<!-- <head> --><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body>hi</body></html>',
+    '<!DOCTYPE html><html><head><script>var s="<head>";</script><meta http-equiv="&#x43;ontent-Security-Policy" content="default-src *"></head><body>hi</body></html>',
+    '<html><head><meta http-equiv="Content-Security-Policy-Report-Only" content="connect-src *"><style>/* <head> */</style></head><body>hi</body></html>',
+    '<template><head></head></template><html><head><meta http-equiv="content-security-policy" content="script-src *"></head><body>hi</body></html>',
+  ];
+  for (const html of adversarialCases) {
+    const rendered = previewHost._injectCspMeta(html);
+    const parsed = parseActiveMetaTags(rendered);
+    const cspMetas = parsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
+    assert.equal(cspMetas.length, 1);
+    assert.equal(cspMetas[0].inHead, true);
+    assert.equal(cspMetas[0].content, previewHost._DEFAULT_CSP_POLICY);
+    assert.ok(!rendered.includes("default-src *"));
+    assert.ok(!rendered.includes("connect-src *"));
+    assert.ok(!rendered.includes("script-src *"));
+  }
+  assert.equal(previewHost._normalizeCspHeader("default-src 'none'\r\n"), previewHost._DEFAULT_CSP_POLICY);
+});
+
+runTest("HugurArtifactPreviewHost._injectCspMetaTokenizer and DOMParser throw fallback work via CommonJS", () => {
+  const cjsPreviewHost = require(PREVIEW_HOST_JS_PATH);
+  const tokRendered = cjsPreviewHost._injectCspMetaTokenizer(
+    '<!-- <head> --><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body>ok</body></html>',
+    cjsPreviewHost._DEFAULT_CSP_POLICY
+  );
+  const tokParsed = parseActiveMetaTags(tokRendered);
+  const tokMetas = tokParsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
+  assert.equal(tokMetas.length, 1);
+  assert.equal(tokMetas[0].inHead, true);
+  assert.equal(tokMetas[0].content, cjsPreviewHost._DEFAULT_CSP_POLICY);
+
+  class ThrowingDomParser {
+    parseFromString() {
+      throw new Error("Simulated preview DOMParser failure");
+    }
+  }
+  const previewWithThrowingDom = loadPreviewHost({ DOMParser: ThrowingDomParser });
+  const fallbackRendered = previewWithThrowingDom._injectCspMeta(
+    '<html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body>ok</body></html>'
+  );
+  const fbParsed = parseActiveMetaTags(fallbackRendered);
+  const fbMetas = fbParsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
+  assert.equal(fbMetas.length, 1);
+  assert.equal(fbMetas[0].inHead, true);
+  assert.equal(fbMetas[0].content, previewWithThrowingDom._DEFAULT_CSP_POLICY);
 });
 
 (async () => {
