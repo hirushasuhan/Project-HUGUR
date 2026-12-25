@@ -457,7 +457,7 @@ class OllamaServiceManager:
     Tracks child PID so that ONLY instances spawned by PAI are terminated on exit.
     """
 
-    _global_instance: Optional["OllamaServiceManager"] = None
+    _global_instance: Optional[OllamaServiceManager] = None
 
     def __init__(
         self,
@@ -479,7 +479,7 @@ class OllamaServiceManager:
         self._atexit_registered = False
 
     @classmethod
-    def get_instance(cls, **kwargs) -> "OllamaServiceManager":
+    def get_instance(cls, **kwargs) -> OllamaServiceManager:
         if cls._global_instance is None:
             cls._global_instance = cls(**kwargs)
         return cls._global_instance

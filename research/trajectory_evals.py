@@ -170,7 +170,7 @@ def evaluate_reference(
     expectation = "The agent calls the reference tools in order."
     ref = list(expected_tools or [])
     if not ref and spans:
-        ref = list((spans[0].get("reference_trajectory") or []))
+        ref = list(spans[0].get("reference_trajectory") or [])
     if not ref:
         return None
     actual = [

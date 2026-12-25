@@ -334,7 +334,7 @@ class ThoughtGraph:
     @classmethod
     def from_dict(
         cls, data: Dict[str, Any], storage_dir: Optional[Path] = None
-    ) -> "ThoughtGraph":
+    ) -> ThoughtGraph:
         g = cls(graph_id=data.get("graph_id"), goal="", storage_dir=storage_dir)
         g.goal = _sanitize_text(data.get("goal", ""), "goal")
         g.root_id = data.get("root_id")
@@ -365,7 +365,7 @@ class ThoughtGraph:
             return target
 
     @classmethod
-    def load(cls, path: Path) -> "ThoughtGraph":
+    def load(cls, path: Path) -> ThoughtGraph:
         if ingest._is_symlink_or_reparse(str(path)):
             raise ValueError("Refusing to load ThoughtGraph symlink")
         raw = json.loads(Path(path).read_text(encoding="utf-8"))

@@ -278,7 +278,7 @@ class CRASHTracker:
         cls,
         data: Dict[str, Any],
         graph: Optional[ThoughtGraph] = None,
-    ) -> "CRASHTracker":
+    ) -> CRASHTracker:
         """Restores a CRASHTracker cleanly from serialized checkpoint data."""
         tracker = cls(goal=str(data.get("goal", "")), graph=graph)
         tracker._revised_steps = set(int(x) for x in data.get("revised_steps", []))

@@ -17009,11 +17009,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         if sys.stderr is not None:
             try:
                 sys.stderr.write(
-                    "{} - - [{}] {}\n".format(
-                        self.address_string(),
-                        self.log_date_time_string(),
-                        format % args,
-                    )
+                    f"{self.address_string()} - - [{self.log_date_time_string()}] {format % args}\n"
                 )
             except Exception:
                 _log.debug(
@@ -30361,7 +30357,7 @@ class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
         self,
         server_address: Tuple[str, int],
         handler_cls: Any,
-        owner: "OpenAILocalServer",
+        owner: OpenAILocalServer,
     ):
         self.openai_server = owner
         super().__init__(server_address, handler_cls)
@@ -30381,7 +30377,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         return  # Logged structurally into OpenAILocalServer's bounded ring buffer
 
     @property
-    def _owner(self) -> "OpenAILocalServer":
+    def _owner(self) -> OpenAILocalServer:
         return self.server.openai_server  # type: ignore[attr-defined]
 
     def _emit_cors_headers(self) -> None:

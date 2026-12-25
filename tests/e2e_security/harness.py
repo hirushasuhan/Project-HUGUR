@@ -239,7 +239,7 @@ class IsolatedPaiHome:
                         fm, "config_path", self.cowork_dir / "connected_folders.json"
                     )
 
-    def __enter__(self) -> "IsolatedPaiHome":
+    def __enter__(self) -> IsolatedPaiHome:
         if self._entered:
             return self
         self._entered = True
@@ -400,7 +400,7 @@ class BridgeTestServer:
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
-    def __enter__(self) -> "BridgeTestServer":
+    def __enter__(self) -> BridgeTestServer:
         native = self.supports_native_cli()
         if self.require_native_cli and not native:
             raise AssertionError(
@@ -746,7 +746,7 @@ class LocalMockHTTPServer:
             headers={"Location": target_url},
         )
 
-    def __enter__(self) -> "LocalMockHTTPServer":
+    def __enter__(self) -> LocalMockHTTPServer:
         parent = self
 
         class _MockHandler(BaseHTTPRequestHandler):
