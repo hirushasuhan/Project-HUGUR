@@ -1127,6 +1127,7 @@ try:
     from desktop.attachment_vault import (
         VaultSecurityError,
         get_attachment_vault,
+        sanitize_session_id,
     )
     from desktop.attachment_vault import (
         _parse_pdf_structured as _vault_parse_pdf_structured,
@@ -1153,6 +1154,7 @@ except ImportError:
     from attachment_vault import (  # type: ignore
         VaultSecurityError,
         get_attachment_vault,
+        sanitize_session_id,
     )
     from attachment_vault import (  # type: ignore
         _parse_pdf_structured as _vault_parse_pdf_structured,
@@ -19111,10 +19113,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     },
                     status=500,
                 )
-        # 1c. Delete / Cleanup Vault Attachments (single attachment, session, or clear all)
+        # 1c. Delete / Cleanup Vault Attachments (single attachment, session, batch sessions, or clear all)
         elif path == "/api/chat/attachments/delete":
             vault = get_attachment_vault()
             session_id = body.get("session_id")
+            session_ids = body.get("session_ids")
             attachment_id = body.get("attachment_id")
             clear_all = bool(body.get("clear_all", False))
             keep_ids = body.get("keep_session_ids")
@@ -19137,6 +19140,79 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         else None
                     )
                     self._send_json({"success": True, "removed_sessions": removed})
+                elif session_ids is not None:
+                    max_batch_sessions = 500
+                    if not isinstance(session_ids, list) or len(session_ids) == 0:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "error": "session_ids must be a non-empty list of session IDs.",
+                            },
+                            status=400,
+                        )
+                        return
+                    if len(session_ids) > max_batch_sessions:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "error": f"Too many session_ids in one batch (max {max_batch_sessions}).",
+                            },
+                            status=400,
+                        )
+                        return
+                    if not explicit_confirm:
+                        self._send_json(
+                            {
+                                "success": False,
+                                "needs_confirmation": True,
+                                "error": "Explicit confirmation required (confirm: true) to delete multiple session attachment vaults.",
+                            },
+                            status=403,
+                        )
+                        return
+                    removed_sessions = 0
+                    failed_session_ids: list[str] = []
+                    seen_sids: set[str] = set()
+                    for raw_sid in session_ids:
+                        if not isinstance(raw_sid, str) or not raw_sid.strip():
+                            failed_session_ids.append(str(raw_sid))
+                            continue
+                        sid = raw_sid.strip()
+                        if sid in seen_sids:
+                            continue
+                        seen_sids.add(sid)
+                        try:
+                            sanitize_session_id(sid)
+                            ses_dir_candidate = (
+                                vault._safe_session_dir(sid, create=False)
+                                if callable(getattr(vault, "_safe_session_dir", None))
+                                else None
+                            )
+                            ses_dir = (
+                                ses_dir_candidate
+                                if isinstance(ses_dir_candidate, Path)
+                                else None
+                            )
+                            existed_before = bool(
+                                ses_dir is not None and ses_dir.is_dir()
+                            )
+                            removed_attachments = vault.delete_session(sid)
+                            if ses_dir is not None and ses_dir.exists():
+                                failed_session_ids.append(sid)
+                            elif existed_before or (
+                                isinstance(removed_attachments, int)
+                                and removed_attachments > 0
+                            ):
+                                removed_sessions += 1
+                        except (VaultSecurityError, OSError, RuntimeError):
+                            failed_session_ids.append(sid)
+                    self._send_json(
+                        {
+                            "success": len(failed_session_ids) == 0,
+                            "removed_sessions": removed_sessions,
+                            "failed_session_ids": failed_session_ids,
+                        }
+                    )
                 elif session_id and attachment_id:
                     deleted = vault.delete_attachment(
                         str(session_id), str(attachment_id)
@@ -19159,7 +19235,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         {
                             "success": False,
-                            "error": "Specify session_id, attachment_id, or clear_all",
+                            "error": "Specify session_id, session_ids, attachment_id, or clear_all",
                         },
                         status=400,
                     )
