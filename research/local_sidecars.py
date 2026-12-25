@@ -2070,7 +2070,7 @@ class SidecarRuntimeManager:
         model_name: str = "ternary-bonsai-2.5-27b-q2_0",
         temperature: float = 0.3,
         max_tokens: int = 2400,
-        min_p: float = 0.0,
+        min_p: Optional[float] = None,
         timeout: float = 45.0,
         on_token: Optional[Any] = None,
         on_reasoning: Optional[Any] = None,
@@ -2079,6 +2079,10 @@ class SidecarRuntimeManager:
         model_path: Optional[Path] = None,
         mmproj_path: Optional[Path] = None,
         top_p: Optional[float] = None,
+        repeat_penalty: Optional[float] = None,
+        top_k: Optional[int] = None,
+        seed: Optional[int] = None,
+        stop: Optional[List[str]] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
@@ -2127,10 +2131,58 @@ class SidecarRuntimeManager:
         if min_p is not None and not isinstance(min_p, bool):
             try:
                 mp_val = float(min_p)
-                if math.isfinite(mp_val) and mp_val > 0.0:
-                    safe_min_p = round(min(1.0, mp_val), 4)
+                if math.isfinite(mp_val):
+                    safe_min_p = round(max(0.0, min(1.0, mp_val)), 4)
             except (TypeError, ValueError, OverflowError):
                 safe_min_p = None
+
+        safe_repeat_penalty: Optional[float] = None
+        if repeat_penalty is not None and not isinstance(repeat_penalty, bool):
+            try:
+                rp_val = float(repeat_penalty)
+                if math.isfinite(rp_val):
+                    safe_repeat_penalty = round(max(0.5, min(2.0, rp_val)), 4)
+            except (TypeError, ValueError, OverflowError):
+                safe_repeat_penalty = None
+
+        safe_top_k: Optional[int] = None
+        if (
+            top_k is not None
+            and not isinstance(top_k, bool)
+            and not (isinstance(top_k, float) and not math.isfinite(top_k))
+        ):
+            try:
+                tk_val = int(top_k)
+                if tk_val >= 1:
+                    safe_top_k = min(tk_val, 1000)
+            except (TypeError, ValueError, OverflowError):
+                safe_top_k = None
+
+        safe_seed: Optional[int] = None
+        if (
+            seed is not None
+            and not isinstance(seed, bool)
+            and not (isinstance(seed, float) and not math.isfinite(seed))
+        ):
+            try:
+                sd_val = int(seed)
+                if -(2**63) <= sd_val <= (2**63 - 1):
+                    safe_seed = sd_val
+            except (TypeError, ValueError, OverflowError):
+                safe_seed = None
+
+        safe_stop: Optional[List[str]] = None
+        if isinstance(stop, (list, tuple)):
+            cleaned_stops: List[str] = []
+            for item in stop:
+                if isinstance(item, str):
+                    seq = item.strip()[:64]
+                    if seq:
+                        cleaned_stops.append(seq)
+                        if len(cleaned_stops) >= 8:
+                            break
+            if cleaned_stops:
+                safe_stop = cleaned_stops
 
         cur_prompt = self._clamp_prompt_for_ctx(prompt, max_chars=9200)
         trimmed_on_err = False
@@ -2159,6 +2211,14 @@ class SidecarRuntimeManager:
                     payload["top_p"] = safe_top_p
                 if safe_min_p is not None:
                     payload["min_p"] = safe_min_p
+                if safe_repeat_penalty is not None:
+                    payload["repeat_penalty"] = safe_repeat_penalty
+                if safe_top_k is not None:
+                    payload["top_k"] = safe_top_k
+                if safe_seed is not None:
+                    payload["seed"] = safe_seed
+                if safe_stop:
+                    payload["stop"] = safe_stop
                 req = urllib.request.Request(
                     endpoint,
                     data=json.dumps(payload).encode("utf-8"),

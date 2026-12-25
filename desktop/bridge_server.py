@@ -13301,6 +13301,91 @@ def _sanitize_response_format(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+def _sanitize_repeat_penalty(
+    raw: Any, *, default: Optional[float] = None
+) -> Optional[float]:
+    """Return a finite repeat_penalty clamped to [0.5, 2.0], or default on Auto/invalid."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if not cleaned or cleaned == "auto":
+            return default
+        raw = cleaned
+    try:
+        rp_val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(rp_val):
+        return default
+    return round(max(0.5, min(2.0, rp_val)), 4)
+
+
+def _sanitize_min_p(raw: Any, *, default: Optional[float] = None) -> Optional[float]:
+    """Return a finite min_p clamped to [0.0, 1.0], or default on Auto/invalid."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if not cleaned or cleaned == "auto":
+            return default
+        raw = cleaned
+    try:
+        mp_val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(mp_val):
+        return default
+    return round(max(0.0, min(1.0, mp_val)), 4)
+
+
+def _sanitize_top_k(raw: Any, *, default: Optional[int] = None) -> Optional[int]:
+    """Return a positive finite top_k clamped to [1, 1000], or default on Auto/invalid."""
+    return _sanitize_bounded_int(raw, cap=1000, default=default)
+
+
+def _sanitize_seed(raw: Any, *, default: Optional[int] = None) -> Optional[int]:
+    """Return a signed 64-bit integer seed, or default on Random/Auto/invalid."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if not cleaned or cleaned in ("random", "auto"):
+            return default
+        raw = cleaned
+    if isinstance(raw, float) and not math.isfinite(raw):
+        return default
+    try:
+        val = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if val < -(2**63) or val > (2**63 - 1):
+        return default
+    return val
+
+
+def _sanitize_stop_sequences(raw: Any) -> Optional[List[str]]:
+    """Return up to 8 non-empty stop sequences (max 64 chars each), or None if empty."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, str):
+        candidates: List[Any] = re.split(r"[,\r\n]+", raw)
+    elif isinstance(raw, (list, tuple)):
+        candidates = list(raw)
+    else:
+        return None
+    cleaned: List[str] = []
+    for item in candidates:
+        if not isinstance(item, str):
+            continue
+        seq = item.strip()[:64]
+        if seq:
+            cleaned.append(seq)
+            if len(cleaned) >= 8:
+                break
+    return cleaned or None
+
+
 def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Validate and normalize per-chat inference overrides from API request payload.
 
@@ -13309,6 +13394,11 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
       - 0.0 < top_p <= 1.0 (default 0.9)
       - max_tokens: positive integer <= 131072 or None (Auto)
       - num_ctx: positive integer <= 262144 or None (Auto)
+      - 0.5 <= repeat_penalty <= 2.0 or None (Auto)
+      - 0.0 <= min_p <= 1.0 or None (Auto)
+      - 1 <= top_k <= 1000 or None (Auto)
+      - seed: signed 64-bit integer or None (Random)
+      - stop: list of up to 8 non-empty strings (max 64 chars each) or None
       - custom_system_prompt: trimmed string up to 8000 chars
       - response_format: validated json_object or json_schema dict (schema <= 32 KiB, depth <= 16) or None
     """
@@ -13318,6 +13408,11 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     top_p = _sanitize_top_p(src.get("top_p"), default=0.9)
     max_tokens = _sanitize_bounded_int(src.get("max_tokens"), cap=131072, default=None)
     num_ctx = _sanitize_bounded_int(src.get("num_ctx"), cap=262144, default=None)
+    repeat_penalty = _sanitize_repeat_penalty(src.get("repeat_penalty"), default=None)
+    min_p = _sanitize_min_p(src.get("min_p"), default=None)
+    top_k = _sanitize_top_k(src.get("top_k"), default=None)
+    seed = _sanitize_seed(src.get("seed"), default=None)
+    stop = _sanitize_stop_sequences(src.get("stop"))
 
     raw_sys = src.get("custom_system_prompt")
     custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
@@ -13328,6 +13423,11 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "top_p": top_p,
         "max_tokens": max_tokens,
         "num_ctx": num_ctx,
+        "repeat_penalty": repeat_penalty,
+        "min_p": min_p,
+        "top_k": top_k,
+        "seed": seed,
+        "stop": stop,
         "custom_system_prompt": custom_system_prompt,
         "response_format": response_format,
     }
@@ -13346,6 +13446,11 @@ def _execute_local_ollama_query(
     top_p: Optional[float] = None,
     max_tokens: Optional[int] = None,
     response_format: Optional[Dict[str, Any]] = None,
+    repeat_penalty: Optional[float] = None,
+    min_p: Optional[float] = None,
+    top_k: Optional[int] = None,
+    seed: Optional[int] = None,
+    stop: Optional[List[str]] = None,
 ) -> Tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for GGUF models."""
     low_m = (model_name or "").strip().lower()
@@ -13359,6 +13464,11 @@ def _execute_local_ollama_query(
     safe_top_p = _sanitize_top_p(top_p, default=None)
     safe_max_tokens = _sanitize_bounded_int(max_tokens, cap=131072, default=None)
     safe_response_format = _sanitize_response_format(response_format)
+    safe_repeat_penalty = _sanitize_repeat_penalty(repeat_penalty, default=None)
+    safe_min_p = _sanitize_min_p(min_p, default=None)
+    safe_top_k = _sanitize_top_k(top_k, default=None)
+    safe_seed = _sanitize_seed(seed, default=None)
+    safe_stop = _sanitize_stop_sequences(stop)
     requested_ctx = _sanitize_bounded_int(num_ctx, cap=262144, default=None)
     safe_num_ctx = (
         min(requested_ctx, recommended_ctx)
@@ -13409,6 +13519,11 @@ def _execute_local_ollama_query(
                 num_ctx=safe_num_ctx,
                 max_tokens=llama_max_tokens,
                 top_p=safe_top_p,
+                repeat_penalty=safe_repeat_penalty,
+                min_p=safe_min_p,
+                top_k=safe_top_k,
+                seed=safe_seed,
+                stop=safe_stop,
                 response_format=safe_response_format,
                 stream=callable(on_token),
                 timeout=timeout,
@@ -13431,7 +13546,7 @@ def _execute_local_ollama_query(
             model_name=model_name,
             temperature=safe_temp,
             max_tokens=llama_max_tokens,
-            min_p=0.0,
+            min_p=safe_min_p,
             timeout=timeout,
             on_token=on_token,
             abort_fn=abort_fn,
@@ -13439,6 +13554,10 @@ def _execute_local_ollama_query(
             model_path=m_path,
             mmproj_path=mm_path,
             top_p=safe_top_p,
+            repeat_penalty=safe_repeat_penalty,
+            top_k=safe_top_k,
+            seed=safe_seed,
+            stop=safe_stop,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     ollama_online = False
@@ -13476,6 +13595,16 @@ def _execute_local_ollama_query(
         options["top_p"] = safe_top_p
     if safe_max_tokens is not None:
         options["num_predict"] = safe_max_tokens
+    if safe_repeat_penalty is not None:
+        options["repeat_penalty"] = safe_repeat_penalty
+    if safe_min_p is not None:
+        options["min_p"] = safe_min_p
+    if safe_top_k is not None:
+        options["top_k"] = safe_top_k
+    if safe_seed is not None:
+        options["seed"] = safe_seed
+    if safe_stop:
+        options["stop"] = safe_stop
     payload: Dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
@@ -13878,6 +14007,9 @@ def _execute_local_ollama_chat(
     seed: Optional[int] = None,
     presence_penalty: Optional[float] = None,
     frequency_penalty: Optional[float] = None,
+    repeat_penalty: Optional[float] = None,
+    min_p: Optional[float] = None,
+    top_k: Optional[int] = None,
     tools: Optional[List[Dict[str, Any]]] = None,
     tool_choice: Optional[Any] = None,
     response_format: Optional[Dict[str, Any]] = None,
@@ -13889,6 +14021,11 @@ def _execute_local_ollama_chat(
 ) -> Tuple[bool, Dict[str, Any]]:
     """Execute structured chat completion against Ollama /api/chat or llama-server /v1/chat/completions."""
     active_sc = _get_active_sidecar_manager()
+    safe_repeat_penalty = _sanitize_repeat_penalty(repeat_penalty, default=None)
+    safe_min_p = _sanitize_min_p(min_p, default=None)
+    safe_top_k = _sanitize_top_k(top_k, default=None)
+    safe_seed = _sanitize_seed(seed, default=None)
+    safe_stop = _sanitize_stop_sequences(stop)
     if _is_gguf_sidecar_model(model_name, active_sc):
         llama_payload: Dict[str, Any] = {
             "model": model_name,
@@ -13900,10 +14037,16 @@ def _execute_local_ollama_chat(
             llama_payload["max_tokens"] = int(max_tokens)
         if top_p is not None:
             llama_payload["top_p"] = float(top_p)
-        if stop is not None:
-            llama_payload["stop"] = stop
-        if seed is not None:
-            llama_payload["seed"] = int(seed)
+        if safe_stop:
+            llama_payload["stop"] = safe_stop
+        if safe_seed is not None:
+            llama_payload["seed"] = safe_seed
+        if safe_repeat_penalty is not None:
+            llama_payload["repeat_penalty"] = safe_repeat_penalty
+        if safe_min_p is not None:
+            llama_payload["min_p"] = safe_min_p
+        if safe_top_k is not None:
+            llama_payload["top_k"] = safe_top_k
         if presence_penalty is not None:
             llama_payload["presence_penalty"] = float(presence_penalty)
         if frequency_penalty is not None:
@@ -13974,10 +14117,16 @@ def _execute_local_ollama_chat(
         options["num_predict"] = int(max_tokens)
     if top_p is not None:
         options["top_p"] = float(top_p)
-    if stop is not None:
-        options["stop"] = stop
-    if seed is not None:
-        options["seed"] = int(seed)
+    if safe_stop:
+        options["stop"] = safe_stop
+    if safe_seed is not None:
+        options["seed"] = safe_seed
+    if safe_repeat_penalty is not None:
+        options["repeat_penalty"] = safe_repeat_penalty
+    if safe_min_p is not None:
+        options["min_p"] = safe_min_p
+    if safe_top_k is not None:
+        options["top_k"] = safe_top_k
     if presence_penalty is not None:
         options["presence_penalty"] = float(presence_penalty)
     if frequency_penalty is not None:
@@ -14486,6 +14635,11 @@ def _execute_local_with_failover(
     virtual_route: bool = True,
     metrics_out: Optional[Dict[str, Any]] = None,
     response_format: Optional[Dict[str, Any]] = None,
+    repeat_penalty: Optional[float] = None,
+    min_p: Optional[float] = None,
+    top_k: Optional[int] = None,
+    seed: Optional[int] = None,
+    stop: Optional[List[str]] = None,
 ) -> Tuple[bool, str, str]:
     """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
     if isinstance(metrics_out, dict):
@@ -14503,6 +14657,11 @@ def _execute_local_with_failover(
         abort_fn=abort_fn,
         metrics_out=metrics_out,
         response_format=response_format,
+        repeat_penalty=repeat_penalty,
+        min_p=min_p,
+        top_k=top_k,
+        seed=seed,
+        stop=stop,
     )
     if ok:
         return True, res, primary_model
@@ -14560,6 +14719,11 @@ def _execute_local_with_failover(
                 abort_fn=abort_fn,
                 metrics_out=metrics_out,
                 response_format=response_format,
+                repeat_penalty=repeat_penalty,
+                min_p=min_p,
+                top_k=top_k,
+                seed=seed,
+                stop=stop,
             )
             if ok_fb:
                 label = (
@@ -27598,6 +27762,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         top_p_val = inf_params["top_p"]
         max_tokens_override = inf_params["max_tokens"]
         num_ctx_override = inf_params["num_ctx"]
+        repeat_penalty_override = inf_params["repeat_penalty"]
+        min_p_override = inf_params["min_p"]
+        top_k_override = inf_params["top_k"]
+        seed_override = inf_params["seed"]
+        stop_override = inf_params["stop"]
         custom_sys_prompt = inf_params["custom_system_prompt"]
         response_format_override = inf_params["response_format"]
 
@@ -27983,6 +28152,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     abort_fn=abort_cb,
                     virtual_route=False,
                     metrics_out=local_metrics,
+                    repeat_penalty=repeat_penalty_override,
+                    min_p=min_p_override,
+                    top_k=top_k_override,
+                    seed=seed_override,
+                    stop=stop_override,
                 )
                 return ok_d, rep_d
             if can_use_cloud and (is_cloud_model(model) or is_virtual):
@@ -28019,6 +28193,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     abort_fn=abort_cb,
                     virtual_route=True,
                     metrics_out=local_metrics,
+                    repeat_penalty=repeat_penalty_override,
+                    min_p=min_p_override,
+                    top_k=top_k_override,
+                    seed=seed_override,
+                    stop=stop_override,
                 )
                 return ok_v, rep_v
             return False, ""
@@ -28223,6 +28402,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 virtual_route=False,
                 metrics_out=local_metrics,
                 response_format=response_format_override,
+                repeat_penalty=repeat_penalty_override,
+                min_p=min_p_override,
+                top_k=top_k_override,
+                seed=seed_override,
+                stop=stop_override,
             )
             if ok_l:
                 reply_text = res_l
@@ -28324,6 +28508,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             virtual_route=True,
                             metrics_out=local_metrics,
                             response_format=response_format_override,
+                            repeat_penalty=repeat_penalty_override,
+                            min_p=min_p_override,
+                            top_k=top_k_override,
+                            seed=seed_override,
+                            stop=stop_override,
                         )
                         if ok_l:
                             reply_text = res_l
@@ -28390,6 +28579,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         virtual_route=True,
                         metrics_out=local_metrics,
                         response_format=response_format_override,
+                        repeat_penalty=repeat_penalty_override,
+                        min_p=min_p_override,
+                        top_k=top_k_override,
+                        seed=seed_override,
+                        stop=stop_override,
                     )
                     actual_model_used = f"{used_fb} (offline fallback)"
                     if ok_l:
@@ -28454,6 +28648,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             virtual_route=True,
                             metrics_out=local_metrics,
                             response_format=response_format_override,
+                            repeat_penalty=repeat_penalty_override,
+                            min_p=min_p_override,
+                            top_k=top_k_override,
+                            seed=seed_override,
+                            stop=stop_override,
                         )
                         actual_model_used = f"{used_fb} (local fallback)"
                         if ok_l:
@@ -28484,6 +28683,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 virtual_route=False,
                 metrics_out=local_metrics,
                 response_format=response_format_override,
+                repeat_penalty=repeat_penalty_override,
+                min_p=min_p_override,
+                top_k=top_k_override,
+                seed=seed_override,
+                stop=stop_override,
             )
             if ok_l:
                 reply_text = res_l
