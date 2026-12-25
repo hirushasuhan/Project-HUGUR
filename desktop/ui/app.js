@@ -5492,11 +5492,20 @@ const DEFAULT_STRUCTURED_OUTPUT_STATE = Object.freeze({
   schema_text: STRUCTURED_OUTPUT_TEMPLATES.entity_extraction,
 });
 
+const VALID_REASONING_EFFORT_LEVELS = Object.freeze(["auto", "off", "low", "medium", "high"]);
+
+function normalizeReasoningEffort(raw) {
+  if (typeof raw !== "string") return "auto";
+  const cleaned = raw.trim().toLowerCase();
+  return VALID_REASONING_EFFORT_LEVELS.includes(cleaned) ? cleaned : "auto";
+}
+
 const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
   temperature: 0.3,
   top_p: 0.9,
   max_tokens: null,
   num_ctx: null,
+  reasoning_effort: "auto",
   custom_system_prompt: "",
   response_format: null,
   structured_output: DEFAULT_STRUCTURED_OUTPUT_STATE,
@@ -5668,6 +5677,8 @@ function normalizeChatInferenceParams(raw) {
     ? src.custom_system_prompt.slice(0, 8000)
     : "";
 
+  const reasoning_effort = normalizeReasoningEffort(src.reasoning_effort);
+
   const structured_output = normalizeStructuredOutputState(
     src.structured_output,
     src.response_format
@@ -5679,6 +5690,7 @@ function normalizeChatInferenceParams(raw) {
     top_p,
     max_tokens,
     num_ctx,
+    reasoning_effort,
     custom_system_prompt,
     response_format,
     structured_output,
@@ -5692,6 +5704,7 @@ function hasActiveInferenceOverrides(params) {
     Math.abs(p.top_p - DEFAULT_CHAT_INFERENCE_PARAMS.top_p) > 1e-6 ||
     p.max_tokens !== null ||
     p.num_ctx !== null ||
+    p.reasoning_effort !== DEFAULT_CHAT_INFERENCE_PARAMS.reasoning_effort ||
     p.custom_system_prompt.trim().length > 0 ||
     Boolean(p.structured_output && p.structured_output.enabled) ||
     p.response_format !== null
@@ -5818,6 +5831,20 @@ function syncParamsInspectorFromSession(session) {
       ctxSelect.appendChild(opt);
     }
     ctxSelect.value = valStr;
+  }
+
+  const reasoningGroup = document.getElementById("chat-param-reasoning-effort");
+  if (reasoningGroup) {
+    const reasoningBtns = Array.from(reasoningGroup.querySelectorAll("[data-reasoning-effort]"));
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed(reasoningBtns, (btn) => btn.dataset.reasoningEffort === p.reasoning_effort);
+    } else {
+      for (const btn of reasoningBtns) {
+        const isActive = btn.dataset.reasoningEffort === p.reasoning_effort;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      }
+    }
   }
 
   const so = p.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE;
@@ -6051,6 +6078,26 @@ function initChatParamsInspector() {
     const raw = (ctxSelect.value || "").trim();
     persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
   });
+
+  const reasoningGroup = document.getElementById("chat-param-reasoning-effort");
+  if (reasoningGroup) {
+    const reasoningBtns = Array.from(reasoningGroup.querySelectorAll("[data-reasoning-effort]"));
+    for (const btn of reasoningBtns) {
+      btn.addEventListener("click", () => {
+        const level = normalizeReasoningEffort(btn.dataset.reasoningEffort);
+        const merged = persistActiveSessionInferenceParams({ reasoning_effort: level });
+        if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+          AriaTabController.syncAriaPressed(reasoningBtns, (el) => el.dataset.reasoningEffort === merged.reasoning_effort);
+        } else {
+          for (const el of reasoningBtns) {
+            const isActive = el.dataset.reasoningEffort === merged.reasoning_effort;
+            el.classList.toggle("active", isActive);
+            el.setAttribute("aria-pressed", isActive ? "true" : "false");
+          }
+        }
+      });
+    }
+  }
 
   const soToggle = document.getElementById("chat-param-structured-toggle");
   const btnModeSchema = document.getElementById("btn-structured-mode-schema");
@@ -7365,6 +7412,7 @@ async function openPresetEditorDrawer(preset = null, options = {}) {
   const tempInput = document.getElementById("preset-field-temperature");
   const topPInput = document.getElementById("preset-field-top-p");
   const maxTokInput = document.getElementById("preset-field-max-tokens");
+  const reasoningSelect = document.getElementById("preset-field-reasoning-effort");
   const delBtn = document.getElementById("btn-preset-delete");
   const dupBtn = document.getElementById("btn-preset-duplicate");
 
@@ -7376,6 +7424,7 @@ async function openPresetEditorDrawer(preset = null, options = {}) {
   if (tempInput) tempInput.value = data.temperature !== undefined && data.temperature !== null ? String(data.temperature) : "0.3";
   if (topPInput) topPInput.value = data.top_p !== undefined && data.top_p !== null ? String(data.top_p) : "0.9";
   if (maxTokInput) maxTokInput.value = data.max_tokens !== undefined && data.max_tokens !== null ? String(data.max_tokens) : "";
+  if (reasoningSelect) reasoningSelect.value = normalizeReasoningEffort(data.reasoning_effort);
   if (delBtn) delBtn.classList.toggle("hidden", !isEdit);
   if (dupBtn) dupBtn.classList.toggle("hidden", !isEdit);
 
@@ -7436,6 +7485,7 @@ function collectPresetFormPayload() {
   const rawTemp = document.getElementById("preset-field-temperature")?.value;
   const rawTopP = document.getElementById("preset-field-top-p")?.value;
   const rawMaxTok = (document.getElementById("preset-field-max-tokens")?.value || "").trim();
+  const reasoning_effort = normalizeReasoningEffort(document.getElementById("preset-field-reasoning-effort")?.value);
   const source_agency_id = (document.getElementById("preset-field-source-agency-id")?.value || "").trim();
 
   const collection_ids = Array.from(
@@ -7453,6 +7503,7 @@ function collectPresetFormPayload() {
     temperature: rawTemp !== "" && rawTemp !== undefined ? Number(rawTemp) : 0.3,
     top_p: rawTopP !== "" && rawTopP !== undefined ? Number(rawTopP) : 0.9,
     max_tokens: rawMaxTok !== "" ? Number(rawMaxTok) : null,
+    reasoning_effort,
     collection_ids,
     mcp_server_names,
     source_agency_id,
@@ -12996,7 +13047,7 @@ function getEffectiveFolderDefaults(folderId, folders) {
   const baseDefaults =
     typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object"
       ? { ...DEFAULT_CHAT_INFERENCE_PARAMS }
-      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, custom_system_prompt: "" };
+      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, reasoning_effort: "auto", custom_system_prompt: "" };
   const byId = new Map(list.filter((f) => f && f.id).map((f) => [f.id, f]));
   const chain = [];
   const visited = new Set();
@@ -13026,6 +13077,9 @@ function getEffectiveFolderDefaults(folderId, folders) {
       if (norm.num_ctx !== null) {
         mergedParams.num_ctx = norm.num_ctx;
       }
+      if (typeof norm.reasoning_effort === "string" && norm.reasoning_effort !== "auto") {
+        mergedParams.reasoning_effort = norm.reasoning_effort;
+      }
       if (typeof norm.custom_system_prompt === "string" && norm.custom_system_prompt.trim().length > 0) {
         mergedParams.custom_system_prompt = norm.custom_system_prompt;
       }
@@ -13047,7 +13101,7 @@ function resolveSessionInferenceParams(session, folders) {
   const baseDefaults =
     typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object"
       ? DEFAULT_CHAT_INFERENCE_PARAMS
-      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, custom_system_prompt: "" };
+      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, reasoning_effort: "auto", custom_system_prompt: "" };
   const normalize =
     typeof normalizeChatInferenceParams === "function"
       ? normalizeChatInferenceParams
@@ -13603,7 +13657,7 @@ function syncFolderSettingsFormFromParams(params) {
   const p =
     typeof normalizeChatInferenceParams === "function"
       ? normalizeChatInferenceParams(params)
-      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, custom_system_prompt: "" };
+      : { temperature: 0.3, top_p: 0.9, max_tokens: null, num_ctx: null, reasoning_effort: "auto", custom_system_prompt: "" };
   const sysEl = document.getElementById("folder-settings-system-prompt");
   const tempEl = document.getElementById("folder-settings-temperature");
   const tempValEl = document.getElementById("folder-settings-temperature-val");
@@ -13612,6 +13666,7 @@ function syncFolderSettingsFormFromParams(params) {
   const maxTokEl = document.getElementById("folder-settings-max-tokens");
   const maxTokAutoBtn = document.getElementById("btn-folder-settings-max-tokens-auto");
   const ctxEl = document.getElementById("folder-settings-num-ctx");
+  const reasoningGroup = document.getElementById("folder-settings-reasoning-effort");
 
   if (sysEl) sysEl.value = p.custom_system_prompt || "";
   if (tempEl) tempEl.value = p.temperature.toFixed(2);
@@ -13621,6 +13676,17 @@ function syncFolderSettingsFormFromParams(params) {
   if (maxTokEl) maxTokEl.value = p.max_tokens !== null ? String(p.max_tokens) : "";
   if (maxTokAutoBtn) maxTokAutoBtn.classList.toggle("active", p.max_tokens === null);
   if (ctxEl) ctxEl.value = p.num_ctx !== null ? String(p.num_ctx) : "";
+  if (reasoningGroup) {
+    const level = typeof normalizeReasoningEffort === "function"
+      ? normalizeReasoningEffort(p.reasoning_effort)
+      : (p.reasoning_effort || "auto");
+    const btns = Array.from(reasoningGroup.querySelectorAll("[data-reasoning-effort]"));
+    for (const btn of btns) {
+      const isActive = btn.dataset.reasoningEffort === level;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+    }
+  }
 }
 
 let folderSettingsReturnFolderId = null;
@@ -13714,6 +13780,8 @@ async function saveFolderSettingsFromDrawer() {
   const topPEl = document.getElementById("folder-settings-top-p");
   const maxTokEl = document.getElementById("folder-settings-max-tokens");
   const ctxEl = document.getElementById("folder-settings-num-ctx");
+  const reasoningGroup = document.getElementById("folder-settings-reasoning-effort");
+  const activeReasoningBtn = reasoningGroup ? reasoningGroup.querySelector("[data-reasoning-effort].active") : null;
   const ragListEl = document.getElementById("folder-settings-rag-list");
 
   const nextName = (nameEl?.value || "").trim().slice(0, 80);
@@ -13727,6 +13795,7 @@ async function saveFolderSettingsFromDrawer() {
     top_p: topPEl ? Number(topPEl.value) : 0.9,
     max_tokens: maxTokEl && maxTokEl.value.trim() ? parseInt(maxTokEl.value, 10) : null,
     num_ctx: ctxEl && ctxEl.value ? parseInt(ctxEl.value, 10) : null,
+    reasoning_effort: activeReasoningBtn ? activeReasoningBtn.dataset.reasoningEffort : "auto",
   };
   const normalized =
     typeof normalizeChatInferenceParams === "function"
@@ -13791,6 +13860,23 @@ function initFolderSettingsDrawer() {
     if (maxTokEl) maxTokEl.value = "";
     maxTokAutoBtn.classList.add("active");
   });
+
+  const folderReasoningGroup = document.getElementById("folder-settings-reasoning-effort");
+  if (folderReasoningGroup) {
+    const folderReasoningBtns = Array.from(folderReasoningGroup.querySelectorAll("[data-reasoning-effort]"));
+    for (const btn of folderReasoningBtns) {
+      btn.addEventListener("click", () => {
+        const chosen = typeof normalizeReasoningEffort === "function"
+          ? normalizeReasoningEffort(btn.dataset.reasoningEffort)
+          : (btn.dataset.reasoningEffort || "auto");
+        for (const el of folderReasoningBtns) {
+          const isActive = el.dataset.reasoningEffort === chosen;
+          el.classList.toggle("active", isActive);
+          el.setAttribute("aria-pressed", isActive ? "true" : "false");
+        }
+      });
+    }
+  }
 
   drawer.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
@@ -16235,6 +16321,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       top_p: activeInfParams.top_p,
       max_tokens: activeInfParams.max_tokens,
       num_ctx: activeInfParams.num_ctx,
+      reasoning_effort: activeInfParams.reasoning_effort,
       custom_system_prompt: activeInfParams.custom_system_prompt,
       response_format: activeInfParams.response_format,
       collection_ids: [...activeRagCollectionIds],
@@ -16245,7 +16332,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       if (presetObj) {
         const defaultParams = typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object" && DEFAULT_CHAT_INFERENCE_PARAMS
           ? DEFAULT_CHAT_INFERENCE_PARAMS
-          : { temperature: 0.3, top_p: 0.9, max_tokens: null };
+          : { temperature: 0.3, top_p: 0.9, max_tokens: null, reasoning_effort: "auto" };
         if (payload.temperature === defaultParams.temperature && presetObj.temperature !== undefined && presetObj.temperature !== null) {
           payload.temperature = presetObj.temperature;
         }
@@ -16254,6 +16341,12 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
         }
         if ((payload.max_tokens === null || payload.max_tokens === undefined) && presetObj.max_tokens !== undefined && presetObj.max_tokens !== null) {
           payload.max_tokens = presetObj.max_tokens;
+        }
+        if (payload.reasoning_effort === defaultParams.reasoning_effort && typeof presetObj.reasoning_effort === "string") {
+          const presetEffort = normalizeReasoningEffort(presetObj.reasoning_effort);
+          if (presetEffort !== "auto") {
+            payload.reasoning_effort = presetEffort;
+          }
         }
       }
     }
