@@ -9,10 +9,12 @@ and Updater Manifest Consumption (tools/update_installed_desktop_pai.py).
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -26,6 +28,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from packaging.build_launcher import CompilerNotFoundError  # noqa: E402
+from packaging.build_portable_zip import (  # noqa: E402
+    FIXED_ZIP_DATETIME,
+    create_deterministic_zip,
+)
 from tools import package_release as pkg_mod  # noqa: E402
 from tools import update_installed_desktop_pai as upd_mod  # noqa: E402
 from tools import verify_release_archive as ver_mod  # noqa: E402
@@ -691,6 +697,223 @@ class TestUpdaterManifestLoading(unittest.TestCase):
             self.assertEqual(
                 upd_mod._load_research_data_files(empty_repo),
                 upd_mod._FALLBACK_RESEARCH_DATA_FILES,
+            )
+
+
+class TestReleaseZipDeterminism(unittest.TestCase):
+    def test_create_deterministic_zip_sidecar_toggle_and_create_system(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            _write_bytes(src / "b" / "note.txt", b"hello\n")
+            _write_bytes(src / "a" / "run.exe", b"MZ-bin")
+
+            zip_default = root / "out_default.zip"
+            _, digest_default, count_default = create_deterministic_zip(
+                src, zip_default
+            )
+            self.assertEqual(count_default, 2)
+            self.assertTrue(zip_default.with_suffix(".zip.sha256").is_file())
+
+            zip_no_sidecar = root / "out_no_sidecar.zip"
+            _, digest_no_sidecar, count_no_sidecar = create_deterministic_zip(
+                src, zip_no_sidecar, write_checksum_file=False
+            )
+            self.assertEqual(count_no_sidecar, 2)
+            self.assertFalse(zip_no_sidecar.with_suffix(".zip.sha256").exists())
+            self.assertEqual(digest_default, digest_no_sidecar)
+            self.assertEqual(zip_default.read_bytes(), zip_no_sidecar.read_bytes())
+
+            with zipfile.ZipFile(zip_no_sidecar, "r") as zf:
+                infos = zf.infolist()
+                self.assertEqual(
+                    [info.filename for info in infos], ["a/run.exe", "b/note.txt"]
+                )
+                for info in infos:
+                    self.assertEqual(info.date_time, FIXED_ZIP_DATETIME)
+                    self.assertEqual(info.create_system, 3)
+
+    def test_make_zip_is_deterministic_across_mtime_shifts_and_skips_sidecar(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "staging"
+            files = {
+                "z_dir/readme.txt": b"readme",
+                "a_dir/tool.exe": b"MZ-tool",
+                "a_dir/install.bat": b"@echo off\r\n",
+                "m_dir/script.sh": b"#!/bin/sh\n",
+                "manifest.json": b'{"format": 1}\n',
+            }
+            for rel, payload in files.items():
+                _write_bytes(src / rel, payload)
+
+            zip_a = root / "release_a.zip"
+            pkg_mod.make_zip(src, zip_a)
+
+            # Shift mtimes across all files to simulate a rebuild at a later time
+            shifted_ts = 1_800_000_123
+            for idx, rel in enumerate(sorted(files)):
+                ts = shifted_ts + idx * 17
+                os.utime(src / rel, (ts, ts))
+
+            zip_b = root / "release_b.zip"
+            pkg_mod.make_zip(src, zip_b)
+
+            self.assertEqual(pkg_mod.sha256_file(zip_a), pkg_mod.sha256_file(zip_b))
+            self.assertEqual(zip_a.read_bytes(), zip_b.read_bytes())
+            self.assertFalse(zip_a.with_suffix(".zip.sha256").exists())
+            self.assertFalse(zip_b.with_suffix(".zip.sha256").exists())
+
+            with zipfile.ZipFile(zip_a, "r") as zf:
+                infos = zf.infolist()
+                names = [info.filename for info in infos]
+                self.assertEqual(names, sorted(names))
+                for info in infos:
+                    self.assertEqual(info.date_time, FIXED_ZIP_DATETIME)
+                    self.assertEqual(info.create_system, 3)
+                    self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+                    expected_mode = (
+                        0o755
+                        if info.filename.endswith((".exe", ".bat", ".sh"))
+                        else 0o644
+                    )
+                    self.assertEqual(info.external_attr, expected_mode << 16)
+
+    def test_package_release_uses_utc_release_date_and_no_sidecar_checksums(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_repo = root / "repo"
+            out_dir = root / "dist"
+            _create_fake_repo(fake_repo)
+
+            utc_struct = time.struct_time((2026, 3, 15, 0, 5, 0, 6, 74, 0))
+            local_struct = time.struct_time((2026, 3, 14, 17, 5, 0, 5, 73, 0))
+
+            with (
+                patch(
+                    "packaging.build_launcher.build_launcher",
+                    side_effect=_fake_build_launcher,
+                ),
+                patch("tools.package_release.time.gmtime", return_value=utc_struct),
+                patch(
+                    "tools.package_release.time.localtime", return_value=local_struct
+                ),
+            ):
+                pkg_mod.package_release("1.5.2", "stable", out_dir, repo_root=fake_repo)
+
+            outer_manifest = json.loads(
+                (out_dir / "manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(outer_manifest["release_date"], "2026-03-15")
+            self.assertEqual(list(out_dir.glob("*.sha256")), [])
+
+            for zip_name in (
+                "pai-payload-1.5.2-win-x64.zip",
+                "pai-desktop-1.5.2-win-x64.zip",
+            ):
+                with zipfile.ZipFile(out_dir / zip_name, "r") as zf:
+                    for info in zf.infolist():
+                        self.assertEqual(info.date_time, FIXED_ZIP_DATETIME)
+                        self.assertEqual(info.create_system, 3)
+
+    def test_finalize_signed_release_is_deterministic_across_clock_times(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fake_repo = root / "repo"
+            unsigned_dir = root / "unsigned"
+            signed_dir_1 = root / "signed_1"
+            signed_dir_2 = root / "signed_2"
+            _create_fake_repo(fake_repo)
+
+            key = Ed25519PrivateKey.generate()
+            raw_key = key.private_bytes(
+                serialization.Encoding.Raw,
+                serialization.PrivateFormat.Raw,
+                serialization.NoEncryption(),
+            )
+            public = key.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw
+            )
+            key_path = root / "test-key"
+            key_path.write_bytes(raw_key)
+            trust_path = fake_repo / "research" / "trust.json"
+            trust = json.loads(trust_path.read_text(encoding="utf-8"))
+            trust["keys"][0]["public_hex"] = public.hex()
+            trust_path.write_text(json.dumps(trust), encoding="utf-8")
+
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                pkg_mod.package_release(
+                    "1.5.2", "stable", unsigned_dir, repo_root=fake_repo
+                )
+
+            with zipfile.ZipFile(
+                unsigned_dir / "pai-payload-1.5.2-win-x64.zip"
+            ) as archive:
+                inner = archive.read("manifest.json")
+            manifest_path = root / "exact-manifest.json"
+            manifest_path.write_bytes(inner)
+            signature_path = root / "manifest.sig"
+            sign_exact_manifest(manifest_path, key_path, trust_path, signature_path)
+
+            artifact_manifest_path = fake_repo / "packaging" / "release_artifacts.json"
+            t1 = time.struct_time((2026, 4, 1, 10, 0, 0, 2, 91, 0))
+            t2 = time.struct_time((2026, 4, 2, 23, 59, 58, 3, 92, 0))
+
+            with patch("time.localtime", return_value=t1):
+                finalize_signed_release(
+                    "1.5.2",
+                    unsigned_dir,
+                    signature_path,
+                    signed_dir_1,
+                    trust_json_path=trust_path,
+                    artifact_manifest_path=artifact_manifest_path,
+                )
+            with patch("time.localtime", return_value=t2):
+                finalize_signed_release(
+                    "1.5.2",
+                    unsigned_dir,
+                    signature_path,
+                    signed_dir_2,
+                    trust_json_path=trust_path,
+                    artifact_manifest_path=artifact_manifest_path,
+                )
+
+            for zip_name in (
+                "pai-payload-1.5.2-win-x64.zip",
+                "pai-desktop-1.5.2-win-x64.zip",
+            ):
+                z1 = signed_dir_1 / zip_name
+                z2 = signed_dir_2 / zip_name
+                self.assertEqual(pkg_mod.sha256_file(z1), pkg_mod.sha256_file(z2))
+                self.assertEqual(z1.read_bytes(), z2.read_bytes())
+
+                with zipfile.ZipFile(z1, "r") as zf:
+                    sig_info = zf.getinfo("manifest.sig")
+                    self.assertEqual(sig_info.date_time, FIXED_ZIP_DATETIME)
+                    self.assertEqual(sig_info.create_system, 3)
+                    self.assertEqual(sig_info.compress_type, zipfile.ZIP_DEFLATED)
+                    self.assertEqual(sig_info.external_attr, 0o644 << 16)
+
+            self.assertEqual(
+                (signed_dir_1 / "manifest.json").read_bytes(),
+                (signed_dir_2 / "manifest.json").read_bytes(),
+            )
+            self.assertEqual(
+                (signed_dir_1 / "SHA256SUMS.txt").read_bytes(),
+                (signed_dir_2 / "SHA256SUMS.txt").read_bytes(),
+            )
+            self.assertEqual(
+                ver_mod.verify_release_archives(
+                    "1.5.2",
+                    signed_dir_1,
+                    artifact_manifest_path,
+                    require_signed=True,
+                    trust_json_path=trust_path,
+                ),
+                [],
             )
 
 

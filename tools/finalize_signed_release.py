@@ -14,6 +14,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from packaging.build_portable_zip import FIXED_ZIP_DATETIME  # noqa: E402
 from research.ed25519_ref import verify  # noqa: E402
 from tools.package_release import sha256_file  # noqa: E402
 from tools.verify_release_archive import verify_release_archives  # noqa: E402
@@ -72,8 +73,14 @@ def finalize_signed_release(
     for name in names:
         destination = output_dir / name
         shutil.copy2(unsigned_dir / name, destination)
-        with zipfile.ZipFile(destination, "a", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("manifest.sig", signature)
+        with zipfile.ZipFile(
+            destination, "a", compression=zipfile.ZIP_DEFLATED, compresslevel=9
+        ) as archive:
+            sig_info = zipfile.ZipInfo("manifest.sig", date_time=FIXED_ZIP_DATETIME)
+            sig_info.compress_type = zipfile.ZIP_DEFLATED
+            sig_info.create_system = 3
+            sig_info.external_attr = 0o644 << 16
+            archive.writestr(sig_info, signature)
         outer["files"][name] = {
             "sha256": sha256_file(destination),
             "size": destination.stat().st_size,
