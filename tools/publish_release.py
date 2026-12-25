@@ -38,6 +38,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 from check_release_version import verify_release_versions  # noqa: E402
 from check_secrets import audit_repository_secrets  # noqa: E402
+from check_trust_root import verify_trust_root  # noqa: E402
 
 SEMVER_REGEX = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
@@ -45,14 +46,20 @@ SEMVER_REGEX = re.compile(
 
 
 def run_cmd(
-    cmd: list[str], cwd: Path = REPO_ROOT, check: bool = True
+    cmd: list[str],
+    cwd: Path = REPO_ROOT,
+    check: bool = True,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         cmd,
         cwd=str(cwd),
         check=check,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         capture_output=True,
+        input=input_text,
     )
 
 
@@ -106,11 +113,68 @@ def check_secret_hygiene(repo_root: Path = REPO_ROOT) -> None:
         sys.exit(f"Error: Secret scan (tools/check_secrets.py) failed:\n{details}")
 
 
+def check_trust_root_parity(repo_root: Path = REPO_ROOT) -> None:
+    passed, report_lines = verify_trust_root(
+        trust_json_path=repo_root / "research" / "trust.json",
+        constitution_path=repo_root / "docs" / "CONSTITUTION.md",
+        repo_root=repo_root,
+    )
+    if not passed:
+        details = "\n".join(report_lines)
+        sys.exit(
+            f"Error: Trust-root check (tools/check_trust_root.py) failed:\n{details}"
+        )
+
+
+def check_pin_consistency(repo_root: Path = REPO_ROOT) -> None:
+    check_pins_script = repo_root / "tools" / "check_pins.py"
+    if not check_pins_script.is_file():
+        sys.exit(
+            f"Error: Pin audit script not found at '{check_pins_script}' (failing closed)."
+        )
+    res = run_cmd(
+        [sys.executable, str(check_pins_script)],
+        cwd=repo_root,
+        check=False,
+    )
+    if res.returncode != 0:
+        parts = [p for p in (res.stdout.strip(), res.stderr.strip()) if p]
+        details = "\n".join(parts) if parts else f"exit code {res.returncode}"
+        sys.exit(f"Error: Pin audit (tools/check_pins.py) failed:\n{details}")
+
+
+def resolve_release_notes(raw_notes: str, channel: str, clean_ver: str) -> str:
+    notes_text = raw_notes
+    if raw_notes and raw_notes.strip():
+        try:
+            is_file = os.path.isfile(raw_notes)
+        except (OSError, ValueError):
+            is_file = False
+        if is_file:
+            notes_text = Path(raw_notes).read_text(encoding="utf-8")
+
+    if not notes_text or not notes_text.strip():
+        notes_text = (
+            f"### HUGUR AI {channel.capitalize()} Release v{clean_ver}\n\n"
+            f"- Channel: **{channel.upper()}**\n"
+            f"- Built with Tauri 2.0 Rust native architecture & memory-safe reasoning core.\n"
+            f"- ADR-005 compliant cryptographic release manifests.\n"
+            f"- Released: {time.strftime('%Y-%m-%d')}\n"
+        )
+    return notes_text
+
+
+def build_tag_message(release_title: str, notes_text: str) -> str:
+    return f"{release_title.strip()}\n\n{notes_text.strip()}\n"
+
+
 def run_preflight_checks(expected_version: str, repo_root: Path = REPO_ROOT) -> None:
-    """Fail-closed local preflight gate: clean git tree, version alignment, secret scan."""
+    """Fail-closed local preflight gate: clean git tree, version alignment, secret scan, trust root, and pins."""
     check_git_status(repo_root=repo_root)
     check_version_alignment(expected_version, repo_root=repo_root)
     check_secret_hygiene(repo_root=repo_root)
+    check_trust_root_parity(repo_root=repo_root)
+    check_pin_consistency(repo_root=repo_root)
 
 
 def main() -> None:
@@ -177,17 +241,8 @@ def main() -> None:
     tag_name = f"v{clean_ver}"
     release_title = args.title or f"HUGUR Studio v{clean_ver} ({channel.capitalize()})"
 
-    notes_text = args.notes
-    if notes_text and os.path.isfile(notes_text):
-        notes_text = Path(notes_text).read_text(encoding="utf-8")
-    elif not notes_text:
-        notes_text = (
-            f"### HUGUR AI {channel.capitalize()} Release v{clean_ver}\n\n"
-            f"- Channel: **{channel.upper()}**\n"
-            f"- Built with Tauri 2.0 Rust native architecture & memory-safe reasoning core.\n"
-            f"- ADR-005 compliant cryptographic release manifests.\n"
-            f"- Released: {time.strftime('%Y-%m-%d')}\n"
-        )
+    notes_text = resolve_release_notes(args.notes, channel, clean_ver)
+    tag_message = build_tag_message(release_title, notes_text)
 
     print("=" * 68)
     print("🚀 HUGUR AI - Release Publisher")
@@ -208,7 +263,7 @@ def main() -> None:
         print(f"  Would push to:    git push origin {tag_name}")
         print(f"  GitHub Release Workflow will mark prerelease={is_prerelease}")
         print(
-            "\n[OK] Dry run validation passed (clean git tree, version alignment, secret scan)."
+            "\n[OK] Dry run validation passed (clean git tree, version alignment, secret scan, trust root, pins)."
         )
         return
 
@@ -226,7 +281,11 @@ def main() -> None:
 
     # Create annotated git tag
     print(f"📦 Creating local annotated git tag '{tag_name}'...")
-    run_cmd(["git", "tag", "-a", tag_name, "-m", release_title], cwd=repo_root)
+    run_cmd(
+        ["git", "tag", "-a", tag_name, "--cleanup=verbatim", "-F", "-"],
+        cwd=repo_root,
+        input_text=tag_message,
+    )
     print(f"✅ Created tag '{tag_name}'.")
 
     if args.push:
@@ -257,9 +316,16 @@ def main() -> None:
                 f"   https://github.com/hirushasuhan/Project-HUGUR/releases/tag/{tag_name}"
             )
         else:
-            print(f"❌ Error pushing tag: {push_res.stderr.strip()}")
-            print("You can manually push the tag using:")
-            print(f"   git push origin {tag_name}")
+            err_detail = (
+                push_res.stderr.strip()
+                or push_res.stdout.strip()
+                or f"exit code {push_res.returncode}"
+            )
+            sys.exit(
+                f"❌ Error pushing tag '{tag_name}': {err_detail}\n"
+                "You can manually push the tag using:\n"
+                f"   git push origin {tag_name}"
+            )
     else:
         print("\nℹ️ Tag created locally. To publish this release to GitHub, run:")
         print(f"   git push origin {tag_name}")

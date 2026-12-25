@@ -14,8 +14,10 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -79,8 +81,6 @@ def _create_mock_repo(
     (core_bin_dir / "pai-core.exe").write_bytes(b"MZ-DUMMY-PAI-CORE-BIN")
 
     # Shared artifact manifest & fail-closed required desktop/research assets
-    import shutil
-
     (root / "packaging").mkdir(parents=True, exist_ok=True)
     shutil.copy2(
         REPO_ROOT / "packaging" / "release_artifacts.json",
@@ -96,6 +96,7 @@ def _create_mock_repo(
     (bin_dir / "pai_ui_agent.exe").write_bytes(b"MZ-ui-agent")
     for fname in (
         "bridge_server.py",
+        "attachment_vault.py",
         "apply_pending_update.py",
         "desktop_launcher.py",
         "launch_desktop.bat",
@@ -122,7 +123,9 @@ def _create_mock_repo(
         (root / "packaging" / "release_artifacts.json").read_text(encoding="utf-8")
     )
     for fname in manifest["research_data_files"]:
-        (research_dir / fname).write_text(json.dumps({"file": fname}), encoding="utf-8")
+        target = research_dir / fname
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"file": fname}), encoding="utf-8")
     shutil.copy2(REPO_ROOT / "research" / "trust.json", research_dir / "trust.json")
     (root / "docs").mkdir(parents=True, exist_ok=True)
     shutil.copy2(
@@ -130,7 +133,50 @@ def _create_mock_repo(
     )
 
 
-def _init_clean_git_repo(root: Path) -> None:
+def _write_mock_pins(root: Path, core_tree: str, research_tree: str) -> None:
+    """Write consistent pin fixtures for tools/check_pins.py inside a mock repository."""
+    bin_path = root / "core" / "target" / "release" / "pai-core.exe"
+    if bin_path.is_file():
+        binary_sha256 = hashlib.sha256(bin_path.read_bytes()).hexdigest()
+    else:
+        binary_sha256 = hashlib.sha256(b"MZ-DUMMY-PAI-CORE-BIN").hexdigest()
+
+    (root / "packaging").mkdir(parents=True, exist_ok=True)
+    (root / "packaging" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "packaging" / "build_payload.py").write_text(
+        "import hashlib\n"
+        "from pathlib import Path\n\n"
+        f'EXPECTED_CORE_TREE = "{core_tree}"\n'
+        f'EXPECTED_RESEARCH_TREE = "{research_tree}"\n'
+        f'EXPECTED_BINARY_SHA256 = "{binary_sha256}"\n\n'
+        "def sha256_file(path: Path) -> str:\n"
+        "    return hashlib.sha256(Path(path).read_bytes()).hexdigest()\n",
+        encoding="utf-8",
+    )
+
+    (root / "tools").mkdir(parents=True, exist_ok=True)
+    (root / "tools" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "tools" / "check_n_plus_1.py").write_text(
+        f'PINNED_CORE_TREE = "{core_tree}"\n'
+        f'PINNED_RESEARCH_TREE = "{research_tree}"\n'
+        f'PINNED_BINARY_SHA256 = "{binary_sha256}"\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(
+        REPO_ROOT / "tools" / "check_pins.py", root / "tools" / "check_pins.py"
+    )
+
+    (root / "docs").mkdir(parents=True, exist_ok=True)
+    (root / "docs" / "FREEZE_CHECKLIST.md").write_text(
+        "# Mock Freeze Checklist\n\n"
+        f"- `core/` tree ID: `{core_tree}`\n"
+        f"- `research/` tree ID: `{research_tree}`\n"
+        f"- `pai-core.exe` SHA-256: `{binary_sha256}`\n",
+        encoding="utf-8",
+    )
+
+
+def _init_clean_git_repo(root: Path, *, with_pins: bool = True) -> None:
     subprocess.run(["git", "init"], cwd=str(root), check=True, capture_output=True)
     subprocess.run(
         ["git", "config", "user.email", "test@example.com"],
@@ -151,6 +197,31 @@ def _init_clean_git_repo(root: Path) -> None:
         check=True,
         capture_output=True,
     )
+    if with_pins:
+        core_tree = subprocess.run(
+            ["git", "rev-parse", "HEAD:core"],
+            cwd=str(root),
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        research_tree = subprocess.run(
+            ["git", "rev-parse", "HEAD:research"],
+            cwd=str(root),
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        _write_mock_pins(root, core_tree, research_tree)
+        subprocess.run(
+            ["git", "add", "."], cwd=str(root), check=True, capture_output=True
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "add mock release pins"],
+            cwd=str(root),
+            check=True,
+            capture_output=True,
+        )
 
 
 class TestReleaseVersionCheck(unittest.TestCase):
@@ -359,8 +430,8 @@ class TestPackageReleaseGates(unittest.TestCase):
 
 
 class TestPublishReleasePreflight(unittest.TestCase):
-    def _run_publish_dry_run(
-        self, root: Path, version: str
+    def _run_publish(
+        self, root: Path, version: str, *extra_args: str
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
@@ -368,19 +439,50 @@ class TestPublishReleasePreflight(unittest.TestCase):
                 str(TOOLS_DIR / "publish_release.py"),
                 "--version",
                 version,
-                "--dry-run",
                 "--repo-root",
                 str(root),
+                *extra_args,
             ],
             capture_output=True,
             check=False,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+    def _run_publish_dry_run(
+        self, root: Path, version: str
+    ) -> subprocess.CompletedProcess[str]:
+        return self._run_publish(root, version, "--dry-run")
+
+    def _commit_all(self, root: Path, message: str) -> None:
+        subprocess.run(
+            ["git", "add", "-A"], cwd=str(root), check=True, capture_output=True
+        )
+        subprocess.run(
+            ["git", "commit", "-m", message],
+            cwd=str(root),
+            check=True,
+            capture_output=True,
         )
 
     def test_dry_run_passes_on_clean_aligned_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+            self.assertIn("trust root, pins", res.stdout)
+
+    def test_dry_run_passes_without_local_pai_core_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            (root / "core" / "target" / "release" / "pai-core.exe").unlink()
             _init_clean_git_repo(root)
 
             res = self._run_publish_dry_run(root, "1.5.4-beta.1")
@@ -423,6 +525,188 @@ class TestPublishReleasePreflight(unittest.TestCase):
             res = self._run_publish_dry_run(root, "1.5.4-beta.1")
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("secret scan", res.stderr.lower())
+
+    def test_negative_control_trust_root_mismatch_fails_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            (root / "docs" / "CONSTITUTION.md").write_text(
+                "# Tampered Constitution\n", encoding="utf-8"
+            )
+            self._commit_all(root, "tamper constitution")
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("trust-root check", res.stderr.lower())
+
+    def test_negative_control_pin_drift_fails_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            (root / "core" / "drift.rs").write_text("// drifted\n", encoding="utf-8")
+            self._commit_all(root, "drift core tree")
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("pin audit", res.stderr.lower())
+
+    def test_negative_control_missing_check_pins_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            (root / "tools" / "check_pins.py").unlink()
+            self._commit_all(root, "remove check_pins")
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("pin audit script not found", res.stderr.lower())
+
+    def test_tag_persists_multiline_markdown_notes_including_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            notes = "### Highlights\n\n- Hardened preflight\n- Preserved tag notes"
+
+            res = self._run_publish(
+                root,
+                "1.5.4-beta.1",
+                "--title",
+                "HUGUR Studio v1.5.4-beta.1 Custom",
+                "--notes",
+                notes,
+            )
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+
+            tag_body = subprocess.run(
+                ["git", "tag", "-l", "--format=%(contents)", "v1.5.4-beta.1"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout
+            self.assertIn("HUGUR Studio v1.5.4-beta.1 Custom", tag_body)
+            self.assertIn("### Highlights", tag_body)
+            self.assertIn("- Hardened preflight", tag_body)
+            self.assertIn("- Preserved tag notes", tag_body)
+
+    def test_tag_persists_notes_from_markdown_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "repo"
+            root.mkdir()
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+
+            notes_file = tmp_path / "release_notes.md"
+            notes_file.write_text(
+                "## File Release Notes\n\n- Loaded from markdown file\n",
+                encoding="utf-8",
+            )
+
+            res = self._run_publish(root, "1.5.4-beta.1", "--notes", str(notes_file))
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+
+            tag_body = subprocess.run(
+                ["git", "tag", "-l", "--format=%(contents)", "v1.5.4-beta.1"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout
+            self.assertIn("HUGUR Studio v1.5.4-beta.1 (Beta)", tag_body)
+            self.assertIn("## File Release Notes", tag_body)
+            self.assertIn("- Loaded from markdown file", tag_body)
+
+    def test_whitespace_only_notes_falls_back_to_default_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+
+            res = self._run_publish(root, "1.5.4-beta.1", "--notes", "   \n\t  ")
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+
+            tag_body = subprocess.run(
+                ["git", "tag", "-l", "--format=%(contents)", "v1.5.4-beta.1"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout
+            self.assertIn("### HUGUR AI Beta Release v1.5.4-beta.1", tag_body)
+            self.assertIn(
+                "ADR-005 compliant cryptographic release manifests.", tag_body
+            )
+
+    def test_push_succeeds_against_local_bare_remote(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            remote = tmp_path / "origin.git"
+            subprocess.run(
+                ["git", "init", "--bare", str(remote)],
+                check=True,
+                capture_output=True,
+            )
+
+            root = tmp_path / "repo"
+            root.mkdir()
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            subprocess.run(
+                ["git", "remote", "add", "origin", str(remote)],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+            )
+
+            res = self._run_publish(root, "1.5.4-beta.1", "--push")
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+
+            remote_tags = subprocess.run(
+                ["git", "tag", "-l", "v1.5.4-beta.1"],
+                cwd=str(remote),
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+            self.assertIn("v1.5.4-beta.1", remote_tags)
+
+    def test_negative_control_failed_push_exits_nonzero_with_stderr_guidance(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "repo"
+            root.mkdir()
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            missing_remote = tmp_path / "nonexistent-origin.git"
+            subprocess.run(
+                ["git", "remote", "add", "origin", str(missing_remote)],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+            )
+
+            res = self._run_publish(root, "1.5.4-beta.1", "--push")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("error pushing tag", res.stderr.lower())
+            self.assertIn("git push origin v1.5.4-beta.1", res.stderr)
 
 
 class TestWorkflowContracts(unittest.TestCase):
