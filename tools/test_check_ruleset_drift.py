@@ -275,6 +275,252 @@ class TestCheckRulesetDrift(unittest.TestCase):
             "https://api.github.com",
         )
 
+    def test_negative_control_stale_required_status_check_context_fails(self) -> None:
+        live = self._make_matching_live_ruleset()
+        for rule in live["rules"]:
+            if rule["type"] == "required_status_checks":
+                rule["parameters"]["required_status_checks"].append(
+                    {"context": "deleted-stale-job"}
+                )
+
+        drifts = drift.compare_ruleset_against_spec(live, self.spec)
+        self.assertTrue(
+            any("deleted-stale-job" in item for item in drifts),
+            f"Expected stale context drift, got {drifts!r}",
+        )
+
+        result = drift.audit_rulesets([live], self.spec)
+        self.assertFalse(result.passed)
+        self.assertTrue(any("deleted-stale-job" in item for item in result.drifts))
+
+        proc, summary = self._run_cli([live])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("deleted-stale-job", proc.stdout)
+        self.assertIn("**Status:** FAIL", summary)
+
+    def test_negative_control_missing_non_hardcoded_spec_rule_fails(self) -> None:
+        extended_spec = copy.deepcopy(self.spec)
+        extended_spec["rules"].append({"type": "required_linear_history"})
+
+        live_missing = self._make_matching_live_ruleset()
+        drifts = drift.compare_ruleset_against_spec(live_missing, extended_spec)
+        self.assertIn("missing required rule: 'required_linear_history'", drifts)
+
+        result = drift.audit_rulesets([live_missing], extended_spec)
+        self.assertFalse(result.passed)
+        self.assertIn("missing required rule: 'required_linear_history'", result.drifts)
+
+        # Positive control: passes once the new spec rule is present on live.
+        live_present = copy.deepcopy(live_missing)
+        live_present["rules"].append({"type": "required_linear_history"})
+        self.assertEqual(
+            drift.compare_ruleset_against_spec(live_present, extended_spec), []
+        )
+        self.assertTrue(drift.audit_rulesets([live_present], extended_spec).passed)
+
+    def test_fetch_live_rulesets_follows_link_pagination(self) -> None:
+        requested_urls: list[str] = []
+
+        def fake_urlopen(req: object, timeout: int = 20) -> mock.MagicMock:
+            url = getattr(req, "full_url")
+            requested_urls.append(url)
+            resp = mock.MagicMock()
+            resp.__enter__.return_value = resp
+            if (
+                "rulesets?includes_parents=false&per_page=100" in url
+                and "page=2" not in url
+            ):
+                resp.read.return_value = json.dumps(
+                    [
+                        {"id": 101, "target": "branch", "name": "ruleset-page-1"},
+                        {"id": 102, "target": "tag", "name": "tag-ruleset-ignored"},
+                    ]
+                ).encode("utf-8")
+                resp.headers = {
+                    "Link": (
+                        '<https://api.github.com/repos/o/r/rulesets?includes_parents=false&per_page=100&page=2>; rel="next", '
+                        '<https://api.github.com/repos/o/r/rulesets?includes_parents=false&per_page=100&page=2>; rel="last"'
+                    )
+                }
+            elif "page=2" in url:
+                resp.read.return_value = json.dumps(
+                    [{"id": 202, "target": "branch", "name": "ruleset-page-2"}]
+                ).encode("utf-8")
+                resp.headers = {
+                    "Link": '<https://api.github.com/repos/o/r/rulesets?includes_parents=false&per_page=100&page=1>; rel="prev"'
+                }
+            elif url.endswith("/rulesets/101"):
+                resp.read.return_value = json.dumps(
+                    {"id": 101, "target": "branch", "name": "ruleset-page-1"}
+                ).encode("utf-8")
+                resp.headers = {}
+            elif url.endswith("/rulesets/202"):
+                resp.read.return_value = json.dumps(
+                    {"id": 202, "target": "branch", "name": "ruleset-page-2"}
+                ).encode("utf-8")
+                resp.headers = {}
+            else:
+                raise AssertionError(f"Unexpected URL requested: {url}")
+            return resp
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            rulesets = drift.fetch_live_rulesets("o/r", token="tok")
+
+        self.assertEqual([r["id"] for r in rulesets], [101, 202])
+        self.assertTrue(
+            requested_urls[0].endswith("/rulesets?includes_parents=false&per_page=100")
+        )
+        self.assertIn(
+            "https://api.github.com/repos/o/r/rulesets?includes_parents=false&per_page=100&page=2",
+            requested_urls,
+        )
+
+    def test_fetch_live_rulesets_rejects_untrusted_pagination_link(self) -> None:
+        for bad_next in (
+            "https://evil.example.com/repos/o/r/rulesets?page=2",
+            "http://api.github.com/repos/o/r/rulesets?page=2",
+            "https://user:pass@api.github.com/repos/o/r/rulesets?page=2",
+        ):
+            with self.subTest(bad_next=bad_next):
+                requested_urls: list[str] = []
+
+                def fake_urlopen(
+                    req: object, timeout: int = 20, next_url: str = bad_next
+                ) -> mock.MagicMock:
+                    requested_urls.append(getattr(req, "full_url"))
+                    resp = mock.MagicMock()
+                    resp.__enter__.return_value = resp
+                    resp.read.return_value = b"[]"
+                    resp.headers = {"Link": f'<{next_url}>; rel="next"'}
+                    return resp
+
+                with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                    with self.assertRaises(ValueError):
+                        drift.fetch_live_rulesets("o/r", token="tok")
+                self.assertEqual(len(requested_urls), 1)
+
+    def test_extract_spec_legacy_branches_ignores_symbolic_and_globs(self) -> None:
+        self.assertEqual(
+            drift.extract_spec_legacy_branches(self.spec),
+            ["master", "build-stage"],
+        )
+        custom_spec = {
+            "conditions": {
+                "ref_name": {
+                    "include": [
+                        "~DEFAULT_BRANCH",
+                        "~ALL",
+                        "refs/heads/release/*",
+                        "refs/heads/hotfix-?",
+                        "refs/heads/v[0-9]",
+                        "refs/heads/master",
+                        "refs/heads/build-stage",
+                        "refs/heads/master",
+                    ]
+                }
+            }
+        }
+        self.assertEqual(
+            drift.extract_spec_legacy_branches(custom_spec),
+            ["master", "build-stage"],
+        )
+        self.assertEqual(
+            drift.extract_spec_legacy_branches(
+                {"conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}}}
+            ),
+            ["master"],
+        )
+
+    def test_negative_control_active_legacy_protection_on_build_stage_while_master_clean_fails(
+        self,
+    ) -> None:
+        live = self._make_matching_live_ruleset()
+        result = drift.audit_rulesets(
+            [live],
+            self.spec,
+            legacy_branch_protections={
+                "master": None,
+                "build-stage": {"enforce_admins": {"enabled": False}},
+            },
+        )
+        self.assertFalse(result.passed)
+        self.assertTrue(
+            any("branches/build-stage/protection" in d for d in result.drifts),
+            f"Expected build-stage legacy protection drift, got {result.drifts!r}",
+        )
+        self.assertFalse(
+            any("branches/master/protection" in d for d in result.drifts),
+            f"Did not expect master legacy protection drift, got {result.drifts!r}",
+        )
+
+        # Verify main() defaults to auditing both master and build-stage from spec.
+        queried_branches: list[str] = []
+
+        def fake_legacy(
+            repo: str,
+            token: str,
+            branch: str = "master",
+            api_base: str = drift.DEFAULT_API_BASE,
+            timeout: int = 20,
+        ) -> dict | None:
+            queried_branches.append(branch)
+            if branch == "build-stage":
+                return {"enforce_admins": {"enabled": False}}
+            return None
+
+        with (
+            mock.patch.dict(os.environ, {"RULESET_AUDIT_TOKEN": "tok"}, clear=False),
+            mock.patch.object(drift, "fetch_live_rulesets", return_value=[live]),
+            mock.patch.object(
+                drift, "fetch_legacy_branch_protection", side_effect=fake_legacy
+            ),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as fake_out,
+            mock.patch("sys.stderr", new_callable=io.StringIO) as fake_err,
+        ):
+            rc = drift.main(
+                ["--spec", str(SPEC_PATH), "--repo", "hirushasuhan/Project-HUGUR"]
+            )
+
+        self.assertEqual(queried_branches, ["master", "build-stage"])
+        self.assertEqual(rc, 1)
+        self.assertIn("branches/build-stage/protection", fake_out.getvalue())
+        self.assertIn("branches/build-stage/protection", fake_err.getvalue())
+
+        # Positive control: passes when both master and build-stage have no legacy protection.
+        queried_branches.clear()
+        with (
+            mock.patch.dict(os.environ, {"RULESET_AUDIT_TOKEN": "tok"}, clear=False),
+            mock.patch.object(drift, "fetch_live_rulesets", return_value=[live]),
+            mock.patch.object(
+                drift,
+                "fetch_legacy_branch_protection",
+                side_effect=lambda *a, **kw: (
+                    queried_branches.append(kw["branch"]) or None
+                ),
+            ),
+            mock.patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            rc_clean = drift.main(
+                ["--spec", str(SPEC_PATH), "--repo", "hirushasuhan/Project-HUGUR"]
+            )
+
+        self.assertEqual(queried_branches, ["master", "build-stage"])
+        self.assertEqual(rc_clean, 0)
+
+    def test_ruleset_drift_audit_workflow_has_concurrency_and_multi_branch_audit(
+        self,
+    ) -> None:
+        workflow_path = REPO_ROOT / ".github" / "workflows" / "ruleset-drift-audit.yml"
+        content = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("concurrency:", content)
+        self.assertIn(
+            "group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",
+            content,
+        )
+        self.assertIn("cancel-in-progress: true", content)
+        self.assertIn("--legacy-branch master", content)
+        self.assertIn("--legacy-branch build-stage", content)
+
 
 class TestApplyRuleset(unittest.TestCase):
     @classmethod
