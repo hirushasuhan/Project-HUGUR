@@ -5,7 +5,7 @@
  * - Renders HTML and SVG code blocks inside an isolated <iframe sandbox="allow-scripts">
  *   using srcdoc (never granting allow-same-origin or allow-top-navigation).
  * - Injects a strict local-only Content-Security-Policy meta tag into every srcdoc
- *   payload (reusing the DOMParser + tokenizer sanitization pattern from mcp_app_host.js)
+ *   payload (delegating to the shared HugurCspSanitizer module in desktop/ui/csp_sanitizer.js)
  *   blocking outbound network requests (connect-src 'none', frame-src 'none') and
  *   permitting only inline scripts, inline styles, and data: images.
  * - Bundles sibling css and js/javascript fenced blocks from the same assistant message
@@ -22,304 +22,26 @@
   const STRICT_PREVIEW_CSP =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';";
 
-  function _normalizeCspHeader(cspHeader) {
-    if (typeof cspHeader !== "string") return STRICT_PREVIEW_CSP;
-    if (/[\x00-\x1f\x7f]/.test(cspHeader)) return STRICT_PREVIEW_CSP;
-    const trimmed = cspHeader.trim();
-    if (!trimmed) return STRICT_PREVIEW_CSP;
-    return trimmed;
-  }
-
-  function _decodeHtmlAttrEntities(value) {
-    return String(value || "")
-      .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
-        const code = parseInt(hex, 16);
-        return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-          ? String.fromCodePoint(code)
-          : "";
-      })
-      .replace(/&#([0-9]+);?/g, (_, dec) => {
-        const code = parseInt(dec, 10);
-        return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-          ? String.fromCodePoint(code)
-          : "";
-      })
-      .replace(/&amp;/gi, "&")
-      .replace(/&quot;/gi, '"')
-      .replace(/&apos;|&#39;/gi, "'")
-      .replace(/&lt;/gi, "<")
-      .replace(/&gt;/gi, ">");
-  }
-
-  function _isCspMetaTag(attrSegment) {
-    const s = String(attrSegment || "");
-    const len = s.length;
-    let idx = 0;
-    while (idx < len) {
-      while (idx < len && /[\s/]/.test(s[idx])) idx += 1;
-      if (idx >= len) break;
-      const nameStart = idx;
-      while (idx < len && !/[\s=/>]/.test(s[idx])) idx += 1;
-      const attrName = s.slice(nameStart, idx).toLowerCase();
-      while (idx < len && /\s/.test(s[idx])) idx += 1;
-      let attrVal = "";
-      if (idx < len && s[idx] === "=") {
-        idx += 1;
-        while (idx < len && /\s/.test(s[idx])) idx += 1;
-        if (idx < len && (s[idx] === '"' || s[idx] === "'")) {
-          const quote = s[idx];
-          idx += 1;
-          const valStart = idx;
-          while (idx < len && s[idx] !== quote) idx += 1;
-          attrVal = s.slice(valStart, idx);
-          if (idx < len && s[idx] === quote) idx += 1;
-        } else {
-          const valStart = idx;
-          while (idx < len && !/[\s>]/.test(s[idx])) idx += 1;
-          attrVal = s.slice(valStart, idx);
-        }
-      }
-      if (attrName === "http-equiv") {
-        const decoded = _decodeHtmlAttrEntities(attrVal).trim().toLowerCase();
-        if (
-          decoded === "content-security-policy" ||
-          decoded === "content-security-policy-report-only" ||
-          decoded.includes("content-security-policy")
-        ) {
-          return true;
-        }
-      }
+  function _getCspSanitizer() {
+    if (global.HugurCspSanitizer) {
+      return global.HugurCspSanitizer;
     }
-    return false;
+    if (typeof require === "function") {
+      return require("../csp_sanitizer.js");
+    }
+    throw new Error("HugurCspSanitizer is not loaded");
+  }
+
+  function _normalizeCspHeader(cspHeader) {
+    return _getCspSanitizer().normalizeCspHeader(cspHeader, STRICT_PREVIEW_CSP);
   }
 
   function _injectCspMetaTokenizer(htmlStr, policy) {
-    const len = htmlStr.length;
-    const rawTextTags = new Set([
-      "script",
-      "style",
-      "title",
-      "textarea",
-      "noscript",
-      "xmp",
-      "iframe",
-      "noembed",
-      "noframes",
-    ]);
-    const inertContainerTags = new Set(["template", "svg", "math"]);
-    const removeSpans = [];
-    let inertDepth = 0;
-    let firstHeadEnd = null;
-    let firstHtmlEnd = null;
-    let firstDoctypeEnd = null;
-
-    let i = 0;
-    while (i < len) {
-      const lt = htmlStr.indexOf("<", i);
-      if (lt === -1) break;
-      i = lt;
-
-      if (htmlStr.startsWith("<!--", i)) {
-        if (htmlStr.startsWith("<!-->", i)) {
-          i += 5;
-        } else if (htmlStr.startsWith("<!--->", i)) {
-          i += 6;
-        } else {
-          const endComment = htmlStr.indexOf("-->", i + 4);
-          i = endComment === -1 ? len : endComment + 3;
-        }
-        continue;
-      }
-
-      if (htmlStr[i + 1] === "!" || htmlStr[i + 1] === "?") {
-        const isDoctype = /^<!doctype(?:\s|>)/i.test(htmlStr.slice(i, i + 10));
-        let j = i + 2;
-        let quote = null;
-        while (j < len) {
-          const ch = htmlStr[j];
-          if (quote) {
-            if (ch === quote) quote = null;
-          } else if (ch === '"' || ch === "'") {
-            quote = ch;
-          } else if (ch === ">") {
-            j += 1;
-            break;
-          }
-          j += 1;
-        }
-        if (isDoctype && firstDoctypeEnd === null && j <= len && htmlStr[j - 1] === ">") {
-          firstDoctypeEnd = j;
-        }
-        i = j;
-        continue;
-      }
-
-      if (htmlStr[i + 1] === "/") {
-        const closeMatch = /^<\/([A-Za-z][A-Za-z0-9:-]*)/.exec(htmlStr.slice(i, i + 64));
-        if (closeMatch && inertContainerTags.has(closeMatch[1].toLowerCase()) && inertDepth > 0) {
-          inertDepth -= 1;
-        }
-        const gt = htmlStr.indexOf(">", i + 2);
-        i = gt === -1 ? len : gt + 1;
-        continue;
-      }
-
-      const nameMatch = /^<([A-Za-z][A-Za-z0-9:-]*)/.exec(htmlStr.slice(i, i + 64));
-      if (!nameMatch) {
-        i += 1;
-        continue;
-      }
-      const rawTagName = nameMatch[1];
-      const tagName = rawTagName.toLowerCase();
-      const attrStart = i + 1 + rawTagName.length;
-      if (attrStart < len && !/[\s/>]/.test(htmlStr[attrStart])) {
-        i += 1;
-        continue;
-      }
-
-      let j = attrStart;
-      let quote = null;
-      let foundGt = false;
-      while (j < len) {
-        const ch = htmlStr[j];
-        if (quote) {
-          if (ch === quote) quote = null;
-        } else if (ch === '"' || ch === "'") {
-          quote = ch;
-        } else if (ch === ">") {
-          j += 1;
-          foundGt = true;
-          break;
-        }
-        j += 1;
-      }
-      if (!foundGt) break;
-
-      const selfClosing = htmlStr.slice(attrStart, j - 1).trimEnd().endsWith("/");
-
-      if (rawTextTags.has(tagName)) {
-        i = j;
-        if (!selfClosing) {
-          const closeRe = new RegExp("</" + tagName + "(?:[\\s/>])", "i");
-          const closeMatch = closeRe.exec(htmlStr.slice(i));
-          if (!closeMatch) {
-            i = len;
-          } else {
-            const closeGt = htmlStr.indexOf(">", i + closeMatch.index + 2 + tagName.length);
-            i = closeGt === -1 ? len : closeGt + 1;
-          }
-        }
-        continue;
-      }
-
-      if (inertContainerTags.has(tagName)) {
-        if (!selfClosing) inertDepth += 1;
-        i = j;
-        continue;
-      }
-
-      if (inertDepth > 0) {
-        i = j;
-        continue;
-      }
-
-      if (tagName === "meta") {
-        const attrSegment = htmlStr.slice(attrStart, j - 1);
-        if (_isCspMetaTag(attrSegment)) {
-          removeSpans.push([i, j]);
-        }
-      } else if (tagName === "head" && firstHeadEnd === null) {
-        firstHeadEnd = j;
-      } else if (tagName === "html" && firstHtmlEnd === null) {
-        firstHtmlEnd = j;
-      }
-      i = j;
-    }
-
-    const escaped = policy
-      .replace(/&/g, "&amp;")
-      .replace(/"/g, "&quot;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-    const metaTag = `<meta http-equiv="Content-Security-Policy" content="${escaped}">`;
-
-    let insertPos = 0;
-    let insertText = metaTag;
-    if (firstHeadEnd !== null) {
-      insertPos = firstHeadEnd;
-      insertText = metaTag;
-    } else if (firstHtmlEnd !== null) {
-      insertPos = firstHtmlEnd;
-      insertText = "<head>" + metaTag + "</head>";
-    } else if (firstDoctypeEnd !== null) {
-      insertPos = firstDoctypeEnd;
-      insertText = "<head>" + metaTag + "</head>";
-    }
-
-    const parts = [];
-    let cursor = 0;
-    let inserted = false;
-    for (const [start, end] of removeSpans) {
-      if (start < cursor) continue;
-      if (!inserted && insertPos <= start) {
-        parts.push(htmlStr.slice(cursor, insertPos));
-        parts.push(insertText);
-        parts.push(htmlStr.slice(insertPos, start));
-        inserted = true;
-      } else {
-        parts.push(htmlStr.slice(cursor, start));
-      }
-      cursor = end;
-    }
-    if (!inserted) {
-      parts.push(htmlStr.slice(cursor, insertPos));
-      parts.push(insertText);
-      parts.push(htmlStr.slice(insertPos));
-    } else {
-      parts.push(htmlStr.slice(cursor));
-    }
-    return parts.join("");
+    return _getCspSanitizer().injectCspMetaTokenizer(htmlStr, policy);
   }
 
   function _injectCspMeta(rawHtml, cspHeader) {
-    const htmlStr = String(rawHtml || "");
-    const policy = _normalizeCspHeader(cspHeader);
-
-    if (typeof global.DOMParser === "function") {
-      try {
-        const parser = new global.DOMParser();
-        const doc = parser.parseFromString(htmlStr, "text/html");
-        if (doc && doc.documentElement) {
-          const metas = Array.from(doc.querySelectorAll("meta[http-equiv]"));
-          for (const meta of metas) {
-            const equiv = String(meta.getAttribute("http-equiv") || "").trim().toLowerCase();
-            if (
-              equiv === "content-security-policy" ||
-              equiv === "content-security-policy-report-only" ||
-              equiv.includes("content-security-policy")
-            ) {
-              meta.remove();
-            }
-          }
-          let head = doc.head;
-          if (!head) {
-            head = doc.createElement("head");
-            doc.documentElement.insertBefore(head, doc.documentElement.firstChild);
-          }
-          const hostMeta = doc.createElement("meta");
-          hostMeta.setAttribute("http-equiv", "Content-Security-Policy");
-          hostMeta.setAttribute("content", policy);
-          head.insertBefore(hostMeta, head.firstChild);
-          const doctypePrefix =
-            doc.doctype && doc.doctype.name ? "<!DOCTYPE " + doc.doctype.name + ">\n" : "";
-          return doctypePrefix + doc.documentElement.outerHTML;
-        }
-      } catch (_) {
-        // Fall through to tokenizer
-      }
-    }
-
-    return _injectCspMetaTokenizer(htmlStr, policy);
+    return _getCspSanitizer().injectCspMeta(rawHtml, cspHeader, STRICT_PREVIEW_CSP);
   }
 
   function _isPreviewableLang(lang, code) {
