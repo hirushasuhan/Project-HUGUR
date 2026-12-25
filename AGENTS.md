@@ -116,7 +116,7 @@ python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 ```powershell
 python tools/check_threat_model_sync.py --base origin/master  # Threat-model sync PR gate
 python tools/check_secrets.py                        # Tracked-file secret leak scanner
-python tools/check_release_version.py                # Release version alignment across VERSION, UI, Cargo, Tauri
+python tools/check_release_version.py                # Release version alignment across VERSION, UI VERSION/HTML, Cargo, Tauri
 python tools/publish_release.py --version <ver> --dry-run  # Local pre-release gate (clean git, version alignment, secrets)
 python tools/check_pins.py                           # Core/research tree & binary pin audit
 python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests

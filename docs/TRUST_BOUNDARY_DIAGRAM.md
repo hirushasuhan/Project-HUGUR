@@ -1,6 +1,6 @@
 # Trust Boundary Diagram & Inventory
 
-> **Living Security Architecture Document (synced 2026-12-23)**
+> **Living Security Architecture Document (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, HTTP route, Tauri command, CLI subcommand, IPC channel, network integration, model/cloud provider, MCP server/plugin, automation target, persistent store, or sandbox/updater path is added, modified, or removed, this document and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) **must be updated in the same change**.
 
@@ -271,6 +271,8 @@ At B1, diagnostics export redacts known runtime secrets and prompt fields before
 At B1, client-side nested IndexedDB v2 chat folders (`hugur_chat_db` `folders` store) enforce cycle and 5-level depth bounds, escape folder labels, coordinate `#folder-settings-drawer` through `RightDrawerCoordinator` with focus restoration on close and inline rename, and reparent contents non-destructively on delete while preserving existing chat state and search digests (T138).
 
 At B1, `GET /api/hub/queue?stream=1` (`PAIBridgeHandler._handle_hub_queue_stream` and `HubDownloadManager.subscribe`) enforces a thread-safe concurrent subscriber cap (`_MAX_HUB_QUEUE_SUBSCRIBERS = 8` in `HubDownloadManager` paired with `_MAX_HUB_QUEUE_SSE_CLIENTS = 8` under `_HUB_QUEUE_SSE_LOCK` in `desktop/bridge_server.py`), rejecting excess SSE connections with HTTP `429` JSON outside `_HUB_QUEUE_SSE_LOCK` before writing SSE headers and releasing acquired slots in `finally:` on disconnect or write error while keeping non-streaming `GET /api/hub/queue` JSON requests unaffected (T144).
+
+At B1/B8, `desktop/src-tauri/src/main.rs::resolve_active_version()` derives its fallback version at compile time from `env!("CARGO_PKG_VERSION")` (tied to `desktop/src-tauri/Cargo.toml`) instead of a hardcoded literal, and `tools/check_release_version.py` validates `desktop/ui/index.html` (`#update-status-title`) alongside `VERSION`, `desktop/ui/VERSION`, `desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json` so CI, packaging, and publishing gates fail closed when release version strings drift (T145).
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |
 |---|---|---|---|---|---|---|

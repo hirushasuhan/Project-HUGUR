@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Release Version Drift & Stale Desktop Fallback Version Reporting (`desktop/src-tauri/src/main.rs`, `desktop/ui/index.html`, `tools/check_release_version.py`, B1 / B8)
+
+- **Spoofing:** Stale hardcoded version strings in `desktop/src-tauri/src/main.rs::resolve_active_version()` or `desktop/ui/index.html` (`#update-status-title`) can misreport the active desktop version in `get_engine_status`, the system tray status label, and the initial update banner before runtime update checks complete. Deriving the Rust fallback from `env!("CARGO_PKG_VERSION")` ties it to `desktop/src-tauri/Cargo.toml` at compile time, and `tools/check_release_version.py` guards `#update-status-title` in `desktop/ui/index.html`.
+- **Tampering:** `tools/check_release_version.py` parses `desktop/ui/index.html` with Python's stdlib `HTMLParser`, extracts the `#update-status-title` semantic version through `normalize_version()`, and fails closed (exit code `1`) on missing files, missing/duplicate `#update-status-title` elements, unparseable version text, or mismatched versions across all CI, packaging (`tools/package_release.py`), and publishing (`tools/publish_release.py`) gates.
+- **Repudiation:** Version alignment failures emit per-file diagnostics naming `desktop/ui/index.html` and the expected vs. actual version so release drift is surfaced explicitly in CI and local preflight logs.
+- **Information disclosure:** No new network endpoints, IPC surfaces, or secret-bearing fields are introduced; `env!("CARGO_PKG_VERSION")` exposes only the public crate version already present in `Cargo.toml`.
+- **Denial of service:** Release verification runs offline over local repository files using bounded stdlib parsing without external network or subprocess dependencies.
+- **Elevation of privilege:** No new Tauri commands, capabilities, or runtime privileges are added; `resolve_active_version()` retains its existing install-slot lookup precedence with a compile-time crate version fallback.
+
+Residual: runtime version reporting in `resolve_active_version()` still prefers local install-slot metadata (`releases/current.json` or `VERSION`) when present on disk, and non-HTML documentation or marketing copy outside the five guarded release files is not validated by `tools/check_release_version.py`. Verified by `tools/test_release_gates.py`, `tools/test_release_packaging.py`, and `desktop/src-tauri` Cargo checks.
 
 ## 4. Feature-Change Sync Protocol
 

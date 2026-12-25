@@ -85,7 +85,10 @@ def _create_fake_repo(root: Path) -> None:
     )
 
     # Canonical UI & OpenUI assets
-    _write_bytes(root / "desktop" / "ui" / "index.html", b"<html></html>")
+    _write_bytes(
+        root / "desktop" / "ui" / "index.html",
+        b'<html><body><strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.2)</strong></body></html>',
+    )
     _write_bytes(root / "desktop" / "ui" / "app.js", b"console.log('ok');")
     _write_bytes(root / "desktop" / "ui" / "style.css", b"body {}")
     _write_bytes(root / "desktop" / "ui" / "manifest.json", b'{"name":"HUGUR Studio"}')
