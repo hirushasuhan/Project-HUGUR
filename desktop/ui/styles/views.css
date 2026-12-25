@@ -437,7 +437,7 @@
   .chat-history-item:hover .chat-history-row-buttons,
   .chat-history-item:focus-within .chat-history-row-buttons,
   .chat-history-item.menu-open .chat-history-row-buttons {
-    max-width: 136px;
+    max-width: 164px;
     opacity: 1;
     pointer-events: auto;
   }
@@ -493,6 +493,13 @@
   }
   .btn-pin-session.is-pinned {
     color: var(--text-main);
+  }
+  .btn-regenerate-title-session.is-loading {
+    color: var(--text-main);
+    cursor: wait;
+  }
+  .btn-regenerate-title-session.is-loading svg {
+    animation: title-regen-spin 0.9s linear infinite;
   }
   .btn-delete-session:hover,
   .btn-delete-session:focus-visible {
@@ -1498,6 +1505,7 @@
     text-overflow: ellipsis;
     display: inline-flex;
     align-items: center;
+    gap: 6px;
   }
   .current-chat-title {
     display: inline-block;
@@ -1538,6 +1546,60 @@
     font-size: var(--text-sm);
     font-weight: 600;
     padding: 2px 6px;
+  }
+  .btn-regenerate-chat-title {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    width: var(--target-min-size);
+    height: var(--target-min-size);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    color: var(--text-dim);
+    cursor: pointer;
+    padding: 2px;
+    flex-shrink: 0;
+    transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+  }
+  .btn-regenerate-chat-title:hover {
+    color: var(--text-main);
+    background: var(--bg-surface);
+    border-color: var(--border-subtle);
+  }
+  .btn-regenerate-chat-title:focus-visible {
+    outline: 2px solid var(--border-glow);
+    outline-offset: 1px;
+    color: var(--text-main);
+    background: var(--bg-surface);
+  }
+  .btn-regenerate-chat-title:disabled {
+    opacity: 0.65;
+    cursor: wait;
+  }
+  .btn-regenerate-chat-title.is-loading {
+    color: var(--text-main);
+  }
+  .btn-regenerate-chat-title.is-loading svg {
+    animation: title-regen-spin 0.9s linear infinite;
+  }
+  .title-gen-setting-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+    font-size: var(--text-sm);
+    color: var(--text-main);
+  }
+  @keyframes title-regen-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
   }
   .chat-header-export-wrap {
     position: relative;

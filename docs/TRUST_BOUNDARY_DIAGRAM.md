@@ -1,6 +1,6 @@
 # Trust Boundary Diagram & Inventory
 
-> **Living Security Architecture Document (synced 2026-12-23)**
+> **Living Security Architecture Document (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, HTTP route, Tauri command, CLI subcommand, IPC channel, network integration, model/cloud provider, MCP server/plugin, automation target, persistent store, or sandbox/updater path is added, modified, or removed, this document and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) **must be updated in the same change**.
 
@@ -271,6 +271,8 @@ At B1, diagnostics export redacts known runtime secrets and prompt fields before
 At B1, client-side nested IndexedDB v2 chat folders (`hugur_chat_db` `folders` store) enforce cycle and 5-level depth bounds, escape folder labels, coordinate `#folder-settings-drawer` through `RightDrawerCoordinator` with focus restoration on close and inline rename, and reparent contents non-destructively on delete while preserving existing chat state and search digests (T138).
 
 At B1, `GET /api/hub/queue?stream=1` (`PAIBridgeHandler._handle_hub_queue_stream` and `HubDownloadManager.subscribe`) enforces a thread-safe concurrent subscriber cap (`_MAX_HUB_QUEUE_SUBSCRIBERS = 8` in `HubDownloadManager` paired with `_MAX_HUB_QUEUE_SSE_CLIENTS = 8` under `_HUB_QUEUE_SSE_LOCK` in `desktop/bridge_server.py`), rejecting excess SSE connections with HTTP `429` JSON outside `_HUB_QUEUE_SSE_LOCK` before writing SSE headers and releasing acquired slots in `finally:` on disconnect or write error while keeping non-streaming `GET /api/hub/queue` JSON requests unaffected (T144).
+
+At B1/B2/B5, `POST /api/chat/title` (`PAIBridgeHandler._handle_chat_title`, `_generate_chat_title_with_llm`, `_resolve_title_generation_model`, `ChatJobManager.update_session_title`) enforces per-launch `X-PAI-Token`/`X-HUGUR-Token` auth, `_WORKSPACE_FREE_POLICY`, strict session ID path-traversal validation, fail-closed air-gap checks (`is_internet_enabled()`) that refuse cloud title models offline, local RAM/VRAM `check_runtime_admission` via `_execute_local_ollama_query`, a 15-second hard timeout, prompt code-block/traceback truncation (`_truncate_title_context_message`), single-line 60-character plain-text output sanitization (`_sanitize_generated_title`), and `titleEdited` overwrite protection across flat JSON, WAL delta, and cache persistence (T145).
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |
 |---|---|---|---|---|---|---|

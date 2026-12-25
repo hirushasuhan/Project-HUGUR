@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Background LLM auto-titling prompt/output injection, air-gap bypass, and manual-title overwrite (`POST /api/chat/title`, B1/B2/B5)
+
+- **Spoofing:** `POST /api/chat/title` is gated by existing `B1` loopback `Host`/`Origin` checks, per-launch `X-PAI-Token`/`X-HUGUR-Token` authentication, and `BRIDGE_API_WORKSPACE_POLICIES` (`_WORKSPACE_FREE_POLICY`); session IDs are validated via `_validate_session_id` and `is_relative_to(base)` before reading or persisting session files.
+- **Tampering:** Model output is sanitized by `_sanitize_generated_title` (stripping `<think>` blocks, fenced code, markdown markers, control characters, quotes, prefixes, and newlines and clamping to 60 characters) and rendered via `textContent` / `escapeHtml` in `desktop/ui/app.js`; user-edited titles (`titleEdited: true`) are preserved unless `force: true` is explicitly passed by a manual Regenerate Title click, and client-side monotonic `_titleGenSeq` prevents stale in-flight auto-title responses from overwriting a manual rename.
+- **Repudiation:** Persisted title updates flow through `ChatJobManager.update_session_title` using atomic JSON writes (`_atomic_write_json`) and WAL delta appends with updated UTC timestamps, while errors are logged via `_log.debug` without exposing secrets.
+- **Information disclosure:** `_resolve_title_generation_model` and `_generate_chat_title_with_llm` enforce fail-closed air-gap checks (`is_internet_enabled()`), refusing to route dedicated cloud title models off-device when offline and falling back to local models or a local heuristic title; `_truncate_title_context_message` bounds pasted code blocks and stack traces to 600 characters per message before constructing the title prompt.
+- **Denial of service:** Local title inference runs through `_execute_local_ollama_query` (enforcing `check_runtime_admission` RAM/VRAM limits) with a strict 15-second timeout (`_TITLE_GENERATION_TIMEOUT_S = 15.0`) and `max_tokens=48`, falling back silently to `_build_heuristic_chat_title` on timeout, admission rejection, or offline engines so primary chat streaming and UI responsiveness remain unaffected.
+- **Elevation of privilege:** `POST /api/chat/title` performs title generation and optional session-title persistence only; it executes no tools, shell commands, or workspace file writes outside `sessions_dir`.
+
+Residual: an authenticated local process holding `X-PAI-Token` can invoke `POST /api/chat/title` with `force: true` to overwrite an existing session title or trigger bounded 15-second local model inference (`B1`); when online mode is explicitly enabled by the user and a cloud title model is selected, bounded conversation excerpts are sent to the configured cloud provider (`B2`). Verified by `tests/test_chat_auto_titling.py`.
 
 ## 4. Feature-Change Sync Protocol
 

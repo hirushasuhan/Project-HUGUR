@@ -440,6 +440,9 @@
                 <div class="chat-session-indicator" id="chat-session-indicator">
                   <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
                   <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
+                  <button type="button" id="btn-regenerate-chat-title" class="btn-regenerate-chat-title" title="Regenerate Title" aria-label="Regenerate conversation title">
+                    <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path></svg>
+                  </button>
                 </div>
                 <button type="button" id="btn-toggle-temp-chat" class="btn-toggle-temp-chat" aria-pressed="false" aria-label="Toggle Temporary Chat mode" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
                   <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -577,8 +580,19 @@
                       <!-- Group 4: Session -->
                       <div class="chat-options-section">
                         <div class="chat-options-section-title">Session</div>
+                        <label class="chat-opt-row" id="label-auto-generate-titles" title="Automatically generate concise AI titles for new and saved chats after the first exchange">
+                          <span class="chat-opt-label">Auto-Generate Titles</span>
+                          <input type="checkbox" id="chk-auto-generate-titles" class="chat-opt-checkbox" checked />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <div class="chat-opt-select-row" id="label-chat-title-model" title="Dedicated lightweight model used for background title generation">
+                          <label class="chat-opt-label" for="select-chat-title-model">Title Model</label>
+                          <select id="select-chat-title-model" class="chat-opt-select">
+                            <option value="" selected>Auto (Active Model)</option>
+                          </select>
+                        </div>
                         <button type="button" id="btn-distill-chat-session" class="btn-chat-opt-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
-                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                           <span>Distill Skill</span>
                         </button>
                       </div>
@@ -2632,6 +2646,31 @@
                 <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
                 <span>Save & Apply Settings</span>
               </button>
+            </div>
+          </div>
+
+          <!-- Title Generation Settings Card -->
+          <div class="glass-card mb-4" id="settings-title-generation-card">
+            <h3 class="card-title flex-center-gap mb-3">
+              <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path></svg>
+              <span>Title Generation</span>
+            </h3>
+            <div class="grid-2-cols mb-2">
+              <div class="form-group">
+                <span class="form-label">Auto-Generate Titles</span>
+                <label class="checkbox-container title-gen-setting-toggle">
+                  <input type="checkbox" id="setting-auto-generate-titles" checked />
+                  <span>Automatically generate concise AI titles after the first completed exchange and when saving temporary chats</span>
+                </label>
+                <span class="field-hint">Manually edited titles are never overwritten. Disabling this keeps manual Regenerate Title available.</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="setting-title-generation-model">Title Generation Model</label>
+                <select id="setting-title-generation-model" class="input-text">
+                  <option value="" selected>Auto (Active / Loaded Model)</option>
+                </select>
+                <span class="field-hint">Choose a fast lightweight local model to avoid loading large reasoning models solely for chat titles.</span>
+              </div>
             </div>
           </div>
 

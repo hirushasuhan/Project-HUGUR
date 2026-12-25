@@ -9020,6 +9020,20 @@ function initChatHistory() {
     });
   }
 
+  // Header Regenerate Title button
+  const btnRegenChatTitleHeader = document.getElementById("btn-regenerate-chat-title");
+  if (btnRegenChatTitleHeader && typeof btnRegenChatTitleHeader.addEventListener === "function") {
+    btnRegenChatTitleHeader.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (typeof requestSessionTitleGeneration === "function" && activeSessionId) {
+        requestSessionTitleGeneration(activeSessionId, {
+          force: true,
+          triggerEl: btnRegenChatTitleHeader,
+        });
+      }
+    });
+  }
+
   // Header single-chat export dropdown
   if (typeof btnExportCurrentChat !== "undefined" && typeof chatHeaderExportMenu !== "undefined" && btnExportCurrentChat && chatHeaderExportMenu) {
     btnExportCurrentChat.addEventListener("click", (e) => {
@@ -10400,8 +10414,7 @@ async function promoteTemporaryChatSession() {
     } else if (ses.title === "Temporary Chat") {
       const firstUser = messagesPayload.find((m) => m && m.role === "user" && String(m.text || "").trim());
       if (firstUser) {
-        const cleanT = String(firstUser.text).replace(/^[\/\#\*\-\s]+/, "").trim();
-        ses.title = cleanT.length > 28 ? `${cleanT.slice(0, 28)}...` : (cleanT || "New Conversation");
+        ses.title = buildHeuristicChatTitle(firstUser.text, 60, "New Conversation");
       } else {
         ses.title = "New Conversation";
       }
@@ -10410,6 +10423,9 @@ async function promoteTemporaryChatSession() {
     await saveChatSessions(ses.id, { immediate: true });
     syncTemporaryChatUi(ses);
     renderChatHistorySidebar();
+    if (!ses.titleEdited && isAutoTitleEnabled() && messagesPayload.some((m) => m && m.role === "user" && String(m.text || "").trim())) {
+      Promise.resolve(requestSessionTitleGeneration(ses.id, { force: false })).catch(() => {});
+    }
     if (typeof showToast === "function") {
       showToast("Temporary chat promoted and saved to history.", "success", "Chat Saved");
     }
@@ -11233,11 +11249,7 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
   session.updatedAt = new Date().toISOString();
 
   if (userRecord && !session.titleEdited && (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1)) {
-    let clean = (userRecord.text || "").replace(/^[\/\#\*\-\s]+/, "").trim();
-    if (clean.length > 28) {
-      clean = clean.substring(0, 28) + "...";
-    }
-    session.title = clean || "Conversation";
+    session.title = buildHeuristicChatTitle(userRecord.text || "", 60, "Conversation");
     if (currentChatTitle && session.id === activeSessionId) {
       currentChatTitle.textContent = session.title;
     }
@@ -11247,6 +11259,20 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
     saveChatSessions(session.id);
   }
   renderChatHistorySidebar();
+
+  // Trigger background LLM auto-titling once after the first completed user+assistant exchange
+  const hasUserMsg = session.messages.some((m) => m && m.role === "user" && String(m.text || "").trim());
+  const hasValidAssistantMsg = !isErrorAssistantRecord(assistantRecord) && Boolean(String(assistantRecord?.text || "").trim());
+  if (
+    !session.ephemeral &&
+    !session.titleEdited &&
+    !session._autoTitleRequested &&
+    hasUserMsg &&
+    hasValidAssistantMsg &&
+    isAutoTitleEnabled()
+  ) {
+    Promise.resolve(requestSessionTitleGeneration(session.id, { force: false })).catch(() => {});
+  }
   return storedRecord;
 }
 
@@ -11519,6 +11545,292 @@ function togglePinChatSession(id, e) {
   showToast(session.pinned ? "Conversation pinned" : "Conversation unpinned", "info");
 }
 
+const AUTO_TITLE_ENABLED_KEY = "hugur_auto_title_enabled";
+const TITLE_GENERATION_MODEL_KEY = "hugur_title_model";
+const _titleRegeneratingSessions = new Set();
+
+function isAutoTitleEnabled() {
+  try {
+    return localStorage.getItem(AUTO_TITLE_ENABLED_KEY) !== "false";
+  } catch (_) {
+    return true;
+  }
+}
+
+function setAutoTitleEnabled(enabled) {
+  const val = Boolean(enabled);
+  try {
+    localStorage.setItem(AUTO_TITLE_ENABLED_KEY, val ? "true" : "false");
+  } catch (_) {}
+  const chkPopover = document.getElementById("chk-auto-generate-titles");
+  if (chkPopover && chkPopover.checked !== val) {
+    chkPopover.checked = val;
+  }
+  const chkSettings = document.getElementById("setting-auto-generate-titles");
+  if (chkSettings && chkSettings.checked !== val) {
+    chkSettings.checked = val;
+  }
+}
+
+function getTitleGenerationModel() {
+  try {
+    return String(localStorage.getItem(TITLE_GENERATION_MODEL_KEY) || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+function setTitleGenerationModel(modelName) {
+  const clean = String(modelName || "").trim();
+  try {
+    if (clean) {
+      localStorage.setItem(TITLE_GENERATION_MODEL_KEY, clean);
+    } else {
+      localStorage.removeItem(TITLE_GENERATION_MODEL_KEY);
+    }
+  } catch (_) {}
+  ["select-chat-title-model", "setting-title-generation-model"].forEach((id) => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    if (clean && !Array.from(sel.options || []).some((opt) => opt.value === clean)) {
+      const opt = document.createElement("option");
+      opt.value = clean;
+      opt.textContent = clean;
+      sel.appendChild(opt);
+    }
+    sel.value = clean;
+  });
+}
+
+function populateTitleGenerationModelSelectors(models) {
+  const savedModel = getTitleGenerationModel();
+  const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
+  const localModels = Array.isArray(models) ? models : (typeof availableModels !== "undefined" && Array.isArray(availableModels) ? availableModels : []);
+  const cloudModels = !isOffline && Array.isArray(window.__configuredCloudModels) ? window.__configuredCloudModels : [];
+
+  [
+    { id: "select-chat-title-model", autoLabel: "Auto (Active Model)" },
+    { id: "setting-title-generation-model", autoLabel: "Auto (Active / Loaded Model)" },
+  ].forEach(({ id, autoLabel }) => {
+    const sel = document.getElementById(id);
+    if (!sel) return;
+    sel.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = autoLabel;
+    sel.appendChild(autoOpt);
+
+    const seen = new Set([""]);
+    localModels.forEach((m) => {
+      const name = String(m && typeof m === "object" ? (m.name || "") : (m || "")).trim();
+      if (!name || seen.has(name)) return;
+      seen.add(name);
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      sel.appendChild(opt);
+    });
+
+    cloudModels.forEach((cm) => {
+      const name = String(cm && cm.model_name ? cm.model_name : "").trim();
+      if (!name || seen.has(name)) return;
+      seen.add(name);
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = `${name} (Cloud)`;
+      sel.appendChild(opt);
+    });
+
+    if (savedModel && !seen.has(savedModel)) {
+      const customOpt = document.createElement("option");
+      customOpt.value = savedModel;
+      customOpt.textContent = savedModel;
+      sel.appendChild(customOpt);
+    }
+    sel.value = savedModel;
+  });
+}
+
+function buildHeuristicChatTitle(text, maxLen = 60, fallback = "Conversation") {
+  const raw = String(text || "").trim();
+  if (!raw) return fallback;
+  const boilerplateRe = /^(?:traceback\s*\(most recent call last\):?|file\s+["']|at\s+\S+\s*\(|caused by:|during handling of the above exception|the above exception was the direct cause|[-=]{3,}\s*$)/i;
+  const errorLineRe = /^(?:[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning|Failure|Fault)|Error|Fatal|Panic|AssertionError|TypeError|KeyError|ValueError|RuntimeError)\b/i;
+
+  const prose = raw.replace(/```[\s\S]*?```/g, " ");
+  const rawLines = raw.split(/\r?\n/).map((ln) => ln.trim()).filter((ln) => ln && !ln.startsWith("```"));
+  const startsWithTrace = rawLines.length > 0 && boilerplateRe.test(rawLines[0]);
+  const proseLines = prose.split(/\r?\n/).map((ln) => ln.trim()).filter((ln) => ln && !boilerplateRe.test(ln));
+
+  let candidate = "";
+  if (proseLines.length > 0 && !startsWithTrace) {
+    candidate = proseLines[0];
+    if (candidate.length < 8 && proseLines.length > 1) {
+      candidate = `${candidate} ${proseLines[1]}`;
+    }
+  } else {
+    const errLine = [...rawLines].reverse().find((ln) => errorLineRe.test(ln));
+    if (errLine) {
+      candidate = errLine;
+    } else {
+      const nonBp = rawLines.filter((ln) => !boilerplateRe.test(ln));
+      candidate = nonBp[0] || rawLines[0] || "";
+    }
+  }
+
+  candidate = candidate
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .replace(/^[\/\#\*\-\>\`\s"'\u201c\u201d]+/, "")
+    .replace(/["'`\u201c\u201d]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!candidate) return fallback;
+  if (candidate.length <= maxLen) return candidate;
+  const limit = Math.max(4, maxLen - 3);
+  let cut = candidate.slice(0, limit).trimEnd();
+  const lastSpace = cut.lastIndexOf(" ");
+  if (lastSpace >= Math.max(8, Math.floor(limit / 2))) {
+    cut = cut.slice(0, lastSpace).replace(/[ ,;:-]+$/, "");
+  }
+  return `${cut}...`;
+}
+
+function setSessionTitleRegeneratingState(sessionId, isLoading, triggerEl = null) {
+  if (isLoading) {
+    _titleRegeneratingSessions.add(sessionId);
+  } else {
+    _titleRegeneratingSessions.delete(sessionId);
+  }
+  const headerBtn = document.getElementById("btn-regenerate-chat-title");
+  if (headerBtn && sessionId === activeSessionId) {
+    headerBtn.classList.toggle("is-loading", Boolean(isLoading));
+    headerBtn.disabled = Boolean(isLoading);
+    headerBtn.setAttribute("aria-busy", isLoading ? "true" : "false");
+  }
+  if (triggerEl && triggerEl !== headerBtn && triggerEl.classList) {
+    triggerEl.classList.toggle("is-loading", Boolean(isLoading));
+    triggerEl.disabled = Boolean(isLoading);
+    triggerEl.setAttribute("aria-busy", isLoading ? "true" : "false");
+  }
+  if (typeof chatHistoryList !== "undefined" && chatHistoryList && typeof chatHistoryList.querySelectorAll === "function") {
+    const rows = Array.from(chatHistoryList.querySelectorAll(".chat-history-item"));
+    const matchingRow = rows.find((el) => el.dataset?.sessionId === sessionId);
+    const rowBtn = matchingRow ? matchingRow.querySelector(".btn-regenerate-title-session") : null;
+    if (rowBtn) {
+      rowBtn.classList.toggle("is-loading", Boolean(isLoading));
+      rowBtn.disabled = Boolean(isLoading);
+      rowBtn.setAttribute("aria-busy", isLoading ? "true" : "false");
+    }
+  }
+}
+
+async function requestSessionTitleGeneration(sessionId, options = {}) {
+  const force = Boolean(options && options.force);
+  const triggerEl = options && options.triggerEl ? options.triggerEl : null;
+  const session = chatSessions.find((s) => s.id === sessionId);
+  if (!session) return null;
+
+  if (!force && (!isAutoTitleEnabled() || session.titleEdited || session.ephemeral)) {
+    return null;
+  }
+
+  const rawMsgs = Array.isArray(session.messages) ? session.messages : [];
+  const compactMessages = rawMsgs
+    .filter((m) => m && (m.role === "user" || m.role === "assistant") && String(m.text || m.content || "").trim())
+    .slice(0, 6)
+    .map((m) => ({
+      role: m.role,
+      text: String(m.text || m.content || ""),
+    }));
+
+  if (!compactMessages.some((m) => m.role === "user")) {
+    if (force && typeof showToast === "function") {
+      showToast("Send a message first to generate a title.", "info", "Regenerate Title");
+    }
+    return null;
+  }
+
+  session._titleGenSeq = (session._titleGenSeq || 0) + 1;
+  const reqSeq = session._titleGenSeq;
+  if (!force) {
+    session._autoTitleRequested = true;
+  }
+
+  if (force) {
+    setSessionTitleRegeneratingState(session.id, true, triggerEl);
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/api/chat/title`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: session.id,
+        messages: compactMessages,
+        model: getTitleGenerationModel(),
+        active_model: typeof activeModel !== "undefined" ? String(activeModel || "") : "",
+        force,
+        ephemeral: Boolean(session.ephemeral),
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data || !data.success) {
+      throw new Error((data && data.error) || `HTTP ${res.status}`);
+    }
+
+    const latestSession = chatSessions.find((s) => s.id === sessionId);
+    if (!latestSession) return null;
+    if (latestSession._titleGenSeq !== reqSeq) {
+      return null;
+    }
+    if (!force && (latestSession.titleEdited || data.skipped_edited)) {
+      return null;
+    }
+
+    const nextTitle = String(data.title || "").trim();
+    if (nextTitle) {
+      latestSession.title = nextTitle;
+      if (force) {
+        latestSession.titleEdited = false;
+      }
+      latestSession.updatedAt = new Date().toISOString();
+      if (typeof currentChatTitle !== "undefined" && currentChatTitle && latestSession.id === activeSessionId) {
+        currentChatTitle.textContent = latestSession.title;
+      }
+      if (!latestSession.ephemeral) {
+        saveChatSessions(latestSession.id);
+      }
+      renderChatHistorySidebar();
+      if (force && typeof announceChatHistorySearchStatus === "function") {
+        announceChatHistorySearchStatus(`Conversation title updated to ${latestSession.title}`);
+      }
+    }
+    return data;
+  } catch (err) {
+    const latestSession = chatSessions.find((s) => s.id === sessionId);
+    if (latestSession && latestSession._titleGenSeq === reqSeq && (force || !latestSession.titleEdited)) {
+      const firstUser = compactMessages.find((m) => m.role === "user");
+      if (firstUser && (force || latestSession.title === "New Conversation" || latestSession.title === "Temporary Chat")) {
+        const fallbackTitle = buildHeuristicChatTitle(firstUser.text, 60, "Conversation");
+        latestSession.title = fallbackTitle;
+        if (typeof currentChatTitle !== "undefined" && currentChatTitle && latestSession.id === activeSessionId) {
+          currentChatTitle.textContent = fallbackTitle;
+        }
+        if (!latestSession.ephemeral) {
+          saveChatSessions(latestSession.id);
+        }
+        renderChatHistorySidebar();
+      }
+    }
+    return null;
+  } finally {
+    if (force) {
+      setSessionTitleRegeneratingState(sessionId, false, triggerEl);
+    }
+  }
+}
+
 function renameChatSession(id, rawTitle) {
   const session = chatSessions.find(s => s.id === id);
   if (!session) return false;
@@ -11526,6 +11838,7 @@ function renameChatSession(id, rawTitle) {
   if (!trimmed) return false;
   session.title = trimmed;
   session.titleEdited = true;
+  session._titleGenSeq = (session._titleGenSeq || 0) + 1;
   if (currentChatTitle && session.id === activeSessionId) {
     currentChatTitle.textContent = session.title;
   }
@@ -11617,7 +11930,9 @@ function startHeaderTitleRename() {
   input.setAttribute("aria-label", "Edit current conversation title");
   input.maxLength = 120;
 
+  const btnRegenHeader = document.getElementById("btn-regenerate-chat-title");
   currentChatTitle.classList.add("hidden");
+  if (btnRegenHeader) btnRegenHeader.classList.add("hidden");
   chatSessionIndicator.appendChild(input);
   input.focus();
   input.select();
@@ -11626,6 +11941,7 @@ function startHeaderTitleRename() {
   const cleanup = (restoreFocus = false) => {
     if (input.parentNode) input.remove();
     currentChatTitle.classList.remove("hidden");
+    if (btnRegenHeader) btnRegenHeader.classList.remove("hidden");
     if (restoreFocus) currentChatTitle.focus();
   };
   const commit = (restoreFocus = false) => {
@@ -14149,6 +14465,11 @@ function createChatHistoryItemElement(session, searchQuery = "") {
             <line x1="9" y1="14" x2="15" y2="14"></line>
           </svg>
         </button>
+        <button type="button" class="btn-session-action btn-regenerate-title-session${_titleRegeneratingSessions.has(session.id) ? " is-loading" : ""}" title="Regenerate Title" aria-label="Regenerate conversation title" aria-busy="${_titleRegeneratingSessions.has(session.id) ? "true" : "false"}"${_titleRegeneratingSessions.has(session.id) ? " disabled" : ""}>
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path>
+          </svg>
+        </button>
         <button type="button" class="btn-session-action btn-rename-session" title="Rename conversation" aria-label="Rename conversation">
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M12 20h9"></path>
@@ -14205,6 +14526,12 @@ function createChatHistoryItemElement(session, searchQuery = "") {
   btnMove?.addEventListener("click", (e) => {
     e.stopPropagation();
     openMoveToFolderMenu(session.id, btnMove, item);
+  });
+
+  const btnRegenTitle = item.querySelector(".btn-regenerate-title-session");
+  btnRegenTitle?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    requestSessionTitleGeneration(session.id, { force: true, triggerEl: btnRegenTitle });
   });
 
   const btnRename = item.querySelector(".btn-rename-session");
@@ -15807,7 +16134,7 @@ function setupChat() {
     if (!currentSession) {
       currentSession = {
         id: activeSessionId || ("session_" + Date.now()),
-        title: promptToSend.substring(0, 28) || "New Conversation",
+        title: buildHeuristicChatTitle(promptToSend, 60, "New Conversation"),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         pinned: false,
@@ -15824,9 +16151,7 @@ function setupChat() {
     currentSession.messages.push(userMsgRecord);
     currentSession.updatedAt = new Date().toISOString();
     if (!currentSession.titleEdited && (currentSession.title === "New Conversation" || currentSession.messages.filter(m => m.role === 'user').length <= 1)) {
-      let clean = promptToSend.replace(/^[\/\#\*\-\s]+/, "").trim();
-      if (clean.length > 28) clean = clean.substring(0, 28) + "...";
-      currentSession.title = clean || "Conversation";
+      currentSession.title = buildHeuristicChatTitle(promptToSend, 60, "Conversation");
       if (currentChatTitle) currentChatTitle.textContent = currentSession.title;
     }
     saveChatSessions(currentSession.id);
@@ -30435,6 +30760,10 @@ function populateModelSelectors(models) {
     }
   }
 
+  if (typeof populateTitleGenerationModelSelectors === "function") {
+    populateTitleGenerationModelSelectors(models || []);
+  }
+
   if (!headerModelSelect) return;
   headerModelSelect.innerHTML = "";
   let hasSelected = false;
@@ -32353,6 +32682,22 @@ function setupChatOptionsPopover() {
       el.addEventListener("change", () => syncChatOptionsUI());
     }
   });
+
+  const chkAutoTitle = document.getElementById("chk-auto-generate-titles");
+  if (chkAutoTitle) {
+    chkAutoTitle.checked = isAutoTitleEnabled();
+    chkAutoTitle.addEventListener("change", (e) => {
+      setAutoTitleEnabled(Boolean(e.target && e.target.checked));
+    });
+  }
+
+  const selChatTitleModel = document.getElementById("select-chat-title-model");
+  if (selChatTitleModel) {
+    populateTitleGenerationModelSelectors(availableModels || []);
+    selChatTitleModel.addEventListener("change", (e) => {
+      setTitleGenerationModel(e.target ? e.target.value : "");
+    });
+  }
 
   syncChatOptionsUI();
 }
@@ -35268,6 +35613,8 @@ function setupSettings() {
     localStorage.removeItem(TEMP_CHAT_DEFAULT_KEY);
     const chkTempReset = document.getElementById("setting-temp-chat-default");
     if (chkTempReset) chkTempReset.checked = false;
+    setAutoTitleEnabled(true);
+    setTitleGenerationModel("");
     showToast("Settings reset to defaults", "info");
   });
 
@@ -35283,6 +35630,8 @@ function setupSettings() {
     const ttsSpeed = Number(document.getElementById("setting-audio-tts-speed")?.value || DEFAULT_AUDIO_SETTINGS.ttsSpeed);
     const autoRead = Boolean(document.getElementById("setting-audio-auto-read")?.checked);
     const tempChatDefault = document.getElementById("setting-temp-chat-default") ? document.getElementById("setting-temp-chat-default").checked : false;
+    const autoTitleOn = document.getElementById("setting-auto-generate-titles") ? document.getElementById("setting-auto-generate-titles").checked : isAutoTitleEnabled();
+    const titleGenModel = document.getElementById("setting-title-generation-model") ? document.getElementById("setting-title-generation-model").value : getTitleGenerationModel();
 
     setColorMode(colorMode);
     setMotionMode(motionMode);
@@ -35292,8 +35641,19 @@ function setupSettings() {
     localStorage.setItem("pai_close_behavior", closeBehavior);
     localStorage.setItem("pai_notify_complete", notifyComplete ? "true" : "false");
     localStorage.setItem(TEMP_CHAT_DEFAULT_KEY, tempChatDefault ? "true" : "false");
+    setAutoTitleEnabled(autoTitleOn);
+    setTitleGenerationModel(titleGenModel);
     invokeTauri("set_close_behavior", { toTray: closeBehavior === "tray" });
     showToast("Settings and background lifecycle options updated!", "success", "Settings Saved");
+  });
+
+  document.getElementById("setting-auto-generate-titles")?.addEventListener("change", (e) => {
+    const enabled = Boolean(e.target && e.target.checked);
+    setAutoTitleEnabled(enabled);
+  });
+
+  document.getElementById("setting-title-generation-model")?.addEventListener("change", (e) => {
+    setTitleGenerationModel(e.target ? e.target.value : "");
   });
 
   document.getElementById("setting-temp-chat-default")?.addEventListener("change", (e) => {
@@ -35460,6 +35820,10 @@ function applyStoredSettings() {
     const savedTempDefault = localStorage.getItem(TEMP_CHAT_DEFAULT_KEY) === "true";
     const chkTempDefault = document.getElementById("setting-temp-chat-default");
     if (chkTempDefault) chkTempDefault.checked = savedTempDefault;
+
+    setAutoTitleEnabled(isAutoTitleEnabled());
+    populateTitleGenerationModelSelectors(typeof availableModels !== "undefined" ? availableModels : []);
+    setTitleGenerationModel(getTitleGenerationModel());
   } catch (e) {
     console.warn("Could not read stored settings:", e);
   }
