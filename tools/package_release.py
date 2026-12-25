@@ -34,6 +34,7 @@ if str(TOOLS_DIR) not in sys.path:
 from check_release_version import normalize_version, verify_release_versions  # noqa: E402
 
 from desktop.asset_manifest import DESKTOP_BACKEND_FILES  # noqa: E402
+from packaging.build_portable_zip import create_deterministic_zip  # noqa: E402
 
 ARTIFACT_MANIFEST_REL = Path("packaging") / "release_artifacts.json"
 REQUIRED_ARCHIVE_MEMBERS = (
@@ -102,12 +103,7 @@ def find_binary(search_paths: list[Path], name: str) -> Path | None:
 
 def make_zip(source_dir: Path, zip_dest: Path) -> None:
     print(f"  [Compressing] {source_dir.name} -> {zip_dest.name}...")
-    with zipfile.ZipFile(zip_dest, "w", zipfile.ZIP_DEFLATED) as zf:
-        for root, _, files in os.walk(source_dir):
-            for file in sorted(files):
-                abs_path = Path(root) / file
-                rel_path = abs_path.relative_to(source_dir)
-                zf.write(abs_path, arcname=rel_path.as_posix())
+    create_deterministic_zip(source_dir, zip_dest, write_checksum_file=False)
 
 
 def verify_release_trust_root(repo_root: Path = REPO_ROOT) -> None:
@@ -506,7 +502,7 @@ def package_release(
         "product": "pai-desktop",
         "version": version,
         "channel": channel,
-        "release_date": time.strftime("%Y-%m-%d"),
+        "release_date": time.strftime("%Y-%m-%d", time.gmtime()),
         "files": {
             f"pai-payload-{version}-win-x64.zip": {
                 "sha256": hash_payload,
