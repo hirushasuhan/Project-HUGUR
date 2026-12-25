@@ -7,11 +7,14 @@ last-match-wins semantics and verifies that:
      effective owner (`@hirushasuhan`).
   2. Every tracked file matched by `TRIGGER_RULES` in
      `tools/check_threat_model_sync.py` has an effective owner (`@hirushasuhan`).
-  3. All required trust-root and merge-gate governance files have effective
-     ownership.
+  3. All required trust-root and merge-gate governance files (derived from
+     `tools/check_trust_root.py`) have effective ownership.
   4. Every non-comment rule in `.github/CODEOWNERS` matches at least one
      tracked file (rejects stale or nonexistent paths such as
      `desktop/src-tauri/capabilities/`).
+  5. Every non-exempt local gate script and lint configuration invoked by
+     `.github/workflows/*.yml` is registered in `PROTECTED_TRUST_ROOT_FILES`
+     in `tools/check_trust_root.py` (fail-closed workflow-to-guard parity).
 
 Uses Python 3.12 standard library modules and existing repository modules only.
 Exits 0 on full parity and 1 on any coverage gap, dead rule, or error.
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import fnmatch
 import os
 import re
 import subprocess
@@ -41,11 +45,41 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
 
 import check_threat_model_sync  # noqa: E402
 
+from tools import check_trust_root  # noqa: E402
+
 REQUIRED_OWNER = "@hirushasuhan"
 DEFAULT_CODEOWNERS_REL = ".github/CODEOWNERS"
+DEFAULT_WORKFLOWS_REL = ".github/workflows"
 
-# Verified core security-boundary files across all 7 architectural domains.
-CORE_SECURITY_BOUNDARY_DOMAINS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+# Explicit allowlist for non-gate scripts invoked in `.github/workflows/*.yml`.
+# Unit test runners under tools/test_* are test suites rather than merge-gate scripts.
+WORKFLOW_GATE_EXEMPT_GLOBS: Tuple[str, ...] = (
+    "tools/test_*.py",
+    "tools/test_*.js",
+    "tools/test_*.mjs",
+    "tools/test_*.cjs",
+)
+
+# Documented non-gate workflow scripts under tools/ or desktop/scripts/.
+# Adding a new CI gate script must register it in PROTECTED_TRUST_ROOT_FILES
+# (tools/check_trust_root.py) and .github/CODEOWNERS rather than exempting it here.
+WORKFLOW_GATE_EXEMPT_SCRIPTS: Dict[str, str] = {
+    "tools/windows_parity_run.py": (
+        "Windows real-tree parity regression test runner (not a trust-root governance gate)."
+    ),
+    "tools/package_release.py": (
+        "Release artifact packager invoked in release.yml (owned in Domain 2 CODEOWNERS)."
+    ),
+    "tools/verify_release_archive.py": (
+        "Post-packaging release archive verifier invoked in release.yml (owned in Domain 2 CODEOWNERS)."
+    ),
+    "tools/stitch_pr_review_sync.py": (
+        "Scheduled Stitch PR review snapshot sync utility in stitch-pr-review-sync.yml."
+    ),
+}
+
+# Verified core security-boundary files across Domains 1-6.
+_CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     (
         "Win32 and Linux sandboxing",
         (
@@ -144,35 +178,61 @@ CORE_SECURITY_BOUNDARY_DOMAINS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "desktop/scripts/validate_tauri_config.py",
         ),
     ),
-    (
-        "Threat-model docs and merge-gate governance",
-        (
-            "docs/CONSTITUTION.md",
-            "docs/TRUST_BOUNDARY_DIAGRAM.md",
-            "docs/STRIDE_THREAT_MODEL.md",
-            "docs/THREAT_MODEL.md",
-            ".github/CODEOWNERS",
-            ".github/workflows/windows-ci.yml",
-            ".github/rulesets/master-ci-gate.json",
-            "tools/check_trust_root.py",
-            "tools/check_threat_model_sync.py",
-            "tools/check_codeowners_parity.py",
-            "tools/check_unsafe_isolation.py",
-            "tools/check_secrets.py",
-            "tools/ci_gate_runner.py",
-        ),
-    ),
 )
 
-# Non-tracked files that must still be explicitly protected if present.
-REQUIRED_GOVERNANCE_PATHS: Tuple[str, ...] = (
-    "docs/CONSTITUTION.md",
-    "research/trust.json",
-    ".github/CODEOWNERS",
-    ".github/rulesets/master-ci-gate.json",
-    "tools/check_trust_root.py",
-    "tools/check_threat_model_sync.py",
-    "tools/check_codeowners_parity.py",
+
+def _dedupe_paths(paths: Iterable[str]) -> Tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: List[str] = []
+    for raw in paths:
+        norm = raw.strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        norm = norm.lstrip("/")
+        if norm and norm not in seen:
+            seen.add(norm)
+            ordered.append(norm)
+    return tuple(ordered)
+
+
+# Derived directly from tools/check_trust_root.py so merge-gate governance
+# paths cannot drift between trust-root-guard and codeowners-parity.
+REQUIRED_GOVERNANCE_PATHS: Tuple[str, ...] = _dedupe_paths(
+    (
+        *check_trust_root.REQUIRED_CODEOWNERS_PATHS,
+        *check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+    )
+)
+
+_DOMAINS_1_TO_6_FILES: set[str] = {
+    path
+    for _, domain_paths in _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6
+    for path in domain_paths
+}
+
+_DOMAIN_7_GOVERNANCE_FILES: Tuple[str, ...] = _dedupe_paths(
+    (
+        "docs/CONSTITUTION.md",
+        "docs/TRUST_BOUNDARY_DIAGRAM.md",
+        "docs/STRIDE_THREAT_MODEL.md",
+        "docs/THREAT_MODEL.md",
+        ".github/CODEOWNERS",
+        ".github/workflows/windows-ci.yml",
+        *(
+            path
+            for path in REQUIRED_GOVERNANCE_PATHS
+            if not path.endswith("/") and path not in _DOMAINS_1_TO_6_FILES
+        ),
+    )
+)
+
+# Verified core security-boundary files across all 7 architectural domains.
+CORE_SECURITY_BOUNDARY_DOMAINS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+    *_CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6,
+    (
+        "Threat-model docs and merge-gate governance",
+        _DOMAIN_7_GOVERNANCE_FILES,
+    ),
 )
 
 
@@ -200,6 +260,11 @@ class ParityReport:
     uncovered_governance: List[str]
     dead_rules: List[Tuple[int, str]]
     errors: List[str]
+    workflow_gates_total: int = 0
+    workflow_gates_protected: int = 0
+    unprotected_workflow_gates: Dict[str, List[str]] = dataclasses.field(
+        default_factory=dict
+    )
 
 
 def normalize_repo_path(raw_path: str) -> str:
@@ -346,6 +411,177 @@ def list_tracked_files(repo_root: Path = REPO_ROOT) -> List[str]:
     ]
 
 
+_RUN_KEY_RE = re.compile(r"^(\s*(?:-\s+)?)run:\s*(.*)$")
+_BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*(?:\s+#.*)?$")
+_LOCAL_GATE_SCRIPT_RE = re.compile(
+    r"(?<![A-Za-z0-9_./\\-])(?:\.[/\\])?"
+    r"((?:tools|desktop[/\\]scripts)[/\\][A-Za-z0-9_./\\-]+\.(?:py|js|mjs|cjs|sh|ps1))"
+    r"(?![A-Za-z0-9_./\\-])"
+)
+_PYTHON_MODULE_TOOLS_RE = re.compile(
+    r"\bpython(?:3(?:\.\d+)?)?\s+-m\s+(tools\.[A-Za-z0-9_]+)\b"
+)
+_RUFF_CMD_RE = re.compile(r"\bruff\s+(?:check|format)\b")
+_STYLELINT_CMD_RE = re.compile(r"(?:^|[\s/\\])stylelint(?:\s|$)")
+_CONFIG_FLAG_RE = re.compile(r"--config(?:=|\s+)['\"]?([^\s'\"]+)['\"]?")
+
+
+def load_workflow_files(workflows_dir: Path) -> Dict[str, str]:
+    """Load all `.yml` / `.yaml` workflow files from workflows_dir (fails closed if missing/empty)."""
+    if not workflows_dir.is_dir():
+        raise RuntimeError(
+            f"Workflows directory not found (failing closed): {workflows_dir}"
+        )
+    paths = sorted(
+        p
+        for p in workflows_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in (".yml", ".yaml")
+    )
+    if not paths:
+        raise RuntimeError(
+            f"No workflow YAML files found in {workflows_dir} (failing closed)."
+        )
+    return {p.name: p.read_text(encoding="utf-8") for p in paths}
+
+
+def extract_workflow_run_blocks(workflow_text: str) -> List[str]:
+    """Extract single-line and multi-line `run:` command blocks from a GitHub Actions YAML file."""
+    blocks: List[str] = []
+    lines = workflow_text.splitlines()
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        match = _RUN_KEY_RE.match(line)
+        if not match:
+            i += 1
+            continue
+        run_col = len(match.group(1))
+        rhs = match.group(2).strip()
+        if _BLOCK_SCALAR_RE.match(rhs):
+            block_lines: List[str] = []
+            i += 1
+            while i < n:
+                next_line = lines[i]
+                if not next_line.strip():
+                    block_lines.append("")
+                    i += 1
+                    continue
+                next_indent = len(next_line) - len(next_line.lstrip(" "))
+                if next_indent <= run_col:
+                    break
+                block_lines.append(next_line)
+                i += 1
+            blocks.append("\n".join(block_lines))
+        else:
+            if (rhs.startswith("'") and rhs.endswith("'") and len(rhs) >= 2) or (
+                rhs.startswith('"') and rhs.endswith('"') and len(rhs) >= 2
+            ):
+                rhs = rhs[1:-1]
+            blocks.append(rhs)
+            i += 1
+    return blocks
+
+
+def extract_workflow_gate_references(workflow_text: str) -> set[str]:
+    """Extract invoked local gate scripts and lint config files from workflow `run:` blocks."""
+    refs: set[str] = set()
+    for block in extract_workflow_run_blocks(workflow_text):
+        for raw_line in block.splitlines():
+            trimmed = raw_line.strip()
+            if not trimmed or trimmed.startswith("#"):
+                continue
+
+            for match in _LOCAL_GATE_SCRIPT_RE.finditer(trimmed):
+                norm = normalize_repo_path(match.group(1))
+                if "/node_modules/" in f"/{norm}":
+                    continue
+                refs.add(norm)
+
+            for match in _PYTHON_MODULE_TOOLS_RE.finditer(trimmed):
+                mod_name = match.group(1)
+                refs.add(normalize_repo_path(mod_name.replace(".", "/") + ".py"))
+
+            if _RUFF_CMD_RE.search(trimmed):
+                cfg_match = _CONFIG_FLAG_RE.search(trimmed)
+                refs.add(
+                    normalize_repo_path(cfg_match.group(1))
+                    if cfg_match
+                    else "pyproject.toml"
+                )
+
+            if _STYLELINT_CMD_RE.search(trimmed):
+                cfg_match = _CONFIG_FLAG_RE.search(trimmed)
+                refs.add(
+                    normalize_repo_path(cfg_match.group(1))
+                    if cfg_match
+                    else ".stylelintrc.json"
+                )
+    return refs
+
+
+def is_exempt_workflow_script(
+    repo_rel_path: str,
+    *,
+    exempt_scripts: Iterable[str] = WORKFLOW_GATE_EXEMPT_SCRIPTS,
+    exempt_globs: Sequence[str] = WORKFLOW_GATE_EXEMPT_GLOBS,
+) -> bool:
+    """Return True if repo_rel_path is an explicitly allowlisted non-gate workflow script."""
+    norm = normalize_repo_path(repo_rel_path)
+    exempt_set = {normalize_repo_path(p) for p in exempt_scripts}
+    if norm in exempt_set:
+        return True
+    return any(fnmatch.fnmatchcase(norm, pattern) for pattern in exempt_globs)
+
+
+def is_protected_trust_root_path(
+    repo_rel_path: str,
+    protected_files: Sequence[str] = check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+) -> bool:
+    """Return True if repo_rel_path is covered by PROTECTED_TRUST_ROOT_FILES."""
+    norm = normalize_repo_path(repo_rel_path)
+    if not norm:
+        return False
+    normalized_protected = [
+        normalize_repo_path(p) for p in protected_files if normalize_repo_path(p)
+    ]
+    prefixes = tuple(p for p in normalized_protected if p.endswith("/"))
+    exact = {p for p in normalized_protected if not p.endswith("/")}
+    return norm in exact or any(norm.startswith(prefix) for prefix in prefixes)
+
+
+def audit_workflow_gate_parity(
+    workflow_contents: Dict[str, str],
+    *,
+    protected_files: Sequence[str] = check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+    exempt_scripts: Iterable[str] = WORKFLOW_GATE_EXEMPT_SCRIPTS,
+    exempt_globs: Sequence[str] = WORKFLOW_GATE_EXEMPT_GLOBS,
+) -> Tuple[int, int, Dict[str, List[str]]]:
+    """Audit workflow `run:` invocations against PROTECTED_TRUST_ROOT_FILES."""
+    gate_to_workflows: Dict[str, set[str]] = {}
+    for wf_name, wf_text in sorted(workflow_contents.items()):
+        for ref in extract_workflow_gate_references(wf_text):
+            if is_exempt_workflow_script(
+                ref, exempt_scripts=exempt_scripts, exempt_globs=exempt_globs
+            ):
+                continue
+            gate_to_workflows.setdefault(ref, set()).add(wf_name)
+
+    unprotected: Dict[str, List[str]] = {}
+    protected_count = 0
+    for gate_path, wf_names in sorted(gate_to_workflows.items()):
+        if is_protected_trust_root_path(gate_path, protected_files=protected_files):
+            protected_count += 1
+        else:
+            unprotected[gate_path] = sorted(wf_names)
+
+    return len(gate_to_workflows), protected_count, unprotected
+
+
 def evaluate_parity(
     codeowners_text: str,
     tracked_files: Iterable[str],
@@ -354,6 +590,11 @@ def evaluate_parity(
     core_domains: Sequence[Tuple[str, Sequence[str]]] = CORE_SECURITY_BOUNDARY_DOMAINS,
     required_governance_paths: Sequence[str] = REQUIRED_GOVERNANCE_PATHS,
     check_dead_rules: bool = True,
+    workflow_contents: Optional[Dict[str, str]] = None,
+    protected_trust_root_files: Sequence[
+        str
+    ] = check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+    check_workflow_gates: bool = True,
 ) -> ParityReport:
     """Evaluate CODEOWNERS coverage across core domains, TRIGGER_RULES, and governance."""
     rules = parse_codeowners(codeowners_text)
@@ -428,7 +669,10 @@ def evaluate_parity(
     uncovered_governance: List[str] = []
     for raw_path in required_governance_paths:
         norm = normalize_repo_path(raw_path)
-        owners = resolve_owners(rules, norm)
+        probe_path = (
+            f"{norm.rstrip('/')}/__codeowners_probe__" if norm.endswith("/") else norm
+        )
+        owners = resolve_owners(rules, probe_path)
         if required_owner not in owners:
             uncovered_governance.append(norm)
 
@@ -450,6 +694,43 @@ def evaluate_parity(
                 f"CODEOWNERS contains rule(s) matching zero tracked files: {formatted}"
             )
 
+    # 5. Workflow-to-guard parity: every non-exempt gate script / lint config
+    # invoked in `.github/workflows/*.yml` must be in PROTECTED_TRUST_ROOT_FILES.
+    workflow_gates_total = 0
+    workflow_gates_protected = 0
+    unprotected_workflow_gates: Dict[str, List[str]] = {}
+    if check_workflow_gates:
+        wf_map = (
+            workflow_contents
+            if workflow_contents is not None
+            else load_workflow_files(REPO_ROOT / DEFAULT_WORKFLOWS_REL)
+        )
+        if not wf_map:
+            errors.append(
+                "No workflow YAML files provided for workflow-to-guard parity audit."
+            )
+        else:
+            (
+                workflow_gates_total,
+                workflow_gates_protected,
+                unprotected_workflow_gates,
+            ) = audit_workflow_gate_parity(
+                wf_map,
+                protected_files=protected_trust_root_files,
+            )
+            if unprotected_workflow_gates:
+                details = ", ".join(
+                    f"{gate} ({', '.join(wfs)})"
+                    for gate, wfs in sorted(unprotected_workflow_gates.items())
+                )
+                errors.append(
+                    "Unregistered workflow gate script(s) or lint config(s) missing from "
+                    f"PROTECTED_TRUST_ROOT_FILES in tools/check_trust_root.py: {details}. "
+                    "Add them to PROTECTED_TRUST_ROOT_FILES, REQUIRED_CODEOWNERS_PATHS, "
+                    "and .github/CODEOWNERS (or document a non-gate exemption in "
+                    "WORKFLOW_GATE_EXEMPT_SCRIPTS)."
+                )
+
     return ParityReport(
         passed=len(errors) == 0,
         core_total=len(seen_core),
@@ -462,6 +743,9 @@ def evaluate_parity(
         uncovered_governance=uncovered_governance,
         dead_rules=dead_rules,
         errors=errors,
+        workflow_gates_total=workflow_gates_total,
+        workflow_gates_protected=workflow_gates_protected,
+        unprotected_workflow_gates=unprotected_workflow_gates,
     )
 
 
@@ -472,6 +756,7 @@ def format_markdown_summary(report: ParityReport) -> str:
         f"- **Status:** {'PASS' if report.passed else 'FAIL'}",
         f"- **Core security-boundary files covered:** {report.core_covered}/{report.core_total}",
         f"- **TRIGGER_RULES tracked files covered:** {report.trigger_covered}/{report.trigger_total}",
+        f"- **Workflow gate scripts/configs protected:** {report.workflow_gates_protected}/{report.workflow_gates_total}",
         f"- **Dead/unmatched CODEOWNERS rules:** {len(report.dead_rules)}",
         "",
     ]
@@ -492,6 +777,9 @@ def print_report(report: ParityReport) -> None:
     )
     print(
         f"TRIGGER_RULES tracked coverage  : {report.trigger_covered}/{report.trigger_total}"
+    )
+    print(
+        f"Workflow gate scripts protected : {report.workflow_gates_protected}/{report.workflow_gates_total}"
     )
     print(f"Dead/unmatched CODEOWNERS rules : {len(report.dead_rules)}")
 
@@ -519,6 +807,12 @@ def print_report(report: ParityReport) -> None:
         print("Dead/unmatched CODEOWNERS rules:")
         for line_no, pattern in report.dead_rules:
             print(f"  - line {line_no}: {pattern}")
+
+    if report.unprotected_workflow_gates:
+        print("")
+        print("Unregistered workflow gate scripts / lint configs:")
+        for gate_path, wf_names in sorted(report.unprotected_workflow_gates.items()):
+            print(f"  - {gate_path} (referenced in: {', '.join(wf_names)})")
 
     print("")
     print("=" * 80)
@@ -579,10 +873,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 1
         codeowners_text = codeowners_path.read_text(encoding="utf-8")
         tracked_files = list_tracked_files(repo_root)
+        workflow_contents = load_workflow_files(repo_root / DEFAULT_WORKFLOWS_REL)
         report = evaluate_parity(
             codeowners_text,
             tracked_files,
             required_owner=args.owner,
+            workflow_contents=workflow_contents,
         )
     except Exception as exc:
         print(f"ERROR: CODEOWNERS parity gate failed closed: {exc}", file=sys.stderr)

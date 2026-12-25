@@ -162,6 +162,15 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         self.assertIn("no non-revoked valid Ed25519 keys", report)
 
     def test_unapproved_pr_diff_on_protected_files_fails_closed(self):
+        newly_protected_gate_files = (
+            "tools/detect_desktop_ci_changes.py",
+            "tools/check_ruleset_drift.py",
+            "tools/check_subprocess_win32.py",
+            "tools/check_release_version.py",
+            "desktop/scripts/validate_tauri_config.py",
+            "pyproject.toml",
+            ".stylelintrc.json",
+        )
         for protected in (
             "docs/CONSTITUTION.md",
             "research/trust.json",
@@ -178,6 +187,7 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             "tools/check_pins.py",
             "tools/check_n_plus_1.py",
             "tools/ci_gate_runner.py",
+            *newly_protected_gate_files,
         ):
             with self.subTest(protected=protected):
                 passed, lines = check_trust_root.check_pr_diff_guard(
@@ -188,9 +198,30 @@ class TestTrustRootNegativeControls(unittest.TestCase):
                 self.assertFalse(
                     passed, f"Unapproved diff touching {protected} must fail"
                 )
+                self.assertIn("PR DIFF GUARD: FAIL", report)
                 self.assertIn("AGENTS.md", report)
                 self.assertIn("trust-root-approved", report)
                 self.assertIn(protected, report)
+
+        # Modifying all 7 newly protected gate files together without approval must fail closed
+        passed_all, lines_all = check_trust_root.check_pr_diff_guard(
+            changed_files=list(newly_protected_gate_files),
+            pr_labels=[],
+        )
+        report_all = "\n".join(lines_all)
+        self.assertFalse(
+            passed_all, "Unapproved diff touching all 7 gate files must fail"
+        )
+        self.assertIn("PR DIFF GUARD: FAIL", report_all)
+        for gate_file in newly_protected_gate_files:
+            self.assertIn(gate_file, report_all)
+
+        # With trust-root-approved label, modifying all 7 newly protected gate files passes
+        passed_approved, lines_approved = check_trust_root.check_pr_diff_guard(
+            changed_files=list(newly_protected_gate_files),
+            pr_labels=["trust-root-approved"],
+        )
+        self.assertTrue(passed_approved, "\n".join(lines_approved))
 
     def test_protected_paths_parity_and_non_matching_prefixes(self):
         # Every required CODEOWNERS governance path must be protected by the PR diff guard.

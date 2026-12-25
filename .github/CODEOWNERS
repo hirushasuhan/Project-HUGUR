@@ -20,6 +20,12 @@
 /tools/check_pins.py @hirushasuhan
 /tools/check_n_plus_1.py @hirushasuhan
 /tools/ci_gate_runner.py @hirushasuhan
+/tools/detect_desktop_ci_changes.py @hirushasuhan
+/tools/check_ruleset_drift.py @hirushasuhan
+/tools/check_subprocess_win32.py @hirushasuhan
+/tools/check_release_version.py @hirushasuhan
+/pyproject.toml @hirushasuhan
+/.stylelintrc.json @hirushasuhan
 
 # --- Domain 1: Win32 & Linux Sandboxing and Execution Guards ---
 /research/sandbox.py @hirushasuhan
