@@ -938,14 +938,22 @@ const chatHistorySidebar = document.getElementById("chat-history-sidebar");
 const btnNewChat = document.getElementById("btn-new-chat");
 const chatHistorySearchInput = document.getElementById("chat-history-search");
 const btnClearChatSearch = document.getElementById("btn-clear-chat-search");
+const chatTagFilterBar = document.getElementById("chat-history-tag-filter-bar");
 const chatHistoryList = document.getElementById("chat-history-list");
 const btnExportAllHistory = document.getElementById("btn-export-all-history");
 const btnClearAllHistory = document.getElementById("btn-clear-all-history");
 const btnToggleChatHistory = document.getElementById("btn-toggle-chat-history");
 const chatSessionIndicator = document.getElementById("chat-session-indicator");
 const currentChatTitle = document.getElementById("current-chat-title");
+const btnChatHeaderTags = document.getElementById("btn-chat-header-tags");
+const chatHeaderTagsLabel = document.getElementById("chat-header-tags-label");
 const btnExportCurrentChat = document.getElementById("btn-export-current-chat");
 const chatHeaderExportMenu = document.getElementById("chat-header-export-menu");
+
+const CHAT_TAG_MAX_LEN = 32;
+const CHAT_TAGS_MAX_PER_SESSION = 20;
+const CHAT_TAG_UNTAGGED_FILTER = "__untagged__";
+const activeChatTagFilters = new Set();
 
 let currentChatAttachments = [];
 let chatSessions = [];
@@ -954,6 +962,10 @@ let chatHistorySearchQuery = "";
 let editingSessionId = null;
 let activeRowExportMenu = null;
 let activeRowExportRow = null;
+let activeTagPopover = null;
+let activeTagPopoverSessionId = null;
+let activeTagPopoverAnchor = null;
+let activeTagPopoverRow = null;
 let lastSidebarClickId = null;
 let lastSidebarClickAt = 0;
 
@@ -7940,6 +7952,10 @@ const chatHistoryStore = (() => {
       session && typeof session.folderId === "string" && session.folderId.trim()
         ? session.folderId.trim()
         : null;
+    const tags =
+      typeof normalizeChatTags === "function"
+        ? normalizeChatTags(session && session.tags)
+        : [];
     const meta = {
       id: session.id,
       title: session.title || "New Conversation",
@@ -7950,6 +7966,7 @@ const chatHistoryStore = (() => {
       searchText,
       searchIndexed,
       folderId,
+      tags,
     };
     if (session && session.inferenceParams && typeof session.inferenceParams === "object") {
       meta.inferenceParams =
@@ -8996,6 +9013,16 @@ function initChatHistory() {
   if (typeof initChatImportUi === "function") {
     initChatImportUi();
   }
+
+  // Chat header tags button
+  const headerTagsBtn = typeof btnChatHeaderTags !== "undefined" ? btnChatHeaderTags : document.getElementById("btn-chat-header-tags");
+  headerTagsBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!activeSessionId) return;
+    if (typeof openChatTagPopover === "function") {
+      openChatTagPopover(activeSessionId, headerTagsBtn, null);
+    }
+  });
 
   // Bulk export all sessions as JSON
   if (typeof btnExportAllHistory !== "undefined") {
@@ -10450,6 +10477,7 @@ function createNewChatSession(render = true) {
     searchIndexed: true,
     ephemeral: isEphemeral,
     folderId: null,
+    tags: [],
     messages: [],
     _messagesLoaded: true,
     presetId: "",
@@ -10474,6 +10502,9 @@ function createNewChatSession(render = true) {
   }
   if (typeof syncPresetFromSession === "function") {
     syncPresetFromSession(newSession);
+  }
+  if (typeof syncChatHeaderTagsUi === "function") {
+    syncChatHeaderTagsUi(newSession);
   }
   if (typeof restoreChatDraftForSession === "function") {
     if (isEphemeral && chatInput) {
@@ -10798,6 +10829,9 @@ function loadSessionMessages(session) {
   if (typeof syncTemporaryChatUi === "function") {
     syncTemporaryChatUi(session);
   }
+  if (typeof syncChatHeaderTagsUi === "function") {
+    syncChatHeaderTagsUi(session);
+  }
 
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
@@ -10951,6 +10985,9 @@ async function switchChatSession(id) {
   }
   if (typeof syncTemporaryChatUi === "function") {
     syncTemporaryChatUi(session);
+  }
+  if (typeof syncChatHeaderTagsUi === "function") {
+    syncChatHeaderTagsUi(session);
   }
   renderChatHistorySidebar();
   await ensureSessionMessagesLoaded(session);
@@ -11428,10 +11465,571 @@ function sortSessionsByUpdatedDesc(a, b) {
   return getSessionSortTimestamp(b) - getSessionSortTimestamp(a);
 }
 
-function matchesChatSearch(session, query) {
-  const q = (query || "").trim().toLowerCase();
-  if (!q) return true;
+function normalizeChatTag(raw) {
+  if (typeof raw !== "string") return "";
+  const maxLen = typeof CHAT_TAG_MAX_LEN === "number" ? CHAT_TAG_MAX_LEN : 32;
+  let slug = raw
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^a-z0-9._-]/g, "")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (slug.length > maxLen) {
+    slug = slug.slice(0, maxLen).replace(/-+$/g, "");
+  }
+  return slug;
+}
+
+function normalizeChatTags(rawTags) {
+  if (!Array.isArray(rawTags)) return [];
+  const maxTags = typeof CHAT_TAGS_MAX_PER_SESSION === "number" ? CHAT_TAGS_MAX_PER_SESSION : 20;
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < rawTags.length; i++) {
+    const slug = normalizeChatTag(rawTags[i]);
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    out.push(slug);
+    if (out.length >= maxTags) break;
+  }
+  return out;
+}
+
+function extractImportTags(entry, nestedChat) {
+  const combined = [];
+  if (entry && typeof entry === "object") {
+    if (entry.meta && typeof entry.meta === "object" && Array.isArray(entry.meta.tags)) {
+      combined.push(...entry.meta.tags);
+    }
+    if (Array.isArray(entry.tags)) {
+      combined.push(...entry.tags);
+    }
+  }
+  if (nestedChat && typeof nestedChat === "object" && nestedChat !== entry) {
+    if (nestedChat.meta && typeof nestedChat.meta === "object" && Array.isArray(nestedChat.meta.tags)) {
+      combined.push(...nestedChat.meta.tags);
+    }
+    if (Array.isArray(nestedChat.tags)) {
+      combined.push(...nestedChat.tags);
+    }
+  }
+  return normalizeChatTags(combined);
+}
+
+function parseChatSearchQuery(query) {
+  const raw = String(query || "").trim();
+  if (!raw) {
+    return { tagTokens: [], untaggedOnly: false, textQuery: "" };
+  }
+  const tokens = raw.split(/\s+/);
+  const tagTokens = [];
+  const textParts = [];
+  let untaggedOnly = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (/^tag:/i.test(tok)) {
+      const value = tok.slice(4);
+      if (value.trim().toLowerCase() === "untagged") {
+        untaggedOnly = true;
+      } else {
+        const slug = normalizeChatTag(value);
+        if (slug && !tagTokens.includes(slug)) {
+          tagTokens.push(slug);
+        }
+      }
+    } else if (tok) {
+      textParts.push(tok);
+    }
+  }
+  return {
+    tagTokens,
+    untaggedOnly,
+    textQuery: textParts.join(" ").trim(),
+  };
+}
+
+function getAllSavedChatTags() {
+  const sessionsList = Array.isArray(chatSessions) ? chatSessions : [];
+  const counts = new Map();
+  for (let i = 0; i < sessionsList.length; i++) {
+    const s = sessionsList[i];
+    if (!s || s.ephemeral) continue;
+    const tags = normalizeChatTags(s.tags);
+    for (let j = 0; j < tags.length; j++) {
+      const t = tags[j];
+      counts.set(t, (counts.get(t) || 0) + 1);
+    }
+  }
+  return Array.from(counts.keys()).sort((a, b) => a.localeCompare(b));
+}
+
+function syncChatHeaderTagsUi(session) {
+  const btn = typeof btnChatHeaderTags !== "undefined" ? btnChatHeaderTags : document.getElementById("btn-chat-header-tags");
+  const label = typeof chatHeaderTagsLabel !== "undefined" ? chatHeaderTagsLabel : document.getElementById("chat-header-tags-label");
+  if (!btn || !label) return;
+  const target =
+    session ||
+    (Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null);
+  if (!target || target.ephemeral) {
+    btn.classList.add("hidden");
+    btn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  btn.classList.remove("hidden");
+  const tags = normalizeChatTags(target.tags);
+  label.textContent = tags.length > 0 ? `Tags (${tags.length})` : "Tags";
+  btn.classList.toggle("has-tags", tags.length > 0);
+  const isOpen = Boolean(
+    typeof activeTagPopover !== "undefined" &&
+    activeTagPopover &&
+    typeof activeTagPopoverSessionId !== "undefined" &&
+    activeTagPopoverSessionId === target.id &&
+    typeof activeTagPopoverAnchor !== "undefined" &&
+    activeTagPopoverAnchor === btn
+  );
+  btn.classList.toggle("is-open", isOpen);
+  btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+}
+
+function addTagToChatSession(sessionId, rawTag) {
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === sessionId) : null;
+  if (!session || session.ephemeral) return { added: false, reason: "invalid_session" };
+  const slug = normalizeChatTag(rawTag);
+  if (!slug) return { added: false, reason: "invalid_tag" };
+  const current = normalizeChatTags(session.tags);
+  if (current.includes(slug)) {
+    return { added: false, reason: "duplicate", tag: slug };
+  }
+  const maxTags = typeof CHAT_TAGS_MAX_PER_SESSION === "number" ? CHAT_TAGS_MAX_PER_SESSION : 20;
+  if (current.length >= maxTags) {
+    if (typeof showToast === "function") {
+      showToast(`Maximum ${maxTags} tags per conversation reached`, "info");
+    }
+    return { added: false, reason: "limit_reached", tag: slug };
+  }
+  session.tags = [...current, slug];
+  if (typeof saveChatSessions === "function") {
+    saveChatSessions(session.id);
+  }
+  if (session.id === activeSessionId) {
+    syncChatHeaderTagsUi(session);
+  }
+  if (typeof renderChatHistorySidebar === "function") {
+    renderChatHistorySidebar({ preserveTagPopover: true });
+  }
+  return { added: true, tag: slug };
+}
+
+function removeTagFromChatSession(sessionId, tag) {
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === sessionId) : null;
+  if (!session || session.ephemeral) return false;
+  const slug = normalizeChatTag(tag);
+  const current = normalizeChatTags(session.tags);
+  const next = current.filter((t) => t !== slug);
+  if (next.length === current.length) return false;
+  session.tags = next;
+  if (typeof saveChatSessions === "function") {
+    saveChatSessions(session.id);
+  }
+  if (session.id === activeSessionId) {
+    syncChatHeaderTagsUi(session);
+  }
+  if (typeof renderChatHistorySidebar === "function") {
+    renderChatHistorySidebar({ preserveTagPopover: true });
+  }
+  return true;
+}
+
+function renderChatTagFilterBar() {
+  const bar = typeof chatTagFilterBar !== "undefined" ? chatTagFilterBar : (typeof document !== "undefined" && typeof document.getElementById === "function" ? document.getElementById("chat-history-tag-filter-bar") : null);
+  if (!bar) return;
+  const filterSet = typeof activeChatTagFilters !== "undefined" && activeChatTagFilters instanceof Set ? activeChatTagFilters : new Set();
+  const untaggedKey = typeof CHAT_TAG_UNTAGGED_FILTER === "string" ? CHAT_TAG_UNTAGGED_FILTER : "__untagged__";
+  const allTagsSet = new Set(getAllSavedChatTags());
+  for (const activeTag of filterSet) {
+    if (activeTag !== untaggedKey) {
+      allTagsSet.add(activeTag);
+    }
+  }
+  const sortedTags = Array.from(allTagsSet).sort((a, b) => a.localeCompare(b));
+  const sessionsList = Array.isArray(chatSessions) ? chatSessions.filter((s) => s && !s.ephemeral) : [];
+  if (sessionsList.length === 0 && sortedTags.length === 0 && filterSet.size === 0) {
+    bar.textContent = "";
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.textContent = "";
+
+  const makeChip = (label, filterKey, isActive) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `chat-tag-filter-chip${isActive ? " is-active" : ""}`;
+    btn.dataset.tagFilter = filterKey;
+    btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+    btn.textContent = label;
+    btn.addEventListener("click", () => {
+      if (filterKey === "__all__") {
+        filterSet.clear();
+      } else if (filterSet.has(filterKey)) {
+        filterSet.delete(filterKey);
+      } else {
+        filterSet.add(filterKey);
+      }
+      renderChatHistorySidebar({ announceSearch: true });
+    });
+    btn.addEventListener("keydown", (e) => {
+      const chips = Array.from(bar.querySelectorAll(".chat-tag-filter-chip"));
+      const idx = chips.indexOf(btn);
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        chips[(idx + 1) % chips.length]?.focus();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        chips[(idx - 1 + chips.length) % chips.length]?.focus();
+      } else if (e.key === "Escape" && filterSet.size > 0) {
+        e.preventDefault();
+        filterSet.clear();
+        renderChatHistorySidebar({ announceSearch: true });
+      }
+    });
+    return btn;
+  };
+
+  bar.appendChild(makeChip("All", "__all__", filterSet.size === 0));
+  bar.appendChild(makeChip("Untagged", untaggedKey, filterSet.has(untaggedKey)));
+  for (let i = 0; i < sortedTags.length; i++) {
+    const tag = sortedTags[i];
+    bar.appendChild(makeChip(tag, tag, filterSet.has(tag)));
+  }
+}
+
+function closeChatTagPopover(options) {
+  if (typeof activeTagPopover === "undefined") return;
+  const restoreFocus = Boolean(options && options.restoreFocus);
+  const anchorToFocus = restoreFocus && typeof activeTagPopoverAnchor !== "undefined" ? activeTagPopoverAnchor : null;
+  if (activeTagPopover) {
+    activeTagPopover.remove();
+    activeTagPopover = null;
+  }
+  if (typeof activeTagPopoverAnchor !== "undefined" && activeTagPopoverAnchor) {
+    activeTagPopoverAnchor.setAttribute("aria-expanded", "false");
+    activeTagPopoverAnchor.classList.remove("is-open");
+    activeTagPopoverAnchor = null;
+  }
+  if (typeof activeTagPopoverRow !== "undefined" && activeTagPopoverRow) {
+    activeTagPopoverRow.classList.remove("menu-open");
+    activeTagPopoverRow = null;
+  }
+  if (typeof activeTagPopoverSessionId !== "undefined") {
+    activeTagPopoverSessionId = null;
+  }
+  if (anchorToFocus && anchorToFocus.isConnected && typeof anchorToFocus.focus === "function") {
+    try {
+      anchorToFocus.focus();
+    } catch (_) {}
+  }
+}
+
+function positionChatTagPopover(popoverEl, triggerEl) {
+  if (!popoverEl || !triggerEl || typeof triggerEl.getBoundingClientRect !== "function") return;
+  const rect = triggerEl.getBoundingClientRect();
+  const popRect = popoverEl.getBoundingClientRect();
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 720;
+  let left = rect.left;
+  let top = rect.bottom + 6;
+  if (left + popRect.width > vw - 8) {
+    left = Math.max(8, vw - popRect.width - 8);
+  }
+  if (top + popRect.height > vh - 8) {
+    top = Math.max(8, rect.top - popRect.height - 6);
+  }
+  popoverEl.style.left = `${Math.round(left)}px`;
+  popoverEl.style.top = `${Math.round(top)}px`;
+}
+
+function openChatTagPopover(sessionId, triggerBtn, rowEl) {
+  const wasSame = Boolean(
+    activeTagPopover &&
+    activeTagPopoverSessionId === sessionId &&
+    activeTagPopoverAnchor === triggerBtn
+  );
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  } else {
+    closeChatTagPopover();
+  }
+  if (wasSame) return;
+
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === sessionId) : null;
+  if (!session || session.ephemeral) return;
+
+  const popover = document.createElement("div");
+  popover.id = "chat-tag-editor-popover";
+  popover.className = "chat-tag-popover";
+  popover.setAttribute("role", "dialog");
+  popover.setAttribute("aria-label", `Manage tags for ${session.title || "conversation"}`);
+
+  const pillsWrap = document.createElement("div");
+  pillsWrap.className = "chat-tag-popover-pills";
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "chat-tag-input";
+  input.placeholder = "Add tag...";
+  input.setAttribute("aria-label", "Add tag");
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("spellcheck", "false");
+  input.maxLength = CHAT_TAG_MAX_LEN;
+
+  const suggestionsWrap = document.createElement("div");
+  suggestionsWrap.className = "chat-tag-suggestions";
+  const suggestionsHeader = document.createElement("div");
+  suggestionsHeader.className = "chat-tag-suggestions-header";
+  suggestionsHeader.textContent = "Suggestions";
+  const suggestionsList = document.createElement("div");
+  suggestionsList.className = "chat-tag-suggestions-list";
+  suggestionsList.setAttribute("role", "listbox");
+  suggestionsList.setAttribute("aria-label", "Tag suggestions");
+  suggestionsWrap.appendChild(suggestionsHeader);
+  suggestionsWrap.appendChild(suggestionsList);
+
+  popover.appendChild(pillsWrap);
+  popover.appendChild(input);
+  popover.appendChild(suggestionsWrap);
+
+  let highlightedIndex = -1;
+  let currentSuggestions = [];
+
+  const renderPopoverContents = () => {
+    const liveSession = Array.isArray(chatSessions)
+      ? chatSessions.find((s) => s && s.id === sessionId)
+      : session;
+    const sessionTags = normalizeChatTags(liveSession ? liveSession.tags : []);
+
+    pillsWrap.textContent = "";
+    if (sessionTags.length === 0) {
+      const emptyEl = document.createElement("span");
+      emptyEl.className = "chat-tag-popover-empty";
+      emptyEl.textContent = "No tags yet";
+      pillsWrap.appendChild(emptyEl);
+    } else {
+      for (let i = 0; i < sessionTags.length; i++) {
+        const tag = sessionTags[i];
+        const pill = document.createElement("span");
+        pill.className = "chat-tag-pill";
+        const textSpan = document.createElement("span");
+        textSpan.className = "chat-tag-pill-text";
+        textSpan.textContent = tag;
+        const removeBtn = document.createElement("button");
+        removeBtn.type = "button";
+        removeBtn.className = "chat-tag-pill-remove";
+        removeBtn.setAttribute("aria-label", `Remove ${tag} tag`);
+        removeBtn.textContent = "×";
+        removeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeTagFromChatSession(sessionId, tag);
+          renderPopoverContents();
+          input.focus();
+        });
+        pill.appendChild(textSpan);
+        pill.appendChild(removeBtn);
+        pillsWrap.appendChild(pill);
+      }
+    }
+
+    const typedSlug = normalizeChatTag(input.value);
+    const existingTags = getAllSavedChatTags().filter(
+      (t) => !sessionTags.includes(t) && (!typedSlug || t.includes(typedSlug))
+    );
+    const options = existingTags.map((t) => ({ tag: t, isCreate: false }));
+    if (typedSlug && !sessionTags.includes(typedSlug) && !existingTags.includes(typedSlug)) {
+      options.unshift({ tag: typedSlug, isCreate: true });
+    }
+    currentSuggestions = options.slice(0, 8);
+    if (highlightedIndex >= currentSuggestions.length) {
+      highlightedIndex = currentSuggestions.length > 0 ? 0 : -1;
+    }
+
+    suggestionsList.textContent = "";
+    if (currentSuggestions.length === 0) {
+      suggestionsWrap.classList.add("hidden");
+    } else {
+      suggestionsWrap.classList.remove("hidden");
+      for (let i = 0; i < currentSuggestions.length; i++) {
+        const opt = currentSuggestions[i];
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `chat-tag-suggestion-item${i === highlightedIndex ? " is-highlighted" : ""}`;
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", i === highlightedIndex ? "true" : "false");
+        btn.dataset.tagValue = opt.tag;
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = opt.isCreate ? `Create "${opt.tag}"` : opt.tag;
+        const actionSpan = document.createElement("span");
+        actionSpan.className = "chat-tag-suggestion-action";
+        actionSpan.textContent = "+ add";
+        btn.appendChild(nameSpan);
+        btn.appendChild(actionSpan);
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          addTagToChatSession(sessionId, opt.tag);
+          input.value = "";
+          highlightedIndex = -1;
+          renderPopoverContents();
+          input.focus();
+        });
+        suggestionsList.appendChild(btn);
+      }
+    }
+    positionChatTagPopover(popover, triggerBtn);
+  };
+
+  popover.addEventListener("click", (e) => e.stopPropagation());
+  popover.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeChatTagPopover({ restoreFocus: true });
+    }
+  });
+
+  input.addEventListener("input", () => {
+    highlightedIndex = -1;
+    renderPopoverContents();
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      if (currentSuggestions.length > 0) {
+        e.preventDefault();
+        highlightedIndex = (highlightedIndex + 1) % currentSuggestions.length;
+        renderPopoverContents();
+      }
+    } else if (e.key === "ArrowUp") {
+      if (currentSuggestions.length > 0) {
+        e.preventDefault();
+        highlightedIndex = (highlightedIndex - 1 + currentSuggestions.length) % currentSuggestions.length;
+        renderPopoverContents();
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      const targetTag =
+        highlightedIndex >= 0 && currentSuggestions[highlightedIndex]
+          ? currentSuggestions[highlightedIndex].tag
+          : input.value;
+      const res = addTagToChatSession(sessionId, targetTag);
+      if (res.added || res.reason === "duplicate") {
+        input.value = "";
+        highlightedIndex = -1;
+        renderPopoverContents();
+      }
+    } else if (e.key === "Backspace" && !input.value) {
+      const liveSession = Array.isArray(chatSessions)
+        ? chatSessions.find((s) => s && s.id === sessionId)
+        : session;
+      const tags = normalizeChatTags(liveSession ? liveSession.tags : []);
+      if (tags.length > 0) {
+        removeTagFromChatSession(sessionId, tags[tags.length - 1]);
+        renderPopoverContents();
+      }
+    }
+  });
+
+  document.body.appendChild(popover);
+  activeTagPopover = popover;
+  activeTagPopoverSessionId = sessionId;
+  activeTagPopoverAnchor = triggerBtn || null;
+  activeTagPopoverRow = rowEl || null;
+  if (rowEl) {
+    rowEl.classList.add("menu-open");
+  }
+  if (triggerBtn) {
+    triggerBtn.setAttribute("aria-expanded", "true");
+    triggerBtn.classList.add("is-open");
+  }
+  renderPopoverContents();
+  input.focus();
+}
+
+function matchesChatSearch(session, query, selectedTagFilters) {
   if (!session || typeof session !== "object") return false;
+  const _normTag = (raw) => {
+    if (typeof raw !== "string") return "";
+    let s = raw.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9._-]/g, "").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+    if (s.length > 32) s = s.slice(0, 32).replace(/-+$/g, "");
+    return s;
+  };
+  const sessionTags = typeof normalizeChatTags === "function"
+    ? normalizeChatTags(session.tags)
+    : (Array.isArray(session.tags) ? Array.from(new Set(session.tags.map(_normTag).filter(Boolean))).slice(0, 20) : []);
+
+  const filterSet =
+    selectedTagFilters instanceof Set
+      ? selectedTagFilters
+      : (typeof activeChatTagFilters !== "undefined" && activeChatTagFilters instanceof Set
+          ? activeChatTagFilters
+          : null);
+  const untaggedKey = typeof CHAT_TAG_UNTAGGED_FILTER === "string" ? CHAT_TAG_UNTAGGED_FILTER : "__untagged__";
+
+  if (filterSet && filterSet.size > 0) {
+    const wantsUntagged = filterSet.has(untaggedKey);
+    const matchesUntagged = wantsUntagged && sessionTags.length === 0;
+    let matchesSelectedTag = false;
+    for (const fTag of filterSet) {
+      if (fTag === untaggedKey) continue;
+      if (sessionTags.includes(fTag)) {
+        matchesSelectedTag = true;
+        break;
+      }
+    }
+    if (!matchesUntagged && !matchesSelectedTag) {
+      return false;
+    }
+  }
+
+  let parsed;
+  if (typeof parseChatSearchQuery === "function") {
+    parsed = parseChatSearchQuery(query);
+  } else {
+    const rawQ = String(query || "").trim();
+    const tagTokens = [];
+    const textParts = [];
+    let untaggedOnly = false;
+    if (rawQ) {
+      for (const tok of rawQ.split(/\s+/)) {
+        if (/^tag:/i.test(tok)) {
+          const val = tok.slice(4);
+          if (val.trim().toLowerCase() === "untagged") {
+            untaggedOnly = true;
+          } else {
+            const slug = _normTag(val);
+            if (slug && !tagTokens.includes(slug)) tagTokens.push(slug);
+          }
+        } else if (tok) {
+          textParts.push(tok);
+        }
+      }
+    }
+    parsed = { tagTokens, untaggedOnly, textQuery: textParts.join(" ").trim() };
+  }
+
+  if (parsed.untaggedOnly && sessionTags.length > 0) {
+    return false;
+  }
+  if (parsed.tagTokens.length > 0) {
+    for (let i = 0; i < parsed.tagTokens.length; i++) {
+      if (!sessionTags.includes(parsed.tagTokens[i])) {
+        return false;
+      }
+    }
+  }
+
+  const q = parsed.textQuery.toLowerCase();
+  if (!q) return true;
   if (typeof session.title === "string" && session.title.toLowerCase().includes(q)) {
     return true;
   }
@@ -11445,7 +12043,10 @@ function matchesChatSearch(session, query) {
 }
 
 function getChatSearchSnippet(session, query, maxLen = 76) {
-  const q = (query || "").trim().toLowerCase();
+  const textPart = typeof parseChatSearchQuery === "function"
+    ? parseChatSearchQuery(query).textQuery
+    : String(query || "").replace(/(?:^|\s)tag:\S+/gi, " ").trim();
+  const q = textPart.toLowerCase();
   if (!q || !session || typeof session !== "object") return "";
   const limit = Number.isFinite(maxLen) && maxLen >= 16 ? Math.floor(maxLen) : 76;
 
@@ -11747,6 +12348,7 @@ function formatSessionAsJson(session) {
       session && typeof session.folderId === "string" && session.folderId.trim()
         ? session.folderId.trim()
         : null,
+    tags: typeof normalizeChatTags === "function" ? normalizeChatTags(session.tags) : [],
     exportedAt: new Date().toISOString(),
     messages: Array.isArray(session.messages) ? session.messages : []
   };
@@ -11761,6 +12363,7 @@ function formatAllSessionsAsJson(sessions, folders) {
           s && typeof s.folderId === "string" && s.folderId.trim()
             ? s.folderId.trim()
             : null,
+        tags: typeof normalizeChatTags === "function" ? normalizeChatTags(s && s.tags) : [],
       }))
     : [];
   const folderList = Array.isArray(folders)
@@ -11802,7 +12405,11 @@ function formatFolderAsJson(folder, allFolders, allSessions) {
   const exportedFolders = folderList.filter((f) => f && subtreeIds.has(f.id));
   const exportedSessions = sessionList
     .filter((s) => s && s.folderId && subtreeIds.has(s.folderId))
-    .map((s) => ({ ...s, folderId: s.folderId || null }));
+    .map((s) => ({
+      ...s,
+      folderId: s.folderId || null,
+      tags: typeof normalizeChatTags === "function" ? normalizeChatTags(s.tags) : [],
+    }));
   const payload = {
     version: 2,
     exportedAt: new Date().toISOString(),
@@ -12186,6 +12793,7 @@ function detectAndParseChatImportData(parsed, existingIdSet) {
       activeMessages = parsedTree.activeMessages;
       messageCount = parsedTree.totalMessageCount;
       branchCount = parsedTree.branchCount;
+      const importedTags = typeof extractImportTags === "function" ? extractImportTags(entry, null) : [];
       rawPayload = {
         id: sessionId,
         title,
@@ -12193,6 +12801,7 @@ function detectAndParseChatImportData(parsed, existingIdSet) {
         updatedAt,
         pinned: false,
         titleEdited: true,
+        tags: importedTags,
         mapping: entry.mapping,
         current_node: entry.current_node || null,
       };
@@ -12201,6 +12810,7 @@ function detectAndParseChatImportData(parsed, existingIdSet) {
       title = String(entry.title || nestedChat.title || "Open WebUI Conversation").trim() || "Open WebUI Conversation";
       createdAt = normalizeImportIsoTimestamp(entry.created_at || nestedChat.timestamp, nowIso);
       updatedAt = normalizeImportIsoTimestamp(entry.updated_at || entry.created_at || nestedChat.timestamp, createdAt);
+      const importedTags = typeof extractImportTags === "function" ? extractImportTags(entry, nestedChat) : [];
       if (isObj(nestedChat.history) && isObj(nestedChat.history.messages)) {
         const parsedTree = parseTreeMapConversation(
           nestedChat.history.messages,
@@ -12221,6 +12831,7 @@ function detectAndParseChatImportData(parsed, existingIdSet) {
           updatedAt,
           pinned: Boolean(entry.pinned),
           titleEdited: true,
+          tags: importedTags,
           history: nestedChat.history,
         };
       } else if (Array.isArray(nestedChat.messages)) {
@@ -12252,6 +12863,7 @@ function detectAndParseChatImportData(parsed, existingIdSet) {
           updatedAt,
           pinned: Boolean(entry.pinned),
           titleEdited: true,
+          tags: importedTags,
           messages: cleanMsgs,
         };
       } else {
@@ -12269,6 +12881,7 @@ function detectAndParseChatImportData(parsed, existingIdSet) {
       updatedAt = normalizeImportIsoTimestamp(entry.updatedAt || entry.createdAt, createdAt);
       pinned = Boolean(entry.pinned);
       titleEdited = entry.titleEdited !== undefined ? Boolean(entry.titleEdited) : true;
+      const importedTags = typeof extractImportTags === "function" ? extractImportTags(entry, null) : [];
       const cleanMsgs = entry.messages
         .filter((m) => isObj(m))
         .map((m) => {
@@ -12292,11 +12905,13 @@ function detectAndParseChatImportData(parsed, existingIdSet) {
         updatedAt,
         pinned,
         titleEdited,
+        tags: importedTags,
         messages: cleanMsgs,
       };
     }
 
     const isDuplicate = existingIdSet.has(sessionId);
+    const normalizedTags = Array.isArray(rawPayload?.tags) ? rawPayload.tags : [];
     items.push({
       key: `${sessionId}__${idx}`,
       id: sessionId,
@@ -12305,6 +12920,7 @@ function detectAndParseChatImportData(parsed, existingIdSet) {
       updatedAt,
       pinned,
       titleEdited,
+      tags: normalizedTags,
       messages: activeMessages,
       rawPayload,
       messageCount,
@@ -12492,7 +13108,12 @@ function renderChatImportModal() {
 
   if (hasItems) {
     const totalMsgs = chatImportState.items.reduce((sum, it) => sum + it.messageCount, 0);
-    pillEl.textContent = `${chatImportState.formatLabel} · ${chatImportState.items.length} ${chatImportState.items.length === 1 ? "chat" : "chats"} · ${totalMsgs} ${totalMsgs === 1 ? "message" : "messages"}`;
+    const totalTags = chatImportState.items.reduce(
+      (sum, it) => sum + (Array.isArray(it.tags) ? it.tags.length : 0),
+      0
+    );
+    const tagSummary = totalTags > 0 ? ` · ${totalTags} ${totalTags === 1 ? "tag" : "tags"}` : "";
+    pillEl.textContent = `${chatImportState.formatLabel} · ${chatImportState.items.length} ${chatImportState.items.length === 1 ? "chat" : "chats"} · ${totalMsgs} ${totalMsgs === 1 ? "message" : "messages"}${tagSummary}`;
     pillEl?.classList.remove("hidden");
   } else {
     pillEl?.classList.add("hidden");
@@ -12538,7 +13159,9 @@ function renderChatImportModal() {
       statsSpan.className = "chat-import-row-stats";
       const msgLabel = `${item.messageCount} ${item.messageCount === 1 ? "msg" : "msgs"}`;
       const branchLabel = `${item.branchCount} ${item.branchCount === 1 ? "branch" : "branches"}`;
-      statsSpan.textContent = `${msgLabel} · ${branchLabel}`;
+      const tagCount = Array.isArray(item.tags) ? item.tags.length : 0;
+      const tagLabel = tagCount > 0 ? ` · ${tagCount} ${tagCount === 1 ? "tag" : "tags"}` : "";
+      statsSpan.textContent = `${msgLabel} · ${branchLabel}${tagLabel}`;
 
       row.appendChild(left);
       row.appendChild(statsSpan);
@@ -12691,6 +13314,7 @@ async function commitChatImport() {
         updatedAt: entry.item.updatedAt,
         pinned: entry.item.pinned,
         titleEdited: entry.item.titleEdited,
+        tags: typeof normalizeChatTags === "function" ? normalizeChatTags(entry.item.tags) : [],
         messages: entry.item.messages,
         _messagesLoaded: true,
       };
@@ -13934,11 +14558,13 @@ function hasOpenChatExportMenu() {
   return Boolean(
     activeRowExportMenu ||
     activeFolderMenu ||
+    (typeof activeTagPopover !== "undefined" && activeTagPopover) ||
     (chatHeaderExportMenu && !chatHeaderExportMenu.classList.contains("hidden"))
   );
 }
 
-function closeAllChatExportMenus() {
+function closeAllChatExportMenus(options) {
+  const preserveTagPopover = Boolean(options && options.preserveTagPopover);
   if (chatHeaderExportMenu && !chatHeaderExportMenu.classList.contains("hidden")) {
     chatHeaderExportMenu.classList.add("hidden");
     btnExportCurrentChat?.setAttribute("aria-expanded", "false");
@@ -13954,6 +14580,9 @@ function closeAllChatExportMenus() {
     activeRowExportRow = null;
   }
   closeAllFolderMenus();
+  if (!preserveTagPopover && typeof closeChatTagPopover === "function") {
+    closeChatTagPopover();
+  }
 }
 
 function handleExportMenuKeydown(e, menuEl, triggerEl) {
@@ -14030,11 +14659,18 @@ function createChatHistoryItemElement(session, searchQuery = "") {
   const isPinned = Boolean(session.pinned);
   const isEditing = editingSessionId === session.id;
   const trimmedQuery = String(searchQuery || "").trim();
-  const snippetText = !isEditing && trimmedQuery && typeof getChatSearchSnippet === "function"
-    ? getChatSearchSnippet(session, trimmedQuery, 76)
+  const parsedQuery = typeof parseChatSearchQuery === "function"
+    ? parseChatSearchQuery(trimmedQuery)
+    : { textQuery: trimmedQuery };
+  const snippetText = !isEditing && parsedQuery.textQuery && typeof getChatSearchSnippet === "function"
+    ? getChatSearchSnippet(session, parsedQuery.textQuery, 76)
     : "";
+  const sessionTags = !isEditing && typeof normalizeChatTags === "function"
+    ? normalizeChatTags(session.tags)
+    : [];
+  const hasTags = sessionTags.length > 0;
   const item = document.createElement("div");
-  item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}${snippetText ? " has-snippet" : ""}`;
+  item.className = `chat-history-item${isActive ? " active" : ""}${isPinned ? " pinned" : ""}${isEditing ? " editing" : ""}${snippetText ? " has-snippet" : ""}${hasTags ? " has-tags" : ""}`;
   item.dataset.sessionId = session.id;
   item.dataset.folderId = session.folderId || "";
   item.title = session.title || "Conversation";
@@ -14122,7 +14758,14 @@ function createChatHistoryItemElement(session, searchQuery = "") {
 
   const safeTitle = escapeHtml(session.title || "New Conversation");
   const snippetHtml = snippetText
-    ? `<span class="chat-history-item-snippet">${renderSearchSnippetHtml(snippetText, trimmedQuery)}</span>`
+    ? `<span class="chat-history-item-snippet">${renderSearchSnippetHtml(snippetText, parsedQuery.textQuery)}</span>`
+    : "";
+  const visibleRowTags = sessionTags.slice(0, 2);
+  const overflowTagCount = Math.max(0, sessionTags.length - visibleRowTags.length);
+  const tagsHtml = hasTags
+    ? `<span class="chat-history-item-tags">${visibleRowTags
+        .map((t) => `<span class="chat-history-item-tag">${escapeHtml(t)}</span>`)
+        .join("")}${overflowTagCount > 0 ? `<span class="chat-history-item-tag chat-history-item-tag-overflow">+${overflowTagCount}</span>` : ""}</span>`
     : "";
   const safeParentAttr = escapeHtml(session.folderId || "");
   item.innerHTML = `
@@ -14131,11 +14774,18 @@ function createChatHistoryItemElement(session, searchQuery = "") {
       <span class="chat-history-item-text">
         <span class="chat-history-item-title">${safeTitle}</span>
         ${snippetHtml}
+        ${tagsHtml}
       </span>
     </button>
     <div class="chat-history-item-actions">
       ${isRunning ? `<span class="chat-generating-spinner" title="AI thinking & generating in background..." aria-label="Generating response"></span>` : ""}
       <div class="chat-history-row-buttons">
+        <button type="button" class="btn-session-action btn-tag-session" title="Manage tags" aria-label="Manage conversation tags" aria-haspopup="dialog" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+            <line x1="7" y1="7" x2="7.01" y2="7"></line>
+          </svg>
+        </button>
         <button type="button" class="btn-session-action btn-pin-session${isPinned ? " is-pinned" : ""}" title="${isPinned ? "Unpin conversation" : "Pin conversation"}" aria-label="${isPinned ? "Unpin conversation" : "Pin conversation"}" aria-pressed="${isPinned ? "true" : "false"}">
           <svg viewBox="0 0 24 24" width="12" height="12" fill="${isPinned ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M12 17v5"></path>
@@ -14196,6 +14846,12 @@ function createChatHistoryItemElement(session, searchQuery = "") {
       e.preventDefault();
       startSidebarRename(session.id);
     }
+  });
+
+  const btnTag = item.querySelector(".btn-tag-session");
+  btnTag?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openChatTagPopover(session.id, btnTag, item);
   });
 
   const btnPin = item.querySelector(".btn-pin-session");
@@ -14440,7 +15096,11 @@ function createChatFolderNodeElement(folder, depth, ctx) {
 function renderChatHistorySidebar(options = {}) {
   if (!chatHistoryList) return;
   const announceSearch = Boolean(options && options.announceSearch);
-  if (typeof closeAllChatExportMenus === "function") closeAllChatExportMenus();
+  const preserveTagPopover = Boolean(options && options.preserveTagPopover);
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus({ preserveTagPopover });
+  }
+  if (typeof renderChatTagFilterBar === "function") renderChatTagFilterBar();
   chatHistoryList.innerHTML = "";
 
   const foldersList =
@@ -14454,8 +15114,12 @@ function renderChatHistorySidebar(options = {}) {
   }
 
   const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery.trim() : "";
-  const isSearching = query.length > 0;
-  const queryLower = query.toLowerCase();
+  const hasTagFilters = typeof activeChatTagFilters !== "undefined" && activeChatTagFilters instanceof Set && activeChatTagFilters.size > 0;
+  const isSearching = query.length > 0 || hasTagFilters;
+  const parsedQuery = typeof parseChatSearchQuery === "function"
+    ? parseChatSearchQuery(query)
+    : { textQuery: query };
+  const queryLower = parsedQuery.textQuery.toLowerCase();
   const trimmedQuery = query;
   const backfillState =
     typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
@@ -14525,15 +15189,17 @@ function renderChatHistorySidebar(options = {}) {
         }
       }
     }
-    for (const f of foldersList) {
-      if (f && typeof f.name === "string" && f.name.toLowerCase().includes(queryLower)) {
-        let cur = f;
-        const seen = new Set();
-        while (cur && !seen.has(cur.id)) {
-          seen.add(cur.id);
-          visibleFolderIds.add(cur.id);
-          if (cur.id !== f.id) expandedSearchIds.add(cur.id);
-          cur = cur.parentId && validFolderIds.has(cur.parentId) ? folderById.get(cur.parentId) : null;
+    if (queryLower) {
+      for (const f of foldersList) {
+        if (f && typeof f.name === "string" && f.name.toLowerCase().includes(queryLower)) {
+          let cur = f;
+          const seen = new Set();
+          while (cur && !seen.has(cur.id)) {
+            seen.add(cur.id);
+            visibleFolderIds.add(cur.id);
+            if (cur.id !== f.id) expandedSearchIds.add(cur.id);
+            cur = cur.parentId && validFolderIds.has(cur.parentId) ? folderById.get(cur.parentId) : null;
+          }
         }
       }
     }
@@ -14709,7 +15375,7 @@ function renderChatHistorySidebar(options = {}) {
       });
     }
   }
-  if (trimmedQuery) {
+  if (isSearching) {
     const footerEl = document.createElement("div");
     footerEl.className = "chat-history-search-footer";
     footerEl.setAttribute("aria-live", "polite");
@@ -14717,7 +15383,7 @@ function renderChatHistorySidebar(options = {}) {
     chatHistoryList.appendChild(footerEl);
   }
   if (announceSearch) {
-    if (trimmedQuery) {
+    if (isSearching) {
       announceChatHistorySearchStatus(
         filtered.length === 1
           ? "1 matching conversation"
