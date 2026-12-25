@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Async follow-up suggestion endpoint (`POST /api/chat/followups`), local-only privacy boundary, and chip/ghost DOM rendering (B1 / B2 / B5 / B7)
+
+- **Spoofing:** `POST /api/chat/followups` is dispatched through `PAIBridgeHandler.do_POST` under `_WORKSPACE_FREE_POLICY`, inheriting existing loopback `Host`/`Origin` checks and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
+- **Tampering:** Untrusted conversation turns passed to `_generate_chat_followups` are delimited inside `<turn_transcript>` blocks and constrained via `_FOLLOWUP_RESPONSE_FORMAT` JSON schema. `_parse_followup_suggestions` strips control characters, numbering prefixes, and excess length (`4..140` chars), returning `[]` on malformed JSON. In `desktop/ui/app.js`, follow-up chip labels and attributes are rendered via `escapeHtml` and composer ghost text is assigned via `textContent`.
+- **Repudiation:** Follow-up generation is non-destructive and strictly advisory; preferences (`hugur_auto_followups`, `hugur_keep_followups`, `hugur_insert_followup`, `hugur_followup_model`) are user-controlled in Chat Options, and clicking a chip with `Insert on Click` enabled populates `#chat-input` without auto-submitting.
+- **Information disclosure:** `_resolve_followup_model` and `_generate_chat_followups` check `is_internet_enabled()` before invoking any cloud model; when offline (`Local-Only`), cloud model overrides fall back to a local model or return `follow_ups: []` with `skipped: "local_only"` without initiating outbound cloud requests.
+- **Denial of service:** `_generate_chat_followups` truncates `user_prompt` (`2000` chars) and `assistant_response` (`4000` chars), clamps `timeout` (`2.0..15.0`s, default `8.0`s) and `max_suggestions` (`3..4`), and caps `max_tokens=220`. In `desktop/ui/app.js`, `requestAndRenderFollowups` runs asynchronously after `finalizeCompletedChatJob` and aborts in-flight requests via `AbortController` on new prompt submission, regeneration, session switch, or feature disable.
+- **Elevation of privilege:** `POST /api/chat/followups` performs pure text suggestion generation with no tool calls, filesystem writes, or workspace access (`_WORKSPACE_FREE_POLICY`).
+
+Residual: authenticated local callers holding `X-PAI-Token` can invoke `POST /api/chat/followups` directly on `B1`, and persisted `follow_ups` remain plaintext in local session storage. Verified by `research/tests/test_chat_followups.py`.
 
 ## 4. Feature-Change Sync Protocol
 

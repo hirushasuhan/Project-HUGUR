@@ -3530,7 +3530,332 @@ function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) {
   }
 }
 
+// -----------------------------------------------------------------------------
+// Async Follow-Up Suggestions & Composer Tab Ghost Text
+// -----------------------------------------------------------------------------
+
+const FOLLOWUP_PREF_KEYS = {
+  autoGenerate: "hugur_auto_followups",
+  keepInChat: "hugur_keep_followups",
+  insertOnClick: "hugur_insert_followup",
+  model: "hugur_followup_model",
+};
+
+let activeFollowupAbortController = null;
+let activeFollowupRequestSeq = 0;
+let activeFollowupGhostText = "";
+
+function getFollowUpPrefs() {
+  let autoGenerate = true;
+  let keepInChat = false;
+  let insertOnClick = false;
+  let model = "";
+  try {
+    const rawAuto = localStorage.getItem(FOLLOWUP_PREF_KEYS.autoGenerate);
+    autoGenerate = rawAuto === null ? true : rawAuto !== "0";
+    keepInChat = localStorage.getItem(FOLLOWUP_PREF_KEYS.keepInChat) === "1";
+    insertOnClick = localStorage.getItem(FOLLOWUP_PREF_KEYS.insertOnClick) === "1";
+    model = String(localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "").trim();
+  } catch (_) {}
+  const chkAuto = document.getElementById("chk-auto-followups");
+  const chkKeep = document.getElementById("chk-keep-followups");
+  const chkInsert = document.getElementById("chk-insert-followup");
+  const selModel = document.getElementById("select-followup-model");
+  if (chkAuto) autoGenerate = !!chkAuto.checked;
+  if (chkKeep) keepInChat = !!chkKeep.checked;
+  if (chkInsert) insertOnClick = !!chkInsert.checked;
+  if (selModel) model = String(selModel.value || "").trim();
+  return { autoGenerate, keepInChat, insertOnClick, model };
+}
+
+function abortPendingFollowupRequest() {
+  activeFollowupRequestSeq += 1;
+  if (activeFollowupAbortController) {
+    try {
+      activeFollowupAbortController.abort();
+    } catch (_) {}
+    activeFollowupAbortController = null;
+  }
+}
+
+function syncComposerFollowupGhost() {
+  const ghostEl = document.getElementById("chat-followup-ghost");
+  const ghostTextEl = document.getElementById("chat-followup-ghost-text");
+  if (!ghostEl || !ghostTextEl || !chatInput) return;
+
+  const prefs = getFollowUpPrefs();
+  const slashOpen = Boolean(slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden"));
+  const mentionOpen = Boolean(mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden"));
+  const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
+  const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
+  const canShow = Boolean(
+    prefs.autoGenerate &&
+    activeFollowupGhostText &&
+    chatInput.value === "" &&
+    !slashOpen &&
+    !mentionOpen &&
+    !isRecording &&
+    !isGenerating
+  );
+
+  if (canShow) {
+    ghostTextEl.textContent = activeFollowupGhostText;
+    ghostEl.classList.remove("hidden");
+    chatInput.classList.add("has-followup-ghost");
+  } else {
+    ghostTextEl.textContent = "";
+    ghostEl.classList.add("hidden");
+    chatInput.classList.remove("has-followup-ghost");
+  }
+}
+
+function setComposerFollowupGhostText(text) {
+  activeFollowupGhostText = String(text || "").trim();
+  syncComposerFollowupGhost();
+}
+
+function clearFollowupGhostText() {
+  activeFollowupGhostText = "";
+  syncComposerFollowupGhost();
+}
+
+function clearRenderedFollowupChips({ force = false } = {}) {
+  if (!messagesList) return;
+  if (!force && getFollowUpPrefs().keepInChat) return;
+  messagesList.querySelectorAll(".msg-followups-row").forEach((el) => el.remove());
+}
+
+function buildFollowupChipsHtml(followUps) {
+  if (!Array.isArray(followUps) || followUps.length === 0) return "";
+  const clean = followUps
+    .map((item) => String(item || "").trim())
+    .filter(Boolean)
+    .slice(0, 4);
+  if (!clean.length) return "";
+  const buttons = clean
+    .map(
+      (promptText) => `
+      <button type="button" class="followup-chip-btn" data-followup-prompt="${escapeHtml(promptText)}" title="${escapeHtml(promptText)}">
+        <span class="followup-chip-text">${escapeHtml(promptText)}</span>
+        <svg class="followup-chip-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="5" y1="12" x2="19" y2="12"></line>
+          <polyline points="12 5 19 12 12 19"></polyline>
+        </svg>
+      </button>`
+    )
+    .join("");
+  return `<div class="msg-followups-row" role="group" aria-label="Suggested follow-up prompts">${buttons}</div>`;
+}
+
+function handleFollowupChipClick(promptText) {
+  const clean = String(promptText || "").trim();
+  if (!clean || !chatInput) return;
+  const prefs = getFollowUpPrefs();
+  clearFollowupGhostText();
+
+  if (prefs.insertOnClick) {
+    chatInput.value = clean;
+    resizeChatInput();
+    setChatDraft(activeSessionId, clean);
+    chatInput.focus();
+    chatInput.setSelectionRange(clean.length, clean.length);
+    syncComposerFollowupGhost();
+    return;
+  }
+
+  if (typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId)) {
+    return;
+  }
+  chatInput.value = clean;
+  resizeChatInput();
+  if (chatForm) {
+    chatForm.dispatchEvent(new Event("submit"));
+  }
+}
+
+function attachFollowupChipHandlers(container) {
+  if (!container) return;
+  container.querySelectorAll(".followup-chip-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const promptText = btn.getAttribute("data-followup-prompt") || "";
+      handleFollowupChipClick(promptText);
+    });
+  });
+}
+
+function renderFollowupChipsForMessageEl(msgEl, followUps) {
+  if (!msgEl || !Array.isArray(followUps) || followUps.length === 0) return;
+  if (!getFollowUpPrefs().autoGenerate) return;
+  const body = msgEl.querySelector(".msg-body");
+  if (!body) return;
+  const existing = body.querySelector(".msg-followups-row");
+  if (existing) existing.remove();
+  const chipsHtml = buildFollowupChipsHtml(followUps);
+  if (!chipsHtml) return;
+  const footer = body.querySelector(".msg-footer-actions");
+  if (footer) {
+    footer.insertAdjacentHTML("afterend", chipsHtml);
+  } else {
+    body.insertAdjacentHTML("beforeend", chipsHtml);
+  }
+  const row = body.querySelector(".msg-followups-row");
+  attachFollowupChipHandlers(row);
+  if (typeof isMessagesListSticky !== "undefined" && isMessagesListSticky) {
+    if (typeof _scrollMessagesListToBottom === "function") {
+      _scrollMessagesListToBottom();
+    } else if (messagesList) {
+      messagesList.scrollTop = 1e9;
+    }
+  }
+}
+
+function populateFollowUpModelSelector(models) {
+  const sel = document.getElementById("select-followup-model");
+  if (!sel) return;
+  let savedVal = "";
+  try {
+    savedVal = String(localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "").trim();
+  } catch (_) {}
+  const prevVal = savedVal || sel.value || "";
+  sel.innerHTML = "";
+  const optAuto = document.createElement("option");
+  optAuto.value = "";
+  optAuto.textContent = "Same as Chat";
+  sel.appendChild(optAuto);
+
+  const seen = new Set();
+  (Array.isArray(models) ? models : []).forEach((m) => {
+    const name = String((m && m.name) || "").trim();
+    if (!name || seen.has(name)) return;
+    seen.add(name);
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    sel.appendChild(opt);
+  });
+
+  if (prevVal && !seen.has(prevVal)) {
+    const optSaved = document.createElement("option");
+    optSaved.value = prevVal;
+    optSaved.textContent = prevVal;
+    sel.appendChild(optSaved);
+  }
+  sel.value = prevVal;
+}
+
+async function requestAndRenderFollowups(targetSessionId, storedRecord, botMsgId, userPrompt) {
+  const prefs = getFollowUpPrefs();
+  if (!prefs.autoGenerate) return;
+  if (!storedRecord || storedRecord.is_image || isErrorAssistantRecord(storedRecord)) return;
+  const assistantText = String(storedRecord.text || "").trim();
+  const cleanUserPrompt = String(userPrompt || storedRecord.userPrompt || "").trim();
+  if (!assistantText || !cleanUserPrompt) return;
+  if (activeSessionId !== targetSessionId) return;
+
+  abortPendingFollowupRequest();
+  const seq = activeFollowupRequestSeq;
+  const controller = new AbortController();
+  activeFollowupAbortController = controller;
+
+  const modelToUse = prefs.model || storedRecord.model || activeModel || "";
+  try {
+    const resp = await fetch(`${API_BASE}/api/chat/followups`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        user_prompt: cleanUserPrompt,
+        assistant_response: assistantText,
+        model: modelToUse,
+        max_suggestions: 4,
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => null);
+    if (!data || !Array.isArray(data.follow_ups)) return;
+    const followUps = data.follow_ups
+      .map((s) => String(s || "").trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    if (!followUps.length) return;
+
+    // Abort if superseded, user switched sessions, disabled feature, or started generating
+    if (seq !== activeFollowupRequestSeq) return;
+    if (!getFollowUpPrefs().autoGenerate) return;
+    if (activeSessionId !== targetSessionId) return;
+    if (typeof isSessionGenerating === "function" && isSessionGenerating(targetSessionId)) return;
+
+    storedRecord.follow_ups = followUps;
+    const activeVer = getActiveAssistantVersion(storedRecord);
+    if (activeVer && activeVer !== storedRecord) {
+      activeVer.follow_ups = followUps;
+    }
+    saveChatSessions(targetSessionId);
+
+    let msgEl = botMsgId ? document.getElementById(botMsgId) : null;
+    if (!msgEl && storedRecord.id && messagesList) {
+      msgEl = messagesList.querySelector(`.message.assistant[data-session-msg-id="${storedRecord.id}"]`);
+    }
+    if (msgEl) {
+      renderFollowupChipsForMessageEl(msgEl, followUps);
+    }
+    setComposerFollowupGhostText(followUps[0]);
+  } catch (_) {
+    // Fail silently on network errors, aborts, timeouts, or malformed JSON
+  } finally {
+    if (activeFollowupAbortController === controller) {
+      activeFollowupAbortController = null;
+    }
+  }
+}
+
 function setupPcControlBar() {
+  const chkAutoFollowups = document.getElementById("chk-auto-followups");
+  if (chkAutoFollowups) {
+    const savedAuto = localStorage.getItem(FOLLOWUP_PREF_KEYS.autoGenerate);
+    chkAutoFollowups.checked = savedAuto === null ? true : savedAuto !== "0";
+    chkAutoFollowups.addEventListener("change", () => {
+      const enabled = !!chkAutoFollowups.checked;
+      localStorage.setItem(FOLLOWUP_PREF_KEYS.autoGenerate, enabled ? "1" : "0");
+      if (!enabled) {
+        abortPendingFollowupRequest();
+        clearFollowupGhostText();
+        clearRenderedFollowupChips({ force: true });
+      } else {
+        const curSes = chatSessions.find((s) => s.id === activeSessionId);
+        if (curSes) loadSessionMessages(curSes);
+      }
+    });
+  }
+
+  const chkKeepFollowups = document.getElementById("chk-keep-followups");
+  if (chkKeepFollowups) {
+    chkKeepFollowups.checked = localStorage.getItem(FOLLOWUP_PREF_KEYS.keepInChat) === "1";
+    chkKeepFollowups.addEventListener("change", () => {
+      localStorage.setItem(FOLLOWUP_PREF_KEYS.keepInChat, chkKeepFollowups.checked ? "1" : "0");
+    });
+  }
+
+  const chkInsertFollowup = document.getElementById("chk-insert-followup");
+  if (chkInsertFollowup) {
+    chkInsertFollowup.checked = localStorage.getItem(FOLLOWUP_PREF_KEYS.insertOnClick) === "1";
+    chkInsertFollowup.addEventListener("change", () => {
+      localStorage.setItem(FOLLOWUP_PREF_KEYS.insertOnClick, chkInsertFollowup.checked ? "1" : "0");
+    });
+  }
+
+  const selFollowupModel = document.getElementById("select-followup-model");
+  if (selFollowupModel) {
+    const savedModel = localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "";
+    if (savedModel) {
+      populateFollowUpModelSelector(availableModels || []);
+      selFollowupModel.value = savedModel;
+    }
+    selFollowupModel.addEventListener("change", () => {
+      localStorage.setItem(FOLLOWUP_PREF_KEYS.model, String(selFollowupModel.value || "").trim());
+    });
+  }
+
   const chkCitations = document.getElementById("chk-show-citations");
   if (chkCitations) {
     const savedShow = localStorage.getItem("hugur_show_citations");
@@ -3949,6 +4274,7 @@ function setupSlashCommands() {
   chatInput.addEventListener("input", () => {
     resizeChatInput();
     setChatDraft(activeSessionId, chatInput.value);
+    syncComposerFollowupGhost();
 
     const val = chatInput.value;
     if (val.startsWith("/")) {
@@ -10578,6 +10904,7 @@ function buildAssistantVersionSnapshot(src = {}, fallbackTimestamp = "") {
     context_telemetry: src.context_telemetry || null,
     structured_output: !!src.structured_output,
     response_format: src.response_format || null,
+    follow_ups: Array.isArray(src.follow_ups) ? src.follow_ups : [],
     timestamp: src.timestamp || fallbackTimestamp || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   };
 }
@@ -10608,6 +10935,7 @@ function syncRecordTopLevelFromVersion(record, version) {
   record.context_telemetry = version.context_telemetry || null;
   record.structured_output = !!version.structured_output;
   record.response_format = version.response_format || null;
+  record.follow_ups = Array.isArray(version.follow_ups) ? version.follow_ups : (Array.isArray(record.follow_ups) ? record.follow_ups : []);
   record.timestamp = version.timestamp || record.timestamp;
 }
 
@@ -10769,6 +11097,10 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
       summoned_agents: active.summoned_agents,
       learned_skill: active.learned_skill,
       openui_state: active.openui_state || null,
+      follow_ups: Array.isArray(active.follow_ups)
+        ? active.follow_ups
+        : (Array.isArray(item.follow_ups) ? item.follow_ups : []),
+      isLatestAssistant: opts.isLatestAssistant !== undefined ? !!opts.isLatestAssistant : true,
       sessionMsgRef: item,
       sessionId: (opts && opts.sessionId) || activeSessionId,
       turnMeta: resolvedTurnMeta,
@@ -10782,6 +11114,8 @@ function renderAssistantSessionRecord(botId, item, opts = {}) {
 
 function loadSessionMessages(session) {
   if (!session) return;
+  abortPendingFollowupRequest();
+  clearFollowupGhostText();
   if (typeof stopActiveReadAloud === "function") {
     stopActiveReadAloud();
   }
@@ -10837,9 +11171,18 @@ function loadSessionMessages(session) {
     return;
   }
 
+  let latestRestoredFollowUps = [];
   if (session.messages && session.messages.length > 0) {
+    let lastAssistantIdx = -1;
+    for (let i = session.messages.length - 1; i >= 0; i--) {
+      const m = session.messages[i];
+      if (m && m.role === "assistant" && !isErrorAssistantRecord(m) && !m.is_image && !m.stopped && !m.aborted) {
+        lastAssistantIdx = i;
+        break;
+      }
+    }
     const frag = document.createDocumentFragment();
-    session.messages.forEach(item => {
+    session.messages.forEach((item, idx) => {
       const turnMeta = item.turn_id ? {
         turn_id: item.turn_id,
         parent_turn_id: item.parent_turn_id || null,
@@ -10858,6 +11201,14 @@ function loadSessionMessages(session) {
         if (uEl) uEl.dataset.sessionMsgId = item.id;
       } else if (item.role === "assistant") {
         normalizeAssistantVersions(item);
+        const isLatestAssistant = idx === lastAssistantIdx;
+        if (isLatestAssistant) {
+          const activeVer = getActiveAssistantVersion(item) || item;
+          const fups = Array.isArray(activeVer.follow_ups)
+            ? activeVer.follow_ups
+            : (Array.isArray(item.follow_ups) ? item.follow_ups : []);
+          if (fups.length > 0) latestRestoredFollowUps = fups;
+        }
         const botId = (ongoingJob && ongoingJob.isRegenerate && ongoingJob.targetMsgId && ongoingJob.targetMsgId === item.id)
           ? ongoingJob.botMsgId
           : ("hist-msg-" + Math.random().toString(36).substring(2, 8));
@@ -10871,12 +11222,16 @@ function loadSessionMessages(session) {
           preserveScroll: true,
           skipScroll: true,
           fromHistoryReload: true,
+          isLatestAssistant,
           turnMeta,
         });
       }
     });
     messagesList.appendChild(frag);
     rebuildChatHistoryFromSession(session);
+  }
+  if (!ongoingJob && latestRestoredFollowUps.length > 0 && getFollowUpPrefs().autoGenerate) {
+    setComposerFollowupGhostText(latestRestoredFollowUps[0]);
   }
   syncComposerContextBarFromMessages(session.messages || []);
 
@@ -15789,6 +16144,10 @@ function setupChat() {
     savePinnedChatAttachments();
     renderChatAttachmentsTray();
 
+    abortPendingFollowupRequest();
+    clearFollowupGhostText();
+    clearRenderedFollowupChips();
+
     lastSentPrompt = promptToSend;
     chatInput.value = "";
     resizeChatInput();
@@ -15852,6 +16211,28 @@ function setupChat() {
     const slashOpen = slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden");
     const mentionOpen = mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden");
     if (slashOpen || mentionOpen) return;
+    if (
+      e.key === "Tab" &&
+      !e.shiftKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      chatInput.value === "" &&
+      activeFollowupGhostText &&
+      getFollowUpPrefs().autoGenerate &&
+      !(typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId))
+    ) {
+      e.preventDefault();
+      chatInput.value = activeFollowupGhostText;
+      resizeChatInput();
+      setChatDraft(activeSessionId, chatInput.value);
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+      syncComposerFollowupGhost();
+      if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+        window.HugurA11y.announceStatus("Follow-up suggestion inserted into composer.");
+      }
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       chatForm.dispatchEvent(new Event("submit"));
@@ -17676,6 +18057,7 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
     context_telemetry: res.context_telemetry || null,
     structured_output: Boolean(res.structured_output || jobInfo.structuredOutputActive),
     response_format: res.response_format || jobInfo.responseFormat || null,
+    follow_ups: Array.isArray(res.follow_ups) ? res.follow_ups : [],
     turn_id: res.assistant_turn_id || undefined,
     parent_turn_id: res.user_turn_id || undefined,
     timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
@@ -17769,6 +18151,14 @@ function finalizeCompletedChatJob(taskId, jobInfo, result) {
         activeDagState.activeTopicId = res.topic_routing.topic_id || activeDagState.activeTopicId;
         renderBranchesDrawer();
       }
+    }
+    if (!res.is_image && !res.stopped && !res.aborted) {
+      requestAndRenderFollowups(
+        jobInfo.targetSessionId,
+        storedRecord || assistantMsgRecord,
+        jobInfo.botMsgId,
+        jobInfo.promptToSend
+      );
     }
   }
 
@@ -19579,6 +19969,17 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     </div>
   `;
 
+  const followupPrefs = getFollowUpPrefs();
+  const extraFollowUps = Array.isArray(extra && extra.follow_ups) ? extra.follow_ups : [];
+  const shouldRenderFollowups = Boolean(
+    followupPrefs.autoGenerate &&
+    extraFollowUps.length > 0 &&
+    (followupPrefs.keepInChat || (extra && extra.isLatestAssistant !== false))
+  );
+  if (shouldRenderFollowups) {
+    html += buildFollowupChipsHtml(extraFollowUps);
+  }
+
   body.innerHTML = html;
 
   if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
@@ -19783,6 +20184,8 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
       });
     });
   }
+
+  attachFollowupChipHandlers(body.querySelector(".msg-followups-row"));
 
   const btnReadAloud = body.querySelector(".btn-read-aloud-msg");
   const readAloudSpeedSelect = body.querySelector(".read-aloud-speed-select");
@@ -30421,6 +30824,9 @@ function selectCustomModel(modelValue, options = {}) {
 
 function populateModelSelectors(models) {
   window.__modelsHydratedOnce = true;
+  if (typeof populateFollowUpModelSelector === "function") {
+    populateFollowUpModelSelector(models);
+  }
   const isOffline = (toggleInternet && !toggleInternet.checked);
   let currentVal = activeModel || (headerModelSelect ? headerModelSelect.value : "auto");
   if (isOffline) {
@@ -38061,6 +38467,9 @@ function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     showToast("Please wait or stop current generation before regenerating", "info");
     return;
   }
+  abortPendingFollowupRequest();
+  clearFollowupGhostText();
+  clearRenderedFollowupChips();
 
   let promptHint = "";
   let opts = targetOpts || {};

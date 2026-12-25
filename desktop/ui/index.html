@@ -574,6 +574,34 @@
 
                       <div class="chat-options-divider"></div>
 
+                      <!-- Group 3b: Follow-Ups -->
+                      <div class="chat-options-section">
+                        <div class="chat-options-section-title">Follow-Ups</div>
+                        <label class="chat-opt-row" id="label-auto-followups" title="Automatically generate 3-4 clickable follow-up prompts and Tab ghost text after assistant replies">
+                          <span class="chat-opt-label">Auto Follow-Ups</span>
+                          <input type="checkbox" id="chk-auto-followups" class="chat-opt-checkbox" checked />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <label class="chat-opt-row" id="label-keep-followups" title="Keep previous turn follow-up chips visible in chat history instead of clearing them on new messages">
+                          <span class="chat-opt-label">Keep in Chat</span>
+                          <input type="checkbox" id="chk-keep-followups" class="chat-opt-checkbox" />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <label class="chat-opt-row" id="label-insert-followup" title="Insert clicked follow-up chip text into the composer instead of sending immediately">
+                          <span class="chat-opt-label">Insert on Click</span>
+                          <input type="checkbox" id="chk-insert-followup" class="chat-opt-checkbox" />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <div class="chat-opt-select-row" id="label-followup-model" title="Optional local model override used for generating follow-up suggestions">
+                          <label class="chat-opt-label" for="select-followup-model">Model</label>
+                          <select id="select-followup-model" class="chat-opt-select">
+                            <option value="" selected>Same as Chat</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="chat-options-divider"></div>
+
                       <!-- Group 4: Session -->
                       <div class="chat-options-section">
                         <div class="chat-options-section-title">Session</div>
@@ -831,16 +859,22 @@
                 <label class="hidden-accessible" for="chat-file-input">Attach files to chat</label>
                 <input type="file" id="chat-file-input" class="hidden" style="display: none !important; opacity: 0; position: absolute; pointer-events: none; width: 0; height: 0;" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log,.png,.jpg,.jpeg,.webp,.gif,.bmp" />
                 <label class="hidden-accessible" for="chat-input">Chat message</label>
-                <textarea
-                  id="chat-input"
-                  class="chat-textarea"
-                  role="combobox"
-                  aria-autocomplete="list"
-                  aria-haspopup="listbox"
-                  aria-expanded="false"
-                  placeholder="Ask anything, paste images (Ctrl+V), drop large files to auto-chunk, or type @ /..."
-                  rows="1"
-                ></textarea>
+                <div class="chat-input-ghost-wrap">
+                  <textarea
+                    id="chat-input"
+                    class="chat-textarea"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-haspopup="listbox"
+                    aria-expanded="false"
+                    placeholder="Ask anything, paste images (Ctrl+V), drop large files to auto-chunk, or type @ /..."
+                    rows="1"
+                  ></textarea>
+                  <div id="chat-followup-ghost" class="chat-followup-ghost hidden" aria-hidden="true">
+                    <span id="chat-followup-ghost-text" class="chat-followup-ghost-text"></span>
+                    <kbd class="chat-followup-ghost-kbd">Tab</kbd>
+                  </div>
+                </div>
                 <!-- Inline Local Dictation Recording Bar (shown while recording) -->
                 <div id="composer-recording-bar" class="composer-recording-bar hidden" role="region" aria-label="Local voice dictation controls">
                   <div class="recording-status-group">
