@@ -1694,6 +1694,389 @@ def _call_cloud_chat_with_fallback(
     return False, "", target_model, reply_str or "Cloud AI fallback failed."
 
 
+_TITLE_MAX_LEN = 60
+_TITLE_GENERATION_TIMEOUT_S = 15.0
+_TITLE_PROMPT_MSG_MAX_CHARS = 600
+_TITLE_PLACEHOLDER_TITLES = frozenset(
+    {"", "Conversation", "New Conversation", "Temporary Chat"}
+)
+_TITLE_BOILERPLATE_LINE_RE = re.compile(
+    r"^(?:traceback\s*\(most recent call last\):?|file\s+[\"']|at\s+\S+\s*\(|"
+    r"caused by:|during handling of the above exception|"
+    r"the above exception was the direct cause|[-=]{3,}\s*$)",
+    re.IGNORECASE,
+)
+_TITLE_ERROR_LINE_RE = re.compile(
+    r"^(?:[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning|Failure|Fault)|"
+    r"Error|Fatal|Panic|AssertionError|TypeError|KeyError|ValueError|RuntimeError)\b",
+    re.IGNORECASE,
+)
+_TITLE_PREFIX_RE = re.compile(
+    r"^(?:(?:chat|conversation|session)\s+)?(?:title|topic|subject|summary)\s*[:\-–—]\s*",
+    re.IGNORECASE,
+)
+
+
+def _clamp_title_words(text: str, max_len: int = _TITLE_MAX_LEN) -> str:
+    """Clamps a single-line title to max_len characters without mid-word jagged cuts."""
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(clean) <= max_len:
+        return clean
+    limit = max(4, max_len - 3)
+    cut = clean[:limit].rstrip()
+    if " " in cut and len(cut) >= 12:
+        word_cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:-")
+        if len(word_cut) >= max(8, limit // 2):
+            cut = word_cut
+    return cut + "..."
+
+
+def _build_heuristic_chat_title(
+    text: str, max_len: int = _TITLE_MAX_LEN, default: str = "Conversation"
+) -> str:
+    """Builds a readable fallback chat title (<= max_len chars) from raw user text."""
+    raw = str(text or "").strip()
+    if not raw:
+        return default
+
+    # Prefer prose outside fenced code blocks when available.
+    prose = re.sub(r"```[\s\S]*?```", " ", raw)
+    raw_lines_all = [
+        ln.strip()
+        for ln in raw.splitlines()
+        if ln.strip() and not ln.strip().startswith("```")
+    ]
+    starts_with_trace = bool(
+        raw_lines_all and _TITLE_BOILERPLATE_LINE_RE.match(raw_lines_all[0])
+    )
+    prose_lines = [
+        ln.strip()
+        for ln in prose.splitlines()
+        if ln.strip() and not _TITLE_BOILERPLATE_LINE_RE.match(ln.strip())
+    ]
+
+    candidate = ""
+    if prose_lines and not starts_with_trace:
+        # Pick the first substantive non-boilerplate line.
+        candidate = prose_lines[0]
+        if len(candidate) < 8 and len(prose_lines) > 1:
+            candidate = f"{candidate} {prose_lines[1]}"
+    else:
+        err_line = next(
+            (ln for ln in reversed(raw_lines_all) if _TITLE_ERROR_LINE_RE.match(ln)),
+            "",
+        )
+        if err_line:
+            candidate = err_line
+        else:
+            non_bp = [
+                ln for ln in raw_lines_all if not _TITLE_BOILERPLATE_LINE_RE.match(ln)
+            ]
+            candidate = (
+                non_bp[0] if non_bp else (raw_lines_all[0] if raw_lines_all else "")
+            )
+
+    candidate = re.sub(r"[\x00-\x1f\x7f]+", " ", candidate)
+    candidate = re.sub(r"^[\/\#\*\-\>\`\s\"'\u201c\u201d]+", "", candidate).strip()
+    candidate = re.sub(r"[\"'`\u201c\u201d]+$", "", candidate).strip()
+    candidate = re.sub(r"\s+", " ", candidate)
+    if not candidate:
+        return default
+    return _clamp_title_words(candidate, max_len=max_len) or default
+
+
+def _truncate_title_context_message(
+    text: str, max_chars: int = _TITLE_PROMPT_MSG_MAX_CHARS
+) -> str:
+    """Bounds pasted code blocks and stack traces before sending to the title LLM."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+
+    def _shrink_fence(match: re.Match) -> str:
+        body = match.group(1) or ""
+        if len(body) <= 160:
+            return match.group(0)
+        lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+        head = lines[0][:80] if lines else ""
+        tail = lines[-1][:80] if len(lines) > 1 else ""
+        if tail and tail != head:
+            return f"[code/trace snippet: {head} ... {tail}]"
+        return f"[code/trace snippet: {head}]"
+
+    compact = re.sub(r"```[^\n]*\n?([\s\S]*?)```", _shrink_fence, raw)
+    # Collapse long traceback frames while keeping the header and final exception line.
+    if "Traceback (most recent call last):" in compact and len(compact) > max_chars:
+        lines = [ln.strip() for ln in compact.splitlines() if ln.strip()]
+        head_lines = lines[:2]
+        tail_lines = lines[-2:] if len(lines) > 3 else lines[2:]
+        compact = "\n".join(head_lines + ["..."] + tail_lines)
+
+    if len(compact) <= max_chars:
+        return compact
+    half = max(60, (max_chars - 15) // 2)
+    return compact[:half].rstrip() + "\n[...truncated...]\n" + compact[-half:].lstrip()
+
+
+def _sanitize_generated_title(raw_title: str, max_len: int = _TITLE_MAX_LEN) -> str:
+    """Sanitizes LLM title output to a single plain-text line of <= max_len characters."""
+    text = str(raw_title or "")
+    # Strip reasoning / thinking blocks emitted by R1/QwQ-style models.
+    text = re.sub(r"<think>[\s\S]*?</think>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<think>[\s\S]*$", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"```[\s\S]*?```", " ", text)
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    first_line = lines[0] if lines else ""
+    if not first_line:
+        return ""
+
+    clean = re.sub(r"[\x00-\x1f\x7f]+", " ", first_line)
+    clean = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s+", "", clean)
+    clean = _TITLE_PREFIX_RE.sub("", clean)
+    clean = re.sub(r"[*_`#]+", "", clean)
+    clean = clean.strip().strip("\"'`\u201c\u201d\u2018\u2019")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    clean = clean.rstrip(".:;,!?-")
+    clean = clean.strip()
+    if not clean:
+        return ""
+    if len(clean) <= max_len:
+        return clean
+    return _clamp_title_words(clean, max_len=max_len)
+
+
+def _build_title_generation_prompt(messages: List[Dict[str, Any]]) -> str:
+    """Builds a compact prompt for generating a 3-to-6 word conversation title."""
+    snippets: List[str] = []
+    for raw_msg in messages[:6]:
+        if not isinstance(raw_msg, dict):
+            continue
+        role = str(raw_msg.get("role") or "").strip().lower()
+        if role not in ("user", "assistant"):
+            continue
+        content = str(raw_msg.get("text") or raw_msg.get("content") or "").strip()
+        if not content:
+            continue
+        truncated = _truncate_title_context_message(
+            content, max_chars=_TITLE_PROMPT_MSG_MAX_CHARS
+        )
+        label = "User" if role == "user" else "Assistant"
+        snippets.append(f"{label}: {truncated}")
+        if len(snippets) >= 4:
+            break
+
+    conversation_block = "\n\n".join(snippets)
+    return (
+        "Generate a concise, descriptive 3 to 6 word title for this conversation.\n"
+        "Rules:\n"
+        "- Output ONLY the plain-text title on a single line.\n"
+        "- No quotes, no markdown, no prefixes like 'Title:', no trailing punctuation.\n"
+        "- Maximum 60 characters.\n\n"
+        f"{conversation_block}\n\n"
+        "Title:"
+    )
+
+
+def _get_resident_local_model_name() -> str:
+    """Returns the currently resident local model name without blocking network probes."""
+    try:
+        mgr = _runtime_lifecycle_mgr
+        state = str(getattr(mgr, "state", "") or "").strip().lower()
+        if state == "resident":
+            model_name = str(
+                getattr(mgr, "active_model", "")
+                or getattr(mgr, "resident_model", "")
+                or ""
+            ).strip()
+            if model_name and model_name.lower() not in (
+                "standby",
+                "llama.cpp sidecar",
+                "sd.cpp sidecar",
+            ):
+                return model_name
+    except Exception:
+        _log.debug("_get_resident_local_model_name failed", exc_info=True)
+    return ""
+
+
+def _resolve_title_generation_model(
+    requested_model: str = "", active_model: str = ""
+) -> Tuple[str, str]:
+    """Resolves (model_name, provider_kind) for title generation obeying air-gap mode."""
+    req = str(requested_model or "").strip()
+    act = str(active_model or "").strip()
+    internet_ok = bool(is_internet_enabled())
+
+    def _is_virtual_name(name: str) -> bool:
+        return name.lower() in (
+            "",
+            "auto",
+            "default",
+            "auto:fast",
+            "auto:smart",
+            "fusion",
+        )
+
+    # 1. Explicit dedicated Title Generation Model setting
+    if req and not _is_virtual_name(req):
+        if _can_route_model_via_cloud(req):
+            return req, "cloud"
+        if not is_cloud_model(req):
+            return req, "local"
+        # Cloud model requested while offline/air-gapped: fall through to local models.
+
+    # 2. Currently loaded resident local model (avoids extra model swaps)
+    resident = _get_resident_local_model_name()
+    if resident and not is_cloud_model(resident):
+        return resident, "local"
+
+    # 3. Active chat model if concrete and permitted
+    if act and not _is_virtual_name(act):
+        if _can_route_model_via_cloud(act):
+            return act, "cloud"
+        if not is_cloud_model(act):
+            return act, "local"
+
+    # 4. Installed local models (preferring fast local model)
+    installed_names: List[str] = []
+    try:
+        local_models, _ = get_all_installed_local_models()
+        installed_names = [
+            str(m.get("name") or "").strip()
+            for m in (local_models or [])
+            if isinstance(m, dict) and str(m.get("name") or "").strip()
+        ]
+    except Exception:
+        _log.debug("_resolve_title_generation_model local probe failed", exc_info=True)
+
+    if installed_names:
+        picked = resolve_local_virtual_model(
+            act if act.lower() in ("auto", "auto:fast", "auto:smart") else "auto:fast",
+            installed_names,
+        )
+        if picked:
+            return picked, "local"
+        return installed_names[0], "local"
+
+    # 5. Cloud fallback only when internet is explicitly enabled and keys exist
+    if internet_ok and has_usable_cloud_keys():
+        cloud_m = (get_active_cloud_model() or "").strip() or "auto"
+        return cloud_m, "cloud"
+
+    return "", ""
+
+
+def _generate_chat_title_with_llm(
+    messages: List[Dict[str, Any]],
+    *,
+    requested_model: str = "",
+    active_model: str = "",
+    timeout: float = _TITLE_GENERATION_TIMEOUT_S,
+) -> Dict[str, Any]:
+    """Generates a concise chat title using the configured title model with clean fallback."""
+    first_user_text = next(
+        (
+            str(m.get("text") or m.get("content") or "").strip()
+            for m in (messages or [])
+            if isinstance(m, dict)
+            and str(m.get("role") or "").strip().lower() == "user"
+            and str(m.get("text") or m.get("content") or "").strip()
+        ),
+        "",
+    )
+    fallback_title = _build_heuristic_chat_title(
+        first_user_text, max_len=_TITLE_MAX_LEN, default="New Conversation"
+    )
+    if not first_user_text:
+        return {
+            "title": fallback_title,
+            "model": "",
+            "source": "heuristic",
+            "fallback": True,
+            "reason": "no_user_message",
+        }
+
+    eff_timeout = min(
+        _TITLE_GENERATION_TIMEOUT_S,
+        max(1.0, float(timeout or _TITLE_GENERATION_TIMEOUT_S)),
+    )
+    target_model, provider_kind = _resolve_title_generation_model(
+        requested_model=requested_model, active_model=active_model
+    )
+    if not target_model or not provider_kind:
+        return {
+            "title": fallback_title,
+            "model": "",
+            "source": "heuristic",
+            "fallback": True,
+            "reason": "no_model_available",
+        }
+
+    prompt = _build_title_generation_prompt(messages)
+    ok = False
+    raw_output = ""
+    used_model = target_model
+    err_reason = ""
+
+    try:
+        if provider_kind == "cloud":
+            if not is_internet_enabled():
+                err_reason = "airgap_offline"
+            else:
+                ok_c, reply_c, model_c, err_c = _call_cloud_chat_with_fallback(
+                    model_name=target_model,
+                    prompt=prompt,
+                    system_prompt=(
+                        "You generate concise 3 to 6 word plain-text conversation titles. "
+                        "Output only the title with no quotes or formatting."
+                    ),
+                    temperature=0.2,
+                    max_tokens=48,
+                    timeout=eff_timeout,
+                )
+                ok = bool(ok_c)
+                raw_output = str(reply_c or "")
+                used_model = str(model_c or target_model)
+                err_reason = str(err_c or "")
+        else:
+            ok_l, reply_l = _execute_local_ollama_query(
+                target_model,
+                prompt,
+                temperature=0.2,
+                num_ctx=2048,
+                timeout=eff_timeout,
+                max_tokens=48,
+            )
+            ok = bool(ok_l)
+            raw_output = str(reply_l or "")
+            if not ok:
+                err_reason = raw_output or "local_inference_failed"
+    except Exception as exc:
+        _log.debug("_generate_chat_title_with_llm failed", exc_info=True)
+        ok = False
+        err_reason = str(exc)
+
+    if ok and raw_output.strip():
+        sanitized = _sanitize_generated_title(raw_output, max_len=_TITLE_MAX_LEN)
+        if sanitized:
+            return {
+                "title": sanitized,
+                "model": used_model,
+                "source": "llm",
+                "fallback": False,
+            }
+        err_reason = "empty_sanitized_title"
+
+    return {
+        "title": fallback_title,
+        "model": used_model,
+        "source": "heuristic",
+        "fallback": True,
+        "reason": err_reason or "fallback",
+    }
+
+
 def _build_desktop_model_callbacks(active_model: str):
     """Build planner and vision callbacks strictly matching active model mode (local Ollama vs Cloud)."""
     req_m = (active_model or "").strip()
@@ -3603,17 +3986,18 @@ class ChatJobManager:
         else:
             data["updatedAt"] = ts_iso
 
-        if data.get("title") in ("Conversation", "New Conversation") and active_path:
+        if (
+            not data.get("titleEdited")
+            and data.get("title") in ("Conversation", "New Conversation")
+            and active_path
+        ):
             first_user = next(
                 (n.content for n in active_path if n.role == "user" and n.content),
                 "",
             )
             if first_user:
-                clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
-                data["title"] = (
-                    (clean_t[:28] + "...")
-                    if len(clean_t) > 28
-                    else (clean_t or "Conversation")
+                data["title"] = _build_heuristic_chat_title(
+                    first_user, max_len=_TITLE_MAX_LEN, default="Conversation"
                 )
         return data
 
@@ -3782,7 +4166,9 @@ class ChatJobManager:
 
             now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
             title_update: Optional[str] = None
-            if cached.flat_meta.get("title") in (
+            if not cached.flat_meta.get("titleEdited") and cached.flat_meta.get(
+                "title"
+            ) in (
                 None,
                 "",
                 "Conversation",
@@ -3794,11 +4180,8 @@ class ChatJobManager:
                     "",
                 )
                 if first_user:
-                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user).strip()
-                    title_update = (
-                        (clean_t[:28] + "...")
-                        if len(clean_t) > 28
-                        else (clean_t or "Conversation")
+                    title_update = _build_heuristic_chat_title(
+                        first_user, max_len=_TITLE_MAX_LEN, default="Conversation"
                     )
 
             wal_file, written_bytes = dag.append_wal_delta(
@@ -4759,15 +5142,14 @@ class ChatJobManager:
                                 msgs.append(user_record)
                         msgs.append(assistant_record)
                         data["updatedAt"] = now_iso
-                        if (
+                        if not data.get("titleEdited") and (
                             data.get("title") in ("Conversation", "New Conversation")
                             or len(msgs) <= 2
                         ):
                             raw_u = user_record.get("text", "")
-                            clean_t = re.sub(r"^[\/\#\*\-\s]+", "", raw_u).strip()
-                            if len(clean_t) > 28:
-                                clean_t = clean_t[:28] + "..."
-                            data["title"] = clean_t or "Conversation"
+                            data["title"] = _build_heuristic_chat_title(
+                                raw_u, max_len=_TITLE_MAX_LEN, default="Conversation"
+                            )
                         self._atomic_write_json(sess_file, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
@@ -4870,11 +5252,10 @@ class ChatJobManager:
                     "",
                 )
                 if first_user_txt:
-                    clean_t = re.sub(r"^[\/\#\*\-\s]+", "", first_user_txt).strip()
-                    resolved_title = (
-                        (clean_t[:28] + "...")
-                        if len(clean_t) > 28
-                        else (clean_t or "Conversation")
+                    resolved_title = _build_heuristic_chat_title(
+                        first_user_txt,
+                        max_len=_TITLE_MAX_LEN,
+                        default="Conversation",
                     )
                 else:
                     resolved_title = "New Conversation"
@@ -4932,6 +5313,111 @@ class ChatJobManager:
                 "branches": tree_snap.get("branches", []),
                 "active_path": tree_snap.get("active_path", []),
             }
+
+    def update_session_title(
+        self,
+        session_id: str,
+        new_title: str,
+        *,
+        force: bool = False,
+        title_edited: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Atomically updates a persisted session's title across flat JSON, WAL, and cache.
+
+        Respects ``titleEdited`` when ``force`` is False so user-entered titles are never
+        overwritten by background auto-titling.
+        """
+        clean_sid = self._validate_session_id(session_id)
+        sanitized = _sanitize_generated_title(new_title, max_len=_TITLE_MAX_LEN)
+        if not sanitized:
+            return {"updated": False, "skipped_edited": False, "title": ""}
+
+        with self.get_session_lock(clean_sid):
+            self.sessions_dir.mkdir(parents=True, exist_ok=True)
+            base = self.sessions_dir.resolve()
+            flat_path = (base / f"{clean_sid}.json").resolve()
+            dag_path = (base / f"{clean_sid}_dag.json").resolve()
+            wal_path = ConversationDAG.wal_path(base, clean_sid)
+            if (
+                not flat_path.is_relative_to(base)
+                or not dag_path.is_relative_to(base)
+                or not wal_path.is_relative_to(base)
+            ):
+                raise ValueError("Session path escapes sessions directory")
+
+            existing: Dict[str, Any] = {}
+            if flat_path.exists():
+                try:
+                    loaded = json.loads(flat_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        existing = loaded
+                except Exception:
+                    _log.debug(
+                        "ChatJobManager.update_session_title flat read failed",
+                        exc_info=True,
+                    )
+
+            cached = self._get_cached_entry_locked(clean_sid)
+            is_edited = bool(existing.get("titleEdited")) or bool(
+                cached and cached.flat_meta.get("titleEdited")
+            )
+            if is_edited and not force:
+                return {
+                    "updated": False,
+                    "skipped_edited": True,
+                    "title": str(
+                        existing.get("title")
+                        or (cached.flat_meta.get("title") if cached else "")
+                        or ""
+                    ),
+                }
+
+            if not existing and not dag_path.exists():
+                return {"updated": False, "skipped_edited": False, "title": sanitized}
+
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if existing:
+                existing["title"] = sanitized
+                existing["updatedAt"] = now_iso
+                if title_edited is not None:
+                    existing["titleEdited"] = bool(title_edited)
+                self._atomic_write_json(flat_path, existing)
+
+            if dag_path.exists():
+                dag = (
+                    cached.dag
+                    if cached is not None
+                    else ConversationDAG.load(self.sessions_dir, clean_sid)
+                )
+                if dag is not None:
+                    wal_file, written_bytes = dag.append_wal_delta(
+                        self.sessions_dir,
+                        flat_records={},
+                        title=sanitized,
+                        updated_at=now_iso,
+                    )
+                    if cached is not None:
+                        cached.flat_meta["title"] = sanitized
+                        cached.flat_meta["updatedAt"] = now_iso
+                        if title_edited is not None:
+                            cached.flat_meta["titleEdited"] = bool(title_edited)
+                        cached.flat_stat = self._stat_sig(flat_path)
+                        new_wal_stat = self._stat_sig(wal_file)
+                        cached.wal_stat = new_wal_stat
+                        cached.wal_entry_count += 1
+                        cached.wal_byte_size = (
+                            new_wal_stat[1]
+                            if new_wal_stat is not None
+                            else (cached.wal_byte_size + written_bytes)
+                        )
+            elif cached is not None:
+                cached.flat_meta["title"] = sanitized
+                cached.flat_meta["updatedAt"] = now_iso
+                if title_edited is not None:
+                    cached.flat_meta["titleEdited"] = bool(title_edited)
+                cached.flat_stat = self._stat_sig(flat_path)
+
+            return {"updated": True, "skipped_edited": False, "title": sanitized}
 
     def load_session_history(
         self, session_id: str, max_messages: int = 20
@@ -6351,6 +6837,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/chat/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/compare/merge"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/sessions/promote"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/title"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/transcriptions"): _WORKSPACE_FREE_POLICY,
@@ -18897,6 +19384,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_chat_compare_merge(body)
         elif path == "/api/chat/sessions/promote":
             self._handle_promote_chat_session(body)
+        elif path == "/api/chat/title":
+            self._handle_chat_title(body)
         elif path in ("/api/chat/abort", "/api/chat/stop"):
             task_id = (
                 str(body.get("task_id") or "").strip() if isinstance(body, dict) else ""
@@ -29870,6 +30359,115 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             )
             return
         self._send_json(result, status=200)
+
+    def _handle_chat_title(self, body: Dict[str, Any]) -> None:
+        """Generates and optionally persists a concise AI title for a chat session."""
+        if not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Invalid JSON body"}, status=400
+            )
+            return
+
+        session_id = str(body.get("session_id") or "").strip()
+        raw_messages = body.get("messages")
+        requested_model = str(body.get("model") or "").strip()
+        active_model = str(body.get("active_model") or "").strip()
+        force = bool(body.get("force", False))
+        ephemeral = bool(body.get("ephemeral", False))
+
+        if raw_messages is not None and not isinstance(raw_messages, list):
+            self._send_json(
+                {"success": False, "error": "messages must be a list"}, status=400
+            )
+            return
+
+        messages: List[Dict[str, Any]] = (
+            list(raw_messages[:20]) if isinstance(raw_messages, list) else []
+        )
+        session_doc: Optional[Dict[str, Any]] = None
+        if session_id:
+            try:
+                _chat_job_manager._validate_session_id(session_id)
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+            if not ephemeral:
+                try:
+                    loaded = _chat_job_manager.load_flat_session(session_id)
+                    if isinstance(loaded, dict):
+                        session_doc = loaded
+                except Exception:
+                    _log.debug(
+                        "_handle_chat_title load_flat_session failed", exc_info=True
+                    )
+            if session_doc and bool(session_doc.get("titleEdited")) and not force:
+                self._send_json(
+                    {
+                        "success": True,
+                        "session_id": session_id,
+                        "title": str(session_doc.get("title") or "Conversation"),
+                        "skipped_edited": True,
+                        "persisted": False,
+                        "fallback": False,
+                        "source": "existing",
+                    },
+                    status=200,
+                )
+                return
+            if (
+                not messages
+                and session_doc
+                and isinstance(session_doc.get("messages"), list)
+            ):
+                messages = list(session_doc["messages"][:20])
+
+        if not messages:
+            self._send_json(
+                {"success": False, "error": "Conversation messages are required"},
+                status=400,
+            )
+            return
+
+        gen = _generate_chat_title_with_llm(
+            messages,
+            requested_model=requested_model,
+            active_model=active_model,
+            timeout=_TITLE_GENERATION_TIMEOUT_S,
+        )
+        final_title = str(gen.get("title") or "New Conversation")
+        persisted = False
+        skipped_edited = False
+
+        if session_id and not ephemeral:
+            try:
+                upd = _chat_job_manager.update_session_title(
+                    session_id,
+                    final_title,
+                    force=force,
+                    title_edited=False if force else None,
+                )
+                persisted = bool(upd.get("updated"))
+                skipped_edited = bool(upd.get("skipped_edited"))
+                if skipped_edited and upd.get("title"):
+                    final_title = str(upd["title"])
+            except Exception:
+                _log.debug(
+                    "_handle_chat_title update_session_title failed", exc_info=True
+                )
+
+        self._send_json(
+            {
+                "success": True,
+                "session_id": session_id,
+                "title": final_title,
+                "model": str(gen.get("model") or ""),
+                "source": str(gen.get("source") or "heuristic"),
+                "fallback": bool(gen.get("fallback", False)),
+                "persisted": persisted,
+                "skipped_edited": skipped_edited,
+            },
+            status=200,
+        )
 
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
