@@ -31,17 +31,37 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from check_release_version import normalize_version, verify_release_versions  # noqa: E402
+from check_release_version import (  # noqa: E402
+    SEMVER_REGEX,
+    normalize_version,
+    verify_release_versions,
+)
 
 from desktop.asset_manifest import DESKTOP_BACKEND_FILES  # noqa: E402
 
 ARTIFACT_MANIFEST_REL = Path("packaging") / "release_artifacts.json"
+VALID_RELEASE_CHANNELS = frozenset({"stable", "beta"})
 REQUIRED_ARCHIVE_MEMBERS = (
     "hugur-desktop.exe",
     "pai-desktop.exe",
     "manifest.json",
     "VERSION",
 )
+
+
+def validate_release_channel(version: str, channel: object) -> str:
+    """Validate release channel against allowed values and SemVer prerelease suffixes."""
+    clean_version = normalize_version(version)
+    if not isinstance(channel, str) or channel not in VALID_RELEASE_CHANNELS:
+        raise ValueError(
+            f"Invalid release channel {channel!r}. Expected 'stable' or 'beta'."
+        )
+    semver_match = SEMVER_REGEX.match(clean_version)
+    if semver_match and semver_match.group("prerelease") and channel == "stable":
+        raise ValueError(
+            f"Prerelease version '{clean_version}' cannot use channel 'stable'; use 'beta'."
+        )
+    return channel
 
 
 def load_artifact_manifest(repo_root: Path = REPO_ROOT) -> dict[str, object]:
@@ -162,6 +182,7 @@ def smoke_test_release(version: str, output_dir: Path) -> None:
         raise ValueError(
             f"Outer manifest.json version mismatch: expected '{version}', found '{outer_manifest.get('version')}'"
         )
+    validate_release_channel(version, outer_manifest.get("channel"))
     outer_files = outer_manifest.get("files", {})
 
     for zip_name in expected_zips:
@@ -261,6 +282,7 @@ def package_release(
     repo_root: Path = REPO_ROOT,
 ) -> None:
     version = normalize_version(version)
+    channel = validate_release_channel(version, channel)
     print("=" * 64)
     print(f"  [Packaging] HUGUR AI Release v{version} ({channel})")
     print("=" * 64)

@@ -34,7 +34,14 @@ if hasattr(sys.stderr, "reconfigure"):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from check_release_version import SEMVER_REGEX  # noqa: E402
+
 DEFAULT_ARTIFACT_MANIFEST = REPO_ROOT / "packaging" / "release_artifacts.json"
+VALID_RELEASE_CHANNELS = frozenset({"stable", "beta"})
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -349,6 +356,32 @@ def verify_release_archives(
     else:
         try:
             outer_manifest = json.loads(outer_manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(outer_manifest, dict):
+                errors.append(
+                    f"Outer manifest.json must be a JSON object: {outer_manifest_path}"
+                )
+            else:
+                outer_channel = outer_manifest.get("channel")
+                if (
+                    not isinstance(outer_channel, str)
+                    or outer_channel not in VALID_RELEASE_CHANNELS
+                ):
+                    errors.append(
+                        f"Outer manifest.json has invalid channel {outer_channel!r} "
+                        f"(expected 'stable' or 'beta')"
+                    )
+                else:
+                    semver_match = SEMVER_REGEX.match(clean_version)
+                    if (
+                        semver_match
+                        and semver_match.group("prerelease")
+                        and outer_channel == "stable"
+                    ):
+                        errors.append(
+                            f"Outer manifest.json channel 'stable' is invalid for "
+                            f"prerelease version '{clean_version}' (expected 'beta')"
+                        )
+
             outer_files = (
                 outer_manifest.get("files")
                 if isinstance(outer_manifest, dict)

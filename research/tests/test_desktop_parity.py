@@ -829,7 +829,8 @@ class TestAssetManifestParity(unittest.TestCase):
                 "packaging.build_launcher.build_launcher",
                 side_effect=_fake_build_launcher,
             ):
-                pkg_mod.package_release(version, "stable", out_dir, repo_root=fake_repo)
+                channel = "beta" if "-" in version else "stable"
+                pkg_mod.package_release(version, channel, out_dir, repo_root=fake_repo)
 
             staging_dir = out_dir / f"pai-desktop-v{version}-win-x64"
             self.assertTrue((staging_dir / "research" / "openui_spec.json").is_file())

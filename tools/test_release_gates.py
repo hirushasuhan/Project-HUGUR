@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from pathlib import Path
@@ -444,6 +445,12 @@ class TestWorkflowContracts(unittest.TestCase):
         )
         # Workflow-level permissions must be contents: read
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read$")
+        # Workflow-level concurrency must serialize runs without cancelling in-flight publishes
+        header_block = text.split("\njobs:\n", 1)[0]
+        self.assertRegex(
+            header_block,
+            r"(?m)^concurrency:\n  group: .+\n  cancel-in-progress: false$",
+        )
         # Top-level jobs must be build-desktop, verify, build-and-release
         jobs_block = text.split("\njobs:\n", 1)[1]
         job_names = re.findall(r"(?m)^  ([a-z0-9-]+):$", jobs_block)
@@ -484,6 +491,103 @@ class TestWorkflowContracts(unittest.TestCase):
             'python -m unittest discover -s desktop/scripts -p "test_*.py" -v',
             verify_section,
         )
+        self.assertIn("VALID_CHANNELS = {'stable', 'beta'}", release_section)
+        self.assertIn("cannot be published on the 'stable' channel", release_section)
+
+    def test_release_workflow_determine_version_and_channel_behavior(self) -> None:
+        text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(
+            r"- name: Determine Version & Channel\n.*?run: \|\n(.*?)\n\n      - name: ",
+            text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(
+            match, "Could not locate Determine Version & Channel script in release.yml"
+        )
+        assert match is not None
+        script = textwrap.dedent(match.group(1))
+
+        def _run_step(env_overrides: dict[str, str]) -> tuple[int, str, dict[str, str]]:
+            with tempfile.TemporaryDirectory() as tmp:
+                gh_out = Path(tmp) / "github_output.txt"
+                env = {"GITHUB_OUTPUT": str(gh_out), **env_overrides}
+                proc = subprocess.run(
+                    [sys.executable, "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                outputs: dict[str, str] = {}
+                if gh_out.is_file():
+                    for line in gh_out.read_text(encoding="utf-8").splitlines():
+                        if "=" in line and "<<" not in line:
+                            k, v = line.split("=", 1)
+                            outputs[k] = v
+                return proc.returncode, proc.stdout + proc.stderr, outputs
+
+        # Negative control: manual dispatch of prerelease on stable channel must fail closed
+        rc, out, _ = _run_step(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "INPUT_VERSION": "1.5.4-beta.9",
+                "INPUT_CHANNEL": "stable",
+            }
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("stable", out.lower())
+
+        # Negative control: invalid channel must fail closed
+        rc, out, _ = _run_step(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "INPUT_VERSION": "1.5.2",
+                "INPUT_CHANNEL": "nightly",
+            }
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("invalid release channel", out.lower())
+
+        # Positive controls: valid beta prerelease, valid stable release, and tag pushes
+        rc, out, outputs = _run_step(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "INPUT_VERSION": "1.5.4-beta.9",
+                "INPUT_CHANNEL": "beta",
+            }
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(outputs.get("VERSION"), "1.5.4-beta.9")
+        self.assertEqual(outputs.get("CHANNEL"), "beta")
+        self.assertEqual(outputs.get("IS_PRERELEASE"), "true")
+
+        rc, out, outputs = _run_step(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "INPUT_VERSION": "1.5.2",
+                "INPUT_CHANNEL": "stable",
+            }
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(outputs.get("VERSION"), "1.5.2")
+        self.assertEqual(outputs.get("CHANNEL"), "stable")
+        self.assertEqual(outputs.get("IS_PRERELEASE"), "false")
+
+        rc, out, outputs = _run_step(
+            {"EVENT_NAME": "push", "REF_NAME": "v1.5.4-beta.9"}
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(outputs.get("VERSION"), "1.5.4-beta.9")
+        self.assertEqual(outputs.get("CHANNEL"), "beta")
+        self.assertEqual(outputs.get("IS_PRERELEASE"), "true")
+
+        rc, out, outputs = _run_step({"EVENT_NAME": "push", "REF_NAME": "v1.5.2"})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(outputs.get("VERSION"), "1.5.2")
+        self.assertEqual(outputs.get("CHANNEL"), "stable")
+        self.assertEqual(outputs.get("IS_PRERELEASE"), "false")
 
 
 if __name__ == "__main__":
