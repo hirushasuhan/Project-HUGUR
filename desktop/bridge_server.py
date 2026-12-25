@@ -3505,6 +3505,58 @@ class ChatJobManager:
                     )
             return ConversationDAG(session_id=clean_sid)
 
+    _CHAT_TAG_MAX_LEN = 32
+    _CHAT_TAGS_MAX_PER_SESSION = 20
+
+    @classmethod
+    def _normalize_chat_tag(cls, raw: Any) -> str:
+        if not isinstance(raw, str):
+            return ""
+        slug = re.sub(r"\s+", "-", raw.strip().lower())
+        slug = re.sub(r"[^a-z0-9._-]", "", slug)
+        slug = re.sub(r"-{2,}", "-", slug).strip("-")
+        if len(slug) > cls._CHAT_TAG_MAX_LEN:
+            slug = slug[: cls._CHAT_TAG_MAX_LEN].rstrip("-")
+        return slug
+
+    @classmethod
+    def _normalize_chat_tags(cls, raw_tags: Any) -> List[str]:
+        if not isinstance(raw_tags, (list, tuple)):
+            return []
+        normalized: List[str] = []
+        seen: Set[str] = set()
+        for entry in raw_tags:
+            slug = cls._normalize_chat_tag(entry)
+            if not slug or slug in seen:
+                continue
+            seen.add(slug)
+            normalized.append(slug)
+            if len(normalized) >= cls._CHAT_TAGS_MAX_PER_SESSION:
+                break
+        return normalized
+
+    @classmethod
+    def _extract_import_tags(
+        cls, item: Dict[str, Any], nested_chat: Optional[Dict[str, Any]] = None
+    ) -> List[str]:
+        raw_combined: List[Any] = []
+        item_meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+        if isinstance(item_meta.get("tags"), (list, tuple)):
+            raw_combined.extend(item_meta["tags"])
+        if isinstance(item.get("tags"), (list, tuple)):
+            raw_combined.extend(item["tags"])
+        if isinstance(nested_chat, dict):
+            nested_meta = (
+                nested_chat.get("meta")
+                if isinstance(nested_chat.get("meta"), dict)
+                else {}
+            )
+            if isinstance(nested_meta.get("tags"), (list, tuple)):
+                raw_combined.extend(nested_meta["tags"])
+            if isinstance(nested_chat.get("tags"), (list, tuple)):
+                raw_combined.extend(nested_chat["tags"])
+        return cls._normalize_chat_tags(raw_combined)
+
     @staticmethod
     def _build_flat_session_payload(
         session_id: str,
@@ -3522,10 +3574,12 @@ class ChatJobManager:
             "title": "Conversation",
             "createdAt": ts_iso,
             "updatedAt": ts_iso,
+            "tags": [],
             "messages": [],
         }
         if isinstance(existing_data, dict):
             data.update(existing_data)
+        data["tags"] = ChatJobManager._normalize_chat_tags(data.get("tags"))
 
         existing_msgs = (
             data.get("messages") if isinstance(data.get("messages"), list) else []
@@ -3600,6 +3654,10 @@ class ChatJobManager:
                 data["pinned"] = bool(meta_overrides["pinned"])
             if "titleEdited" in meta_overrides:
                 data["titleEdited"] = bool(meta_overrides["titleEdited"])
+            if "tags" in meta_overrides:
+                data["tags"] = ChatJobManager._normalize_chat_tags(
+                    meta_overrides["tags"]
+                )
         else:
             data["updatedAt"] = ts_iso
 
@@ -4170,6 +4228,7 @@ class ChatJobManager:
             or created_at,
             created_at,
         )
+        tags = self._extract_import_tags(item, nested_chat)
         meta_overrides: Dict[str, Any] = {
             "title": title,
             "force_title": True,
@@ -4177,6 +4236,7 @@ class ChatJobManager:
             "updatedAt": updated_at,
             "pinned": bool(item.get("pinned", False)),
             "titleEdited": bool(item.get("titleEdited", True)),
+            "tags": tags,
         }
 
         # 1. ChatGPT mapping tree
@@ -4330,6 +4390,7 @@ class ChatJobManager:
                         "original_id": clean_sid,
                         "id": target_sid,
                         "title": meta_overrides.get("title") or "Imported Conversation",
+                        "tags": list(meta_overrides.get("tags") or []),
                         "message_count": len(dag.get_active_path()),
                         "branch_count": max(1, len(dag.branches)),
                     }

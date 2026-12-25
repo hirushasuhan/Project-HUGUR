@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Untrusted chat tag metadata injection, unbounded tag arrays & Open WebUI tag import tampering (B1/B7)
+
+- **Spoofing:** No new HTTP routes, authentication paths, or external network endpoints are introduced; `POST /api/sessions/import` retains existing `B1` loopback `Host`/`Origin` checks and `X-PAI-Token`/`X-HUGUR-Token` enforcement, while tag edits persist strictly locally in IndexedDB and local flat session metadata.
+- **Tampering:** Malicious Open WebUI or HUGUR JSON exports containing HTML/script payloads or non-string entries in `meta.tags` / `chat.tags` / `tags` could attempt DOM XSS or corrupt session metadata. Both `desktop/bridge_server.py` (`ChatJobManager._normalize_chat_tag`, `_normalize_chat_tags`, `_extract_import_tags`) and `desktop/ui/app.js` (`normalizeChatTag`, `normalizeChatTags`, `extractImportTags`) ignore non-string entries and normalize tags to lowercase `[a-z0-9._-]` slugs before persistence, and all UI rendering (`renderChatTagFilterBar`, `openChatTagPopover`, `createChatHistoryItemElement`, `renderChatImportModal`) uses `textContent` or `escapeHtml` under `script-src 'self'` CSP.
+- **Repudiation:** Imported tag counts are surfaced explicitly in the guided import modal preview (`#chat-import-summary-pill` and `.chat-import-row-stats`) and returned in `POST /api/sessions/import` results (`imported[].tags`); tag filter status changes announce filtered counts via `HugurA11y.announceStatus`.
+- **Information disclosure:** Tag storage, filtering (`tag:<name>`, `tag:untagged`, multi-select filter chips), and autocomplete suggestions operate strictly locally with zero external network calls; ephemeral temporary chats hide `#btn-chat-header-tags` and reject tag mutations so temporary session labels are never written to IndexedDB.
+- **Denial of service:** Both backend and frontend enforce strict per-tag length (`32` characters) and per-session cardinality (`20` unique tags) caps, preventing oversized tag arrays from bloating IndexedDB, flat session JSON files, or sidebar rendering; sidebar tag filtering and `tag:` search complete in linear `O(N)` time (`< 50 ms` for 500 saved chats).
+- **Elevation of privilege:** No new backend permissions, routes, or workspace capabilities are introduced; `POST /api/sessions/import` retains its existing `_WORKSPACE_FREE_POLICY` and session-ID path-traversal validation.
+
+Residual: chat tags are stored in local plaintext inside the user's browser IndexedDB and `~/.pai/` session JSON files (`B1`/`B7`), and any local process holding `X-PAI-Token` can import sessions with up to 20 normalized tags. Verified by `tests/test_chat_tags.py`.
 
 ## 4. Feature-Change Sync Protocol
 
