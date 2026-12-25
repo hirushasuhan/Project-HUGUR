@@ -82,7 +82,6 @@ jobs:
           python tools/check_subprocess_win32.py
 
   release-preflight:
-    if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -97,6 +96,7 @@ jobs:
           python-version: '3.12'
 
       - name: Run Secret Leak Scanner
+        if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
         run: python tools/check_secrets.py
 
       - name: Verify Release Version Alignment
@@ -108,6 +108,9 @@ jobs:
           else
             python tools/check_release_version.py
           fi
+
+      - name: Verify Freeze Pin Consistency
+        run: python tools/check_pins.py
 
   trust-root-guard:
     runs-on: ubuntu-latest
@@ -984,14 +987,11 @@ jobs:
               "| --- | --- | --- |",
           ]
 
-          ALWAYS_CONDITIONAL_JOBS = {"release-preflight"}
           WORKFLOW_CALL_CONDITIONAL_JOBS = {"threat-model-sync"}
           for job_name in sorted(needs):
               info = needs[job_name]
               result = info.get("result") if isinstance(info, dict) else None
-              if job_name in ALWAYS_CONDITIONAL_JOBS:
-                  passed = result in ("success", "skipped")
-              elif job_name in WORKFLOW_CALL_CONDITIONAL_JOBS:
+              if job_name in WORKFLOW_CALL_CONDITIONAL_JOBS:
                   if event_name == "workflow_call":
                       passed = result in ("success", "skipped")
                   else:
