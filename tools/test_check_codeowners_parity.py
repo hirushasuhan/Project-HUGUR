@@ -120,6 +120,18 @@ class TestLiveRepositoryParity(unittest.TestCase):
         self.assertGreaterEqual(report.trigger_total, 145)
         self.assertEqual(report.dead_rules, [])
         self.assertEqual(report.uncovered_governance, [])
+        self.assertEqual(report.unprotected_workflow_gates, {})
+        self.assertGreaterEqual(report.workflow_gates_total, 14)
+        self.assertEqual(report.workflow_gates_protected, report.workflow_gates_total)
+
+        # Confirm REQUIRED_GOVERNANCE_PATHS derives from check_trust_root.py
+        from tools import check_trust_root
+
+        for path in (
+            *check_trust_root.REQUIRED_CODEOWNERS_PATHS,
+            *check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+        ):
+            self.assertIn(path, parity.REQUIRED_GOVERNANCE_PATHS)
 
         # Confirm nonexistent Tauri path is never referenced.
         self.assertNotIn("desktop/src-tauri/capabilities/", codeowners_text)
@@ -140,6 +152,130 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
                 *self.tracked_files,
                 "tools/check_codeowners_parity.py",
             ]
+
+    def test_removing_any_newly_protected_gate_file_from_codeowners_fails_closed(
+        self,
+    ) -> None:
+        gate_files = (
+            "tools/detect_desktop_ci_changes.py",
+            "tools/check_ruleset_drift.py",
+            "tools/check_subprocess_win32.py",
+            "tools/check_release_version.py",
+            "desktop/scripts/validate_tauri_config.py",
+            "pyproject.toml",
+            ".stylelintrc.json",
+        )
+        for gate_file in gate_files:
+            with self.subTest(gate_file=gate_file):
+                mutated = "\n".join(
+                    line
+                    for line in self.codeowners_text.splitlines()
+                    if not line.strip().startswith(f"/{gate_file} ")
+                )
+                report = parity.evaluate_parity(mutated, self.tracked_files)
+                self.assertFalse(
+                    report.passed,
+                    f"Removing {gate_file} from CODEOWNERS must fail closed",
+                )
+                self.assertIn(gate_file, report.uncovered_governance)
+
+    def test_unregistered_workflow_gate_script_fails_closed(self) -> None:
+        synthetic_workflow = "\n".join(
+            [
+                "name: Synthetic CI",
+                "on: [pull_request]",
+                "jobs:",
+                "  gate:",
+                "    runs-on: ubuntu-latest",
+                "    steps:",
+                "      - name: Run unregistered gate",
+                "        run: |",
+                "          python tools/check_unregistered_gate.py --strict",
+                "          python3 desktop/scripts/check_unregistered_desktop.py",
+            ]
+        )
+        report = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            workflow_contents={"synthetic-ci.yml": synthetic_workflow},
+        )
+        self.assertFalse(
+            report.passed,
+            "Unregistered workflow gate script invocation must fail closed",
+        )
+        self.assertIn(
+            "tools/check_unregistered_gate.py",
+            report.unprotected_workflow_gates,
+        )
+        self.assertEqual(
+            report.unprotected_workflow_gates["tools/check_unregistered_gate.py"],
+            ["synthetic-ci.yml"],
+        )
+        self.assertIn(
+            "desktop/scripts/check_unregistered_desktop.py",
+            report.unprotected_workflow_gates,
+        )
+        self.assertTrue(
+            any("PROTECTED_TRUST_ROOT_FILES" in err for err in report.errors),
+            report.errors,
+        )
+
+    def test_workflow_lint_config_and_exempt_scripts_handling(self) -> None:
+        synthetic_workflow = "\n".join(
+            [
+                "name: Lint & Test Workflow",
+                "on:",
+                "  pull_request:",
+                "    paths:",
+                "      - 'tools/apply_ruleset.py'",
+                "jobs:",
+                "  lint:",
+                "    runs-on: ubuntu-latest",
+                "    steps:",
+                "      - run: ruff check .",
+                "      - run: ./tools/stylelint/node_modules/.bin/stylelint 'desktop/ui/**/*.css'",
+                "      - run: python -m unittest tools/test_unlisted_unit_suite.py -v",
+                "      - run: node tools/test_unlisted_js_suite.js",
+            ]
+        )
+        # Positive control: lint configs are protected, unit tests and paths: entries are exempt.
+        report_pass = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            workflow_contents={"lint-and-test.yml": synthetic_workflow},
+        )
+        self.assertTrue(report_pass.passed, report_pass.errors)
+        self.assertEqual(report_pass.workflow_gates_total, 2)
+        self.assertEqual(report_pass.workflow_gates_protected, 2)
+        self.assertEqual(report_pass.unprotected_workflow_gates, {})
+
+        # Negative control: omitting pyproject.toml and .stylelintrc.json from protected files fails closed.
+        reduced_protected = tuple(
+            p
+            for p in parity.check_trust_root.PROTECTED_TRUST_ROOT_FILES
+            if p not in ("pyproject.toml", ".stylelintrc.json")
+        )
+        report_fail = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            workflow_contents={"lint-and-test.yml": synthetic_workflow},
+            protected_trust_root_files=reduced_protected,
+        )
+        self.assertFalse(report_fail.passed)
+        self.assertIn("pyproject.toml", report_fail.unprotected_workflow_gates)
+        self.assertIn(".stylelintrc.json", report_fail.unprotected_workflow_gates)
+
+    def test_empty_workflows_map_fails_closed(self) -> None:
+        report = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            workflow_contents={},
+        )
+        self.assertFalse(report.passed, "Empty workflow set must fail closed")
+        self.assertTrue(
+            any("No workflow YAML files" in err for err in report.errors),
+            report.errors,
+        )
 
     def test_removing_core_boundary_rule_fails_closed(self) -> None:
         mutated = "\n".join(

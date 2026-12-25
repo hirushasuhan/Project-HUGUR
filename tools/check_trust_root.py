@@ -45,22 +45,16 @@ try:
 except ImportError:
     pai_updater = None
 
-try:
-    from tools.check_codeowners_parity import (  # noqa: E402
-        normalize_repo_path,
-        parse_codeowners,
-        resolve_owners,
-    )
-except ImportError:
-    parse_codeowners = None  # type: ignore[assignment]
-    resolve_owners = None  # type: ignore[assignment]
+parse_codeowners = None  # type: ignore[assignment]
+resolve_owners = None  # type: ignore[assignment]
 
-    def normalize_repo_path(path: str) -> str:
-        """Fallback path normalizer when executed from a temp copy before --repo-root is added."""
-        norm = path.strip().replace("\\", "/")
-        while norm.startswith("./"):
-            norm = norm[2:]
-        return norm.lstrip("/")
+
+def normalize_repo_path(path: str) -> str:
+    """Normalizes a repository-relative path using forward slashes."""
+    norm = path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
 
 
 DEFAULT_TRUST_JSON = REPO_ROOT / "research" / "trust.json"
@@ -78,6 +72,13 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "tools/check_trust_root.py",
     "tools/check_threat_model_sync.py",
     "tools/check_codeowners_parity.py",
+    "tools/detect_desktop_ci_changes.py",
+    "tools/check_ruleset_drift.py",
+    "tools/check_subprocess_win32.py",
+    "tools/check_release_version.py",
+    "desktop/scripts/validate_tauri_config.py",
+    "pyproject.toml",
+    ".stylelintrc.json",
 )
 
 # Threat-model docs (docs/TRUST_BOUNDARY_DIAGRAM.md, docs/STRIDE_THREAT_MODEL.md,
@@ -98,6 +99,13 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/check_pins.py",
     "tools/check_n_plus_1.py",
     "tools/ci_gate_runner.py",
+    "tools/detect_desktop_ci_changes.py",
+    "tools/check_ruleset_drift.py",
+    "tools/check_subprocess_win32.py",
+    "tools/check_release_version.py",
+    "desktop/scripts/validate_tauri_config.py",
+    "pyproject.toml",
+    ".stylelintrc.json",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
 
