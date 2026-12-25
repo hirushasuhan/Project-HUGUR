@@ -35,7 +35,7 @@ class _FakeStreamResp:
     def read(self, n: int = -1) -> bytes:
         return self._buf.read(n)
 
-    def __enter__(self) -> "_FakeStreamResp":
+    def __enter__(self) -> _FakeStreamResp:
         return self
 
     def __exit__(self, *args) -> None:

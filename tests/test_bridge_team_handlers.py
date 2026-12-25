@@ -53,12 +53,12 @@ class _RecordingHandler(bridge_server.PAIBridgeHandler):
 class _FakeMultiAgentTeam:
     """Configurable MultiAgentTeam stub for sync and async dispatch tests."""
 
-    instances: list["_FakeMultiAgentTeam"] = []
+    instances: list[_FakeMultiAgentTeam] = []
     explore_fn: (
-        Callable[["_FakeMultiAgentTeam", str, Path | None], dict[str, Any]] | None
+        Callable[[_FakeMultiAgentTeam, str, Path | None], dict[str, Any]] | None
     ) = None
     debug_fn: (
-        Callable[["_FakeMultiAgentTeam", str, Path | None, str | None], dict[str, Any]]
+        Callable[[_FakeMultiAgentTeam, str, Path | None, str | None], dict[str, Any]]
         | None
     ) = None
 

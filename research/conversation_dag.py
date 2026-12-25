@@ -139,12 +139,12 @@ class _TrackedList(list):
         super().sort(*args, **kwargs)
         self._notify()
 
-    def __iadd__(self, other: Any) -> "_TrackedList":
+    def __iadd__(self, other: Any) -> _TrackedList:
         res = super().__iadd__(other)
         self._notify()
         return res
 
-    def __imul__(self, value: int) -> "_TrackedList":
+    def __imul__(self, value: int) -> _TrackedList:
         res = super().__imul__(value)
         self._notify()
         return res
@@ -207,7 +207,7 @@ class _TrackedDict(dict):
             self._notify()
         return res
 
-    def __ior__(self, other: Any) -> "_TrackedDict":
+    def __ior__(self, other: Any) -> _TrackedDict:
         res = super().__ior__(other)
         self._notify()
         return res
@@ -218,7 +218,7 @@ class _RecordMap(dict):
 
     __slots__ = ("_dag", "_is_branch")
 
-    def __init__(self, dag: "ConversationDAG", is_branch: bool) -> None:
+    def __init__(self, dag: ConversationDAG, is_branch: bool) -> None:
         super().__init__()
         self._dag = dag
         self._is_branch = is_branch
@@ -309,7 +309,7 @@ class ChatTurnNode:
 
     def _attach_dag(
         self,
-        dag: Optional["ConversationDAG"],
+        dag: Optional[ConversationDAG],
         key: Optional[str] = None,
         *,
         is_branch: bool = False,
@@ -400,7 +400,7 @@ class TopicBranch:
 
     def _attach_dag(
         self,
-        dag: Optional["ConversationDAG"],
+        dag: Optional[ConversationDAG],
         key: Optional[str] = None,
         *,
         is_branch: bool = True,
@@ -1227,7 +1227,7 @@ class ConversationDAG:
         session_id: str,
         messages: Sequence[Dict[str, Any]],
         title: str = "",
-    ) -> "ConversationDAG":
+    ) -> ConversationDAG:
         """Lazily migrates a legacy flat session message list into a ConversationDAG."""
         dag = cls(session_id=session_id)
         if not messages:
@@ -1280,7 +1280,7 @@ class ConversationDAG:
     @classmethod
     def from_dict(
         cls, payload: Dict[str, Any], session_id: str = "default"
-    ) -> "ConversationDAG":
+    ) -> ConversationDAG:
         dag = cls(session_id=str(payload.get("session_id") or session_id))
         dag.active_topic_id = payload.get("active_topic_id")
         max_ts = 0.0
@@ -1899,7 +1899,7 @@ class ConversationDAG:
         session_id: str,
         *,
         max_wal_bytes: int = MAX_WAL_REPLAY_BYTES,
-    ) -> Tuple["ConversationDAG", Dict[str, Dict[str, Any]], Dict[str, Any], int, int]:
+    ) -> Tuple[ConversationDAG, Dict[str, Dict[str, Any]], Dict[str, Any], int, int]:
         """Loads `{session_id}_dag.json` and replays `{session_id}_dag.wal.jsonl`.
 
         Returns `(dag, wal_flat_records, wal_meta, wal_entry_count, wal_byte_size)`.
@@ -1981,6 +1981,6 @@ class ConversationDAG:
         return dag, flat_records, wal_meta, wal_entries, wal_bytes
 
     @classmethod
-    def load(cls, sessions_dir: Path, session_id: str) -> "ConversationDAG":
+    def load(cls, sessions_dir: Path, session_id: str) -> ConversationDAG:
         dag, _, _, _, _ = cls.load_with_wal_metadata(sessions_dir, session_id)
         return dag
