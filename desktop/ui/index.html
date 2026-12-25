@@ -947,6 +947,18 @@
                       <p class="params-helper-text">Clamped safely to local RAM/VRAM budget</p>
                     </div>
 
+                    <div class="params-field">
+                      <span class="params-label" id="chat-param-reasoning-effort-label">Reasoning Effort</span>
+                      <div id="chat-param-reasoning-effort" class="params-segmented params-segmented-5" role="group" aria-labelledby="chat-param-reasoning-effort-label">
+                        <button type="button" id="btn-chat-reasoning-auto" class="params-segmented-btn active" data-reasoning-effort="auto" aria-pressed="true">Auto</button>
+                        <button type="button" id="btn-chat-reasoning-off" class="params-segmented-btn" data-reasoning-effort="off" aria-pressed="false">Off</button>
+                        <button type="button" id="btn-chat-reasoning-low" class="params-segmented-btn" data-reasoning-effort="low" aria-pressed="false">Low</button>
+                        <button type="button" id="btn-chat-reasoning-medium" class="params-segmented-btn" data-reasoning-effort="medium" aria-pressed="false">Medium</button>
+                        <button type="button" id="btn-chat-reasoning-high" class="params-segmented-btn" data-reasoning-effort="high" aria-pressed="false">High</button>
+                      </div>
+                      <p class="params-helper-text">Controls native model thinking depth for local and cloud providers. Separate from Deep Think (multi-stage Tree-of-Thoughts).</p>
+                    </div>
+
                     <hr class="params-divider" />
 
                     <section id="chat-param-structured-section" class="params-structured-section" aria-label="Structured Output">
@@ -1076,6 +1088,17 @@
                           <option value="32768">32,768 tokens</option>
                           <option value="65536">65,536 tokens</option>
                         </select>
+                      </div>
+                    </div>
+
+                    <div class="params-field">
+                      <span class="params-label" id="folder-settings-reasoning-effort-label">Default Reasoning Effort</span>
+                      <div id="folder-settings-reasoning-effort" class="params-segmented params-segmented-5" role="group" aria-labelledby="folder-settings-reasoning-effort-label">
+                        <button type="button" class="params-segmented-btn active" data-reasoning-effort="auto" aria-pressed="true">Auto</button>
+                        <button type="button" class="params-segmented-btn" data-reasoning-effort="off" aria-pressed="false">Off</button>
+                        <button type="button" class="params-segmented-btn" data-reasoning-effort="low" aria-pressed="false">Low</button>
+                        <button type="button" class="params-segmented-btn" data-reasoning-effort="medium" aria-pressed="false">Medium</button>
+                        <button type="button" class="params-segmented-btn" data-reasoning-effort="high" aria-pressed="false">High</button>
                       </div>
                       <div class="folder-settings-reset-row">
                         <span class="params-helper-text">Per-chat Params always override folder defaults</span>
@@ -1377,6 +1400,17 @@
                     <input type="number" id="preset-field-max-tokens" class="preset-input preset-input-mono" min="1" max="131072" step="64" placeholder="Auto" />
                   </div>
                 </div>
+              </div>
+              <div class="preset-field-group">
+                <label class="preset-field-label" for="preset-field-reasoning-effort">Reasoning Effort</label>
+                <select id="preset-field-reasoning-effort" class="preset-select">
+                  <option value="auto" selected>Auto (Provider Default)</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </select>
+                <p class="preset-field-hint">Optional native thinking depth applied when this preset is active unless overridden per chat.</p>
               </div>
               <div class="preset-field-group">
                 <span class="preset-field-label">RAG Collections</span>

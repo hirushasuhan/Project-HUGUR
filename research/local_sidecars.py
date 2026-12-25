@@ -2064,6 +2064,40 @@ class SidecarRuntimeManager:
         tail = max_chars - head - 32
         return text[:head] + "\n...[context truncated for KV fit]...\n" + text[-tail:]
 
+    @staticmethod
+    def _normalize_reasoning_effort(raw: Any) -> Optional[str]:
+        if not isinstance(raw, str):
+            return None
+        val = raw.strip().lower()
+        if val in ("", "auto"):
+            return None
+        if val in ("off", "none"):
+            return "none"
+        if val in ("low", "medium", "high"):
+            return val
+        return None
+
+    @staticmethod
+    def _is_unsupported_reasoning_error(status_code: int, err_body: str) -> bool:
+        if status_code != 400:
+            return False
+        low = (err_body or "").lower()
+        if not low:
+            return False
+        return any(
+            tok in low
+            for tok in (
+                "reasoning_effort",
+                "reasoning",
+                "unknown field",
+                "unrecognized",
+                "unsupported",
+                "unexpected",
+                "additional properties",
+                "invalid param",
+            )
+        )
+
     def query_llama_cpp(
         self,
         prompt: str,
@@ -2079,6 +2113,7 @@ class SidecarRuntimeManager:
         model_path: Optional[Path] = None,
         mmproj_path: Optional[Path] = None,
         top_p: Optional[float] = None,
+        reasoning_effort: Optional[str] = None,
     ) -> Tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
@@ -2132,6 +2167,9 @@ class SidecarRuntimeManager:
             except (TypeError, ValueError, OverflowError):
                 safe_min_p = None
 
+        safe_reasoning_effort = self._normalize_reasoning_effort(reasoning_effort)
+        stripped_reasoning_effort = False
+
         cur_prompt = self._clamp_prompt_for_ctx(prompt, max_chars=9200)
         trimmed_on_err = False
         per_token_timeout = 45.0
@@ -2159,6 +2197,8 @@ class SidecarRuntimeManager:
                     payload["top_p"] = safe_top_p
                 if safe_min_p is not None:
                     payload["min_p"] = safe_min_p
+                if safe_reasoning_effort is not None and not stripped_reasoning_effort:
+                    payload["reasoning_effort"] = safe_reasoning_effort
                 req = urllib.request.Request(
                     endpoint,
                     data=json.dumps(payload).encode("utf-8"),
@@ -2381,6 +2421,17 @@ class SidecarRuntimeManager:
                         pass
                     if exc.code == 503 and attempt < 3:
                         time.sleep(2.5)
+                        continue
+                    if (
+                        safe_reasoning_effort is not None
+                        and not stripped_reasoning_effort
+                        and self._is_unsupported_reasoning_error(exc.code, err_body)
+                    ):
+                        stripped_reasoning_effort = True
+                        _log.warning(
+                            "query_llama_cpp: endpoint rejected reasoning_effort=%r with HTTP 400; retrying once without it",
+                            safe_reasoning_effort,
+                        )
                         continue
                     if exc.code in (400, 500) and not trimmed_on_err:
                         trimmed_on_err = True

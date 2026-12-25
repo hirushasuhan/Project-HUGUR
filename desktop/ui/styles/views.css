@@ -1329,10 +1329,29 @@
   .params-segmented-btn:hover {
     color: var(--text-main);
   }
+  .params-segmented-btn:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 1px;
+  }
   .params-segmented-btn.active {
     background: var(--bg-elevated);
     border-color: var(--border-glow);
     color: var(--text-main);
+    font-weight: 600;
+  }
+  .params-segmented-5 {
+    display: flex;
+    gap: 2px;
+  }
+  .params-segmented-5 .params-segmented-btn {
+    flex: 1 1 auto;
+    padding: 0 5px;
+    min-width: 0;
+  }
+  .params-segmented-5 .params-segmented-btn.active {
+    background: var(--text-main);
+    border-color: var(--text-main);
+    color: var(--bg-base);
   }
   .params-schema-fields {
     display: flex;

@@ -2011,6 +2011,7 @@ class AssistantPresetStore:
                         temperature REAL NOT NULL DEFAULT 0.3,
                         top_p REAL NOT NULL DEFAULT 0.9,
                         max_tokens INTEGER,
+                        reasoning_effort TEXT NOT NULL DEFAULT 'auto',
                         collection_ids TEXT NOT NULL DEFAULT '[]',
                         mcp_server_names TEXT NOT NULL DEFAULT '[]',
                         source_agency_id TEXT NOT NULL DEFAULT '',
@@ -2021,6 +2022,16 @@ class AssistantPresetStore:
                         ON assistant_presets(updated_at DESC);
                     """
                 )
+                existing_cols = {
+                    str(r["name"])
+                    for r in conn.execute(
+                        "PRAGMA table_info(assistant_presets)"
+                    ).fetchall()
+                }
+                if "reasoning_effort" not in existing_cols:
+                    conn.execute(
+                        "ALTER TABLE assistant_presets ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto'"
+                    )
                 conn.commit()
             finally:
                 conn.close()
@@ -2067,6 +2078,10 @@ class AssistantPresetStore:
             "max_tokens": int(row["max_tokens"])
             if row["max_tokens"] is not None
             else None,
+            "reasoning_effort": _sanitize_reasoning_effort(
+                row["reasoning_effort"] if "reasoning_effort" in row.keys() else "auto",
+                default="auto",
+            ),
             "collection_ids": [str(x) for x in col_ids if str(x).strip()],
             "mcp_server_names": [str(x) for x in mcp_names if str(x).strip()],
             "source_agency_id": str(row["source_agency_id"] or ""),
@@ -2131,6 +2146,15 @@ class AssistantPresetStore:
         )
         max_tokens = _sanitize_bounded_int(raw_max_tokens, cap=131072, default=None)
 
+        raw_reasoning_effort = (
+            payload.get("reasoning_effort")
+            if "reasoning_effort" in payload
+            else base.get("reasoning_effort", "auto")
+        )
+        reasoning_effort = _sanitize_reasoning_effort(
+            raw_reasoning_effort, default="auto"
+        )
+
         raw_cols = (
             payload.get("collection_ids")
             if "collection_ids" in payload
@@ -2160,6 +2184,7 @@ class AssistantPresetStore:
             "temperature": temperature,
             "top_p": top_p,
             "max_tokens": max_tokens,
+            "reasoning_effort": reasoning_effort,
             "collection_ids": collection_ids,
             "mcp_server_names": mcp_server_names,
             "source_agency_id": source_agency_id,
@@ -2201,9 +2226,9 @@ class AssistantPresetStore:
                     """
                     INSERT INTO assistant_presets (
                         id, name, description, base_model, system_prompt,
-                        temperature, top_p, max_tokens, collection_ids,
+                        temperature, top_p, max_tokens, reasoning_effort, collection_ids,
                         mcp_server_names, source_agency_id, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         preset_id,
@@ -2214,6 +2239,7 @@ class AssistantPresetStore:
                         fields["temperature"],
                         fields["top_p"],
                         fields["max_tokens"],
+                        fields["reasoning_effort"],
                         json.dumps(fields["collection_ids"]),
                         json.dumps(fields["mcp_server_names"]),
                         fields["source_agency_id"],
@@ -2249,8 +2275,9 @@ class AssistantPresetStore:
                     """
                     UPDATE assistant_presets
                     SET name = ?, description = ?, base_model = ?, system_prompt = ?,
-                        temperature = ?, top_p = ?, max_tokens = ?, collection_ids = ?,
-                        mcp_server_names = ?, source_agency_id = ?, updated_at = ?
+                        temperature = ?, top_p = ?, max_tokens = ?, reasoning_effort = ?,
+                        collection_ids = ?, mcp_server_names = ?, source_agency_id = ?,
+                        updated_at = ?
                     WHERE id = ?
                     """,
                     (
@@ -2261,6 +2288,7 @@ class AssistantPresetStore:
                         fields["temperature"],
                         fields["top_p"],
                         fields["max_tokens"],
+                        fields["reasoning_effort"],
                         json.dumps(fields["collection_ids"]),
                         json.dumps(fields["mcp_server_names"]),
                         fields["source_agency_id"],
@@ -13301,6 +13329,87 @@ def _sanitize_response_format(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
+VALID_REASONING_EFFORT_LEVELS = ("auto", "off", "low", "medium", "high")
+
+
+def _sanitize_reasoning_effort(val: Any, default: str = "auto") -> str:
+    """Validate reasoning_effort against the allowlist; fall back to default ('auto')."""
+    if not isinstance(val, str):
+        return default
+    cleaned = val.strip().lower()
+    if cleaned in VALID_REASONING_EFFORT_LEVELS:
+        return cleaned
+    return default
+
+
+def _build_provider_reasoning_params(
+    reasoning_effort: Optional[str],
+    provider: str,
+) -> Dict[str, Any]:
+    """Map canonical reasoning_effort to provider-specific request fields.
+
+    Returns an empty dict when reasoning_effort is 'auto' or invalid so non-reasoning
+    models and older runtimes never receive unknown keys.
+    """
+    level = _sanitize_reasoning_effort(reasoning_effort, default="auto")
+    if level == "auto":
+        return {}
+    prov = (provider or "").strip().lower()
+    if prov == "ollama":
+        if level == "off":
+            return {"think": False}
+        return {"think": level}
+    if prov in ("llama_cpp", "llama-server", "openai", "cloud"):
+        if level == "off":
+            return {"reasoning_effort": "none"}
+        return {"reasoning_effort": level}
+    return {}
+
+
+def _is_ollama_bool_only_think_error(status_code: int, err_text: str) -> bool:
+    """Detect Ollama HTTP 400 errors where the model/runtime only accepts boolean `think`."""
+    if status_code != 400:
+        return False
+    low = (err_text or "").lower()
+    if "think" not in low:
+        return False
+    return any(
+        tok in low
+        for tok in (
+            "bool",
+            "boolean",
+            "cannot unmarshal string",
+            "invalid think",
+            "true or false",
+            "must be a boolean",
+        )
+    )
+
+
+def _is_unsupported_reasoning_param_error(status_code: int, err_text: str) -> bool:
+    """Detect HTTP 400 errors indicating the endpoint/model rejected a reasoning parameter."""
+    if status_code != 400:
+        return False
+    low = (err_text or "").lower()
+    if not low:
+        return False
+    return any(
+        tok in low
+        for tok in (
+            "think",
+            "reasoning_effort",
+            "reasoning",
+            "does not support thinking",
+            "unknown field",
+            "unrecognized",
+            "unsupported",
+            "unexpected",
+            "additional properties",
+            "invalid param",
+        )
+    )
+
+
 def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Validate and normalize per-chat inference overrides from API request payload.
 
@@ -13309,6 +13418,7 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
       - 0.0 < top_p <= 1.0 (default 0.9)
       - max_tokens: positive integer <= 131072 or None (Auto)
       - num_ctx: positive integer <= 262144 or None (Auto)
+      - reasoning_effort: one of 'auto', 'off', 'low', 'medium', 'high' (default 'auto')
       - custom_system_prompt: trimmed string up to 8000 chars
       - response_format: validated json_object or json_schema dict (schema <= 32 KiB, depth <= 16) or None
     """
@@ -13318,6 +13428,9 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     top_p = _sanitize_top_p(src.get("top_p"), default=0.9)
     max_tokens = _sanitize_bounded_int(src.get("max_tokens"), cap=131072, default=None)
     num_ctx = _sanitize_bounded_int(src.get("num_ctx"), cap=262144, default=None)
+    reasoning_effort = _sanitize_reasoning_effort(
+        src.get("reasoning_effort"), default="auto"
+    )
 
     raw_sys = src.get("custom_system_prompt")
     custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
@@ -13328,6 +13441,7 @@ def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "top_p": top_p,
         "max_tokens": max_tokens,
         "num_ctx": num_ctx,
+        "reasoning_effort": reasoning_effort,
         "custom_system_prompt": custom_system_prompt,
         "response_format": response_format,
     }
@@ -13346,6 +13460,7 @@ def _execute_local_ollama_query(
     top_p: Optional[float] = None,
     max_tokens: Optional[int] = None,
     response_format: Optional[Dict[str, Any]] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for GGUF models."""
     low_m = (model_name or "").strip().lower()
@@ -13359,6 +13474,7 @@ def _execute_local_ollama_query(
     safe_top_p = _sanitize_top_p(top_p, default=None)
     safe_max_tokens = _sanitize_bounded_int(max_tokens, cap=131072, default=None)
     safe_response_format = _sanitize_response_format(response_format)
+    safe_reasoning_effort = _sanitize_reasoning_effort(reasoning_effort, default="auto")
     requested_ctx = _sanitize_bounded_int(num_ctx, cap=262144, default=None)
     safe_num_ctx = (
         min(requested_ctx, recommended_ctx)
@@ -13410,6 +13526,7 @@ def _execute_local_ollama_query(
                 max_tokens=llama_max_tokens,
                 top_p=safe_top_p,
                 response_format=safe_response_format,
+                reasoning_effort=safe_reasoning_effort,
                 stream=callable(on_token),
                 timeout=timeout,
                 on_delta=_delta_to_token if callable(on_token) else None,
@@ -13439,6 +13556,7 @@ def _execute_local_ollama_query(
             model_path=m_path,
             mmproj_path=mm_path,
             top_p=safe_top_p,
+            reasoning_effort=safe_reasoning_effort,
         )
     # Pre-inference swapper: evict resident llama.cpp / unrelated Ollama models before booting new Ollama model
     ollama_online = False
@@ -13485,9 +13603,11 @@ def _execute_local_ollama_query(
     ollama_fmt = _map_openai_response_format_to_ollama(safe_response_format)
     if ollama_fmt is not None:
         payload["format"] = ollama_fmt
+    ollama_reasoning = _build_provider_reasoning_params(safe_reasoning_effort, "ollama")
+    if ollama_reasoning:
+        payload.update(ollama_reasoning)
     if images:
         payload["images"] = images
-    req_data = json.dumps(payload).encode("utf-8")
 
     _OLLAMA_METRIC_KEYS = (
         "eval_count",
@@ -13498,7 +13618,11 @@ def _execute_local_ollama_query(
         "total_duration",
     )
 
-    for attempt in range(2):
+    think_bool_fallback_done = False
+    think_stripped = False
+    attempt = 0
+    while attempt < 2:
+        req_data = json.dumps(payload).encode("utf-8")
         if isinstance(metrics_out, dict):
             metrics_out.clear()
         req = urllib.request.Request(
@@ -13580,8 +13704,38 @@ def _execute_local_ollama_query(
                 err_detail = json.loads(raw_b).get("error", raw_b)
             except Exception:
                 err_detail = str(exc)
+            err_detail_str = str(err_detail)
+            if (
+                "think" in payload
+                and isinstance(payload.get("think"), str)
+                and not think_bool_fallback_done
+                and _is_ollama_bool_only_think_error(exc.code, err_detail_str)
+            ):
+                think_bool_fallback_done = True
+                prev_think = payload["think"]
+                payload["think"] = True
+                _log.warning(
+                    "_execute_local_ollama_query (%s): Ollama rejected string think=%r with HTTP 400; retrying with think=True",
+                    model_name,
+                    prev_think,
+                )
+                continue
+            if (
+                "think" in payload
+                and not think_stripped
+                and _is_unsupported_reasoning_param_error(exc.code, err_detail_str)
+            ):
+                think_stripped = True
+                dropped_think = payload.pop("think", None)
+                _log.warning(
+                    "_execute_local_ollama_query (%s): Ollama rejected think=%r with HTTP 400; retrying once without think",
+                    model_name,
+                    dropped_think,
+                )
+                continue
             if attempt == 1:
                 return False, f"Local model error ({model_name}): {err_detail}"
+            attempt += 1
             time.sleep(1.0)
         except urllib.error.URLError as exc:
             reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
@@ -13595,10 +13749,12 @@ def _execute_local_ollama_query(
                     False,
                     f"Local model connection error ({model_name}): {reason_s or exc}",
                 )
+            attempt += 1
             time.sleep(1.0)
         except Exception as exc:
             if attempt == 1:
                 return False, f"Local model execution error ({model_name}): {exc}"
+            attempt += 1
             time.sleep(1.0)
     return False, f"Local model ({model_name}) request failed after retries."
 
@@ -13881,6 +14037,7 @@ def _execute_local_ollama_chat(
     tools: Optional[List[Dict[str, Any]]] = None,
     tool_choice: Optional[Any] = None,
     response_format: Optional[Dict[str, Any]] = None,
+    reasoning_effort: Optional[str] = None,
     stream: bool = False,
     include_usage: bool = False,
     timeout: float = 150.0,
@@ -13888,6 +14045,7 @@ def _execute_local_ollama_chat(
     abort_fn: Optional[Any] = None,
 ) -> Tuple[bool, Dict[str, Any]]:
     """Execute structured chat completion against Ollama /api/chat or llama-server /v1/chat/completions."""
+    safe_reasoning_effort = _sanitize_reasoning_effort(reasoning_effort, default="auto")
     active_sc = _get_active_sidecar_manager()
     if _is_gguf_sidecar_model(model_name, active_sc):
         llama_payload: Dict[str, Any] = {
@@ -13914,6 +14072,11 @@ def _execute_local_ollama_chat(
             llama_payload["tool_choice"] = tool_choice
         if response_format is not None:
             llama_payload["response_format"] = response_format
+        llama_reasoning = _build_provider_reasoning_params(
+            safe_reasoning_effort, "llama_cpp"
+        )
+        if llama_reasoning:
+            llama_payload.update(llama_reasoning)
         if stream and include_usage:
             llama_payload["stream_options"] = {"include_usage": True}
 
@@ -13924,6 +14087,28 @@ def _execute_local_ollama_chat(
             on_delta=on_delta,
             abort_fn=abort_fn,
         )
+        if (
+            not ok_l
+            and "reasoning_effort" in llama_payload
+            and isinstance(res_l, dict)
+            and _is_unsupported_reasoning_param_error(
+                int(res_l.get("status") or 0),
+                str(res_l.get("error") or ""),
+            )
+        ):
+            dropped_effort = llama_payload.pop("reasoning_effort", None)
+            _log.warning(
+                "_execute_local_ollama_chat (%s): llama-server rejected reasoning_effort=%r with HTTP 400; retrying once without it",
+                model_name,
+                dropped_effort,
+            )
+            ok_l, res_l = active_sc.query_llama_cpp_openai_chat(
+                payload=llama_payload,
+                model_name=model_name,
+                timeout=timeout,
+                on_delta=on_delta,
+                abort_fn=abort_fn,
+            )
         if not ok_l:
             return False, res_l
         norm_tcs = _normalize_openai_tool_calls(res_l.get("tool_calls"))
@@ -13994,11 +14179,17 @@ def _execute_local_ollama_chat(
     ollama_fmt = _map_openai_response_format_to_ollama(response_format)
     if ollama_fmt is not None:
         payload["format"] = ollama_fmt
+    ollama_reasoning = _build_provider_reasoning_params(safe_reasoning_effort, "ollama")
+    if ollama_reasoning:
+        payload.update(ollama_reasoning)
 
-    req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     use_stream = bool(stream)
+    think_bool_fallback_done = False
+    think_stripped = False
+    attempt = 0
 
-    for attempt in range(2):
+    while attempt < 2:
+        req_data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             ollama_url,
             data=req_data,
@@ -14160,16 +14351,46 @@ def _execute_local_ollama_chat(
                     read_exc,
                 )
                 err_detail = str(exc)
+            err_detail_str = str(err_detail)
+            if (
+                "think" in payload
+                and isinstance(payload.get("think"), str)
+                and not think_bool_fallback_done
+                and _is_ollama_bool_only_think_error(exc.code, err_detail_str)
+            ):
+                think_bool_fallback_done = True
+                prev_think = payload["think"]
+                payload["think"] = True
+                _log.warning(
+                    "_execute_local_ollama_chat (%s): Ollama rejected string think=%r with HTTP 400; retrying with think=True",
+                    model_name,
+                    prev_think,
+                )
+                continue
+            if (
+                "think" in payload
+                and not think_stripped
+                and _is_unsupported_reasoning_param_error(exc.code, err_detail_str)
+            ):
+                think_stripped = True
+                dropped_think = payload.pop("think", None)
+                _log.warning(
+                    "_execute_local_ollama_chat (%s): Ollama rejected think=%r with HTTP 400; retrying once without think",
+                    model_name,
+                    dropped_think,
+                )
+                continue
             if exc.code in (400, 404) or attempt == 1:
                 status = (
                     404
-                    if (exc.code == 404 or "not found" in str(err_detail).lower())
+                    if (exc.code == 404 or "not found" in err_detail_str.lower())
                     else (400 if exc.code == 400 else 502)
                 )
                 return False, {
                     "error": f"Local model error ({model_name}): {err_detail}",
                     "status": status,
                 }
+            attempt += 1
             time.sleep(1.0)
         except urllib.error.URLError as exc:
             reason_s = str(exc.reason).strip() if getattr(exc, "reason", None) else ""
@@ -14183,6 +14404,7 @@ def _execute_local_ollama_chat(
                     "error": f"Local model connection error ({model_name}): {reason_s or exc}",
                     "status": 502,
                 }
+            attempt += 1
             time.sleep(1.0)
         except Exception as exc:
             _log.debug("_execute_local_ollama_chat: unexpected error", exc_info=True)
@@ -14191,6 +14413,7 @@ def _execute_local_ollama_chat(
                     "error": f"Local model execution error ({model_name}): {exc}",
                     "status": 502,
                 }
+            attempt += 1
             time.sleep(1.0)
     return False, {
         "error": f"Local model ({model_name}) request failed after retries.",
@@ -14486,6 +14709,7 @@ def _execute_local_with_failover(
     virtual_route: bool = True,
     metrics_out: Optional[Dict[str, Any]] = None,
     response_format: Optional[Dict[str, Any]] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> Tuple[bool, str, str]:
     """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
     if isinstance(metrics_out, dict):
@@ -14503,6 +14727,7 @@ def _execute_local_with_failover(
         abort_fn=abort_fn,
         metrics_out=metrics_out,
         response_format=response_format,
+        reasoning_effort=reasoning_effort,
     )
     if ok:
         return True, res, primary_model
@@ -14560,6 +14785,7 @@ def _execute_local_with_failover(
                 abort_fn=abort_fn,
                 metrics_out=metrics_out,
                 response_format=response_format,
+                reasoning_effort=reasoning_effort,
             )
             if ok_fb:
                 label = (
@@ -14728,6 +14954,7 @@ def run_local_model_fusion(
     num_ctx: int = 4096,
     top_p: Optional[float] = None,
     max_tokens: Optional[int] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """
     Execute multi-model fusion using locally installed models:
@@ -14742,6 +14969,7 @@ def run_local_model_fusion(
         timeout=90.0,
         top_p=top_p,
         max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
     )
     if not ok_fast or not fast_text:
         return _execute_local_ollama_query(
@@ -14752,6 +14980,7 @@ def run_local_model_fusion(
             timeout=180.0,
             top_p=top_p,
             max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
         )
 
     synthesis_prompt = (
@@ -14770,6 +14999,7 @@ def run_local_model_fusion(
         timeout=180.0,
         top_p=top_p,
         max_tokens=max_tokens,
+        reasoning_effort=reasoning_effort,
     )
     if ok_smart and smart_text:
         return True, smart_text
@@ -27583,6 +27813,17 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 or effective_inf_body.get("max_tokens") is None
             ):
                 effective_inf_body["max_tokens"] = active_preset.get("max_tokens")
+            if (
+                _sanitize_reasoning_effort(
+                    effective_inf_body.get("reasoning_effort"), default="auto"
+                )
+                == "auto"
+            ):
+                preset_effort = _sanitize_reasoning_effort(
+                    active_preset.get("reasoning_effort"), default="auto"
+                )
+                if preset_effort != "auto":
+                    effective_inf_body["reasoning_effort"] = preset_effort
             preset_sys = str(active_preset.get("system_prompt") or "").strip()
             req_sys = str(effective_inf_body.get("custom_system_prompt") or "").strip()
             if preset_sys:
@@ -27598,6 +27839,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         top_p_val = inf_params["top_p"]
         max_tokens_override = inf_params["max_tokens"]
         num_ctx_override = inf_params["num_ctx"]
+        reasoning_effort_val = inf_params["reasoning_effort"]
         custom_sys_prompt = inf_params["custom_system_prompt"]
         response_format_override = inf_params["response_format"]
 
@@ -27983,6 +28225,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     abort_fn=abort_cb,
                     virtual_route=False,
                     metrics_out=local_metrics,
+                    reasoning_effort=reasoning_effort_val,
                 )
                 return ok_d, rep_d
             if can_use_cloud and (is_cloud_model(model) or is_virtual):
@@ -27996,6 +28239,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_token=cb,
                     on_reset=rcb,
                     abort_fn=abort_cb,
+                    reasoning_effort=reasoning_effort_val,
                 )
                 if ok_c and str(rep_c).strip():
                     return True, rep_c
@@ -28019,6 +28263,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     abort_fn=abort_cb,
                     virtual_route=True,
                     metrics_out=local_metrics,
+                    reasoning_effort=reasoning_effort_val,
                 )
                 return ok_v, rep_v
             return False, ""
@@ -28223,6 +28468,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 virtual_route=False,
                 metrics_out=local_metrics,
                 response_format=response_format_override,
+                reasoning_effort=reasoning_effort_val,
             )
             if ok_l:
                 reply_text = res_l
@@ -28245,6 +28491,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
                     response_format=response_format_override,
+                    reasoning_effort=reasoning_effort_val,
                 )
                 if ok_cloud:
                     reply_text = res_cloud
@@ -28285,6 +28532,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             num_ctx=ctx_size,
                             top_p=top_p_val,
                             max_tokens=max_tokens_override,
+                            reasoning_effort=reasoning_effort_val,
                         )
                         if ok_f:
                             reply_text = res_f
@@ -28324,6 +28572,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             virtual_route=True,
                             metrics_out=local_metrics,
                             response_format=response_format_override,
+                            reasoning_effort=reasoning_effort_val,
                         )
                         if ok_l:
                             reply_text = res_l
@@ -28348,6 +28597,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             on_reset=reset_cb,
                             abort_fn=abort_cb,
                             response_format=response_format_override,
+                            reasoning_effort=reasoning_effort_val,
                         )
                         if ok_cloud:
                             reply_text = res_cloud
@@ -28390,6 +28640,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         virtual_route=True,
                         metrics_out=local_metrics,
                         response_format=response_format_override,
+                        reasoning_effort=reasoning_effort_val,
                     )
                     actual_model_used = f"{used_fb} (offline fallback)"
                     if ok_l:
@@ -28413,6 +28664,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     on_reset=reset_cb,
                     abort_fn=abort_cb,
                     response_format=response_format_override,
+                    reasoning_effort=reasoning_effort_val,
                 )
                 if ok_cloud:
                     reply_text = res_cloud
@@ -28454,6 +28706,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             virtual_route=True,
                             metrics_out=local_metrics,
                             response_format=response_format_override,
+                            reasoning_effort=reasoning_effort_val,
                         )
                         actual_model_used = f"{used_fb} (local fallback)"
                         if ok_l:
@@ -28484,6 +28737,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 virtual_route=False,
                 metrics_out=local_metrics,
                 response_format=response_format_override,
+                reasoning_effort=reasoning_effort_val,
             )
             if ok_l:
                 reply_text = res_l
@@ -31144,6 +31398,11 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             if isinstance(body.get("response_format"), dict)
             else None
         )
+        raw_re = body.get("reasoning_effort")
+        if isinstance(raw_re, str) and raw_re.strip().lower() == "none":
+            reasoning_effort = "off"
+        else:
+            reasoning_effort = _sanitize_reasoning_effort(raw_re, default="auto")
         stream_options = (
             body.get("stream_options")
             if isinstance(body.get("stream_options"), dict)
@@ -31178,6 +31437,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 tools=tools,
                 tool_choice=tool_choice,
                 response_format=response_format,
+                reasoning_effort=reasoning_effort,
                 include_usage=include_usage,
             )
             return
@@ -31223,6 +31483,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 tools=tools,
                 tool_choice=tool_choice,
                 response_format=response_format,
+                reasoning_effort=reasoning_effort,
                 stream=False,
                 include_usage=False,
             )
@@ -31336,6 +31597,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_choice: Optional[Any] = None,
         response_format: Optional[Dict[str, Any]] = None,
+        reasoning_effort: Optional[str] = None,
         include_usage: bool = False,
     ) -> None:
         disconnected = [False]
@@ -31471,6 +31733,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 tools=tools,
                 tool_choice=tool_choice,
                 response_format=response_format,
+                reasoning_effort=reasoning_effort,
                 stream=True,
                 include_usage=include_usage,
                 on_delta=_on_delta,
