@@ -30,6 +30,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   build-desktop:
     name: Build Desktop Studio & Win32 Helpers
@@ -158,6 +162,11 @@ jobs:
           import re
           import secrets
 
+          SEMVER_REGEX = re.compile(
+              r'^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$'
+          )
+          VALID_CHANNELS = {'stable', 'beta'}
+
           def validate_single_line(value: str, name: str) -> str:
               if '\r' in value or '\n' in value:
                   raise ValueError(f'{name} must not contain CR or LF characters')
@@ -172,14 +181,29 @@ jobs:
           else:
               tag = os.environ.get('REF_NAME', '').strip()
               ver = tag.lstrip('vV')
-              chan = 'beta' if re.search(r'(beta|rc|preview|alpha)', ver, re.I) else 'stable'
+              tag_match = SEMVER_REGEX.match(ver)
+              chan = 'beta' if (tag_match and tag_match.group('prerelease')) else 'stable'
               title = f'HUGUR AI v{ver}'
               notes = f'Automated release of HUGUR AI (formerly PAI) v{ver}.'
 
           ver = validate_single_line(ver, 'VERSION')
           chan = validate_single_line(chan, 'CHANNEL')
+          semver_match = SEMVER_REGEX.match(ver)
+          if not semver_match:
+              raise ValueError(
+                  f"Invalid semantic version '{ver}'. Expected format: X.Y.Z or X.Y.Z-prerelease"
+              )
+          has_prerelease = bool(semver_match.group('prerelease'))
+          if chan not in VALID_CHANNELS:
+              raise ValueError(
+                  f"Invalid release channel '{chan}'. Expected 'stable' or 'beta'."
+              )
+          if has_prerelease and chan == 'stable':
+              raise ValueError(
+                  f"Prerelease version '{ver}' cannot be published on the 'stable' channel; use 'beta'."
+              )
           is_pre = validate_single_line(
-              'true' if (chan == 'beta' or bool(re.search(r'(beta|rc|preview|alpha)', ver, re.I))) else 'false',
+              'true' if (chan == 'beta' or has_prerelease) else 'false',
               'IS_PRERELEASE',
           )
           tag_out = validate_single_line(f'v{ver}', 'TAG')

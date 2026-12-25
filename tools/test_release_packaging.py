@@ -38,7 +38,7 @@ def _write_bytes(path: Path, data: bytes) -> None:
     path.write_bytes(data)
 
 
-def _create_fake_repo(root: Path) -> None:
+def _create_fake_repo(root: Path, version: str = "1.5.2") -> None:
     """Builds a minimal synthetic repository tree with all required release artifacts."""
     # Copy real shared artifact manifest
     shutil.copy2(
@@ -74,14 +74,16 @@ def _create_fake_repo(root: Path) -> None:
         _write_bytes(root / "desktop" / fname, f"# {fname}\n".encode())
 
     # Canonical version metadata files
-    _write_bytes(root / "VERSION", b"1.5.2\n")
+    _write_bytes(root / "VERSION", f"{version}\n".encode())
     _write_bytes(
         root / "desktop" / "src-tauri" / "Cargo.toml",
-        b'[package]\nname = "hugur-desktop"\nversion = "1.5.2"\nedition = "2021"\n',
+        (
+            f'[package]\nname = "hugur-desktop"\nversion = "{version}"\nedition = "2021"\n'
+        ).encode(),
     )
     _write_bytes(
         root / "desktop" / "src-tauri" / "tauri.conf.json",
-        b'{"productName":"HUGUR Studio","version":"1.5.2"}\n',
+        f'{{"productName":"HUGUR Studio","version":"{version}"}}\n'.encode(),
     )
 
     # Canonical UI & OpenUI assets
@@ -89,7 +91,7 @@ def _create_fake_repo(root: Path) -> None:
     _write_bytes(root / "desktop" / "ui" / "app.js", b"console.log('ok');")
     _write_bytes(root / "desktop" / "ui" / "style.css", b"body {}")
     _write_bytes(root / "desktop" / "ui" / "manifest.json", b'{"name":"HUGUR Studio"}')
-    _write_bytes(root / "desktop" / "ui" / "VERSION", b"1.5.2\n")
+    _write_bytes(root / "desktop" / "ui" / "VERSION", f"{version}\n".encode())
     _write_bytes(root / "desktop" / "ui" / "assets" / "hugur.ico", b"ICO")
     _write_bytes(
         root / "desktop" / "ui" / "assets" / "openui" / "openui-bundle.min.js",
@@ -471,6 +473,74 @@ class TestPackageReleaseFailClosed(unittest.TestCase):
                 (staging_bin / "pai.cmd").exists(), "Must not write pai.cmd fallback"
             )
 
+    def test_rejects_prerelease_version_on_stable_channel(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td) / "repo"
+            out_dir = Path(td) / "dist"
+            _create_fake_repo(fake_repo, version="1.5.4-beta.9")
+
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    r"Prerelease version '1\.5\.4-beta\.9' cannot use channel 'stable'",
+                ):
+                    pkg_mod.package_release(
+                        "1.5.4-beta.9", "stable", out_dir, repo_root=fake_repo
+                    )
+
+            self.assertFalse(
+                (out_dir / "pai-payload-1.5.4-beta.9-win-x64.zip").exists()
+            )
+
+    def test_rejects_invalid_release_channel(self):
+        for bad_channel in ("nightly", "", "STABLE"):
+            with self.subTest(channel=bad_channel):
+                with tempfile.TemporaryDirectory() as td:
+                    fake_repo = Path(td) / "repo"
+                    out_dir = Path(td) / "dist"
+                    _create_fake_repo(fake_repo, version="1.5.2")
+
+                    with patch(
+                        "packaging.build_launcher.build_launcher",
+                        side_effect=_fake_build_launcher,
+                    ):
+                        with self.assertRaisesRegex(
+                            ValueError, r"Invalid release channel"
+                        ):
+                            pkg_mod.package_release(
+                                "1.5.2", bad_channel, out_dir, repo_root=fake_repo
+                            )
+
+    def test_prerelease_beta_passes_and_smoke_test_rejects_tampered_channel(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td) / "repo"
+            out_dir = Path(td) / "dist"
+            _create_fake_repo(fake_repo, version="1.5.4-beta.9")
+
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                pkg_mod.package_release(
+                    "1.5.4-beta.9", "beta", out_dir, repo_root=fake_repo
+                )
+
+            manifest_path = out_dir / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest.get("channel"), "beta")
+
+            for bad_channel in ("stable", "nightly"):
+                with self.subTest(tampered_channel=bad_channel):
+                    manifest["channel"] = bad_channel
+                    manifest_path.write_text(
+                        json.dumps(manifest, indent=2), encoding="utf-8"
+                    )
+                    with self.assertRaises(ValueError):
+                        pkg_mod.smoke_test_release("1.5.4-beta.9", out_dir)
+
 
 class TestVerifyReleaseArchiveNegativeControls(unittest.TestCase):
     def _build_valid_dist(self, td: str) -> tuple[Path, Path]:
@@ -653,6 +723,66 @@ class TestVerifyReleaseArchiveNegativeControls(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("Outer manifest.json SHA-256 mismatch", proc.stderr)
             self.assertIn("SHA256SUMS.txt mismatch", proc.stderr)
+
+    def test_rejects_prerelease_outer_manifest_with_stable_channel(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td) / "repo"
+            out_dir = Path(td) / "dist"
+            _create_fake_repo(fake_repo, version="1.5.4-beta.9")
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                pkg_mod.package_release(
+                    "1.5.4-beta.9", "beta", out_dir, repo_root=fake_repo
+                )
+
+            manifest_path = out_dir / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["channel"] = "stable"
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+            errors = ver_mod.verify_release_archives(
+                "1.5.4-beta.9",
+                out_dir,
+                fake_repo / "packaging" / "release_artifacts.json",
+            )
+            self.assertTrue(
+                any(
+                    "channel 'stable' is invalid for prerelease version '1.5.4-beta.9'"
+                    in e
+                    for e in errors
+                ),
+                f"Expected prerelease/stable channel mismatch error, got: {errors}",
+            )
+
+    def test_rejects_outer_manifest_with_invalid_or_missing_channel(self):
+        for bad_channel in ("nightly", None):
+            with self.subTest(channel=bad_channel):
+                with tempfile.TemporaryDirectory() as td:
+                    fake_repo, out_dir = self._build_valid_dist(td)
+                    manifest_path = out_dir / "manifest.json"
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    if bad_channel is None:
+                        manifest.pop("channel", None)
+                    else:
+                        manifest["channel"] = bad_channel
+                    manifest_path.write_text(
+                        json.dumps(manifest, indent=2), encoding="utf-8"
+                    )
+
+                    errors = ver_mod.verify_release_archives(
+                        "1.5.2",
+                        out_dir,
+                        fake_repo / "packaging" / "release_artifacts.json",
+                    )
+                    self.assertTrue(
+                        any(
+                            "Outer manifest.json has invalid channel" in e
+                            for e in errors
+                        ),
+                        f"Expected invalid channel error, got: {errors}",
+                    )
 
 
 class TestUpdaterManifestLoading(unittest.TestCase):
