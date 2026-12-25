@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Sidebar multi-select bulk deletion, batch vault cleanup, and partial-failure exposure (B1 / B7)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `POST /api/chat/attachments/delete` retains existing loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
+- **Tampering:** Unconfirmed or malformed batch vault delete requests (`session_ids` omitted, empty, non-list, or lacking boolean `confirm: true`) are rejected fail-closed with HTTP `400` or `403` (`needs_confirmation: True`) before touching disk. Each element in `session_ids` is validated via `sanitize_session_id` and `AttachmentVault._safe_session_dir` (preserving symlink/reparse and containment checks); invalid or path-traversal IDs are isolated into `failed_session_ids` without touching paths outside `~/.pai/attachments/`. In the Desktop UI (`desktop/ui/app.js`), bulk delete requires explicit `showPaiConfirm` modal confirmation, persists bulk moves/pins/deletes via single IndexedDB `readwrite` transactions (`saveSessionsBatch`, `deleteSessions`), and escapes rendered titles/labels via `escapeHtml` and `textContent`.
+- **Repudiation:** Partial backend vault failures return `{ "success": False, "removed_sessions": N, "failed_session_ids": [...] }` instead of silently dropping errors, and the sidebar surfaces `#chat-bulk-retry-banner` (`role="alert"`) with failed session IDs and a Retry control alongside `HugurA11y.announceStatus` announcements.
+- **Information disclosure:** Bulk JSON export (`exportSelectedChatSessions`) explicitly excludes `ephemeral` temporary chats and exports only selected non-ephemeral sessions plus their referenced folder ancestors via `formatAllSessionsAsJson`; failed vault cleanup feedback displays only session IDs without exposing host filesystem paths.
+- **Denial of service:** Batch vault deletion caps `session_ids` at 500 entries per request (HTTP `400` above cap) and deduplicates repeated IDs before filesystem operations; client-side IndexedDB batch mutations execute in a single `readwrite` transaction to avoid per-item transaction storms.
+- **Elevation of privilege:** No new permissions or route expansions; `POST /api/chat/attachments/delete` stays scoped strictly to `AttachmentVault` session directories under `~/.pai/attachments/` with `B1` token enforcement.
+
+Residual: `confirm: true` on `POST /api/chat/attachments/delete` is a caller-supplied safety interlock rather than an out-of-band server-side HITL challenge, so any local caller already holding `X-PAI-Token` can still invoke batch vault deletion programmatically (`B1`/`B7`). Verified by `tests/test_sidebar_bulk_selection.py`.
 
 ## 4. Feature-Change Sync Protocol
 

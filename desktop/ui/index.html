@@ -408,6 +408,9 @@
               <div class="chat-history-title-row">
                 <span class="chat-history-heading">Saved Chats</span>
                 <div class="chat-history-title-actions">
+                  <button type="button" class="btn-select-history-compact" id="btn-select-chat-history" title="Select multiple conversations" aria-label="Select multiple conversations" aria-pressed="false">
+                    <span>Select</span>
+                  </button>
                   <button type="button" class="btn-import-history-compact" id="btn-import-chat-history" title="Import chats from HUGUR, ChatGPT, or Open WebUI JSON" aria-label="Import saved chats from JSON">
                     <span>Import</span>
                   </button>
@@ -426,6 +429,48 @@
               </div>
               <div class="chat-history-list" id="chat-history-list">
                 <!-- Dynamically populated chat sessions -->
+              </div>
+              <div class="chat-bulk-retry-banner hidden" id="chat-bulk-retry-banner" role="alert">
+                <span class="chat-bulk-retry-text" id="chat-bulk-retry-text"></span>
+                <div class="chat-bulk-retry-actions">
+                  <button type="button" class="chat-bulk-retry-btn" id="btn-bulk-vault-retry" aria-label="Retry failed attachment vault cleanup">
+                    <span>Retry</span>
+                  </button>
+                  <button type="button" class="chat-bulk-retry-dismiss" id="btn-bulk-vault-dismiss" aria-label="Dismiss vault cleanup warning">
+                    <span>Dismiss</span>
+                  </button>
+                </div>
+              </div>
+              <div class="chat-bulk-action-bar hidden" id="chat-bulk-action-bar" role="toolbar" aria-label="Bulk chat actions">
+                <div class="chat-bulk-bar-header">
+                  <span class="chat-bulk-count" id="chat-bulk-count">0 selected</span>
+                  <div class="chat-bulk-header-links">
+                    <button type="button" class="chat-bulk-link-btn" id="btn-bulk-select-all" aria-label="Select all visible conversations">
+                      <span>Select all</span>
+                    </button>
+                    <button type="button" class="chat-bulk-link-btn" id="btn-bulk-cancel" aria-label="Cancel selection mode">
+                      <span>Cancel</span>
+                    </button>
+                  </div>
+                </div>
+                <div class="chat-bulk-bar-actions">
+                  <button type="button" class="chat-bulk-action-btn" id="btn-bulk-move" title="Move selected conversations to folder" aria-label="Move selected conversations to folder" aria-haspopup="menu" aria-expanded="false" disabled>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                    <span>Move</span>
+                  </button>
+                  <button type="button" class="chat-bulk-action-btn" id="btn-bulk-pin" title="Pin selected conversations" aria-label="Pin selected conversations" disabled>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>
+                    <span id="btn-bulk-pin-label">Pin</span>
+                  </button>
+                  <button type="button" class="chat-bulk-action-btn" id="btn-bulk-export" title="Export selected conversations as JSON" aria-label="Export selected conversations as JSON" disabled>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                    <span>Export</span>
+                  </button>
+                  <button type="button" class="chat-bulk-action-btn danger" id="btn-bulk-delete" title="Delete selected conversations" aria-label="Delete selected conversations" disabled>
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                    <span>Delete</span>
+                  </button>
+                </div>
               </div>
             </aside>
 
