@@ -462,7 +462,7 @@ fn resolve_active_version() -> String {
             }
         }
     }
-    "1.5.4-beta.9".to_string()
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 #[tauri::command]

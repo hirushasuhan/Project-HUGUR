@@ -4,7 +4,7 @@ Unit and negative-control tests for release gating, version alignment,
 archive smoke tests, and local preflight checks.
 
 Covers:
-  - tools/check_release_version.py (4 canonical files + opt-in core/Cargo.toml)
+  - tools/check_release_version.py (5 canonical files + opt-in core/Cargo.toml)
   - tools/package_release.py (version mismatch rejection + post-packaging smoke test)
   - tools/publish_release.py (fail-closed dirty tree, version mismatch, secret scan)
   - .github/workflows/windows-ci.yml (workflow_call + preserved triggers/jobs)
@@ -47,7 +47,8 @@ def _create_mock_repo(
     ui_dir.mkdir(parents=True, exist_ok=True)
     (ui_dir / "VERSION").write_text(f"{version}\n", encoding="utf-8")
     (ui_dir / "index.html").write_text(
-        "<html><body>HUGUR Studio</body></html>\n", encoding="utf-8"
+        f'<html><body><strong id="update-status-title">HUGUR Studio is Up to Date (v{version})</strong></body></html>\n',
+        encoding="utf-8",
     )
 
     tauri_dir = root / "desktop" / "src-tauri"
@@ -95,6 +96,7 @@ def _create_mock_repo(
     (bin_dir / "pai_folder_picker.exe").write_bytes(b"MZ-folder-picker")
     (bin_dir / "pai_ui_agent.exe").write_bytes(b"MZ-ui-agent")
     for fname in (
+        "attachment_vault.py",
         "bridge_server.py",
         "apply_pending_update.py",
         "desktop_launcher.py",
@@ -122,7 +124,9 @@ def _create_mock_repo(
         (root / "packaging" / "release_artifacts.json").read_text(encoding="utf-8")
     )
     for fname in manifest["research_data_files"]:
-        (research_dir / fname).write_text(json.dumps({"file": fname}), encoding="utf-8")
+        target = research_dir / fname
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"file": fname}), encoding="utf-8")
     shutil.copy2(REPO_ROOT / "research" / "trust.json", research_dir / "trust.json")
     (root / "docs").mkdir(parents=True, exist_ok=True)
     shutil.copy2(
@@ -162,6 +166,7 @@ class TestReleaseVersionCheck(unittest.TestCase):
             {
                 "VERSION",
                 "desktop/ui/VERSION",
+                "desktop/ui/index.html",
                 "desktop/src-tauri/Cargo.toml",
                 "desktop/src-tauri/tauri.conf.json",
             },
@@ -198,6 +203,91 @@ class TestReleaseVersionCheck(unittest.TestCase):
                 ["--version", "v1.5.4-beta.1", "--repo-root", str(root)]
             )
             self.assertEqual(rc, 1)
+
+    def test_negative_control_ui_html_stale_version_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.9")
+            (root / "desktop" / "ui" / "index.html").write_text(
+                '<html><body><strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.4-beta.8)</strong></body></html>\n',
+                encoding="utf-8",
+            )
+
+            passed, _, _, errors = verify_release_versions(
+                "1.5.4-beta.9", repo_root=root
+            )
+            self.assertFalse(passed)
+            self.assertTrue(any("desktop/ui/index.html" in e for e in errors))
+
+            rc = check_version_main(
+                ["--version", "1.5.4-beta.9", "--repo-root", str(root)]
+            )
+            self.assertEqual(rc, 1)
+
+    def test_negative_control_ui_html_missing_title_element_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.9")
+            (root / "desktop" / "ui" / "index.html").write_text(
+                "<html><body>HUGUR Studio</body></html>\n", encoding="utf-8"
+            )
+
+            passed, _, _, errors = verify_release_versions(
+                "1.5.4-beta.9", repo_root=root
+            )
+            self.assertFalse(passed)
+            self.assertTrue(any("desktop/ui/index.html" in e for e in errors))
+
+            rc = check_version_main(
+                ["--version", "1.5.4-beta.9", "--repo-root", str(root)]
+            )
+            self.assertEqual(rc, 1)
+
+    def test_negative_control_ui_html_missing_file_and_unparseable_text_fail(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.9")
+            index_html = root / "desktop" / "ui" / "index.html"
+
+            # Unparseable text inside #update-status-title
+            index_html.write_text(
+                '<html><body><strong id="update-status-title">HUGUR Studio is Up to Date</strong></body></html>\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_version_main(
+                    ["--version", "1.5.4-beta.9", "--repo-root", str(root)]
+                ),
+                1,
+            )
+
+            # Missing desktop/ui/index.html file
+            index_html.unlink()
+            self.assertEqual(
+                check_version_main(
+                    ["--version", "1.5.4-beta.9", "--repo-root", str(root)]
+                ),
+                1,
+            )
+
+    def test_ui_html_accepts_optional_v_prefix_and_prerelease(self) -> None:
+        for label in ("V1.5.4-beta.9", "1.5.4-beta.9"):
+            with self.subTest(label=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _create_mock_repo(root, version="1.5.4-beta.9")
+                    (root / "desktop" / "ui" / "index.html").write_text(
+                        f'<html><body><strong id="update-status-title">HUGUR Studio is Up to Date ({label})</strong></body></html>\n',
+                        encoding="utf-8",
+                    )
+
+                    passed, _, versions, errors = verify_release_versions(
+                        "1.5.4-beta.9", repo_root=root
+                    )
+                    self.assertTrue(passed, f"Unexpected errors: {errors}")
+                    self.assertEqual(versions["desktop/ui/index.html"], "1.5.4-beta.9")
 
 
 def _fake_build_launcher(out_path: Path, *args: object, **kwargs: object) -> Path:
