@@ -531,6 +531,8 @@ def _parse_xlsx_structured(
 
 _MAX_PDF_CMAP_ENTRIES = 16384
 _MAX_PDF_CMAP_RANGE_SPAN = 4096
+_MAX_PDF_CMAP_DEST_BYTES = 64  # 32 UTF-16 code units; preserves ligatures while blocking single-CID amplification
+_PDF_HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
 _PDF_BINARY_CID_RE = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
@@ -588,6 +590,31 @@ def _decode_pdf_hex_bytes(hex_s: bytes) -> bytes:
         cleaned += b"0"
     try:
         return bytes.fromhex(cleaned.decode("ascii"))
+    except ValueError:
+        return b""
+
+
+def _decode_pdf_cmap_dest_bytes(hex_s: bytes, max_bytes: int) -> bytes:
+    """Decode a CMap destination hex string, rejecting values exceeding ``max_bytes`` before full decoding."""
+    if max_bytes < 1:
+        raise VaultSecurityError(
+            "PDF /ToUnicode CMap destination byte cap must be at least 1."
+        )
+    max_nibbles = max_bytes * 2
+    nibbles = bytearray()
+    for b in hex_s:
+        if b in _PDF_HEX_DIGITS:
+            if len(nibbles) >= max_nibbles:
+                raise VaultSecurityError(
+                    f"PDF /ToUnicode CMap destination exceeds {max_bytes} byte cap."
+                )
+            nibbles.append(b)
+    if not nibbles:
+        return b""
+    if len(nibbles) % 2 == 1:
+        nibbles.append(ord("0"))
+    try:
+        return bytes.fromhex(nibbles.decode("ascii"))
     except ValueError:
         return b""
 
@@ -686,6 +713,10 @@ def _decompress_pdf_stream_bounded(
     max_decomp_bytes: int,
 ) -> Tuple[bytes, int, bool]:
     """Decompress a PDF stream with strict cumulative cap; returns (data, remaining_budget, was_flate)."""
+    if remaining_budget <= 0:
+        raise VaultSecurityError(
+            f"PDF cumulative decompressed size exceeds {max_decomp_bytes} byte cap."
+        )
     stream_cap = min(MAX_PDF_STREAM_DECOMP_BYTES, remaining_budget)
     try:
         decomp_obj = zlib.decompressobj()
@@ -696,17 +727,19 @@ def _decompress_pdf_stream_bounded(
             )
         return decomp, remaining_budget - len(decomp), True
     except zlib.error:
-        return (
-            stream_bytes[: min(MAX_PDF_STREAM_DECOMP_BYTES, max_decomp_bytes)],
-            remaining_budget,
-            False,
-        )
+        if len(stream_bytes) > stream_cap:
+            raise VaultSecurityError(
+                f"PDF cumulative stream size exceeds {max_decomp_bytes} byte cap."
+            )
+        data = stream_bytes[:stream_cap]
+        return data, remaining_budget - len(data), False
 
 
 def _parse_tounicode_cmap(
     cmap_bytes: bytes,
     max_entries: int = _MAX_PDF_CMAP_ENTRIES,
     max_range_span: int = _MAX_PDF_CMAP_RANGE_SPAN,
+    max_dest_bytes: int = _MAX_PDF_CMAP_DEST_BYTES,
 ) -> Tuple[Dict[bytes, str], Tuple[int, ...]]:
     """Parse a PDF /ToUnicode CMap stream into ({src_bytes: unicode_str}, code_widths_desc)."""
     cmap: Dict[bytes, str] = {}
@@ -729,7 +762,7 @@ def _parse_tounicode_cmap(
             if len(cmap) >= max_entries:
                 break
             src_b = _decode_pdf_hex_bytes(pair.group(1))
-            dst_b = _decode_pdf_hex_bytes(pair.group(2))
+            dst_b = _decode_pdf_cmap_dest_bytes(pair.group(2), max_dest_bytes)
             if src_b:
                 cmap[src_b] = _decode_pdf_utf16be_bytes(dst_b)
                 widths.add(len(src_b))
@@ -758,9 +791,8 @@ def _parse_tounicode_cmap(
                 if len(cmap) >= max_entries:
                     break
                 key = (start_i + offset).to_bytes(w, "big")
-                cmap[key] = _decode_pdf_utf16be_bytes(
-                    _decode_pdf_hex_bytes(dst_list[offset])
-                )
+                dst_b = _decode_pdf_cmap_dest_bytes(dst_list[offset], max_dest_bytes)
+                cmap[key] = _decode_pdf_utf16be_bytes(dst_b)
         # Scalar range form: <start> <end> <dstStart>
         for m in re.finditer(
             rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>", text
@@ -769,7 +801,7 @@ def _parse_tounicode_cmap(
                 break
             start_b = _decode_pdf_hex_bytes(m.group(1))
             end_b = _decode_pdf_hex_bytes(m.group(2))
-            dst_b = _decode_pdf_hex_bytes(m.group(3))
+            dst_b = _decode_pdf_cmap_dest_bytes(m.group(3), max_dest_bytes)
             if not start_b or len(start_b) != len(end_b) or not dst_b:
                 continue
             start_i = int.from_bytes(start_b, "big")
@@ -796,10 +828,16 @@ def _parse_tounicode_cmap(
 
 
 def _map_bytes_with_cmap(
-    data: bytes, cmap: Dict[bytes, str], widths: Tuple[int, ...]
+    data: bytes,
+    cmap: Dict[bytes, str],
+    widths: Tuple[int, ...],
+    max_chars: Optional[int] = None,
 ) -> str:
     """Translate raw CID bytes into Unicode text using a parsed /ToUnicode CMap."""
+    if max_chars is not None and max_chars < 0:
+        raise VaultSecurityError("PDF extracted text exceeds cumulative character cap.")
     out: List[str] = []
+    emitted = 0
     i = 0
     n = len(data)
     while i < n:
@@ -809,6 +847,11 @@ def _map_bytes_with_cmap(
                 chunk = data[i : i + w]
                 mapped = cmap.get(chunk)
                 if mapped is not None:
+                    emitted += len(mapped)
+                    if max_chars is not None and emitted > max_chars:
+                        raise VaultSecurityError(
+                            "PDF extracted text exceeds cumulative character cap."
+                        )
                     out.append(mapped)
                     i += w
                     matched = True
@@ -817,6 +860,11 @@ def _map_bytes_with_cmap(
             b = data[i]
             # Preserve printable ASCII only as a last resort; drop NUL/control bytes
             if 0x20 <= b <= 0x7E:
+                emitted += 1
+                if max_chars is not None and emitted > max_chars:
+                    raise VaultSecurityError(
+                        "PDF extracted text exceeds cumulative character cap."
+                    )
                 out.append(chr(b))
             i += 1
     return "".join(out)
@@ -848,32 +896,56 @@ def _extract_pdf_dict_section(body: bytes, key: bytes) -> Optional[bytes]:
 def _decode_pdf_content_string(
     raw_bytes: bytes,
     active_cmap: Optional[Tuple[Dict[bytes, str], Tuple[int, ...]]],
+    max_chars: Optional[int] = None,
 ) -> Tuple[str, bool]:
     """Decode one PDF string operand using the active CMap if available.
 
     Returns ``(decoded_text, saw_unmapped_binary_cid)``.
     """
+    if max_chars is not None and max_chars < 0:
+        raise VaultSecurityError("PDF extracted text exceeds cumulative character cap.")
     if not raw_bytes:
         return "", False
     if active_cmap is not None and active_cmap[0]:
-        return _map_bytes_with_cmap(raw_bytes, active_cmap[0], active_cmap[1]), False
+        return (
+            _map_bytes_with_cmap(
+                raw_bytes, active_cmap[0], active_cmap[1], max_chars=max_chars
+            ),
+            False,
+        )
     if raw_bytes.startswith(b"\xfe\xff"):
-        return raw_bytes[2:].decode("utf-16-be", errors="replace"), False
+        utf16_payload = raw_bytes[2:]
+        if max_chars is not None and len(utf16_payload) // 4 > max_chars:
+            raise VaultSecurityError(
+                "PDF extracted text exceeds cumulative character cap."
+            )
+        text = utf16_payload.decode("utf-16-be", errors="replace")
+        if max_chars is not None and len(text) > max_chars:
+            raise VaultSecurityError(
+                "PDF extracted text exceeds cumulative character cap."
+            )
+        return text, False
     if _looks_like_binary_cid_bytes(raw_bytes):
         return "", True
     text = raw_bytes.decode("utf-8", errors="replace")
+    if max_chars is not None and len(text) > max_chars:
+        raise VaultSecurityError("PDF extracted text exceeds cumulative character cap.")
     return text.replace("\r", " ").replace("\n", " ").replace("\t", " "), False
 
 
 def _tokenize_pdf_content_stream(
     content: bytes,
     font_cmaps: Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]],
+    max_chars: Optional[int] = None,
 ) -> Tuple[str, bool]:
     """Linear single-pass PDF content stream text extractor with CMap, Tf, Tm/Td/T* support.
 
     Returns ``(extracted_text, saw_unmapped_binary_cid)``.
     """
+    if max_chars is not None and max_chars < 0:
+        raise VaultSecurityError("PDF extracted text exceeds cumulative character cap.")
     out_parts: List[str] = []
+    emitted_chars = 0
     operands: List[Tuple[str, Any]] = []
     current_font: Optional[bytes] = None
     in_array = False
@@ -883,23 +955,40 @@ def _tokenize_pdf_content_stream(
     last_x: Optional[float] = None
 
     def _emit_break(new_line: bool) -> None:
+        nonlocal emitted_chars
         if not out_parts:
             return
         last = out_parts[-1]
         if new_line:
-            if not last.endswith("\n"):
-                out_parts.append("\n")
+            if last.endswith("\n"):
+                return
+            sep = "\n"
         else:
-            if not last.endswith((" ", "\n", "\t")):
-                out_parts.append(" ")
+            if last.endswith((" ", "\n", "\t")):
+                return
+            sep = " "
+        emitted_chars += 1
+        if max_chars is not None and emitted_chars > max_chars:
+            raise VaultSecurityError(
+                "PDF extracted text exceeds cumulative character cap."
+            )
+        out_parts.append(sep)
 
     def _emit_str_bytes(raw_b: bytes) -> None:
-        nonlocal saw_binary_cid
+        nonlocal saw_binary_cid, emitted_chars
         active_cmap = font_cmaps.get(current_font) if current_font is not None else None
-        piece, was_bin = _decode_pdf_content_string(raw_b, active_cmap)
+        remaining_chars = max_chars - emitted_chars if max_chars is not None else None
+        piece, was_bin = _decode_pdf_content_string(
+            raw_b, active_cmap, max_chars=remaining_chars
+        )
         if was_bin:
             saw_binary_cid = True
         if piece:
+            emitted_chars += len(piece)
+            if max_chars is not None and emitted_chars > max_chars:
+                raise VaultSecurityError(
+                    "PDF extracted text exceeds cumulative character cap."
+                )
             out_parts.append(piece)
 
     i = 0
@@ -1154,6 +1243,7 @@ def _parse_pdf_structured(
     page_marker_count = len(re.findall(rb"/Type\s*/Page\b", raw_bytes))
     remaining_budget = max_decomp_bytes
     total_extracted_chars = 0
+    streams_seen = 0
     saw_any_binary_cid = False
 
     objs = _extract_pdf_objects(raw_bytes)
@@ -1172,7 +1262,6 @@ def _parse_pdf_structured(
             sections = []
             parts = []
             cmap_cache: Dict[int, Tuple[Dict[bytes, str], Tuple[int, ...]]] = {}
-            streams_seen = 0
             for page_num, (_oid, page_body) in enumerate(page_objs, start=1):
                 font_cmaps, remaining_budget = _resolve_page_font_cmaps(
                     page_body, objs, cmap_cache, remaining_budget, max_decomp_bytes
@@ -1204,20 +1293,24 @@ def _parse_pdf_structured(
                     decomp, remaining_budget, _ = _decompress_pdf_stream_bounded(
                         payload, remaining_budget, max_decomp_bytes
                     )
+                    join_overhead = 1 if page_chunks else 0
+                    remaining_chars = (
+                        max_decomp_bytes - total_extracted_chars - join_overhead
+                    )
                     chunk_text, was_bin = _tokenize_pdf_content_stream(
-                        decomp, font_cmaps
+                        decomp, font_cmaps, max_chars=remaining_chars
                     )
                     if was_bin:
                         saw_any_binary_cid = True
                     if chunk_text:
+                        total_extracted_chars += len(chunk_text) + join_overhead
+                        if total_extracted_chars > max_decomp_bytes:
+                            raise VaultSecurityError(
+                                f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                            )
                         page_chunks.append(chunk_text)
                 page_text = "\n".join(page_chunks).strip()
                 if page_text:
-                    total_extracted_chars += len(page_text)
-                    if total_extracted_chars > max_decomp_bytes:
-                        raise VaultSecurityError(
-                            f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
-                        )
                     sections.append(
                         {
                             "title": f"Page {page_num}",
@@ -1237,18 +1330,20 @@ def _parse_pdf_structured(
     sections = []
     parts = []
     streams = re.findall(rb"(?<!end)stream\r?\n([\s\S]*?)\r?\n?endstream", raw_bytes)
-    if len(streams) > max_streams:
+    if streams_seen + len(streams) > max_streams:
         raise VaultSecurityError(
-            f"PDF stream count ({len(streams)}) exceeds maximum allowed limit of {max_streams}."
+            f"PDF stream count ({streams_seen + len(streams)}) exceeds maximum allowed limit of {max_streams}."
         )
-    remaining_budget = max_decomp_bytes
-    total_extracted_chars = 0
 
     for s in streams:
+        streams_seen += 1
         decomp, remaining_budget, _ = _decompress_pdf_stream_bounded(
             s, remaining_budget, max_decomp_bytes
         )
-        page_text, was_bin = _tokenize_pdf_content_stream(decomp, {})
+        remaining_chars = max_decomp_bytes - total_extracted_chars
+        page_text, was_bin = _tokenize_pdf_content_stream(
+            decomp, {}, max_chars=remaining_chars
+        )
         if was_bin:
             saw_any_binary_cid = True
         if page_text:

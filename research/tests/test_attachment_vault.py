@@ -21,6 +21,7 @@ import os
 import sys
 import tempfile
 import threading
+import tracemalloc
 import unittest
 import urllib.error
 import urllib.request
@@ -47,13 +48,17 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import (  # noqa: E402
+    _MAX_PDF_CMAP_DEST_BYTES,
     _MAX_PDF_CMAP_RANGE_SPAN,
     MAX_PDF_TOTAL_DECOMP_BYTES,
     SAFE_THUMBNAIL_MIME_TYPES,
     AttachmentVault,
     VaultSecurityError,
+    _decompress_pdf_stream_bounded,
+    _map_bytes_with_cmap,
     _parse_pdf_structured,
     _parse_tounicode_cmap,
+    _tokenize_pdf_content_stream,
     parse_document_full,
     verify_mime_and_magic,
 )
@@ -688,6 +693,194 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         mapping, widths = _parse_tounicode_cmap(huge_cmap)
         self.assertEqual(len(mapping), _MAX_PDF_CMAP_RANGE_SPAN)
         self.assertEqual(widths, (2,))
+
+    def test_negative_control_pdf_cmap_destination_length_capped(self):
+        """Oversized /ToUnicode CMap destinations are rejected in bfchar and bfrange while valid ligatures succeed."""
+        # Valid ligatures up to _MAX_PDF_CMAP_DEST_BYTES (64 bytes / 32 UTF-16 code units) succeed
+        max_valid_hex = b"0041" * (_MAX_PDF_CMAP_DEST_BYTES // 2)
+        valid_cmap = (
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"2 beginbfchar\n"
+            b"<0001> <006600660069>\n"  # 'ffi' ligature
+            b"<0002> <" + max_valid_hex + b">\n"
+            b"endbfchar\n"
+        )
+        mapping, widths = _parse_tounicode_cmap(valid_cmap)
+        self.assertEqual(mapping[b"\x00\x01"], "ffi")
+        self.assertEqual(mapping[b"\x00\x02"], "A" * (_MAX_PDF_CMAP_DEST_BYTES // 2))
+        self.assertEqual(widths, (2,))
+
+        # Oversized destination (+2 bytes over cap) must raise VaultSecurityError in all 3 forms
+        oversized_hex = b"0041" * (_MAX_PDF_CMAP_DEST_BYTES // 2 + 1)
+        bfchar_over = b"1 beginbfchar\n<0001> <" + oversized_hex + b">\nendbfchar\n"
+        bfrange_arr_over = (
+            b"1 beginbfrange\n<0001> <0001> [<" + oversized_hex + b">]\nendbfrange\n"
+        )
+        bfrange_scalar_over = (
+            b"1 beginbfrange\n<0001> <0002> <" + oversized_hex + b">\nendbfrange\n"
+        )
+        for bad_cmap in (bfchar_over, bfrange_arr_over, bfrange_scalar_over):
+            with self.assertRaises(VaultSecurityError):
+                _parse_tounicode_cmap(bad_cmap)
+
+    def test_negative_control_pdf_cmap_amplification_peak_memory_and_streaming_abort(
+        self,
+    ):
+        """Crafted CMap amplification PDFs and repeated /Contents refs abort early within heap budget."""
+        # 1. Inert crafted PDF: 4,000-char 'A' CMap destination, 4,000 CIDs, two /Contents references
+        huge_dest_hex = b"0041" * 4000
+        cmap_stream = zlib.compress(
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"1 beginbfchar\n<0001> <" + huge_dest_hex + b">\nendbfchar\n",
+            level=9,
+        )
+        content_stream = zlib.compress(
+            b"BT /f0 12 Tf <" + (b"0001" * 4000) + b"> Tj ET\n",
+            level=9,
+        )
+        inert_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n"
+            b"2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n"
+            b"3 0 obj\n<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents[7 0 R 7 0 R]>>\nendobj\n"
+            b"4 0 obj\n<</Font<</f0 5 0 R>>>>\nendobj\n"
+            b"5 0 obj\n<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 6 0 R>>\nendobj\n"
+            b"6 0 obj\n<</Length "
+            + str(len(cmap_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + cmap_stream
+            + b"\nendstream\nendobj\n"
+            b"7 0 obj\n<</Length "
+            + str(len(content_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + content_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+
+        with patch.dict(sys.modules, {"pypdf": None}):
+            tracemalloc.start()
+            try:
+                with self.assertRaises(VaultSecurityError):
+                    self.vault.save_attachment("verify-session", "inert.pdf", inert_pdf)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertLessEqual(peak, 2 * MAX_PDF_TOTAL_DECOMP_BYTES)
+
+            with patch.object(
+                bridge_server, "_extract_pdf_text_structured", return_value=None
+            ):
+                tracemalloc.start()
+                try:
+                    res = bridge_server.parse_uploaded_file_content(
+                        "inert.pdf", inert_pdf, max_chars=None
+                    )
+                    _, bridge_peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+            self.assertFalse(res["success"])
+            self.assertLessEqual(bridge_peak, 2 * MAX_PDF_TOTAL_DECOMP_BYTES)
+
+        # 2. Valid 32-char CMap destination (within 64-byte cap) amplified via repeated /Contents
+        # must abort mid-tokenization when cumulative extracted chars exceed max_decomp_bytes.
+        valid_32_cmap = zlib.compress(
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"1 beginbfchar\n<0001> <" + (b"0041" * 32) + b">\nendbfchar\n",
+            level=9,
+        )
+        # 200 CIDs -> 6,400 chars per /Contents reference; two refs -> 12,800 chars > 8,192 cap
+        amp_content = zlib.compress(
+            b"BT /f0 12 Tf <" + (b"0001" * 200) + b"> Tj ET\n",
+            level=9,
+        )
+        amp_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Page/Resources<</Font<</f0 2 0 R>>>>/Contents[4 0 R 4 0 R]>>\nendobj\n"
+            b"2 0 obj\n<</Type/Font/Subtype/Type0/ToUnicode 3 0 R>>\nendobj\n"
+            b"3 0 obj\n<</Length "
+            + str(len(valid_32_cmap)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + valid_32_cmap
+            + b"\nendstream\nendobj\n"
+            b"4 0 obj\n<</Length "
+            + str(len(amp_content)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + amp_content
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(amp_pdf, max_decomp_bytes=8192)
+
+        # Direct unit checks on streaming abort in _map_bytes_with_cmap and _tokenize_pdf_content_stream
+        cmap_32 = {b"\x00\x01": "A" * 32}
+        with self.assertRaises(VaultSecurityError):
+            _map_bytes_with_cmap(b"\x00\x01" * 10, cmap_32, (2,), max_chars=100)
+        with self.assertRaises(VaultSecurityError):
+            _tokenize_pdf_content_stream(
+                b"BT /f0 12 Tf <" + (b"0001" * 10) + b"> Tj ET",
+                {b"/f0": (cmap_32, (2,))},
+                max_chars=100,
+            )
+
+    def test_negative_control_pdf_uncompressed_stream_budget_and_fallback_preservation(
+        self,
+    ):
+        """Uncompressed streams decrement remaining_budget, zero budget fails fast, and fallback step 3 preserves budget."""
+        # 1. Direct uncompressed stream budget decrement
+        payload = b"BT (hello) Tj ET" * 256  # 4,096 bytes
+        data, after_budget, was_flate = _decompress_pdf_stream_bounded(
+            payload, 8192, 8192
+        )
+        self.assertFalse(was_flate)
+        self.assertEqual(len(data), 4096)
+        self.assertEqual(after_budget, 8192 - 4096)
+
+        # 2. Uncompressed stream exceeding remaining_budget raises VaultSecurityError
+        with self.assertRaises(VaultSecurityError):
+            _decompress_pdf_stream_bounded(payload, 4095, 8192)
+
+        # 3. Zero remaining_budget fails fast for both compressed and uncompressed streams
+        with self.assertRaises(VaultSecurityError):
+            _decompress_pdf_stream_bounded(b"BT (hi) Tj ET", 0, 8192)
+        with self.assertRaises(VaultSecurityError):
+            _decompress_pdf_stream_bounded(zlib.compress(b"BT (hi) Tj ET"), 0, 8192)
+
+        # 4. Repeated uncompressed /Contents object references exhaust cumulative stream budget
+        uncomp_stream = b"BT (hello world!) Tj ET" * 64  # 1,472 bytes
+        repeated_uncomp_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Page/Contents[2 0 R 2 0 R 2 0 R 2 0 R]>>\nendobj\n"
+            b"2 0 obj\n<</Length "
+            + str(len(uncomp_stream)).encode()
+            + b">>\nstream\n"
+            + uncomp_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(repeated_uncomp_pdf, max_decomp_bytes=4096)
+
+        # 5. Fallback step 3 must not reset remaining_budget consumed during step 2
+        # Step 2 consumes 3,000 bytes via an empty-text stream on Page 1, then falls through to step 3
+        # which re-encounters the 3,000-byte stream and would exceed the 4,096-byte cumulative cap.
+        non_text_stream = b"q 1 0 0 1 0 0 cm Q\n" + (b" " * 2981)  # 3,000 bytes
+        fallback_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Page/Contents 2 0 R>>\nendobj\n"
+            b"2 0 obj\n<</Length "
+            + str(len(non_text_stream)).encode()
+            + b">>\nstream\n"
+            + non_text_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(fallback_pdf, max_decomp_bytes=4096)
 
     def test_session_deletion_and_clear_all_removes_vault_files(self):
         png_bytes = _make_valid_png_bytes()
