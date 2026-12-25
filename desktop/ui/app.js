@@ -5497,6 +5497,11 @@ const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
   top_p: 0.9,
   max_tokens: null,
   num_ctx: null,
+  repeat_penalty: null,
+  min_p: null,
+  top_k: null,
+  seed: null,
+  stop: Object.freeze([]),
   custom_system_prompt: "",
   response_format: null,
   structured_output: DEFAULT_STRUCTURED_OUTPUT_STATE,
@@ -5630,6 +5635,27 @@ function normalizeStructuredOutputState(rawSo, rawRf) {
   return { ...DEFAULT_STRUCTURED_OUTPUT_STATE };
 }
 
+function parseStopSequences(raw) {
+  let parts = [];
+  if (Array.isArray(raw)) {
+    parts = raw;
+  } else if (typeof raw === "string") {
+    parts = raw.split(/[,\r\n]+/);
+  } else {
+    return [];
+  }
+  const out = [];
+  for (const item of parts) {
+    if (typeof item !== "string") continue;
+    const cleaned = item.trim().slice(0, 64);
+    if (cleaned) {
+      out.push(cleaned);
+      if (out.length >= 8) break;
+    }
+  }
+  return out;
+}
+
 function normalizeChatInferenceParams(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   let temperature = DEFAULT_CHAT_INFERENCE_PARAMS.temperature;
@@ -5664,6 +5690,61 @@ function normalizeChatInferenceParams(raw) {
     }
   }
 
+  let repeat_penalty = null;
+  if (
+    src.repeat_penalty !== undefined &&
+    src.repeat_penalty !== null &&
+    src.repeat_penalty !== "" &&
+    typeof src.repeat_penalty !== "boolean"
+  ) {
+    const rp = Number(src.repeat_penalty);
+    if (Number.isFinite(rp)) {
+      repeat_penalty = Math.round(Math.max(0.5, Math.min(2.0, rp)) * 100) / 100;
+    }
+  }
+
+  let min_p = null;
+  if (
+    src.min_p !== undefined &&
+    src.min_p !== null &&
+    src.min_p !== "" &&
+    typeof src.min_p !== "boolean"
+  ) {
+    const mp = Number(src.min_p);
+    if (Number.isFinite(mp)) {
+      min_p = Math.round(Math.max(0.0, Math.min(1.0, mp)) * 100) / 100;
+    }
+  }
+
+  let top_k = null;
+  if (
+    src.top_k !== undefined &&
+    src.top_k !== null &&
+    src.top_k !== "" &&
+    typeof src.top_k !== "boolean"
+  ) {
+    const tk = parseInt(src.top_k, 10);
+    if (Number.isFinite(tk) && tk >= 1) {
+      top_k = Math.min(tk, 1000);
+    }
+  }
+
+  let seed = null;
+  if (
+    src.seed !== undefined &&
+    src.seed !== null &&
+    src.seed !== "" &&
+    typeof src.seed !== "boolean"
+  ) {
+    const sd = Number(src.seed);
+    if (Number.isFinite(sd)) {
+      const sdInt = Math.trunc(sd);
+      seed = Math.max(-2147483648, Math.min(2147483647, sdInt));
+    }
+  }
+
+  const stop = parseStopSequences(src.stop);
+
   const custom_system_prompt = typeof src.custom_system_prompt === "string"
     ? src.custom_system_prompt.slice(0, 8000)
     : "";
@@ -5679,6 +5760,11 @@ function normalizeChatInferenceParams(raw) {
     top_p,
     max_tokens,
     num_ctx,
+    repeat_penalty,
+    min_p,
+    top_k,
+    seed,
+    stop,
     custom_system_prompt,
     response_format,
     structured_output,
@@ -5692,6 +5778,11 @@ function hasActiveInferenceOverrides(params) {
     Math.abs(p.top_p - DEFAULT_CHAT_INFERENCE_PARAMS.top_p) > 1e-6 ||
     p.max_tokens !== null ||
     p.num_ctx !== null ||
+    p.repeat_penalty !== null ||
+    p.min_p !== null ||
+    p.top_k !== null ||
+    p.seed !== null ||
+    (Array.isArray(p.stop) && p.stop.length > 0) ||
     p.custom_system_prompt.trim().length > 0 ||
     Boolean(p.structured_output && p.structured_output.enabled) ||
     p.response_format !== null
@@ -5818,6 +5909,54 @@ function syncParamsInspectorFromSession(session) {
       ctxSelect.appendChild(opt);
     }
     ctxSelect.value = valStr;
+  }
+
+  const repeatPenaltySlider = document.getElementById("chat-param-repeat-penalty");
+  const repeatPenaltyVal = document.getElementById("chat-param-repeat-penalty-val");
+  const minPSlider = document.getElementById("chat-param-min-p");
+  const minPVal = document.getElementById("chat-param-min-p-val");
+  const topKInput = document.getElementById("chat-param-top-k");
+  const topKAutoBtn = document.getElementById("btn-chat-param-top-k-auto");
+  const seedInput = document.getElementById("chat-param-seed");
+  const seedRandomBtn = document.getElementById("btn-chat-param-seed-random");
+  const stopInput = document.getElementById("chat-param-stop");
+
+  if (repeatPenaltySlider) {
+    repeatPenaltySlider.value = p.repeat_penalty !== null ? p.repeat_penalty.toFixed(2) : "1.10";
+  }
+  if (repeatPenaltyVal) {
+    repeatPenaltyVal.textContent = p.repeat_penalty !== null ? p.repeat_penalty.toFixed(2) : "Auto";
+  }
+  if (minPSlider) {
+    minPSlider.value = p.min_p !== null ? p.min_p.toFixed(2) : "0.00";
+  }
+  if (minPVal) {
+    minPVal.textContent = p.min_p !== null ? p.min_p.toFixed(2) : "Auto";
+  }
+  if (topKInput) {
+    topKInput.value = p.top_k !== null ? String(p.top_k) : "";
+  }
+  if (topKAutoBtn) {
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed([topKAutoBtn], () => p.top_k === null);
+    } else {
+      topKAutoBtn.classList.toggle("active", p.top_k === null);
+      topKAutoBtn.setAttribute("aria-pressed", p.top_k === null ? "true" : "false");
+    }
+  }
+  if (seedInput) {
+    seedInput.value = p.seed !== null ? String(p.seed) : "";
+  }
+  if (seedRandomBtn) {
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed([seedRandomBtn], () => p.seed === null);
+    } else {
+      seedRandomBtn.classList.toggle("active", p.seed === null);
+      seedRandomBtn.setAttribute("aria-pressed", p.seed === null ? "true" : "false");
+    }
+  }
+  if (stopInput) {
+    stopInput.value = Array.isArray(p.stop) && p.stop.length > 0 ? p.stop.join(", ") : "";
   }
 
   const so = p.structured_output || DEFAULT_STRUCTURED_OUTPUT_STATE;
@@ -6052,6 +6191,130 @@ function initChatParamsInspector() {
     persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
   });
 
+  const advancedToggle = document.getElementById("chat-param-advanced-toggle");
+  const advancedBody = document.getElementById("chat-param-advanced-body");
+  const repeatPenaltySlider = document.getElementById("chat-param-repeat-penalty");
+  const repeatPenaltyVal = document.getElementById("chat-param-repeat-penalty-val");
+  const minPSlider = document.getElementById("chat-param-min-p");
+  const minPVal = document.getElementById("chat-param-min-p-val");
+  const topKInput = document.getElementById("chat-param-top-k");
+  const topKAutoBtn = document.getElementById("btn-chat-param-top-k-auto");
+  const seedInput = document.getElementById("chat-param-seed");
+  const seedRandomBtn = document.getElementById("btn-chat-param-seed-random");
+  const stopInput = document.getElementById("chat-param-stop");
+
+  const setAdvancedSamplingExpanded = (expanded) => {
+    const isExpanded = Boolean(expanded);
+    if (advancedToggle) {
+      advancedToggle.setAttribute("aria-expanded", String(isExpanded));
+    }
+    if (advancedBody) {
+      advancedBody.classList.toggle("hidden", !isExpanded);
+    }
+  };
+
+  advancedToggle?.addEventListener("click", () => {
+    const currentlyExpanded = advancedToggle.getAttribute("aria-expanded") === "true";
+    setAdvancedSamplingExpanded(!currentlyExpanded);
+  });
+
+  repeatPenaltySlider?.addEventListener("input", () => {
+    const next = persistActiveSessionInferenceParams({ repeat_penalty: repeatPenaltySlider.value });
+    if (repeatPenaltyVal) {
+      repeatPenaltyVal.textContent = next.repeat_penalty !== null ? next.repeat_penalty.toFixed(2) : "Auto";
+    }
+  });
+
+  minPSlider?.addEventListener("input", () => {
+    const next = persistActiveSessionInferenceParams({ min_p: minPSlider.value });
+    if (minPVal) {
+      minPVal.textContent = next.min_p !== null ? next.min_p.toFixed(2) : "Auto";
+    }
+  });
+
+  const syncInlineAutoBtn = (btn, isAuto) => {
+    if (!btn) return;
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed([btn], () => Boolean(isAuto));
+    } else {
+      btn.classList.toggle("active", Boolean(isAuto));
+      btn.setAttribute("aria-pressed", isAuto ? "true" : "false");
+    }
+  };
+
+  const handleTopKUpdate = (strictClean = false) => {
+    const raw = (topKInput?.value || "").trim();
+    if (!raw) {
+      persistActiveSessionInferenceParams({ top_k: null });
+      syncInlineAutoBtn(topKAutoBtn, true);
+      return;
+    }
+    const parsed = parseInt(raw, 10);
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      const clamped = Math.min(parsed, 1000);
+      persistActiveSessionInferenceParams({ top_k: clamped });
+      if (strictClean && topKInput && String(clamped) !== raw) {
+        topKInput.value = String(clamped);
+      }
+      syncInlineAutoBtn(topKAutoBtn, false);
+    } else if (strictClean) {
+      if (topKInput) topKInput.value = "";
+      persistActiveSessionInferenceParams({ top_k: null });
+      syncInlineAutoBtn(topKAutoBtn, true);
+    }
+  };
+
+  topKInput?.addEventListener("input", () => handleTopKUpdate(false));
+  topKInput?.addEventListener("change", () => handleTopKUpdate(true));
+
+  topKAutoBtn?.addEventListener("click", () => {
+    if (topKInput) topKInput.value = "";
+    persistActiveSessionInferenceParams({ top_k: null });
+    syncInlineAutoBtn(topKAutoBtn, true);
+  });
+
+  const handleSeedUpdate = (strictClean = false) => {
+    const raw = (seedInput?.value || "").trim();
+    if (raw === "") {
+      persistActiveSessionInferenceParams({ seed: null });
+      syncInlineAutoBtn(seedRandomBtn, true);
+      return;
+    }
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.max(-2147483648, Math.min(2147483647, Math.trunc(parsed)));
+      persistActiveSessionInferenceParams({ seed: clamped });
+      if (strictClean && seedInput && String(clamped) !== raw) {
+        seedInput.value = String(clamped);
+      }
+      syncInlineAutoBtn(seedRandomBtn, false);
+    } else if (strictClean) {
+      if (seedInput) seedInput.value = "";
+      persistActiveSessionInferenceParams({ seed: null });
+      syncInlineAutoBtn(seedRandomBtn, true);
+    }
+  };
+
+  seedInput?.addEventListener("input", () => handleSeedUpdate(false));
+  seedInput?.addEventListener("change", () => handleSeedUpdate(true));
+
+  seedRandomBtn?.addEventListener("click", () => {
+    if (seedInput) seedInput.value = "";
+    persistActiveSessionInferenceParams({ seed: null });
+    syncInlineAutoBtn(seedRandomBtn, true);
+  });
+
+  const handleStopUpdate = (strictClean = false) => {
+    const parsed = parseStopSequences(stopInput ? stopInput.value : "");
+    persistActiveSessionInferenceParams({ stop: parsed });
+    if (strictClean && stopInput) {
+      stopInput.value = parsed.join(", ");
+    }
+  };
+
+  stopInput?.addEventListener("input", () => handleStopUpdate(false));
+  stopInput?.addEventListener("change", () => handleStopUpdate(true));
+
   const soToggle = document.getElementById("chat-param-structured-toggle");
   const btnModeSchema = document.getElementById("btn-structured-mode-schema");
   const btnModeObject = document.getElementById("btn-structured-mode-object");
@@ -6153,6 +6416,7 @@ function initChatParamsInspector() {
       session.inferenceParams = defaults;
       saveChatSessions(session.id);
     }
+    setAdvancedSamplingExpanded(false);
     syncParamsInspectorFromSession(session);
   });
 }
@@ -16235,6 +16499,11 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
       top_p: activeInfParams.top_p,
       max_tokens: activeInfParams.max_tokens,
       num_ctx: activeInfParams.num_ctx,
+      repeat_penalty: activeInfParams.repeat_penalty,
+      min_p: activeInfParams.min_p,
+      top_k: activeInfParams.top_k,
+      seed: activeInfParams.seed,
+      stop: activeInfParams.stop,
       custom_system_prompt: activeInfParams.custom_system_prompt,
       response_format: activeInfParams.response_format,
       collection_ids: [...activeRagCollectionIds],

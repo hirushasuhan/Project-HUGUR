@@ -949,6 +949,70 @@
 
                     <hr class="params-divider" />
 
+                    <section id="chat-param-advanced-section" class="params-advanced-section" aria-label="Advanced Sampling">
+                      <button
+                        type="button"
+                        id="chat-param-advanced-toggle"
+                        class="params-advanced-toggle"
+                        aria-expanded="false"
+                        aria-controls="chat-param-advanced-body"
+                      >
+                        <span class="params-label params-label-strong">Advanced Sampling</span>
+                        <svg class="params-advanced-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <polyline points="6 9 12 15 18 9"></polyline>
+                        </svg>
+                      </button>
+
+                      <div id="chat-param-advanced-body" class="params-advanced-body hidden">
+                        <div class="params-field">
+                          <div class="params-label-row">
+                            <label class="params-label" for="chat-param-repeat-penalty">Repeat Penalty</label>
+                            <span class="params-value" id="chat-param-repeat-penalty-val">Auto</span>
+                          </div>
+                          <input type="range" id="chat-param-repeat-penalty" class="params-slider" min="0.50" max="2.00" step="0.05" value="1.10" />
+                        </div>
+
+                        <div class="params-field">
+                          <div class="params-label-row">
+                            <label class="params-label" for="chat-param-min-p">Min-P</label>
+                            <span class="params-value" id="chat-param-min-p-val">Auto</span>
+                          </div>
+                          <input type="range" id="chat-param-min-p" class="params-slider" min="0.00" max="1.00" step="0.01" value="0.00" />
+                        </div>
+
+                        <div class="params-field params-field-inline">
+                          <label class="params-label" for="chat-param-top-k">Top-K</label>
+                          <div class="params-inline-controls">
+                            <input type="number" id="chat-param-top-k" class="params-number-input" min="1" max="1000" step="1" placeholder="Auto" />
+                            <button type="button" id="btn-chat-param-top-k-auto" class="btn-params-auto active" aria-pressed="true" title="Use model default Top-K">Auto</button>
+                          </div>
+                        </div>
+
+                        <div class="params-field params-field-inline">
+                          <label class="params-label" for="chat-param-seed">Seed</label>
+                          <div class="params-inline-controls">
+                            <input type="number" id="chat-param-seed" class="params-number-input" min="-2147483648" max="2147483647" step="1" placeholder="Random" />
+                            <button type="button" id="btn-chat-param-seed-random" class="btn-params-auto active" aria-pressed="true" title="Use a random seed for each response">Random</button>
+                          </div>
+                        </div>
+
+                        <div class="params-field">
+                          <label class="params-label" for="chat-param-stop">Stop Sequences</label>
+                          <input
+                            type="text"
+                            id="chat-param-stop"
+                            class="params-text-input font-mono-target"
+                            maxlength="600"
+                            placeholder="e.g. &lt;/s&gt;, &lt;|eot_id|&gt;"
+                            spellcheck="false"
+                          />
+                          <p class="params-helper-text">Comma-separated (max 8)</p>
+                        </div>
+                      </div>
+                    </section>
+
+                    <hr class="params-divider" />
+
                     <section id="chat-param-structured-section" class="params-structured-section" aria-label="Structured Output">
                       <div class="params-label-row">
                         <label class="params-label params-label-strong" for="chat-param-structured-toggle">Structured Output</label>

@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Interactive chat Advanced Sampling parameter tampering & unbounded stop-sequence payloads (B1/B5)
+
+- **Spoofing:** No new HTTP routes or authentication surfaces are added; `POST /api/chat` and `POST /api/chat/submit` retain existing loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` checks, and `WorkspaceRoutePolicy(mode="workspace")` on `B1`.
+- **Tampering:** Unbounded or malformed `repeat_penalty`, `min_p`, `top_k`, `seed`, or `stop` values could produce invalid JSON (`NaN`/`Infinity`) or unexpected runtime sampler behavior in local Ollama or `llama-server`. `_parse_inference_params`, `_execute_local_ollama_query`, `_execute_local_ollama_chat` (`desktop/bridge_server.py`), and `SidecarRuntimeManager.query_llama_cpp` (`research/local_sidecars.py`) independently reject booleans, non-finite floats, and wrong types, clamp numeric ranges (`repeat_penalty` `[0.5, 2.0]`, `min_p` `[0.0, 1.0]`, `top_k` `[1, 1000]`, signed 64-bit `seed`), and cap `stop` to at most 8 trimmed non-empty strings of at most 64 characters each, while omitting unset Auto/Random/empty fields so model defaults remain intact.
+- **Repudiation:** Per-session overrides are reflected visibly in `#chat-params-inspector` and the `Params` override indicator dot, and **Reset to Auto** clears all five overrides and collapses `#chat-param-advanced-body`.
+- **Information disclosure:** No new external egress or sensitive telemetry is introduced; advanced sampling values are stored client-side alongside existing per-session `inferenceParams` and forwarded only to loopback local runtimes (`B5`).
+- **Denial of service:** Capping `stop` sequences to 8 entries x 64 characters and bounding `top_k`/`repeat_penalty`/`min_p`/`seed` prevents oversized stop arrays or extreme sampler inputs from degrading local inference loops.
+- **Elevation of privilege:** No new backend permissions or CLI/process flags are exposed; sampling values are serialized strictly as JSON request fields to loopback HTTP APIs.
+
+Residual: authenticated local callers holding `X-PAI-Token` can supply any valid values within the documented bounds (`B1`/`B5`). Verified by `tests/test_advanced_sampling_controls.py` and `research/tests/test_chat_inference_inspector.py`.
 
 ## 4. Feature-Change Sync Protocol
 
