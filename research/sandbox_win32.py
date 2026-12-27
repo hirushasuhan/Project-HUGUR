@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import ntpath
 import os
 import shutil
 import stat
@@ -183,18 +184,66 @@ def _get_last_error() -> int:
     return fn() if fn is not None else 0
 
 
+def _build_scrubbed_win32_base_env(
+    scratch_dir: Optional[str] = None,
+    runtime_py: Optional[str] = None,
+    host_env: Optional[Mapping[str, str]] = None,
+) -> Dict[str, str]:
+    """Build a minimal allowlisted Windows base environment for Win32Sandbox children.
+
+    Copies only safe Windows system variables required by Python (DLL loading, ctypes,
+    Winsock, and standard runtime behavior) and never inherits arbitrary host variables
+    such as API keys, tokens, or user profile paths.
+    """
+    source_host = os.environ if host_env is None else host_env
+    host_upper = {str(k).upper(): str(v) for k, v in source_host.items()}
+
+    system_root = host_upper.get("SYSTEMROOT") or r"C:\Windows"
+    system_drive = host_upper.get("SYSTEMDRIVE") or "C:"
+    windir = host_upper.get("WINDIR") or system_root
+    comspec = host_upper.get("COMSPEC") or ntpath.join(
+        system_root, "System32", "cmd.exe"
+    )
+    pathext = host_upper.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD"
+
+    system32_dir = ntpath.join(system_root, "System32")
+    runtime_dir = ntpath.dirname(runtime_py) if runtime_py else ""
+    path_parts: List[str] = []
+    seen_paths = set()
+    for candidate in (runtime_dir, system32_dir):
+        if candidate and candidate.upper() not in seen_paths:
+            seen_paths.add(candidate.upper())
+            path_parts.append(candidate)
+
+    env: Dict[str, str] = {
+        "SYSTEMROOT": system_root,
+        "SYSTEMDRIVE": system_drive,
+        "WINDIR": windir,
+        "COMSPEC": comspec,
+        "PATHEXT": pathext,
+        "PATH": ";".join(path_parts),
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONUNBUFFERED": "1",
+    }
+    if scratch_dir:
+        env["TEMP"] = scratch_dir
+        env["TMP"] = scratch_dir
+    return env
+
+
 def _build_win32_unicode_env_block(
-    extra_env: Mapping[str, str],
+    extra_env: Optional[Mapping[str, str]] = None,
     base_env: Optional[Mapping[str, str]] = None,
 ) -> ctypes.Array:
     """Build a Win32 CreateProcessW UTF-16LE environment block without mutating os.environ.
 
-    Merges ``extra_env`` over a snapshot of ``base_env`` (defaults to ``os.environ``),
+    Merges ``extra_env`` over ``base_env`` (defaults to ``_build_scrubbed_win32_base_env()``),
     deduplicating keys case-insensitively, sorting entries by uppercase key as required
     by Win32 ``CreateProcessW`` with ``CREATE_UNICODE_ENVIRONMENT``, and encoding a
     double-NUL-terminated UTF-16LE ``ctypes`` byte buffer.
     """
-    source_env = os.environ if base_env is None else base_env
+    source_env = _build_scrubbed_win32_base_env() if base_env is None else base_env
     merged: Dict[str, Tuple[str, str]] = {}
 
     for raw_k, raw_v in source_env.items():
@@ -206,7 +255,7 @@ def _build_win32_unicode_env_block(
             )
         merged[k.upper()] = (k, v)
 
-    for k, raw_v in extra_env.items():
+    for k, raw_v in (extra_env or {}).items():
         if not isinstance(k, str) or not k:
             raise ValueError("extra_env keys must be non-empty strings")
         if "=" in k:
@@ -703,8 +752,16 @@ class Win32Sandbox:
         else:
             target_script = script_path
 
-        # Build per-call UTF-16LE environment block up front (never mutating os.environ)
-        env_buf = _build_win32_unicode_env_block(extra_env) if extra_env else None
+        # Build per-call scrubbed UTF-16LE environment block up front (never mutating
+        # os.environ and never inheriting arbitrary host variables into AppContainer)
+        scrubbed_base_env = _build_scrubbed_win32_base_env(
+            scratch_dir=self.scratch_dir,
+            runtime_py=runtime_py,
+        )
+        env_buf = _build_win32_unicode_env_block(
+            extra_env or {},
+            base_env=scrubbed_base_env,
+        )
 
         # Setup anonymous pipe with SDDL granting full control to AppContainer
         pSD = ctypes.c_void_p()
@@ -828,9 +885,12 @@ class Win32Sandbox:
             cmd = f'"{runtime_py}" -I -B -s -S "{target_script}"'
             if args:
                 cmd += " " + " ".join(f'"{a}"' for a in args)
-            flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW
-            if env_buf is not None:
-                flags |= CREATE_UNICODE_ENVIRONMENT
+            flags = (
+                EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_SUSPENDED
+                | CREATE_NO_WINDOW
+                | CREATE_UNICODE_ENVIRONMENT
+            )
 
             t0 = time.time()
             created = self.k32.CreateProcessW(
