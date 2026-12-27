@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
 if __package__ == "research":
@@ -53,8 +53,23 @@ class WebVerificationReport:
         return asdict(self)
 
 
-def is_safe_loopback_target(url: str) -> Tuple[bool, str]:
-    """Allows strictly validated loopback URLs for automated webapp verification (`T47`)."""
+def _resolve_loopback_origin(url: str) -> Tuple[str, str, int]:
+    """Return normalized (scheme, host, port) origin tuple for a loopback URL."""
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, int(port))
+
+
+def is_safe_loopback_target(
+    url: str,
+    *,
+    extra_blocked_ports: Optional[Iterable[int]] = None,
+) -> Tuple[bool, str]:
+    """Allows strictly validated loopback URLs on non-forbidden ports for automated webapp verification (`T47`/`T120`)."""
     raw = str(url or "").strip()
     if not raw:
         return False, "Empty target URL."
@@ -62,7 +77,8 @@ def is_safe_loopback_target(url: str) -> Tuple[bool, str]:
         parsed = urlparse(raw)
     except Exception as exc:
         return False, f"Invalid URL: {exc}"
-    if parsed.scheme not in ("http", "https"):
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
         return False, f"Unsupported scheme '{parsed.scheme}'."
     host = (parsed.hostname or "").lower()
     if host not in _LOOPBACK_HOSTS:
@@ -70,6 +86,18 @@ def is_safe_loopback_target(url: str) -> Tuple[bool, str]:
             False,
             f"Automated dev-app verification is restricted strictly to loopback hosts (blocked '{host}').",
         )
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        return False, f"Invalid port: {exc}"
+    effective_port = (
+        int(port) if port is not None else (443 if scheme == "https" else 80)
+    )
+    forbidden_port, port_reason = net_guard.is_forbidden_loopback_port(
+        effective_port, extra_blocked_ports=extra_blocked_ports
+    )
+    if forbidden_port:
+        return False, port_reason
     try:
         net_guard.validate_url(raw, allow_private=True)
     except Exception as exc:
@@ -82,10 +110,16 @@ def verify_live_webapp(
     *,
     timeout_sec: float = 10.0,
     capture_screenshot: bool = False,
+    extra_blocked_ports: Optional[Iterable[int]] = None,
 ) -> WebVerificationReport:
     """Verifies a live loopback web/game app end-to-end (`networkidle` + console/DOM health)."""
     t0 = time.perf_counter()
-    ok_url, safe_or_err = is_safe_loopback_target(url)
+    blocked_ports = (
+        tuple(extra_blocked_ports) if extra_blocked_ports is not None else None
+    )
+    ok_url, safe_or_err = is_safe_loopback_target(
+        url, extra_blocked_ports=blocked_ports
+    )
     if not ok_url:
         return WebVerificationReport(
             ok=False,
@@ -97,6 +131,7 @@ def verify_live_webapp(
         )
 
     target_url = safe_or_err
+    target_origin = _resolve_loopback_origin(target_url)
     timeout_ms = max(1500, int(float(timeout_sec) * 1000))
 
     # Try full Chromium Playwright verification first (per anthropics/skills/webapp-testing)
@@ -142,9 +177,21 @@ def verify_live_webapp(
                     if scheme in _LOCAL_INMEMORY_SCHEMES:
                         route.continue_()
                         return
-                    ok_req, req_msg = is_safe_loopback_target(req_url)
+                    ok_req, req_msg = is_safe_loopback_target(
+                        req_url, extra_blocked_ports=blocked_ports
+                    )
                     if not ok_req:
                         _abort_route(route, req_msg)
+                        return
+                    req_origin = _resolve_loopback_origin(req_url)
+                    if (
+                        route.request.is_navigation_request()
+                        and req_origin != target_origin
+                    ):
+                        _abort_route(
+                            route,
+                            "Navigation across loopback origin or port boundaries is blocked.",
+                        )
                         return
                     current_url = req_url
                     hops = 0
@@ -164,9 +211,17 @@ def verify_live_webapp(
                                 )
                                 return
                             resolved = urljoin(current_url, str(location).strip())
-                            ok_redir, redir_msg = is_safe_loopback_target(resolved)
+                            ok_redir, redir_msg = is_safe_loopback_target(
+                                resolved, extra_blocked_ports=blocked_ports
+                            )
                             if not ok_redir:
                                 _abort_route(route, f"Redirect blocked: {redir_msg}")
+                                return
+                            if _resolve_loopback_origin(resolved) != req_origin:
+                                _abort_route(
+                                    route,
+                                    "Redirect blocked: cross-origin or cross-port loopback redirect is not permitted.",
+                                )
                                 return
                             current_url = resolved
                             next_method = (
@@ -206,10 +261,16 @@ def verify_live_webapp(
                     pass
                 if blocked_nav_reason:
                     raise _LoopbackNavigationBlocked(blocked_nav_reason[0])
-                ok_final, final_msg = is_safe_loopback_target(page.url)
+                ok_final, final_msg = is_safe_loopback_target(
+                    page.url, extra_blocked_ports=blocked_ports
+                )
                 if not ok_final:
                     raise _LoopbackNavigationBlocked(
                         f"Final URL left loopback allowlist: {final_msg}"
+                    )
+                if _resolve_loopback_origin(page.url) != target_origin:
+                    raise _LoopbackNavigationBlocked(
+                        "Final URL crossed loopback origin or port boundary."
                     )
                 status = int(resp.status) if resp else 200
                 title = (page.title() or "").strip()
@@ -268,7 +329,9 @@ def verify_live_webapp(
     except Exception:
         # Honest fallback to HTTP/HTML loopback inspection when Playwright/Chromium is unavailable
         fb = terminal_executor.inspect_loopback_web_preview(
-            target_url, timeout=min(4.0, timeout_sec)
+            target_url,
+            timeout=min(4.0, timeout_sec),
+            extra_blocked_ports=blocked_ports,
         )
         if fb.get("blocked"):
             err_msg = str(fb.get("error") or "Blocked by loopback policy.")

@@ -20488,14 +20488,49 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     )
                     return
                 try:
-                    net_guard.validate_url(req_url, allow_private=True)
-                    target_url = req_url
+                    parsed_preview, _ = net_guard.validate_url(
+                        req_url, allow_private=True
+                    )
                 except Exception as exc:
                     self._send_json({"success": False, "error": str(exc)}, status=400)
                     return
+                try:
+                    preview_port = (
+                        parsed_preview.port
+                        if parsed_preview.port is not None
+                        else (443 if parsed_preview.scheme.lower() == "https" else 80)
+                    )
+                except ValueError as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=400)
+                    return
+                srv_addr = getattr(
+                    getattr(self, "server", None), "server_address", None
+                )
+                extra_blocked: Tuple[int, ...] = ()
+                if isinstance(srv_addr, tuple) and len(srv_addr) >= 2:
+                    try:
+                        _bound_p = int(srv_addr[1])
+                        if 1 <= _bound_p <= 65535:
+                            extra_blocked = (_bound_p,)
+                    except (TypeError, ValueError):
+                        pass
+                forbid_port, forbid_reason = net_guard.is_forbidden_loopback_port(
+                    preview_port, extra_blocked_ports=extra_blocked
+                )
+                if forbid_port:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": forbid_reason,
+                        },
+                        status=403,
+                    )
+                    return
+                target_url = req_url
                 if inspect_only:
                     preview_info = terminal_executor.inspect_loopback_web_preview(
-                        target_url
+                        target_url,
+                        extra_blocked_ports=extra_blocked,
                     )
             elif proj_dir:
                 st_res = _start_or_reuse_static_preview(proj_dir)
@@ -20604,10 +20639,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": True, "aborted": True})
         elif path == "/api/desktop/verify_webapp":
             target_url = str(body.get("url") or "").strip()
+            srv_addr = getattr(getattr(self, "server", None), "server_address", None)
+            extra_blocked_verify: Tuple[int, ...] = ()
+            if isinstance(srv_addr, tuple) and len(srv_addr) >= 2:
+                try:
+                    _bound_p = int(srv_addr[1])
+                    if 1 <= _bound_p <= 65535:
+                        extra_blocked_verify = (_bound_p,)
+                except (TypeError, ValueError):
+                    pass
             rep = webapp_verifier.verify_live_webapp(
                 target_url,
                 timeout_sec=float(body.get("timeout_sec") or 8.0),
                 capture_screenshot=bool(body.get("capture_screenshot", False)),
+                extra_blocked_ports=extra_blocked_verify,
             )
             status_code = 200 if rep.engine != "blocked" else 400
             self._send_json(
