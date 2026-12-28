@@ -38027,6 +38027,10 @@ function syncChatToolsBadge() {
   });
   aggregateBadge.textContent = String(total);
   aggregateBadge.classList.toggle("hidden", total === 0);
+  const trigger = document.getElementById("btn-chat-tools");
+  if (trigger) {
+    trigger.setAttribute("aria-label", total > 0 ? `Tools ${total}` : "Tools");
+  }
 }
 
 function closeChatToolsMenu({ restoreFocus = false } = {}) {
