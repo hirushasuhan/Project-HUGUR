@@ -72,7 +72,7 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
 python tools/check_subprocess_win32.py               # AST guard enforcing research/subprocess_win32.no_window_kwargs (matches CI python-lint)
-pre-commit run --all-files                           # Run ruff-check, ruff-format, check_secrets, check_subprocess_win32, check_unsafe_isolation, validate_tauri_config, and core/ + desktop/src-tauri/ Rust hooks
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-codeowners-parity, check-trust-root, ui-stylelint, check-unsafe-isolation, validate-tauri-config, and core/ + desktop/src-tauri/ Rust hooks
 ```
 
 ### Python Research & Policy Suites (run from `research/` unless noted)
@@ -110,11 +110,21 @@ npm run build
 cd ../..
 python desktop/scripts/validate_tauri_config.py
 python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+
+# UI Stylelint Design-Token Governance (locked toolchain, run from repo root)
+npm ci --prefix tools/stylelint
+node tools/stylelint/node_modules/stylelint/bin/stylelint.mjs "desktop/ui/**/*.css"
+python -m unittest tools/test_ui_stylelint_gate.py -v
 ```
 
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
 ```powershell
 python tools/check_threat_model_sync.py --base origin/master  # Threat-model sync PR gate
+python tools/check_codeowners_parity.py              # CODEOWNERS security-boundary parity gate (matches CI codeowners-parity)
+python tools/test_check_codeowners_parity.py -v      # CODEOWNERS parity unit & negative-control tests
+python tools/check_trust_root.py                     # Trust-root integrity & Constitution SHA-256 audit (matches CI trust-root-guard)
+python tools/test_ci_gate_workflow.py -v             # CI gate, ruleset, pre-commit & docs parity unit tests
+python tools/test_check_ruleset_drift.py -v          # Branch ruleset drift detector unit tests
 python tools/check_secrets.py                        # Tracked-file secret leak scanner
 python tools/check_release_version.py                # Release version alignment across VERSION, UI, Cargo, Tauri
 python tools/publish_release.py --version <ver> --dry-run  # Local pre-release gate (clean git, version alignment, secrets)
