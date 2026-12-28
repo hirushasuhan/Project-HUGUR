@@ -38,7 +38,7 @@ class _FakeHTTPResp:
         self._offset += len(chunk)
         return chunk
 
-    def __enter__(self) -> "_FakeHTTPResp":
+    def __enter__(self) -> _FakeHTTPResp:
         return self
 
     def __exit__(self, *args) -> None:

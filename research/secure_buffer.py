@@ -80,7 +80,7 @@ class SecureBuffer:
         self._wiped = True
         return verified
 
-    def __enter__(self) -> "SecureBuffer":
+    def __enter__(self) -> SecureBuffer:
         return self
 
     def __exit__(self, *exc) -> None:

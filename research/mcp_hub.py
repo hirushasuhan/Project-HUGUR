@@ -1584,7 +1584,7 @@ class ToolIndex:
       - `compact_index_prompt(max_chars=1200)`
     """
 
-    def __init__(self, hub: "MCPHubManager") -> None:
+    def __init__(self, hub: MCPHubManager) -> None:
         self._hub = hub
 
     def compact_index_prompt(

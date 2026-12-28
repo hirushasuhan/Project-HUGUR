@@ -24,7 +24,7 @@ class _FakeHTTPResp:
     def read(self, n: int = -1) -> bytes:
         return self._body if n < 0 else self._body[:n]
 
-    def __enter__(self) -> "_FakeHTTPResp":
+    def __enter__(self) -> _FakeHTTPResp:
         return self
 
     def __exit__(self, *args) -> None:

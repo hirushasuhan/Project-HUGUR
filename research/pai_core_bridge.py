@@ -1330,7 +1330,9 @@ class _BridgeWorker:
     @staticmethod
     def _writer_loop(
         stdin_pipe: Any,
-        write_queue: "queue.Queue[Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]]",
+        write_queue: queue.Queue[
+            Optional[Tuple[bytes, threading.Event, List[Optional[Exception]]]]
+        ],
     ) -> None:
         while True:
             item = write_queue.get()
@@ -1357,7 +1359,7 @@ class _BridgeWorker:
     @staticmethod
     def _reader_loop(
         stdout_pipe: Any,
-        resp_queue: "queue.Queue[Tuple[Optional[bytes], Optional[Exception]]]",
+        resp_queue: queue.Queue[Tuple[Optional[bytes], Optional[Exception]]],
     ) -> None:
         buf = bytearray()
         try:

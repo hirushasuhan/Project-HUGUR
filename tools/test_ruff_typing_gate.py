@@ -27,6 +27,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 TYPING_RULES = ("UP006", "UP007", "UP035", "UP045")
+FULL_UP_CONTROL_RULES = ("UP032", "UP034", "UP037")
 
 
 class TestRuffTypingGate(unittest.TestCase):
@@ -37,8 +38,14 @@ class TestRuffTypingGate(unittest.TestCase):
         self.assertEqual(ruff_cfg["target-version"], "py312")
 
         selected = set(ruff_cfg["lint"]["select"])
-        for rule in ("E", "F", "W", "I", *TYPING_RULES):
+        for rule in ("E", "F", "W", "I"):
             self.assertIn(rule, selected, f"Missing Ruff lint rule {rule}")
+        for rule in TYPING_RULES:
+            self.assertTrue(
+                "UP" in selected or rule in selected,
+                f"Missing Ruff lint rule {rule} (or 'UP')",
+            )
+        self.assertIn("UP", selected, "Expected full 'UP' rule set in Ruff lint select")
 
     def test_wave1_per_file_ignores_defer_research_and_desktop(self) -> None:
         from tools.check_trust_root import PROTECTED_TRUST_ROOT_FILES
@@ -133,6 +140,83 @@ class TestRuffTypingGate(unittest.TestCase):
             0,
             f"Expected ruff check to pass:\n{proc.stdout}\n{proc.stderr}",
         )
+
+    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    def test_negative_control_rejects_full_up_idioms(self) -> None:
+        legacy_snippet = (
+            "from __future__ import annotations\n\n\n"
+            "class Node:\n"
+            '    def describe(self, label: str) -> "Node":\n'
+            '        _ = "node: {}".format(label)\n'
+            "        print(('ok'))\n"
+            "        return self\n"
+        )
+        for probe_path in (
+            "tools/_synthetic_up_probe.py",
+            "research/_synthetic_up_probe.py",
+            "desktop/_synthetic_up_probe.py",
+        ):
+            with self.subTest(probe_path=probe_path):
+                proc = subprocess.run(
+                    [
+                        "ruff",
+                        "check",
+                        "--stdin-filename",
+                        probe_path,
+                        "-",
+                    ],
+                    input=legacy_snippet,
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected ruff check to fail for {probe_path}",
+                )
+                combined = proc.stdout + proc.stderr
+                for rule in FULL_UP_CONTROL_RULES:
+                    self.assertIn(
+                        rule,
+                        combined,
+                        f"Expected {rule} in ruff output for {probe_path}:\n{combined}",
+                    )
+
+    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    def test_positive_control_accepts_modern_up_idioms(self) -> None:
+        modern_snippet = (
+            "from __future__ import annotations\n\n\n"
+            "class Node:\n"
+            "    def describe(self, label: str) -> Node:\n"
+            '        _ = f"node: {label}"\n'
+            "        print('ok')\n"
+            "        return self\n"
+        )
+        for probe_path in (
+            "tools/_synthetic_up_probe.py",
+            "research/_synthetic_up_probe.py",
+            "desktop/_synthetic_up_probe.py",
+        ):
+            with self.subTest(probe_path=probe_path):
+                proc = subprocess.run(
+                    [
+                        "ruff",
+                        "check",
+                        "--stdin-filename",
+                        probe_path,
+                        "-",
+                    ],
+                    input=modern_snippet,
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected ruff check to pass for {probe_path}:\n{proc.stdout}\n{proc.stderr}",
+                )
 
     def test_runtime_type_hints_on_save_unit_test_evidence(self) -> None:
         from tools import save_unit_test_evidence
