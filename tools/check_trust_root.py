@@ -18,9 +18,11 @@ Prints a PASS / FAIL audit summary and exits with code 0 on pass or 1 on failure
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -35,32 +37,138 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RESEARCH_DIR = REPO_ROOT / "research"
-for _p in (str(REPO_ROOT), str(RESEARCH_DIR)):
-    if Path(_p).is_dir() and _p not in sys.path:
-        sys.path.insert(0, _p)
+pai_updater = None
 
-try:
-    import updater as pai_updater  # noqa: E402
-except ImportError:
-    pai_updater = None
 
-try:
-    from tools.check_codeowners_parity import (  # noqa: E402
-        normalize_repo_path,
-        parse_codeowners,
-        resolve_owners,
-    )
-except ImportError:
-    parse_codeowners = None  # type: ignore[assignment]
-    resolve_owners = None  # type: ignore[assignment]
+@dataclasses.dataclass(frozen=True)
+class _CodeownersRule:
+    line_number: int
+    raw_pattern: str
+    owners: tuple[str, ...]
+    regex: re.Pattern[str]
 
-    def normalize_repo_path(path: str) -> str:
-        """Fallback path normalizer when executed from a temp copy before --repo-root is added."""
-        norm = path.strip().replace("\\", "/")
-        while norm.startswith("./"):
-            norm = norm[2:]
-        return norm.lstrip("/")
+    def matches(self, repo_rel_path: str) -> bool:
+        return bool(self.regex.match(repo_rel_path))
+
+
+def normalize_repo_path(path: str) -> str:
+    """Normalizes a repository-relative path using forward slashes."""
+    norm = path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
+def _glob_to_regex_fragment(pattern: str) -> str:
+    """Translates a gitignore/CODEOWNERS glob fragment into a regex string."""
+    out: list[str] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                    continue
+                out.append(".*")
+                i += 2
+                continue
+            out.append("[^/]*")
+            i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    return "".join(out)
+
+
+def _compile_codeowners_pattern(raw_pattern: str) -> re.Pattern[str]:
+    """Compiles a GitHub CODEOWNERS pattern into a full-path regex."""
+    pattern = raw_pattern.strip()
+    if not pattern:
+        raise ValueError("CODEOWNERS pattern must be non-empty.")
+
+    directory_only = pattern.endswith("/")
+    stripped = pattern.rstrip("/")
+    anchored = stripped.startswith("/") or ("/" in stripped)
+    body = stripped.lstrip("/")
+
+    body_re = _glob_to_regex_fragment(body)
+    prefix = "^" if anchored else "^(?:.*/)?"
+
+    if directory_only:
+        full_re = f"{prefix}{body_re}/.+$"
+    else:
+        full_re = f"{prefix}{body_re}(?:/.*)?$"
+
+    return re.compile(full_re)
+
+
+def _split_codeowners_line(line: str) -> list[str]:
+    """Splits a CODEOWNERS rule line into [pattern, owner1, ...], respecting escaped spaces."""
+    tokens: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n and line[i + 1] == " ":
+            buf.append(" ")
+            i += 2
+            continue
+        if ch == "#" and (not buf):
+            break
+        if ch.isspace():
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def parse_codeowners(text: str) -> list[_CodeownersRule]:
+    """Parses `.github/CODEOWNERS` content into ordered rules (last match wins)."""
+    rules: list[_CodeownersRule] = []
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        tokens = _split_codeowners_line(stripped)
+        if not tokens:
+            continue
+        pattern = tokens[0]
+        owners = tuple(tokens[1:])
+        regex = _compile_codeowners_pattern(pattern)
+        rules.append(
+            _CodeownersRule(
+                line_number=line_no,
+                raw_pattern=pattern,
+                owners=owners,
+                regex=regex,
+            )
+        )
+    return rules
+
+
+def resolve_owners(
+    rules: Sequence[_CodeownersRule], repo_rel_path: str
+) -> tuple[str, ...]:
+    """Returns effective owners for repo_rel_path using last-match-wins semantics."""
+    norm = normalize_repo_path(repo_rel_path)
+    effective: tuple[str, ...] = ()
+    for rule in rules:
+        if rule.matches(norm):
+            effective = rule.owners
+    return effective
 
 
 DEFAULT_TRUST_JSON = REPO_ROOT / "research" / "trust.json"
@@ -86,6 +194,8 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
 PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "docs/CONSTITUTION.md",
     "research/trust.json",
+    "research/updater.py",
+    "research/ed25519_ref.py",
     CODEOWNERS_REL_PATH,
     ".github/workflows/",
     ".github/rulesets/",
@@ -100,6 +210,12 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/ci_gate_runner.py",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
+VERIFY_SUBPROCESS_TIMEOUT_SECONDS = 60.0
+_VERIFY_REQUIRED_PASS_MARKERS: tuple[str, ...] = (
+    "1. TRUST.JSON PARSE & ED25519 KEY VALIDATION: PASS",
+    "2. CONSTITUTION SHA-256 PARITY: PASS",
+    "TRUST-ROOT AUDIT VERDICT: PASS",
+)
 
 
 def _load_updater_module(repo_root: Path = REPO_ROOT):
@@ -116,30 +232,6 @@ def _load_updater_module(repo_root: Path = REPO_ROOT):
 
     pai_updater = loaded_updater
     return pai_updater
-
-
-def _load_codeowners_parity(repo_root: Path):
-    """Lazily loads tools.check_codeowners_parity from repo_root when run from a temp copy."""
-    global normalize_repo_path, parse_codeowners, resolve_owners
-    if parse_codeowners is not None and resolve_owners is not None:
-        return parse_codeowners, resolve_owners
-    resolved_root = Path(repo_root).resolve()
-    if resolved_root.is_dir() and str(resolved_root) not in sys.path:
-        sys.path.insert(0, str(resolved_root))
-    from tools.check_codeowners_parity import (
-        normalize_repo_path as loaded_normalize,
-    )
-    from tools.check_codeowners_parity import (
-        parse_codeowners as loaded_parse,
-    )
-    from tools.check_codeowners_parity import (
-        resolve_owners as loaded_resolve,
-    )
-
-    normalize_repo_path = loaded_normalize
-    parse_codeowners = loaded_parse
-    resolve_owners = loaded_resolve
-    return parse_codeowners, resolve_owners
 
 
 def sha256_file(path: Path) -> str:
@@ -255,6 +347,101 @@ def verify_trust_root(
     return all_ok, lines
 
 
+def _run_verify_trust_root_subprocess(
+    trust_json_path: Path,
+    constitution_path: Path,
+    repo_root: Path,
+    timeout_seconds: float = VERIFY_SUBPROCESS_TIMEOUT_SECONDS,
+) -> tuple[bool, list[str]]:
+    """
+    Executes verify_trust_root() in an isolated child Python subprocess so PR-head
+    modules (such as research/updater.py) cannot mutate the parent guard process's
+    sys.path, module state, or environment variables.
+
+    Fails closed if the subprocess exits non-zero, times out, fails to launch, or
+    produces unexpected output lacking the expected PASS verdict markers.
+    """
+    script_path = Path(__file__).resolve()
+    cmd = [
+        sys.executable,
+        "-I",
+        str(script_path),
+        "--repo-root",
+        str(Path(repo_root).resolve()),
+        "--trust-json",
+        str(Path(trust_json_path).resolve()),
+        "--constitution",
+        str(Path(constitution_path).resolve()),
+    ]
+    child_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PR_LABELS", "GITHUB_EVENT_PATH", "PYTHONPATH", "PYTHONSTARTUP")
+    }
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(script_path.parent),
+            env=child_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, [
+            "=" * 80,
+            "HUGUR AI TRUST-ROOT INTEGRITY & CONSTITUTION HASH-PARITY AUDIT",
+            "=" * 80,
+            f"   [FAIL    ] isolated verification         : subprocess timed out after {timeout_seconds}s",
+            "=" * 80,
+            "TRUST-ROOT AUDIT VERDICT: FAIL",
+            "=" * 80,
+        ]
+    except OSError as exc:
+        return False, [
+            "=" * 80,
+            "HUGUR AI TRUST-ROOT INTEGRITY & CONSTITUTION HASH-PARITY AUDIT",
+            "=" * 80,
+            f"   [FAIL    ] isolated verification         : failed to spawn subprocess: {exc}",
+            "=" * 80,
+            "TRUST-ROOT AUDIT VERDICT: FAIL",
+            "=" * 80,
+        ]
+
+    stdout_lines = proc.stdout.splitlines() if proc.stdout else []
+    stderr_text = proc.stderr.strip() if proc.stderr else ""
+
+    if proc.returncode != 0:
+        lines = list(stdout_lines)
+        if stderr_text:
+            lines.append(f"   [FAIL    ] isolated verification stderr  : {stderr_text}")
+        if not lines:
+            lines = [
+                f"   [FAIL    ] isolated verification         : subprocess exited with code {proc.returncode}"
+            ]
+        return False, lines
+
+    stdout_text = proc.stdout or ""
+    has_expected_markers = (
+        all(marker in stdout_text for marker in _VERIFY_REQUIRED_PASS_MARKERS)
+        and "TRUST-ROOT AUDIT VERDICT: FAIL" not in stdout_text
+    )
+    if not has_expected_markers:
+        lines = list(stdout_lines)
+        if stderr_text:
+            lines.append(f"   [FAIL    ] isolated verification stderr  : {stderr_text}")
+        lines.append(
+            "   [FAIL    ] isolated verification         : "
+            "subprocess exited 0 with unexpected output (missing PASS audit markers; failing closed)"
+        )
+        return False, lines
+
+    return True, stdout_lines
+
+
 def get_pr_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> list[str]:
     """Returns normalized file paths modified between base_ref...HEAD (fail-closed on git error)."""
     if not base_ref or not base_ref.strip():
@@ -316,8 +503,7 @@ def verify_codeowners_rules(
     if not path.is_file():
         return False, [f"CODEOWNERS file not found at {path}"]
 
-    parser_fn, resolver_fn = _load_codeowners_parity(path.parent.parent)
-    rules = parser_fn(path.read_text(encoding="utf-8"))
+    rules = parse_codeowners(path.read_text(encoding="utf-8"))
 
     for req in required_paths:
         norm_req = normalize_repo_path(req)
@@ -326,7 +512,7 @@ def verify_codeowners_rules(
             if norm_req.endswith("/")
             else norm_req
         )
-        owners = resolver_fn(rules, probe_path)
+        owners = resolve_owners(rules, probe_path)
         if required_owner not in owners:
             errors.append(
                 f"Missing CODEOWNERS rule assigning {required_owner} to {norm_req}"
@@ -534,16 +720,8 @@ def main(argv: list[str] | None = None) -> int:
             else repo_root / "docs" / "CONSTITUTION.md"
         )
 
-        trust_ok, trust_lines = verify_trust_root(
-            trust_json_path=trust_json_path,
-            constitution_path=constitution_path,
-            repo_root=repo_root,
-        )
-        print("\n".join(trust_lines))
-        if not trust_ok:
-            all_passed = False
-
         if args.pr_base_ref is not None:
+            # Run stdlib-only PR diff guard BEFORE loading any PR-head Python module.
             changed_files = get_pr_changed_files(args.pr_base_ref, repo_root=repo_root)
             labels = parse_pr_labels(pr_labels_arg=args.pr_labels)
             bootstrap_allowed: list[str] = []
@@ -566,6 +744,25 @@ def main(argv: list[str] | None = None) -> int:
             )
             print("\n".join(diff_lines))
             if not diff_ok:
+                return 1
+
+            # Isolate PR-head research/updater.py verification in a child subprocess.
+            trust_ok, trust_lines = _run_verify_trust_root_subprocess(
+                trust_json_path=trust_json_path,
+                constitution_path=constitution_path,
+                repo_root=repo_root,
+            )
+            print("\n".join(trust_lines))
+            if not trust_ok:
+                all_passed = False
+        else:
+            trust_ok, trust_lines = verify_trust_root(
+                trust_json_path=trust_json_path,
+                constitution_path=constitution_path,
+                repo_root=repo_root,
+            )
+            print("\n".join(trust_lines))
+            if not trust_ok:
                 all_passed = False
 
         return 0 if all_passed else 1
