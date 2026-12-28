@@ -1068,6 +1068,16 @@ Residual: dialogs injected dynamically into the DOM after initial load without `
 - **Elevation of privilege:** Both `mcp_app_host.js` and `artifact_preview_host.js` retain `sandbox="allow-scripts"` without `allow-same-origin` or `allow-top-navigation`; no WebView CSP directives or bridge privileges are relaxed.
 
 Residual: client-side CSP meta sanitization is defense in depth layered on top of opaque-origin `<iframe sandbox="allow-scripts">` isolation; downloaded `.html`/`.svg` artifacts opened outside HUGUR remain outside the sandbox. Verified by `tools/test_mcp_app_host_js.js` (including `DOMParser` exception fallback and `HugurArtifactPreviewHost` adversarial HTML parity tests), `research/tests/test_mcp_app_host.py`, `research/tests/test_desktop_parity.py`, and `tests/test_artifact_preview_drawer.py`.
+### T145 — Interactive chat Advanced Sampling parameter tampering & unbounded stop-sequence payloads (B1/B5)
+
+- **Spoofing:** No new HTTP routes or authentication surfaces are added; `POST /api/chat` and `POST /api/chat/submit` retain existing loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` checks, and `WorkspaceRoutePolicy(mode="workspace")` on `B1`.
+- **Tampering:** Unbounded or malformed `repeat_penalty`, `min_p`, `top_k`, `seed`, or `stop` values could produce invalid JSON (`NaN`/`Infinity`) or unexpected runtime sampler behavior in local Ollama or `llama-server`. `_parse_inference_params`, `_execute_local_ollama_query`, `_execute_local_ollama_chat` (`desktop/bridge_server.py`), and `SidecarRuntimeManager.query_llama_cpp` (`research/local_sidecars.py`) independently reject booleans, non-finite floats, and wrong types, clamp numeric ranges (`repeat_penalty` `[0.5, 2.0]`, `min_p` `[0.0, 1.0]`, `top_k` `[1, 1000]`, signed 64-bit `seed`), and cap `stop` to at most 8 trimmed non-empty strings of at most 64 characters each, while omitting unset Auto/Random/empty fields so model defaults remain intact.
+- **Repudiation:** Per-session overrides are reflected visibly in `#chat-params-inspector` and the `Params` override indicator dot, and **Reset to Auto** clears all five overrides and collapses `#chat-param-advanced-body`.
+- **Information disclosure:** No new external egress or sensitive telemetry is introduced; advanced sampling values are stored client-side alongside existing per-session `inferenceParams` and forwarded only to loopback local runtimes (`B5`).
+- **Denial of service:** Capping `stop` sequences to 8 entries x 64 characters and bounding `top_k`/`repeat_penalty`/`min_p`/`seed` prevents oversized stop arrays or extreme sampler inputs from degrading local inference loops.
+- **Elevation of privilege:** No new backend permissions or CLI/process flags are exposed; sampling values are serialized strictly as JSON request fields to loopback HTTP APIs.
+
+Residual: authenticated local callers holding `X-PAI-Token` can supply any valid values within the documented bounds (`B1`/`B5`). Verified by `tests/test_advanced_sampling_controls.py` and `research/tests/test_chat_inference_inspector.py`.
 
 ## 4. Feature-Change Sync Protocol
 
