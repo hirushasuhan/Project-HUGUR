@@ -385,6 +385,7 @@ class TestDesktopWidgetA11yBehavior(unittest.TestCase):
         self.page.fill("#chat-input", "preserve this draft")
 
         # Open Prompts Drawer and run the mocked template from its Run button
+        self.page.click("#btn-chat-tools")
         self.page.click("#btn-toggle-prompts-drawer")
         self.page.wait_for_selector("#prompts-drawer .run-prompt-btn", state="visible")
         self.page.focus("#prompts-drawer .run-prompt-btn")

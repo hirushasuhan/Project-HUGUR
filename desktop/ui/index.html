@@ -500,6 +500,9 @@
                   <div class="chat-session-indicator" id="chat-session-indicator">
                     <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
                     <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
+                    <button type="button" id="btn-regenerate-chat-title" class="btn-regenerate-chat-title" title="Regenerate Title" aria-label="Regenerate conversation title">
+                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path></svg>
+                    </button>
                     <span id="hugur-math-copy-hint" class="sr-only">Click to copy LaTeX</span>
                     <button
                       type="button"
@@ -533,7 +536,7 @@
                   </button>
                   <div class="chat-active-mode-chips" id="chat-active-mode-chips" aria-label="Active chat modes"></div>
                   <div class="chat-tools-wrapper" id="chat-tools-wrapper">
-                    <button type="button" id="btn-chat-tools" class="btn-chat-tools" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-tools-menu" aria-label="Open workspace tools and drawers" title="Open workspace drawers, presets, and export tools">
+                    <button type="button" id="btn-chat-tools" class="btn-chat-tools" aria-haspopup="dialog" aria-expanded="false" aria-controls="chat-tools-menu" title="Open workspace drawers, presets, and export tools">
                       <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
                       <span class="chat-header-btn-label">Tools</span>
                       <span class="chat-tools-badge hidden" id="chat-tools-badge">0</span>
@@ -603,7 +606,7 @@
                       </div>
                     </div>
                   </div>
-                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-expanded="false" aria-pressed="false" aria-controls="chat-params-inspector" aria-label="Toggle per-chat Inference Parameters Inspector" title="Toggle per-chat Inference Parameters Inspector">
+                  <button type="button" id="btn-toggle-params-inspector" class="btn-msg-action btn-toggle-params" aria-expanded="false" aria-pressed="false" aria-controls="chat-params-inspector" aria-label="Params: toggle per-chat inference parameters" title="Toggle per-chat Inference Parameters Inspector">
                     <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
                     <span class="chat-header-btn-label">Params</span>
                     <span class="params-active-dot hidden" id="params-active-dot" aria-hidden="true"></span>
@@ -711,7 +714,7 @@
                       <!-- Group 4: Session -->
                       <div class="chat-options-section">
                         <div class="chat-options-section-title">Session</div>
-                        <button type="button" id="btn-toggle-temp-chat" class="chat-opt-toggle-btn" aria-pressed="false" aria-label="Toggle Temporary Chat mode" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
+                        <button type="button" id="btn-toggle-temp-chat" class="chat-opt-toggle-btn" aria-pressed="false" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
                           <span class="chat-opt-label">Temp Chat</span>
                           <span class="chat-opt-switch" aria-hidden="true"></span>
                         </button>

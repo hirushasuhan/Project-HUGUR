@@ -53262,6 +53262,7 @@ function _applyCompareColumnUiState(cardEl, colIdx) {
     }
   }
 
+  let actionsChanged = false;
   if (actionsEl) {
     const isActive = col.status === "running" || col.status === "queued";
     const nextMode = isActive ? "active" : "settled";
@@ -53270,6 +53271,7 @@ function _applyCompareColumnUiState(cardEl, colIdx) {
     const modelLabel = String(col.model || "model");
 
     if (prevMode !== nextMode) {
+      actionsChanged = true;
       actionsEl.innerHTML = "";
       actionsEl.dataset.compareActionsMode = nextMode;
       if (nextMode === "active") {
@@ -53353,6 +53355,7 @@ function _applyCompareColumnUiState(cardEl, colIdx) {
     }
   }
 
+  const isActiveStatus = col.status === "running" || col.status === "queued";
   if (bodyEl) {
     if (col.status === "error") {
       if (typeof resetStreamingContainerState === "function") {

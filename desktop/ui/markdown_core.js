@@ -98,7 +98,7 @@
       if (displayMode) {
         return `<div class="hugur-math hugur-math-display a11y-scroll-region" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${rendered}</div>`;
       }
-      return `<span class="hugur-math hugur-math-inline" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-label="Math equation (click to copy LaTeX)" title="Click to copy LaTeX">${rendered}</span>`;
+      return `<span class="hugur-math hugur-math-inline" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${rendered}</span>`;
     } catch (_) {
       return null;
     }
@@ -109,9 +109,9 @@
     if (!trimmed) return null;
     const escaped = escapeHtml(trimmed);
     if (displayMode) {
-      return `<div class="hugur-math hugur-math-display hugur-math-pending a11y-scroll-region" data-action="copy-latex" data-latex="${escaped}" data-math-display="true" data-math-pending="true" tabindex="0" role="button" aria-label="Math equation (click to copy LaTeX)" title="Click to copy LaTeX">${escaped}</div>`;
+      return `<div class="hugur-math hugur-math-display hugur-math-pending a11y-scroll-region" data-action="copy-latex" data-latex="${escaped}" data-math-display="true" data-math-pending="true" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${escaped}</div>`;
     }
-    return `<span class="hugur-math hugur-math-inline hugur-math-pending" data-action="copy-latex" data-latex="${escaped}" data-math-display="false" data-math-pending="true" tabindex="0" role="button" title="Click to copy LaTeX">${escaped}</span>`;
+    return `<span class="hugur-math hugur-math-inline hugur-math-pending" data-action="copy-latex" data-latex="${escaped}" data-math-display="false" data-math-pending="true" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${escaped}</span>`;
   }
 
   function _renderMathOrPlaceholder(rawLatex, displayMode) {

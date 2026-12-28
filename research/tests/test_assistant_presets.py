@@ -1270,6 +1270,7 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                     )
 
                     # 5. Prompt template deletion requires confirmation (card & editor delete buttons)
+                    page.click("#btn-chat-tools")
                     page.click("#btn-toggle-prompts-drawer")
                     page.wait_for_selector(
                         'button[aria-label="Delete /review-sec"]', timeout=5000

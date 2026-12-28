@@ -272,6 +272,11 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
                 if (toggleBtn && toggleBtn.getAttribute('aria-pressed') === 'true') {
                     toggleBtn.click();
                 }
+                const optsPopover = document.getElementById('chat-options-popover');
+                const optsBtn = document.getElementById('btn-chat-options');
+                if (optsPopover && !optsPopover.classList.contains('hidden') && optsBtn) {
+                    optsBtn.click();
+                }
                 const saveBtn = document.getElementById('btn-save-temp-chat');
                 if (saveBtn) {
                     saveBtn.disabled = false;
@@ -335,6 +340,10 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
                     violations,
                     [],
                     f"Default Chat load ({theme}) reported label-content-name-mismatch: {violations}",
+                )
+                self.page.click("#btn-chat-options")
+                self.page.wait_for_selector(
+                    "#chat-options-popover:not(.hidden)", timeout=3000
                 )
                 self.assertEqual(
                     self._accessible_name("#btn-toggle-temp-chat"),
@@ -505,7 +514,7 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
                 self._set_theme(theme)
 
                 rendered = self.page.evaluate(
-                    """(md) => {
+                    """async (md) => {
                         const list = document.getElementById('messages-list');
                         if (!list) return false;
                         const existing = document.getElementById('a11y-rich-test-msg');
@@ -516,11 +525,18 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
                         wrap.innerHTML = window.HugurMarkdownCore.formatMarkdown(md);
                         list.appendChild(wrap);
                         if (window.HugurRichRender && typeof window.HugurRichRender.hydrate === 'function') {
-                            window.HugurRichRender.hydrate(wrap);
+                            await window.HugurRichRender.hydrate(wrap);
+                        }
+                        const wrapper = wrap.querySelector('.mermaid-block-wrapper');
+                        if (wrapper && wrapper.getAttribute('data-mermaid-view') !== 'diagram') {
+                            const diagBtn = wrapper.querySelector("[data-action='mermaid-view-diagram']");
+                            if (diagBtn) diagBtn.click();
                         }
                         return {
                             hasMath: !!wrap.querySelector('.hugur-math-display'),
                             hasMermaidReset: !!wrap.querySelector('.mermaid-zoom-reset'),
+                            mermaidRendered: wrapper ? wrapper.getAttribute('data-mermaid-rendered') : null,
+                            mermaidView: wrapper ? wrapper.getAttribute('data-mermaid-view') : null,
                         };
                     }""",
                     sample_markdown,
@@ -531,6 +547,11 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
                     "Expected rendered Mermaid zoom reset button",
                 )
 
+                # Ensure Mermaid zoom group is visible before checking accessible name
+                self.page.wait_for_selector(
+                    "#a11y-rich-test-msg .mermaid-zoom-group:not(.hidden)",
+                    timeout=5000,
+                )
                 # Mermaid zoom reset initial accessible name
                 self.assertEqual(
                     self._accessible_name("#a11y-rich-test-msg .mermaid-zoom-reset"),

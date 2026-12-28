@@ -252,9 +252,12 @@ class TestKeyboardDiagramVersionSwitcherA11y(unittest.TestCase):
                         inlineRole: inlineEl.getAttribute('role'),
                         inlineTabindex: inlineEl.getAttribute('tabindex'),
                         inlineAriaLabel: inlineEl.getAttribute('aria-label'),
+                        inlineAriaLabel: inlineEl.getAttribute('aria-label'),
+                        inlineAriaDescribedBy: inlineEl.getAttribute('aria-describedby'),
                         displayRole: displayEl.getAttribute('role'),
                         displayTabindex: displayEl.getAttribute('tabindex'),
                         displayAriaLabel: displayEl.getAttribute('aria-label'),
+                        displayAriaDescribedBy: displayEl.getAttribute('aria-describedby'),
                         enterInlinePrevented,
                         spaceDisplayPrevented,
                         spaceInlinePrevented,
@@ -273,14 +276,16 @@ class TestKeyboardDiagramVersionSwitcherA11y(unittest.TestCase):
             self.assertEqual(result["inlineRole"], "button")
             self.assertEqual(result["inlineTabindex"], "0")
             self.assertTrue(
-                (result["inlineAriaLabel"] or "").strip(),
-                "Inline KaTeX span must have a non-empty aria-label",
+                bool((result["inlineAriaLabel"] or "").strip())
+                or result["inlineAriaDescribedBy"] == "hugur-math-copy-hint",
+                "Inline KaTeX span must expose aria-label or aria-describedby='hugur-math-copy-hint'",
             )
             self.assertEqual(result["displayRole"], "button")
             self.assertEqual(result["displayTabindex"], "0")
             self.assertTrue(
-                (result["displayAriaLabel"] or "").strip(),
-                "Display KaTeX div must have a non-empty aria-label",
+                bool((result["displayAriaLabel"] or "").strip())
+                or result["displayAriaDescribedBy"] == "hugur-math-copy-hint",
+                "Display KaTeX div must expose aria-label or aria-describedby='hugur-math-copy-hint'",
             )
             self.assertEqual(result["afterInlineEnter"], ["E = mc^2"])
             self.assertTrue(
