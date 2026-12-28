@@ -918,6 +918,16 @@ Residual: assistive-technology live-region speech cadence remains subject to OS 
 - **Elevation of privilege:** No new permissions or action handlers are added; OpenUI form actions continue to route through existing `openui_host.js` and HITL-gated `B1` bridge boundaries.
 
 Residual: assistive-technology announcement phrasing for `role="combobox"` with `aria-labelledby` varies across screen-reader/WebView combinations beyond tested headless Chromium, and untrusted model prompts can still supply misleading label text within `B1`. Verified by `tools/test_openui_host_js.js` and `tests/test_openui_select_a11y.py` (including axe-core `button-name` negative control and dark/light computed border-color checks).
+### T145 — MCP App raw JSON disclosure keyboard-inaccessible scroll regions & unlabeled regions (`desktop/ui/mcp_app_host.js`, B1)
+
+- **Spoofing:** No new identity, authentication, or origin boundary is introduced; native built-in `ui://hugur/*` panes continue to render inside the authenticated Studio WebView (`B1`) while external `ui://` apps remain isolated in `<iframe sandbox="allow-scripts">` (`T50`).
+- **Tampering:** Routing `_ensureHardwareInspectorView` (active runtime slots), `_buildRawJsonDisclosure`, and `_renderBuiltinJsonPane` through `_createRawJsonSection` sets `aria-label` via `setAttribute` and JSON payloads strictly via `textContent` (never `innerHTML`), preserving `T105` text-only hygiene even for hostile URI slugs or payload keys.
+- **Repudiation:** Every raw JSON disclosure `<pre>` now exposes `role="region"` and a descriptive non-empty `aria-label` (e.g., `"Active model runtime slots raw JSON"`, `"${this._humanizeUriTitle(uri)} raw JSON"`, falling back to `"Raw Payload JSON"` when omitted or blank), preventing ambiguous or unlabeled diagnostic regions for assistive technologies.
+- **Information disclosure:** No new diagnostic fields, routes, or egress paths are exposed; raw JSON disclosures remain collapsed (`<details>` without `open`) by default and reuse existing `B1` payloads.
+- **Denial of service:** Overflowing `.aux-raw-json-details > pre` containers (`max-height: 260px; overflow: auto`) previously lacked `tabindex="0"`, locking keyboard-only users out of scrolling long JSON payloads (WCAG 2.2 SC 2.1.1 / `scrollable-region-focusable`). Adding `class="hw-fit-meta a11y-scroll-region"` and `tabindex="0"` restores keyboard focus, shared `.a11y-scroll-region:focus-visible` focus rings, and `PageDown`/`ArrowDown` scrolling across both dark and light themes.
+- **Elevation of privilege:** No new permissions, bridge endpoints, or tool-call paths are added; mutating MCP actions remain gated behind `confirm: true` (`T50`).
+
+Residual: empty or short JSON payloads remain focusable when `<details>` is expanded (consistent with other `.a11y-scroll-region` blocks across `desktop/ui/`), and assistive-technology speech phrasing for `role="region"` varies by screen reader. Verified by `tools/test_mcp_app_host_js.js` and `tests/test_mcp_raw_json_a11y.py` (including axe-core `scrollable-region-focusable` dark/light checks, keyboard scroll checks, and a failing negative control).
 
 ## 4. Feature-Change Sync Protocol
 
