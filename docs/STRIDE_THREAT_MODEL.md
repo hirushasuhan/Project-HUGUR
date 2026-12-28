@@ -858,6 +858,16 @@ Residual: an in-flight compare job whose worker finishes and claims persistence 
 - **Elevation of privilege:** No new HTTP routes, Tauri commands, or iframe sandbox permissions are added; `window.parent.document` and `window.__TAURI__` remain inaccessible from the opaque-origin preview iframe.
 
 Residual: an untrusted script executing inside the active preview iframe can read the per-render token in its own `srcdoc` and post up to 50 bounded plain-text diagnostic entries for that active render. Verified by `tests/test_artifact_preview_drawer.py`.
+### T145 — Bulk MCP parallel connect/probe worker exhaustion, client-map races & vault-scope bypass (B1 / B5 / B6)
+
+- **Spoofing:** No new authentication surface or route is introduced; `POST /api/mcp/config_json`, `POST /api/mcp/probe`, and `POST /api/mcp/import` retain existing `B1` `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and explicit `confirm: true` HTTP `403` gates.
+- **Tampering:** In `POST /api/mcp/import`, entry validation, `_mcp_vault.set_secret(...)` vaulting, and `by_name` construction complete sequentially before any concurrent connect worker starts, preventing concurrent writes to `mcp_vault.json`; `connect_server_configs` and `/api/mcp/import` deduplicate duplicate server names to the final entry so workers cannot race on `self._clients[name]` or `MCPRegistry._servers[name]`, while final registry swaps remain protected by `self._lock` and `MCPRegistry._lock`.
+- **Repudiation:** Output ordering and per-server error structures are preserved deterministically by input index across all three endpoints, and `save_mcp_servers` timing remains unchanged.
+- **Information disclosure:** Pre-call `validate_server_vault_scopes` checks execute sequentially before dispatching any probe workers, and any `PermissionError` raised inside `probe_server_configs` immediately cancels pending futures, shuts down the pool cleanly (`wait=False, cancel_futures=True`), and propagates to return HTTP `403` without leaking secret values.
+- **Denial of service:** Worker concurrency is strictly bounded to `min(MAX_BATCH_WORKERS, len(targets))` (`MAX_BATCH_WORKERS = 8`, matching `MCPRegistry.MAX_REFRESH_WORKERS`), `POST /api/mcp/probe` retains its 10-server request cap and 15-second per-probe timeout with bounded overall wait and future cancellation, and per-server failures are isolated so one unreachable server cannot stall or abort healthy servers.
+- **Elevation of privilege:** No new privilege or confirmation bypass is introduced; read-only/lockdown probe policies, vault ownership scopes (`T68`), and command/URL allowlist validation remain enforced identically per server.
+
+Residual: up to `8` user-approved STDIO/HTTP MCP servers may initialize concurrently during bulk import, apply, or probe operations, and user-approved STDIO binaries continue to execute with the local OS user's privileges (`T68`). Verified by `TestMCPStudioBridgeEndpoints` and `TestMCPHubBatchHelpers` in `research/tests/test_mcp_studio_config.py`.
 
 ## 4. Feature-Change Sync Protocol
 
