@@ -115,13 +115,51 @@ class TestCheckRulesetDrift(unittest.TestCase):
         self.assertIn("ci-gate", proc.stdout)
 
     def test_negative_control_added_bypass_actor_fails(self) -> None:
-        live = self._make_matching_live_ruleset()
-        live["bypass_actors"] = [
-            {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
-        ]
-        proc, _ = self._run_cli([live])
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("bypass_actors must be empty", proc.stdout)
+        cases = (
+            (
+                "widened_bypass_mode",
+                [
+                    {
+                        "actor_id": 5,
+                        "actor_type": "RepositoryRole",
+                        "bypass_mode": "always",
+                    }
+                ],
+            ),
+            (
+                "extra_bypass_actor",
+                [
+                    {
+                        "actor_id": 5,
+                        "actor_type": "RepositoryRole",
+                        "bypass_mode": "pull_request",
+                    },
+                    {
+                        "actor_id": 2,
+                        "actor_type": "RepositoryRole",
+                        "bypass_mode": "pull_request",
+                    },
+                ],
+            ),
+            ("missing_expected_bypass_actor", []),
+        )
+        for label, bypass_actors in cases:
+            with self.subTest(case=label):
+                live = self._make_matching_live_ruleset()
+                live["bypass_actors"] = bypass_actors
+                proc, _ = self._run_cli([live])
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("bypass_actors mismatch", proc.stdout)
+
+        # Verify empty-spec fail-closed branch directly as well.
+        empty_bypass_spec = copy.deepcopy(self.spec)
+        empty_bypass_spec["bypass_actors"] = []
+        live_with_actor = self._make_matching_live_ruleset()
+        drifts = drift.compare_ruleset_against_spec(live_with_actor, empty_bypass_spec)
+        self.assertTrue(
+            any("bypass_actors must be empty" in item for item in drifts),
+            f"Expected empty bypass_actors drift, got {drifts!r}",
+        )
 
     def test_negative_control_inactive_enforcement_fails(self) -> None:
         for mode in ("evaluate", "disabled"):
