@@ -22,6 +22,9 @@
     --bg-elevated: #141414;
     --bg-input: #080808;
     --bg-code: #060606;
+    --bg-inline-code: #141414;
+    --text-inline-code: #ffffff;
+    --border-inline-code: #222222;
     --bg-active: #161616;
     --bg-muted-pill: #121212;
 
@@ -193,6 +196,9 @@
     --bg-elevated: #ffffff;
     --bg-input: #fafafa;
     --bg-code: #fafafa;
+    --bg-inline-code: #f3f3f3;
+    --text-inline-code: #000000;
+    --border-inline-code: #e5e5e5;
     --bg-active: #f3f3f3;
     --bg-muted-pill: #f0f0f0;
 

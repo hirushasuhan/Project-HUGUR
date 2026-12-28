@@ -240,7 +240,7 @@
   [data-theme="light"] .nav-item.active {
     background: var(--bg-active);
     border-color: var(--border-frost);
-    box-shadow: inset 2px 0 0 var(--text-inverse);
+    box-shadow: inset 2px 0 0 var(--text-main);
   }
   .nav-icon {
     width: 16px;

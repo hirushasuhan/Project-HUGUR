@@ -2087,8 +2087,8 @@
   [data-theme="light"] .message.user {
     background: var(--bg-active);
     border-color: var(--border-frost);
-    border-right: 3px solid var(--text-inverse);
-    color: var(--text-inverse);
+    border-right: 3px solid var(--text-main);
+    color: var(--text-main);
   }
 
   .msg-header {
@@ -2333,21 +2333,13 @@
   li code,
   .msg-body code:not(pre code),
   .assistant-text code:not(pre code) {
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-main);
+    background: var(--bg-inline-code);
+    border: 1px solid var(--border-inline-code);
+    color: var(--text-inline-code);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     padding: 1px 5px;
     border-radius: var(--radius-xs);
-  }
-  [data-theme="light"] p code,
-  [data-theme="light"] li code,
-  [data-theme="light"] .msg-body code:not(pre code),
-  [data-theme="light"] .assistant-text code:not(pre code) {
-    background: var(--bg-active);
-    border-color: var(--border-subtle);
-    color: var(--text-inverse);
   }
 
   .code-block-wrapper {
