@@ -16269,7 +16269,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
     if (dagOptions.topicId) {
       payload.topic_id = dagOptions.topicId;
     }
-    if (dagOptions.regenerate) {
+    if (dagOptions.regenerate || isRegenerate) {
       payload.regenerate = true;
     }
 
@@ -38145,6 +38145,69 @@ function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     }
   }
 
+  const normalizeDagId = (val) => (typeof val === "string" ? val.trim() : "");
+  const hasMatchingDagState =
+    typeof activeDagState === "object" &&
+    activeDagState !== null &&
+    Boolean(activeSessionId) &&
+    activeDagState.sessionId === activeSessionId;
+  const activeDagPath = hasMatchingDagState && Array.isArray(activeDagState.activePath)
+    ? activeDagState.activePath
+    : [];
+
+  let parentTurnId =
+    normalizeDagId(opts.parentTurnId) ||
+    normalizeDagId(botMsgEl?.getAttribute?.("data-parent-turn-id")) ||
+    normalizeDagId(targetRecord?.parent_turn_id) ||
+    normalizeDagId(userRecord?.turn_id);
+
+  let matchedDagNode = null;
+  if (!parentTurnId && activeDagPath.length > 0) {
+    const targetTurnId =
+      normalizeDagId(botMsgEl?.getAttribute?.("data-turn-id")) ||
+      normalizeDagId(targetRecord?.turn_id);
+    if (targetTurnId) {
+      const dagTargetIdx = activeDagPath.findIndex((n) => n && normalizeDagId(n.turn_id) === targetTurnId);
+      if (dagTargetIdx >= 0) {
+        matchedDagNode = activeDagPath[dagTargetIdx];
+        parentTurnId = normalizeDagId(matchedDagNode.parent_turn_id);
+        if (!parentTurnId) {
+          for (let i = dagTargetIdx - 1; i >= 0; i--) {
+            if (activeDagPath[i] && activeDagPath[i].role === "user" && normalizeDagId(activeDagPath[i].turn_id)) {
+              parentTurnId = normalizeDagId(activeDagPath[i].turn_id);
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (!parentTurnId) {
+      const expectedPrompt = String((userRecord && userRecord.text) || promptToSend || "").trim();
+      if (expectedPrompt) {
+        for (let i = activeDagPath.length - 1; i >= 0; i--) {
+          const node = activeDagPath[i];
+          if (
+            node &&
+            node.role === "user" &&
+            normalizeDagId(node.turn_id) &&
+            String(node.content || "").trim() === expectedPrompt
+          ) {
+            matchedDagNode = node;
+            parentTurnId = normalizeDagId(node.turn_id);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const topicId =
+    normalizeDagId(opts.topicId) ||
+    normalizeDagId(targetRecord?.topic_id) ||
+    normalizeDagId(userRecord?.topic_id) ||
+    normalizeDagId(matchedDagNode?.topic_id) ||
+    (hasMatchingDagState ? normalizeDagId(activeDagState.activeTopicId) : "");
+
   if (botMsgEl) {
     resetAssistantBubbleToLoading(botMsgId, isTeam);
   } else {
@@ -38152,14 +38215,24 @@ function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     appendAssistantPlaceholder(botMsgId, isTeam);
   }
 
-  lastSentPrompt = promptToSend;
-  dispatchChatRequest(promptToSend, botMsgId, attachments, userRecord, isTeam, {
+  const dispatchOptions = {
     isRegenerate: true,
+    regenerate: true,
     targetSessionId: activeSessionId,
     targetMsgRef: targetRecord,
     targetMsgId: targetMsgId,
     effectiveHistory,
-  });
+  };
+  if (parentTurnId) {
+    dispatchOptions.hasExplicitParent = true;
+    dispatchOptions.parentTurnId = parentTurnId;
+  }
+  if (topicId) {
+    dispatchOptions.topicId = topicId;
+  }
+
+  lastSentPrompt = promptToSend;
+  dispatchChatRequest(promptToSend, botMsgId, attachments, userRecord, isTeam, dispatchOptions);
 }
 
 
