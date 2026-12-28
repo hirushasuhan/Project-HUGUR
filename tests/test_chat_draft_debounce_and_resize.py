@@ -218,11 +218,25 @@ function buildContext(opts = {}) {
 
   const codeParts = [extractDraftBlock(appSrc)];
   if (opts.includeLifecycle) {
-    // Extract initChatHistory's lifecycle listener block inside a wrapper so we execute the exact lines.
+    // Extract initChatHistory's lifecycle listener block plus the unified onAppWindowHidden coordinator.
     const initSrc = extractFunction(appSrc, "initChatHistory");
     const m = /if \(!chatHistoryLifecycleBound\) \{[\s\S]*?\n  \}/.exec(initSrc);
     if (!m) throw new Error("chatHistoryLifecycleBound block not found in initChatHistory");
-    codeParts.push(`function bindLifecycleListeners() {\n  ${m[0]}\n}`);
+    const hiddenFn = extractFunction(appSrc, "onAppWindowHidden");
+    codeParts.push(hiddenFn);
+    codeParts.push(`
+function stopForegroundFallbackPollers() {}
+function hasPendingBackgroundTasks() { return false; }
+function connectStatusStream() {}
+const _visibilityListeners = [];
+let _tauriWindowHidden = false;
+function bindLifecycleListeners() {
+  ${m[0]}
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) onAppWindowHidden("visibilitychange");
+  });
+}
+`);
   }
   if (opts.includeSessionTransitions) {
     codeParts.push(extractFunction(appSrc, "createNewChatSession"));

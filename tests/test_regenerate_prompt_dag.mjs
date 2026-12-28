@@ -228,6 +228,9 @@ function createRegenerateHarness({
     appendAssistantPlaceholder(botMsgId, isTeam) {
       placeholderCalls.push({ botMsgId, isTeam });
     },
+    abortPendingFollowupRequest() {},
+    clearFollowupGhostText() {},
+    clearRenderedFollowupChips() {},
     syncSendButtonForActiveSession() {},
     renderChatHistorySidebar() {},
     refreshMemoryOptimizerPill() {},

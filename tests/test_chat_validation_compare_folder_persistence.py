@@ -307,6 +307,7 @@ console.log(JSON.stringify({{ ok: true }}));
             [
                 _extract_js_function(self.app_src, name)
                 for name in (
+                    "_getCompareColumnDom",
                     "clearComposerValidationBanner",
                     "buildChatSubmitPayload",
                     "syncCompareModeOptionsAndStatusBar",
@@ -354,6 +355,7 @@ function makeEl(id, extra = {{}}) {{
     getAttribute(k) {{ return attrs[k] ?? null; }},
     removeAttribute(k) {{ delete attrs[k]; }},
     appendChild(child) {{ children.push(child); return child; }},
+    querySelector() {{ return null; }},
     querySelectorAll() {{ return []; }},
   }};
 }}
