@@ -840,6 +840,9 @@ html, body {
 
       if (btnToggle) {
         btnToggle.addEventListener("click", () => {
+          if (typeof global.closeChatToolsMenu === "function") {
+            global.closeChatToolsMenu({ restoreFocus: false });
+          }
           this.toggleDrawer(undefined, btnToggle);
         });
       }
@@ -1370,10 +1373,17 @@ html, body {
       }
 
       if (options.restoreFocus || hadFocus) {
-        const target =
-          (this._lastTriggerEl && document.contains(this._lastTriggerEl) && this._lastTriggerEl) ||
-          btn;
-        if (target && typeof target.focus === "function") {
+        const toolsBtn = document.getElementById("btn-chat-tools");
+        const candidates = [this._lastTriggerEl, btn, toolsBtn];
+        const target = candidates.find(
+          (el) =>
+            el &&
+            document.contains(el) &&
+            typeof el.focus === "function" &&
+            !el.closest(".hidden") &&
+            !el.closest("[inert]")
+        );
+        if (target) {
           target.focus();
         }
       }
@@ -1559,6 +1569,9 @@ html, body {
       const badge = document.getElementById("preview-count-badge");
       if (badge) {
         badge.textContent = String(this.getVersions().length);
+      }
+      if (typeof global.syncChatToolsBadge === "function") {
+        global.syncChatToolsBadge();
       }
     },
 

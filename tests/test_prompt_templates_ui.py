@@ -246,9 +246,10 @@ class TestPromptTemplatesUI(unittest.TestCase):
                 f"http://127.0.0.1:{self.port}/index.html",
                 wait_until="domcontentloaded",
             )
-            page.wait_for_selector("#btn-toggle-prompts-drawer", timeout=10000)
+            page.wait_for_selector("#btn-chat-tools", timeout=10000)
 
-            # 1. Open Prompts drawer from header button
+            # 1. Open Prompts drawer from Tools menu
+            page.click("#btn-chat-tools")
             page.click("#btn-toggle-prompts-drawer")
             page.wait_for_function(
                 "!document.getElementById('prompts-drawer').classList.contains('collapsed')",
@@ -257,6 +258,7 @@ class TestPromptTemplatesUI(unittest.TestCase):
 
             # Negative control: opening Preview must close Prompts, and reopening
             # Prompts must close Preview without leaving both drawers active.
+            page.click("#btn-chat-tools")
             page.click("#btn-toggle-preview-drawer")
             page.wait_for_function(
                 "document.getElementById('prompts-drawer').classList.contains('collapsed')",
@@ -267,6 +269,7 @@ class TestPromptTemplatesUI(unittest.TestCase):
                     "el => el.classList.contains('collapsed')"
                 )
             )
+            page.click("#btn-chat-tools")
             page.click("#btn-toggle-prompts-drawer")
             page.wait_for_function(
                 "document.getElementById('artifact-preview-drawer').classList.contains('collapsed')",
