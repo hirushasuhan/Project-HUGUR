@@ -456,6 +456,7 @@ function createHarness() {
     },
     slashCommandsPopup: null,
     mentionAgentsPopup: null,
+    contextMentionsPopup: null,
     chatHistorySidebar: sidebar,
     chatInput,
     chatSessions: [],
@@ -715,7 +716,8 @@ function addMessage(document, messagesList, buildFn) {
     "loadSessionMessages must call clearChatFindHighlights() before clearing #messages-list"
   );
   const paletteIdx = APP_JS_SRC.indexOf("// 2. SAVED CHATS");
-  const paletteSlice = APP_JS_SRC.slice(paletteIdx, paletteIdx + 1400);
+  const paletteEndIdx = APP_JS_SRC.indexOf("// 3. SWITCH MODEL", paletteIdx);
+  const paletteSlice = APP_JS_SRC.slice(paletteIdx, paletteEndIdx > paletteIdx ? paletteEndIdx : paletteIdx + 2000);
   assert.ok(
     paletteSlice.includes("await switchChatSession(s.id)") &&
       paletteSlice.includes("if (q && bodySnippet && typeof openChatFindBar === \"function\")") &&

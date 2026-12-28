@@ -17,7 +17,7 @@ const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
 
 function extractAudioSection(source) {
-  const startMarker = "function showComposerAudioNotice(";
+  const startMarker = "const DEFAULT_AUDIO_SETTINGS = Object.freeze({";
   const endMarker = "function initLocalVoiceDictation(";
   const startIdx = source.indexOf(startMarker);
   const endIdx = source.indexOf(endMarker);
@@ -392,6 +392,14 @@ function createMockAudioEnv(options = {}) {
   });
 
   vm.runInContext(AUDIO_SECTION_SRC, context, { filename: "app.js#audio-section" });
+  const initialAudioCaps =
+    options.audioCapabilitiesCache !== undefined
+      ? options.audioCapabilitiesCache
+      : { stt: { available: true }, tts: { available: true } };
+  vm.runInContext(
+    `_audioCapabilitiesCache = ${JSON.stringify(initialAudioCaps)};`,
+    context
+  );
 
   // Wrap showComposerAudioNotice to record calls while preserving DOM update
   const origShowNotice = context.showComposerAudioNotice;

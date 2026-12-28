@@ -20281,6 +20281,7 @@ async function _submitPendingDictation(recovery) {
       chatInput.focus();
       chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
     }
+    _announceComposerAudioStatus("Dictation inserted into message input.");
   } catch (err) {
     recovery.retrying = false;
     _pendingDictationRecovery = recovery;
@@ -20359,7 +20360,7 @@ async function confirmLocalDictation() {
     const shouldRestoreFocus = _isFocusInDictationOrLost();
     _resetDictationUi();
     await _submitPendingDictation(recovery);
-    if (shouldRestoreFocus) _restoreDictationFocus();
+    if (shouldRestoreFocus && _isFocusInDictationOrLost()) _restoreDictationFocus();
   } catch (err) {
     const shouldRestoreFocus = _isFocusInDictationOrLost();
     _cleanupDictationResources(state);
