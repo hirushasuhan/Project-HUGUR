@@ -898,6 +898,16 @@ Residual: external Ollama daemon starts or stops performed outside HUGUR can rem
 - **Elevation of privilege:** No new Tauri commands, bridge HTTP routes, or capability grants are added; existing CSP (`script-src 'self'`) and OpenUI shadow-root isolation remain intact.
 
 Residual: matches beyond the first `2000` occurrences in unusually large threads are omitted from highlighting to keep DOM updates responsive (`B1`). Verified by `desktop/scripts/test_chat_find_bar.py` and `tools/test_chat_find_bar_js.js`.
+### T145 — Dictation focus loss, focus theft, and 500ms live-region flooding in composer audio controls (B1)
+
+- **Spoofing:** No new identity, route, or authentication surface is introduced; local STT (`/api/audio/transcriptions`) and TTS (`/api/audio/speech`) requests retain existing `B1` loopback `Host`/`Origin` and `X-PAI-Token`/`X-HUGUR-Token` enforcement (`T132`).
+- **Tampering:** All dictation and Read Aloud status announcements route through `window.HugurA11y.announceStatus()` (`desktop/ui/a11y_live.js`), which writes fixed static strings via `textContent`-only DOM updates with zero `innerHTML` sinks.
+- **Repudiation:** Discrete dictation transitions (recording started, transcribing, canceled, inserted) and Read Aloud transitions (synthesizing, playback started, playback finished, explicit stop) are programmatically announced via `HugurA11y.announceStatus()`, while Read Aloud/STT error paths continue to surface via `#composer-audio-notice` (`role="status"` `aria-live="polite"`) without duplicate or spurious stop announcements when switching messages.
+- **Information disclosure:** Static status strings do not echo transcript contents, audio payloads, or spoken reply text into the global live region.
+- **Denial of service:** Removing `aria-live="polite"` from `#recording-status-text` eliminates 500ms screen-reader speech-queue flooding during recording; transferring focus to `#btn-recording-confirm` (with `#btn-recording-cancel` fallback) prevents keyboard focus from dropping to `document.body` when `.chat-form.is-recording` hides `.btn-dictate` and `.chat-textarea`, and `_isFocusInDictationOrLost()` prevents focus theft on `confirmLocalDictation()` failure/empty/cancel paths if the user navigated elsewhere during transcription.
+- **Elevation of privilege:** No new backend permissions, Tauri commands, or bridge routes are added.
+
+Residual: assistive-technology live-region speech cadence remains subject to OS screen-reader queueing and WebView focus behavior; verified by `TestDesktopA11yLiveStaticContracts` and `TestDictationAndReadAloudA11yBehavioral` in `research/tests/test_desktop_a11y_live.py` and `tools/test_dictation_audio_a11y_js.js`.
 
 ## 4. Feature-Change Sync Protocol
 
