@@ -22,6 +22,9 @@
     --bg-elevated: #141414;
     --bg-input: #080808;
     --bg-code: #060606;
+    --bg-inline-code: #141414;
+    --text-inline-code: #ffffff;
+    --border-inline-code: #222222;
     --bg-active: #161616;
     --bg-muted-pill: #121212;
 
@@ -94,6 +97,12 @@
     --status-info-fg: #e5e5e5;
     --status-info-bg: rgba(255, 255, 255, 0.06);
     --status-info-border: rgba(255, 255, 255, 0.22);
+
+    /* In-Chat Find Match Highlights */
+    --chat-find-match-bg: rgba(255, 255, 255, 0.16);
+    --chat-find-match-fg: #ffffff;
+    --chat-find-active-bg: #fbbf24;
+    --chat-find-active-fg: #0a0a0a;
 
     --window-close-bg: #e81123;
     --window-close-fg: #ffffff;
@@ -193,6 +202,9 @@
     --bg-elevated: #ffffff;
     --bg-input: #fafafa;
     --bg-code: #fafafa;
+    --bg-inline-code: #f3f3f3;
+    --text-inline-code: #000000;
+    --border-inline-code: #e5e5e5;
     --bg-active: #f3f3f3;
     --bg-muted-pill: #f0f0f0;
 
@@ -260,6 +272,12 @@
     --status-info-fg: #262626;
     --status-info-bg: rgba(0, 0, 0, 0.04);
     --status-info-border: rgba(0, 0, 0, 0.18);
+
+    /* In-Chat Find Match Highlights (Light Mode) */
+    --chat-find-match-bg: rgba(0, 0, 0, 0.1);
+    --chat-find-match-fg: #000000;
+    --chat-find-active-bg: #f59e0b;
+    --chat-find-active-fg: #000000;
 
     --window-close-bg: #e81123;
     --window-close-fg: #ffffff;

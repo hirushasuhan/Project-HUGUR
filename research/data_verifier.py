@@ -63,7 +63,7 @@ _BLOCK_TAGS = {
 }
 
 # (flag name, pattern) - heuristics, not a guarantee. See docs/THREAT_MODEL.md (T3).
-INJECTION_PATTERNS: list[tuple[str, "re.Pattern[str]"]] = [
+INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "ignore-previous-instructions",
         re.compile(

@@ -13,6 +13,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_a11y_live_js.js"
 VIRTUAL_OFFICE_NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_virtual_office_a11y_js.js"
+DICTATION_AUDIO_NODE_TEST_SCRIPT = (
+    REPO_ROOT / "tools" / "test_dictation_audio_a11y_js.js"
+)
 
 
 class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
@@ -209,6 +212,61 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         self.assertIn("patchAgencyDirectoryCard(card, ag)", self.app_js)
         self.assertNotIn("rowEl.replaceWith(nextEl)", self.app_js)
 
+    def test_dictation_status_omits_aria_live_and_routes_audio_a11y(self):
+        # #recording-status-text must NOT carry aria-live so 500ms timer ticks do not spam SRs
+        rec_status_match = re.search(
+            r'<[^>]+id="recording-status-text"[^>]*>', self.index_html
+        )
+        self.assertIsNotNone(rec_status_match, "Missing #recording-status-text")
+        self.assertNotIn("aria-live", rec_status_match.group(0))
+
+        # #composer-audio-notice remains the polite live region for error/info banners
+        audio_notice_match = re.search(
+            r'<[^>]+id="composer-audio-notice"[^>]*>', self.index_html
+        )
+        self.assertIsNotNone(audio_notice_match, "Missing #composer-audio-notice")
+        self.assertIn('role="status"', audio_notice_match.group(0))
+        self.assertIn('aria-live="polite"', audio_notice_match.group(0))
+
+        # Dictation focus management and discrete HugurA11y status routing in app.js
+        self.assertIn("function _announceComposerAudioStatus(", self.app_js)
+        self.assertIn("function _isFocusInDictationOrLost(", self.app_js)
+        self.assertIn("function _restoreDictationFocus(", self.app_js)
+        self.assertIn('document.getElementById("btn-recording-confirm")', self.app_js)
+        self.assertIn("btnConfirm.focus()", self.app_js)
+        self.assertIn(
+            '_announceComposerAudioStatus("Local voice recording started.")',
+            self.app_js,
+        )
+        self.assertIn(
+            '_announceComposerAudioStatus("Transcribing local recording...")',
+            self.app_js,
+        )
+        self.assertIn(
+            '_announceComposerAudioStatus("Recording canceled.")',
+            self.app_js,
+        )
+        self.assertIn(
+            '_announceComposerAudioStatus("Dictation inserted into message input.")',
+            self.app_js,
+        )
+        self.assertIn(
+            '_announceComposerAudioStatus("Synthesizing Read Aloud audio...")',
+            self.app_js,
+        )
+        self.assertIn(
+            '_announceComposerAudioStatus("Read Aloud playback started.")',
+            self.app_js,
+        )
+        self.assertIn(
+            '_announceComposerAudioStatus("Read Aloud playback finished.")',
+            self.app_js,
+        )
+        self.assertIn(
+            '_announceComposerAudioStatus("Read Aloud stopped.")',
+            self.app_js,
+        )
+
 
 class TestDesktopA11yLiveBehavioral(unittest.TestCase):
     """Behavioral Node.js tests and failing negative controls for a11y_live.js."""
@@ -311,6 +369,64 @@ class TestVirtualOfficeAndAgencyA11yBehavioral(unittest.TestCase):
         self._run_office_node_case(
             "negative_control_destructive_dom_breaks_focus_and_hostile_text_safe"
         )
+
+
+class TestDictationAndReadAloudA11yBehavioral(unittest.TestCase):
+    """Behavioral Node.js VM tests for dictation focus and Read Aloud live announcements."""
+
+    def _run_dictation_audio_node_case(self, case_name: str) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(
+            node_bin,
+            "Node.js is required to execute behavioral dictation/audio a11y tests",
+        )
+        self.assertTrue(
+            DICTATION_AUDIO_NODE_TEST_SCRIPT.is_file(),
+            f"Missing Node behavioral test script: {DICTATION_AUDIO_NODE_TEST_SCRIPT}",
+        )
+        proc = subprocess.run(
+            [node_bin, str(DICTATION_AUDIO_NODE_TEST_SCRIPT), "--case", case_name],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node behavioral case '{case_name}' failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn(f"PASS {case_name}", proc.stdout)
+
+    def test_dictation_start_focuses_confirm_and_no_timer_spam(self):
+        self._run_dictation_audio_node_case(
+            "dictation_start_focuses_confirm_and_no_timer_spam"
+        )
+
+    def test_dictation_start_falls_back_to_cancel(self):
+        self._run_dictation_audio_node_case("dictation_start_falls_back_to_cancel")
+
+    def test_dictation_cancel_restores_focus_and_announces(self):
+        self._run_dictation_audio_node_case(
+            "dictation_cancel_restores_focus_and_announces"
+        )
+
+    def test_dictation_confirm_transcribing_and_insert(self):
+        self._run_dictation_audio_node_case("dictation_confirm_transcribing_and_insert")
+
+    def test_dictation_confirm_error_empty_cancel_focus_guard(self):
+        self._run_dictation_audio_node_case(
+            "dictation_confirm_error_empty_cancel_focus_guard"
+        )
+
+    def test_read_aloud_lifecycle_and_switch_dedupe(self):
+        self._run_dictation_audio_node_case("read_aloud_lifecycle_and_switch_dedupe")
+
+    def test_dictation_audio_negative_controls(self):
+        self._run_dictation_audio_node_case("negative_controls")
 
 
 if __name__ == "__main__":

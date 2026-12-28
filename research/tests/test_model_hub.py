@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -57,11 +58,17 @@ def _make_minimal_gguf_bytes(
 
 
 class _RangeHTTPServer:
-    """Local loopback HTTP server supporting Range (206) for resumable download tests."""
+    """Local loopback HTTP server supporting Range (206) and optional 302 redirects."""
 
-    def __init__(self, files: dict[str, bytes]) -> None:
+    def __init__(
+        self,
+        files: dict[str, bytes],
+        redirects: dict[str, str] | None = None,
+    ) -> None:
         self.files = files
+        self.redirects = dict(redirects or {})
         self.range_requests = 0
+        self.redirect_hits = 0
         outer = self
 
         class _Handler(http.server.BaseHTTPRequestHandler):
@@ -70,6 +77,13 @@ class _RangeHTTPServer:
 
             def do_GET(self):
                 key = self.path.lstrip("/")
+                target = outer.redirects.get(key)
+                if target is not None:
+                    outer.redirect_hits += 1
+                    self.send_response(302)
+                    self.send_header("Location", target)
+                    self.end_headers()
+                    return
                 data = outer.files.get(key)
                 if data is None:
                     self.send_response(404)
@@ -195,6 +209,37 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
             loop_handler.redirect_request(
                 base_req, None, 302, "Found", {}, "http://127.0.0.1:9000/hop3"
             )
+
+    def test_redirect_handler_isolates_budget_across_separate_requests(self) -> None:
+        import urllib.request
+
+        handler = model_hub._GuardedHubRedirectHandler(
+            allow_private=True, max_redirects=2
+        )
+        for idx in range(4):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:9000/shard-{idx}/start",
+                headers={"Range": f"bytes={idx * 100}-"},
+            )
+            hop1 = handler.redirect_request(
+                req, None, 302, "Found", {}, f"http://127.0.0.1:9000/shard-{idx}/hop1"
+            )
+            self.assertIsNotNone(hop1)
+            self.assertEqual(hop1.headers.get("Range"), f"bytes={idx * 100}-")
+            hop2 = handler.redirect_request(
+                hop1, None, 302, "Found", {}, f"http://127.0.0.1:9000/shard-{idx}/hop2"
+            )
+            self.assertIsNotNone(hop2)
+            self.assertEqual(hop2.headers.get("Range"), f"bytes={idx * 100}-")
+            with self.assertRaises(net_guard.UrlRejected):
+                handler.redirect_request(
+                    hop2,
+                    None,
+                    302,
+                    "Found",
+                    {},
+                    f"http://127.0.0.1:9000/shard-{idx}/hop3",
+                )
 
     def test_hf_group_split_shards_and_mmproj(self) -> None:
         tree = [
@@ -468,6 +513,70 @@ class TestLocalGGUFIndexer(unittest.TestCase):
                 names = [m["name"] for m in indexer.list_indexed_models()]
                 self.assertEqual(names, ["valid-model-Q4_K_M"])
 
+    def test_indexer_shares_bundle_helper_and_skips_incomplete_split_bundles(
+        self,
+    ) -> None:
+        self.assertIs(model_hub.SHARD_RE, local_sidecars.GGUF_SHARD_RE)
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            watch_root = Path(td) / "watch"
+            watch_root.mkdir()
+            complete_dir = watch_root / "complete_bundle"
+            incomplete_dir = watch_root / "incomplete_bundle"
+            complete_dir.mkdir()
+            incomplete_dir.mkdir()
+
+            gguf_bytes = _make_minimal_gguf_bytes(name="SplitModel")
+            c1 = complete_dir / "Llama-3-70B-Q4_K_M-00001-of-00002.gguf"
+            c2 = complete_dir / "Llama-3-70B-Q4_K_M-00002-of-00002.gguf"
+            cmm = complete_dir / "mmproj-Llama-3-70B-f16.gguf"
+            c1.write_bytes(gguf_bytes)
+            c2.write_bytes(gguf_bytes + b"\x00" * 16)
+            cmm.write_bytes(gguf_bytes)
+
+            # Missing shard 2 of 3
+            (incomplete_dir / "Broken-70B-Q4_K_M-00001-of-00003.gguf").write_bytes(
+                gguf_bytes
+            )
+            (incomplete_dir / "Broken-70B-Q4_K_M-00003-of-00003.gguf").write_bytes(
+                gguf_bytes
+            )
+
+            indexer = model_hub.LocalGGUFIndexer()
+            res = indexer.add_watch_folder(str(watch_root), scan_now=True)
+            self.assertTrue(res["success"])
+            indexed = indexer.list_indexed_models(include_fit=False)
+            self.assertEqual(len(indexed), 1)
+            self.assertEqual(indexed[0]["name"], "Llama-3-70B-Q4_K_M")
+            self.assertEqual(indexed[0]["shard_count"], 2)
+            self.assertEqual(
+                indexed[0]["size_bytes"], c1.stat().st_size + c2.stat().st_size
+            )
+            self.assertEqual(Path(indexed[0]["mmproj_path"]).resolve(), cmm.resolve())
+
+            mgr = local_sidecars.SidecarRuntimeManager(
+                storage_root=Path(td) / "empty_storage",
+                external_gguf_roots=[complete_dir, incomplete_dir],
+            )
+            sidecar_models = mgr.list_installed_gguf_models()
+            self.assertEqual(len(sidecar_models), 1)
+            self.assertEqual(sidecar_models[0]["name"], indexed[0]["name"])
+            self.assertEqual(
+                Path(sidecar_models[0]["path"]).resolve(),
+                Path(indexed[0]["path"]).resolve(),
+            )
+            self.assertEqual(
+                sidecar_models[0]["shard_count"], indexed[0]["shard_count"]
+            )
+            self.assertEqual(sidecar_models[0]["size_bytes"], indexed[0]["size_bytes"])
+            self.assertEqual(
+                Path(sidecar_models[0]["mmproj_path"]).resolve(),
+                Path(indexed[0]["mmproj_path"]).resolve(),
+            )
+
     def test_list_indexed_models_include_fit_false_and_state_cache(self) -> None:
         with (
             tempfile.TemporaryDirectory() as td,
@@ -532,6 +641,331 @@ class TestLocalGGUFIndexer(unittest.TestCase):
             os.utime(index_path, ns=(bumped_ns, bumped_ns))
 
             self.assertEqual(indexer.get_model_runtime("zeta-model-Q4_K_M"), "ollama")
+
+    def test_reindex_does_not_block_concurrent_readers_during_scan(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            wf = Path(td) / "watch_models"
+            wf.mkdir()
+            (wf / "initial-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="InitialModel")
+            )
+
+            indexer = model_hub.LocalGGUFIndexer()
+            add_res = indexer.add_watch_folder(str(wf), label="Watch", scan_now=True)
+            self.assertTrue(add_res["success"])
+            indexer.set_model_runtime("initial-Q4_K_M", "ollama")
+
+            # Add a second GGUF so reindex must parse it via inspect_gguf_metadata
+            (wf / "new-model-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="NewModel")
+            )
+
+            orig_inspect = model_hub.model_resource_manager.inspect_gguf_metadata
+            entered_scan = threading.Event()
+            release_scan = threading.Event()
+            scan_result: dict[str, object] = {}
+            scan_error: list[BaseException] = []
+
+            def _paused_inspect(path: Path):
+                if path.name == "new-model-Q4_K_M.gguf":
+                    entered_scan.set()
+                    release_scan.wait(timeout=5.0)
+                return orig_inspect(path)
+
+            def _run_reindex() -> None:
+                try:
+                    scan_result["res"] = indexer.reindex(force=False)
+                except BaseException as exc:  # pragma: no cover - defensive
+                    scan_error.append(exc)
+
+            with patch.object(
+                model_hub.model_resource_manager,
+                "inspect_gguf_metadata",
+                side_effect=_paused_inspect,
+            ):
+                worker = threading.Thread(target=_run_reindex, daemon=True)
+                worker.start()
+                self.assertTrue(
+                    entered_scan.wait(timeout=5.0),
+                    "reindex did not reach inspect_gguf_metadata in time",
+                )
+
+                try:
+                    # All readers must return immediately from cached state while scan is paused
+                    self.assertEqual(
+                        indexer.get_model_runtime("initial-Q4_K_M"), "ollama"
+                    )
+                    cached_models = indexer.list_indexed_models(include_fit=False)
+                    self.assertEqual(
+                        [m["name"] for m in cached_models], ["initial-Q4_K_M"]
+                    )
+                    folders = indexer.list_watch_folders()
+                    self.assertEqual(len(folders), 1)
+                    self.assertTrue(
+                        worker.is_alive(),
+                        "reindex worker should still be paused inside inspect_gguf_metadata",
+                    )
+                finally:
+                    release_scan.set()
+                    worker.join(timeout=5.0)
+
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(scan_error, [])
+            self.assertEqual(scan_result["res"]["parsed"], 1)
+            final_names = [
+                m["name"] for m in indexer.list_indexed_models(include_fit=False)
+            ]
+            self.assertEqual(final_names, ["initial-Q4_K_M", "new-model-Q4_K_M"])
+
+    def test_reindex_preserves_concurrent_runtime_pref_and_watch_folder_removal(
+        self,
+    ) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            wf_keep = Path(td) / "wf_keep"
+            wf_drop = Path(td) / "wf_drop"
+            unregistered = Path(td) / "unregistered_dir"
+            wf_keep.mkdir()
+            wf_drop.mkdir()
+            unregistered.mkdir()
+
+            (wf_keep / "keep-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="KeepModel")
+            )
+            (wf_drop / "drop-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="DropModel")
+            )
+            (unregistered / "adhoc-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="AdhocModel")
+            )
+
+            indexer = model_hub.LocalGGUFIndexer()
+            self.assertTrue(
+                indexer.add_watch_folder(str(wf_keep), scan_now=False)["success"]
+            )
+            self.assertTrue(
+                indexer.add_watch_folder(str(wf_drop), scan_now=False)["success"]
+            )
+
+            orig_inspect = model_hub.model_resource_manager.inspect_gguf_metadata
+            entered_drop = threading.Event()
+            release_drop = threading.Event()
+            scan_error: list[BaseException] = []
+
+            def _paused_inspect(path: Path):
+                if path.name == "drop-Q4_K_M.gguf":
+                    entered_drop.set()
+                    release_drop.wait(timeout=5.0)
+                return orig_inspect(path)
+
+            def _run_reindex() -> None:
+                try:
+                    indexer.reindex(force=True)
+                except BaseException as exc:  # pragma: no cover - defensive
+                    scan_error.append(exc)
+
+            with patch.object(
+                model_hub.model_resource_manager,
+                "inspect_gguf_metadata",
+                side_effect=_paused_inspect,
+            ):
+                worker = threading.Thread(target=_run_reindex, daemon=True)
+                worker.start()
+                self.assertTrue(entered_drop.wait(timeout=5.0))
+
+                try:
+                    # Concurrent mutations while scan is in flight:
+                    # 1. Update runtime preference for keep-Q4_K_M
+                    rt_res = indexer.set_model_runtime("keep-Q4_K_M", "ollama")
+                    self.assertTrue(rt_res["success"])
+                    # 2. Remove wf_drop watch folder before commit
+                    rm_res = indexer.remove_watch_folder(str(wf_drop))
+                    self.assertTrue(rm_res["success"])
+                    self.assertTrue(rm_res["removed"])
+                finally:
+                    release_drop.set()
+                    worker.join(timeout=5.0)
+
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(scan_error, [])
+
+            # Unlinked folder and its models must NOT be resurrected
+            wf_paths = [Path(w["path"]).resolve() for w in indexer.list_watch_folders()]
+            self.assertEqual(wf_paths, [wf_keep.resolve()])
+            models = indexer.list_indexed_models(include_fit=False)
+            self.assertEqual([m["name"] for m in models], ["keep-Q4_K_M"])
+            # Concurrent runtime preference must be preserved on the merged record
+            self.assertEqual(models[0]["preferred_runtime"], "ollama")
+            self.assertEqual(models[0]["runtime"], "ollama")
+            self.assertEqual(indexer.get_model_runtime("keep-Q4_K_M"), "ollama")
+
+            # Explicit unregistered folders argument must still be indexed normally
+            adhoc_res = indexer.reindex(folders=[str(unregistered)])
+            self.assertTrue(adhoc_res["success"])
+            self.assertEqual(adhoc_res["parsed"], 1)
+            all_names = [
+                m["name"] for m in indexer.list_indexed_models(include_fit=False)
+            ]
+            self.assertEqual(all_names, ["adhoc-Q4_K_M", "keep-Q4_K_M"])
+
+    def test_overlapping_reindex_serializes_and_releases_lock_on_error(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            wf = Path(td) / "watch_serial"
+            wf.mkdir()
+            (wf / "serial-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="SerialModel")
+            )
+
+            indexer = model_hub.LocalGGUFIndexer()
+            self.assertTrue(indexer.add_watch_folder(str(wf), scan_now=True)["success"])
+
+            orig_inspect = model_hub.model_resource_manager.inspect_gguf_metadata
+            state_guard = threading.Lock()
+            active_scans = 0
+            max_concurrent = 0
+            first_entered = threading.Event()
+            release_first = threading.Event()
+            call_count = 0
+
+            def _tracking_inspect(path: Path):
+                nonlocal active_scans, max_concurrent, call_count
+                with state_guard:
+                    call_count += 1
+                    my_call = call_count
+                    active_scans += 1
+                    max_concurrent = max(max_concurrent, active_scans)
+                try:
+                    if my_call == 1:
+                        first_entered.set()
+                        release_first.wait(timeout=5.0)
+                    return orig_inspect(path)
+                finally:
+                    with state_guard:
+                        active_scans -= 1
+
+            results: list[dict] = []
+            errors: list[BaseException] = []
+
+            def _worker() -> None:
+                try:
+                    results.append(indexer.reindex(force=True))
+                except BaseException as exc:  # pragma: no cover - defensive
+                    errors.append(exc)
+
+            with patch.object(
+                model_hub.model_resource_manager,
+                "inspect_gguf_metadata",
+                side_effect=_tracking_inspect,
+            ):
+                t1 = threading.Thread(target=_worker, daemon=True)
+                t2 = threading.Thread(target=_worker, daemon=True)
+                t1.start()
+                self.assertTrue(first_entered.wait(timeout=5.0))
+                t2.start()
+                # Give t2 time to block on _reindex_lock while t1 is inside scan
+                time.sleep(0.05)
+                release_first.set()
+                t1.join(timeout=5.0)
+                t2.join(timeout=5.0)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(results), 2)
+            self.assertEqual(
+                max_concurrent,
+                1,
+                "Overlapping reindex calls must serialize via _reindex_lock",
+            )
+            self.assertEqual(
+                [m["name"] for m in indexer.list_indexed_models(include_fit=False)],
+                ["serial-Q4_K_M"],
+            )
+
+            # Negative control: exception during disk I/O must release _reindex_lock
+            # and leave previously committed index state intact.
+            with (
+                patch.object(
+                    model_hub.model_resource_manager,
+                    "inspect_gguf_metadata",
+                    side_effect=RuntimeError("simulated disk read error"),
+                ),
+                self.assertRaises(RuntimeError),
+            ):
+                indexer.reindex(force=True)
+
+            self.assertFalse(indexer._reindex_lock.locked())
+            self.assertEqual(
+                [m["name"] for m in indexer.list_indexed_models(include_fit=False)],
+                ["serial-Q4_K_M"],
+            )
+            recovery = indexer.reindex(force=True)
+            self.assertTrue(recovery["success"])
+            self.assertEqual(recovery["parsed"], 1)
+
+    def test_reader_latency_during_simulated_slow_scan(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            wf = Path(td) / "watch_latency"
+            wf.mkdir()
+            (wf / "cached-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="CachedModel")
+            )
+
+            indexer = model_hub.LocalGGUFIndexer()
+            self.assertTrue(indexer.add_watch_folder(str(wf), scan_now=True)["success"])
+            indexer.set_model_runtime("cached-Q4_K_M", "ollama")
+
+            (wf / "slow-Q4_K_M.gguf").write_bytes(
+                _make_minimal_gguf_bytes(name="SlowModel")
+            )
+
+            orig_inspect = model_hub.model_resource_manager.inspect_gguf_metadata
+            scan_started = threading.Event()
+            simulated_scan_delay_s = 0.25
+
+            def _slow_inspect(path: Path):
+                if path.name == "slow-Q4_K_M.gguf":
+                    scan_started.set()
+                    time.sleep(simulated_scan_delay_s)
+                return orig_inspect(path)
+
+            with patch.object(
+                model_hub.model_resource_manager,
+                "inspect_gguf_metadata",
+                side_effect=_slow_inspect,
+            ):
+                worker = threading.Thread(
+                    target=lambda: indexer.reindex(force=False), daemon=True
+                )
+                worker.start()
+                self.assertTrue(scan_started.wait(timeout=5.0))
+
+                t_read0 = time.perf_counter()
+                rt = indexer.get_model_runtime("cached-Q4_K_M")
+                models = indexer.list_indexed_models(include_fit=False)
+                folders = indexer.list_watch_folders()
+                reader_elapsed_s = time.perf_counter() - t_read0
+
+                worker.join(timeout=5.0)
+
+            self.assertEqual(rt, "ollama")
+            self.assertEqual([m["name"] for m in models], ["cached-Q4_K_M"])
+            self.assertEqual(len(folders), 1)
+            self.assertLess(
+                reader_elapsed_s,
+                simulated_scan_delay_s / 2.0,
+                f"Readers stalled for {reader_elapsed_s:.3f}s during a "
+                f"{simulated_scan_delay_s:.3f}s scan",
+            )
 
 
 class TestResumableDownloadManager(unittest.TestCase):
@@ -738,6 +1172,135 @@ class TestResumableDownloadManager(unittest.TestCase):
                     external_user_file.is_file(),
                     "Cancel/remove download job MUST NOT delete pre-existing external user files",
                 )
+        finally:
+            srv.close()
+
+    def test_multishard_download_isolates_redirect_budgets_and_preserves_range(
+        self,
+    ) -> None:
+        shards: dict[str, bytes] = {}
+        redirects: dict[str, str] = {}
+        file_specs: list[dict[str, object]] = []
+        for idx in range(1, 5):
+            fname = f"split-Q4_K_M-{idx:05d}-of-00004.gguf"
+            payload = _make_minimal_gguf_bytes(name=f"Shard{idx}") + (
+                bytes([64 + idx]) * 1024
+            )
+            final_key = f"cdn/{fname}"
+            hop1_key = f"hop1/{fname}"
+            entry_key = f"resolve/{fname}"
+            shards[final_key] = payload
+            redirects[entry_key] = f"/{hop1_key}"
+            redirects[hop1_key] = f"/{final_key}"
+            file_specs.append(
+                {
+                    "filename": fname,
+                    "entry_key": entry_key,
+                    "payload": payload,
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            )
+
+        srv = _RangeHTTPServer(shards, redirects=redirects)
+        try:
+            with (
+                tempfile.TemporaryDirectory() as td,
+                patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            ):
+                dl_dir = Path(td) / "downloads"
+                dl_dir.mkdir()
+                # Pre-populate partial data for shard 1 to verify Range persists across redirects
+                first_spec = file_specs[0]
+                first_payload = first_spec["payload"]
+                assert isinstance(first_payload, bytes)
+                (dl_dir / f"{first_spec['filename']}.part").write_bytes(
+                    first_payload[:512]
+                )
+
+                mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: dl_dir,
+                    internet_enabled_fn=lambda: True,
+                    allow_private_for_tests=True,
+                )
+                res = mgr.enqueue(
+                    model_id="org/four-shard-redirect-model",
+                    quantization="Q4_K_M",
+                    target_dir=str(dl_dir),
+                    files=[
+                        {
+                            "filename": spec["filename"],
+                            "url": srv.url(str(spec["entry_key"])),
+                            "size_bytes": len(spec["payload"]),
+                            "sha256": spec["sha256"],
+                        }
+                        for spec in file_specs
+                    ],
+                )
+                self.assertTrue(res["success"])
+                job = mgr.wait_for_job(res["job"]["job_id"], timeout=15.0)
+                self.assertIsNotNone(job)
+                self.assertEqual(job["status"], "completed")
+                # 4 shards * 2 redirects each = 8 redirects (> MAX_REDIRECTS = 6)
+                self.assertEqual(srv.redirect_hits, 8)
+                self.assertGreaterEqual(
+                    srv.range_requests,
+                    1,
+                    "Expected Range header to be preserved across redirect hops",
+                )
+                for spec in file_specs:
+                    final_path = dl_dir / str(spec["filename"])
+                    self.assertTrue(final_path.is_file())
+                    self.assertEqual(final_path.read_bytes(), spec["payload"])
+                self.assertTrue(all(f["sha256_verified"] for f in job["files"]))
+        finally:
+            srv.close()
+
+    def test_single_shard_exceeding_max_redirects_fails_closed(self) -> None:
+        fname = "loop-Q4_K_M-00001-of-00001.gguf"
+        payload = _make_minimal_gguf_bytes(name="TooManyHops") + (b"Z" * 512)
+        redirects: dict[str, str] = {}
+        # Build MAX_REDIRECTS + 1 distinct redirect hops before the final payload
+        for hop in range(model_hub.MAX_REDIRECTS + 1):
+            src = f"hop{hop}/{fname}"
+            dst = (
+                f"/hop{hop + 1}/{fname}"
+                if hop < model_hub.MAX_REDIRECTS
+                else f"/cdn/{fname}"
+            )
+            redirects[src] = dst
+
+        srv = _RangeHTTPServer({f"cdn/{fname}": payload}, redirects=redirects)
+        try:
+            with (
+                tempfile.TemporaryDirectory() as td,
+                patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            ):
+                dl_dir = Path(td) / "downloads"
+                dl_dir.mkdir()
+                mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: dl_dir,
+                    internet_enabled_fn=lambda: True,
+                    allow_private_for_tests=True,
+                )
+                res = mgr.enqueue(
+                    model_id="org/redirect-loop-model",
+                    quantization="Q4_K_M",
+                    target_dir=str(dl_dir),
+                    files=[
+                        {
+                            "filename": fname,
+                            "url": srv.url(f"hop0/{fname}"),
+                            "size_bytes": len(payload),
+                            "sha256": hashlib.sha256(payload).hexdigest(),
+                        }
+                    ],
+                )
+                self.assertTrue(res["success"])
+                job = mgr.wait_for_job(res["job"]["job_id"], timeout=15.0)
+                self.assertIsNotNone(job)
+                self.assertEqual(job["status"], "error")
+                self.assertIn("Too many redirects", job["error"])
+                self.assertFalse((dl_dir / fname).exists())
         finally:
             srv.close()
 

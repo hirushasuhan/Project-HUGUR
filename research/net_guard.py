@@ -106,6 +106,56 @@ def _normalize_loopback_ports(
     return frozenset(int(p) for p in allowed_loopback_ports)
 
 
+def _get_blocked_bridge_port() -> int:
+    """Return HUGUR's own bridge server port (default 8765), which must never be targeted."""
+    raw = (
+        os.environ.get("HUGUR_BRIDGE_PORT")
+        or os.environ.get("PAI_BRIDGE_PORT")
+        or "8765"
+    )
+    try:
+        port = int(str(raw).strip())
+        if 1 <= port <= 65535:
+            return port
+    except (TypeError, ValueError):
+        pass
+    return 8765
+
+
+def is_forbidden_loopback_port(
+    port: int,
+    *,
+    extra_blocked_ports: Iterable[int] | None = None,
+) -> tuple[bool, str]:
+    """Return (True, reason) if a loopback port is privileged (<1024) or HUGUR's own bridge port."""
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        return True, "Invalid loopback port."
+    if p < 1024 or p > 65535:
+        return (
+            True,
+            f"Loopback port {p} is privileged or out of range (< 1024) and is blocked by outbound policy.",
+        )
+    bridge_port = _get_blocked_bridge_port()
+    if p == bridge_port:
+        return (
+            True,
+            f"Loopback port {p} is HUGUR's own bridge server port and is blocked by outbound SSRF policy.",
+        )
+    if extra_blocked_ports is not None:
+        for raw_blocked in extra_blocked_ports:
+            try:
+                if p == int(raw_blocked):
+                    return (
+                        True,
+                        f"Loopback port {p} is HUGUR's own bridge server port and is blocked by outbound SSRF policy.",
+                    )
+            except (TypeError, ValueError):
+                continue
+    return False, ""
+
+
 def _is_ipv4_numeric_label(label: str) -> bool:
     """Return True if a hostname label is a decimal or 0x-hexadecimal IPv4 numeric part."""
     if not label or not label.isascii():

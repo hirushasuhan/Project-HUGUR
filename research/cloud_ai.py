@@ -27,6 +27,7 @@ import concurrent.futures
 import copy
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -41,6 +42,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+_log = logging.getLogger(__name__)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -59,7 +62,9 @@ try:
         GuardedRedirect,
         OfflineModeRejected,
         UrlRejected,
+        _get_blocked_bridge_port,  # noqa: F401
         guarded_urlopen,
+        is_forbidden_loopback_port,
         is_loopback_url,
         validate_url,
     )
@@ -83,7 +88,9 @@ except ImportError:
         GuardedRedirect,
         OfflineModeRejected,
         UrlRejected,
+        _get_blocked_bridge_port,  # noqa: F401
         guarded_urlopen,
+        is_forbidden_loopback_port,
         is_loopback_url,
         validate_url,
     )
@@ -183,42 +190,6 @@ DEFAULT_VETTED_LOOPBACK_PORTS: tuple[int, ...] = (
 )
 _DISCOVER_MODELS_MAX_BYTES = 1024 * 1024  # 1 MiB cap for /models responses
 _DISCOVER_MODELS_TIMEOUT_SEC = 12.0
-
-
-def _get_blocked_bridge_port() -> int:
-    """Return HUGUR's own bridge server port (default 8765), which must never be targeted."""
-    raw = (
-        os.environ.get("HUGUR_BRIDGE_PORT")
-        or os.environ.get("PAI_BRIDGE_PORT")
-        or "8765"
-    )
-    try:
-        port = int(str(raw).strip())
-        if 1 <= port <= 65535:
-            return port
-    except (TypeError, ValueError):
-        pass
-    return 8765
-
-
-def is_forbidden_loopback_port(port: int) -> tuple[bool, str]:
-    """Return (True, reason) if a loopback port is privileged (<1024) or HUGUR's own bridge port."""
-    try:
-        p = int(port)
-    except (TypeError, ValueError):
-        return True, "Invalid loopback port."
-    if p < 1024 or p > 65535:
-        return (
-            True,
-            f"Loopback port {p} is privileged or out of range (< 1024) and is blocked by outbound policy.",
-        )
-    bridge_port = _get_blocked_bridge_port()
-    if p == bridge_port:
-        return (
-            True,
-            f"Loopback port {p} is HUGUR's own bridge server port and is blocked by outbound SSRF policy.",
-        )
-    return False, ""
 
 
 def _extract_loopback_port(url: str) -> int | None:
@@ -2451,6 +2422,41 @@ def _map_response_format_to_gemini_config(
     return cfg
 
 
+def _normalize_cloud_reasoning_effort(raw: Any) -> str | None:
+    """Normalize reasoning_effort for OpenAI-compatible cloud endpoints; return None on 'auto'."""
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip().lower()
+    if val in ("", "auto"):
+        return None
+    if val in ("off", "none"):
+        return "none"
+    if val in ("low", "medium", "high"):
+        return val
+    return None
+
+
+def _is_unsupported_reasoning_param_error(status_code: int, err_body: str) -> bool:
+    if status_code != 400:
+        return False
+    low = (err_body or "").lower()
+    if not low:
+        return False
+    return any(
+        tok in low
+        for tok in (
+            "reasoning_effort",
+            "reasoning",
+            "unknown field",
+            "unrecognized",
+            "unsupported",
+            "unexpected",
+            "additional properties",
+            "invalid param",
+        )
+    )
+
+
 def _execute_single_cloud_request(
     candidate: dict[str, Any],
     prompt: str,
@@ -2463,6 +2469,7 @@ def _execute_single_cloud_request(
     abort_fn: Any | None = None,
     top_p: float | None = None,
     response_format: dict[str, Any] | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[bool, str, int]:
     """Execute raw HTTP request against one candidate provider endpoint."""
     prov = candidate["provider"]
@@ -2549,8 +2556,13 @@ def _execute_single_cloud_request(
         "max_tokens": effective_max_tokens,
     }
     safe_response_format = _sanitize_cloud_response_format(response_format)
+    safe_reasoning_effort = _normalize_cloud_reasoning_effort(reasoning_effort)
     if safe_top_p is not None:
         payload["top_p"] = safe_top_p
+    if safe_reasoning_effort is not None and not (
+        is_gemini and "/openai/" not in endpoint.lower()
+    ):
+        payload["reasoning_effort"] = safe_reasoning_effort
     if safe_response_format is not None:
         if is_gemini and "/openai/" not in endpoint.lower():
             gen_cfg = (
@@ -2580,122 +2592,138 @@ def _execute_single_cloud_request(
         if is_gemini:
             req_headers["x-goog-api-key"] = auth_token
 
-    req = urllib.request.Request(
-        target_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers=req_headers,
-        method="POST",
-    )
-
     allowed_ports = get_allowed_loopback_ports()
     is_vetted_loopback = _is_vetted_loopback_url(
         target_url, allowed_ports=allowed_ports
     )
-    try:
-        with _guarded_urlopen(
-            req,
-            timeout=timeout,
-            allow_private=allow_private or is_vetted_loopback,
-            redirect_allow_private=False,
-            allow_loopback=is_vetted_loopback,
-            redirect_allow_loopback=is_vetted_loopback,
-            allowed_loopback_ports=allowed_ports if is_vetted_loopback else None,
-        ) as resp:
-            ctype = str(getattr(resp, "headers", {}).get("Content-Type") or "").lower()
-            if use_stream and "event-stream" in ctype and hasattr(resp, "readline"):
-                pieces: list[str] = []
-                total_bytes = 0
-                max_stream_bytes = 4 * 1024 * 1024
-                while True:
-                    if callable(abort_fn) and abort_fn():
-                        return False, "Generation cancelled by user", 499
-                    raw_line = resp.readline()
-                    if not raw_line:
-                        break
-                    total_bytes += len(raw_line)
-                    if total_bytes > max_stream_bytes:
-                        break
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        ev = json.loads(data_str)
-                        choices_list = ev.get("choices")
-                        ch0 = (
-                            choices_list[0]
-                            if (
-                                isinstance(choices_list, list)
-                                and choices_list
-                                and isinstance(choices_list[0], dict)
-                            )
-                            else {}
-                        )
-                        delta = (
-                            ch0.get("delta")
-                            if isinstance(ch0.get("delta"), dict)
-                            else {}
-                        )
-                        tok = delta.get("content") or ""
-                        if tok:
-                            pieces.append(tok)
-                            try:
-                                on_token(tok)
-                            except Exception:
-                                pass
-                        elif not pieces:
-                            msg_obj = (
-                                ch0.get("message")
-                                if isinstance(ch0.get("message"), dict)
+    for _reasoning_attempt in range(2):
+        req = urllib.request.Request(
+            target_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=req_headers,
+            method="POST",
+        )
+        try:
+            with _guarded_urlopen(
+                req,
+                timeout=timeout,
+                allow_private=allow_private or is_vetted_loopback,
+                redirect_allow_private=False,
+                allow_loopback=is_vetted_loopback,
+                redirect_allow_loopback=is_vetted_loopback,
+                allowed_loopback_ports=allowed_ports if is_vetted_loopback else None,
+            ) as resp:
+                ctype = str(
+                    getattr(resp, "headers", {}).get("Content-Type") or ""
+                ).lower()
+                if use_stream and "event-stream" in ctype and hasattr(resp, "readline"):
+                    pieces: list[str] = []
+                    total_bytes = 0
+                    max_stream_bytes = 4 * 1024 * 1024
+                    while True:
+                        if callable(abort_fn) and abort_fn():
+                            return False, "Generation cancelled by user", 499
+                        raw_line = resp.readline()
+                        if not raw_line:
+                            break
+                        total_bytes += len(raw_line)
+                        if total_bytes > max_stream_bytes:
+                            break
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            ev = json.loads(data_str)
+                            choices_list = ev.get("choices")
+                            ch0 = (
+                                choices_list[0]
+                                if (
+                                    isinstance(choices_list, list)
+                                    and choices_list
+                                    and isinstance(choices_list[0], dict)
+                                )
                                 else {}
                             )
-                            msg_c = msg_obj.get("content") or ""
-                            if msg_c:
-                                pieces.append(msg_c)
+                            delta = (
+                                ch0.get("delta")
+                                if isinstance(ch0.get("delta"), dict)
+                                else {}
+                            )
+                            tok = delta.get("content") or ""
+                            if tok:
+                                pieces.append(tok)
                                 try:
-                                    on_token(msg_c)
+                                    on_token(tok)
                                 except Exception:
                                     pass
-                    except Exception:
-                        pass
-                full_text = "".join(pieces).strip()
-                if full_text:
-                    return True, full_text, 200
-                return False, "Provider stream returned empty content.", 200
-
-            raw_bytes, truncated = _read_bounded(resp, 4 * 1024 * 1024)
-            if truncated:
-                return False, "Provider response exceeded maximum size limit.", 502
-            data = json.loads(raw_bytes.decode("utf-8"))
-            choices = data.get("choices", [])
-            if choices:
-                first = choices[0]
-                msg = first.get("message", {})
-                content = (msg.get("content") or "").strip()
-                if content:
-                    if use_stream:
-                        try:
-                            on_token(content)
+                            elif not pieces:
+                                msg_obj = (
+                                    ch0.get("message")
+                                    if isinstance(ch0.get("message"), dict)
+                                    else {}
+                                )
+                                msg_c = msg_obj.get("content") or ""
+                                if msg_c:
+                                    pieces.append(msg_c)
+                                    try:
+                                        on_token(msg_c)
+                                    except Exception:
+                                        pass
                         except Exception:
                             pass
-                    return True, content, 200
-            return False, "Provider returned empty choices array.", 200
-    except UrlRejected as exc:
-        return False, f"URL rejected by outbound policy: {exc}", 400
-    except urllib.error.HTTPError as exc:
-        err_body = ""
-        try:
-            err_bytes, _ = _read_bounded(exc, 64 * 1024)
-            err_body = err_bytes.decode("utf-8", errors="replace")
-        except Exception:
-            pass
-        return False, f"HTTP {exc.code}: {err_body[:300] or exc.reason}", exc.code
-    except urllib.error.URLError as exc:
-        return False, f"Connection failed: {exc.reason}", 503
-    except Exception as exc:
-        return False, f"Request failed: {exc}", 500
+                    full_text = "".join(pieces).strip()
+                    if full_text:
+                        return True, full_text, 200
+                    return False, "Provider stream returned empty content.", 200
+
+                raw_bytes, truncated = _read_bounded(resp, 4 * 1024 * 1024)
+                if truncated:
+                    return False, "Provider response exceeded maximum size limit.", 502
+                data = json.loads(raw_bytes.decode("utf-8"))
+                choices = data.get("choices", [])
+                if choices:
+                    first = choices[0]
+                    msg = first.get("message", {})
+                    content = (msg.get("content") or "").strip()
+                    if content:
+                        if use_stream:
+                            try:
+                                on_token(content)
+                            except Exception:
+                                pass
+                        return True, content, 200
+                return False, "Provider returned empty choices array.", 200
+        except UrlRejected as exc:
+            return False, f"URL rejected by outbound policy: {exc}", 400
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_bytes, _ = _read_bounded(exc, 64 * 1024)
+                err_body = err_bytes.decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            if (
+                _reasoning_attempt == 0
+                and "reasoning_effort" in payload
+                and _is_unsupported_reasoning_param_error(exc.code, err_body)
+            ):
+                dropped_val = payload.pop("reasoning_effort", None)
+                _log.warning(
+                    "_execute_single_cloud_request (%s/%s): endpoint rejected reasoning_effort=%r with HTTP 400; retrying once without it",
+                    prov,
+                    model,
+                    dropped_val,
+                )
+                continue
+            return False, f"HTTP {exc.code}: {err_body[:300] or exc.reason}", exc.code
+        except urllib.error.URLError as exc:
+            return False, f"Connection failed: {exc.reason}", 503
+        except Exception as exc:
+            return False, f"Request failed: {exc}", 500
+    return False, "Request failed after reasoning parameter fallback.", 500
 
 
 def run_model_fusion(
@@ -2706,6 +2734,7 @@ def run_model_fusion(
     timeout: float = 45.0,
     top_p: float | None = None,
     response_format: dict[str, Any] | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[bool, str]:
     """Execute multi-model fusion: concurrently query 2-3 free models and synthesize with a judge model."""
     if not is_internet_enabled():
@@ -2727,6 +2756,7 @@ def run_model_fusion(
             max_tokens=max_tokens,
             top_p=top_p,
             response_format=response_format,
+            reasoning_effort=reasoning_effort,
         )
 
     panel_candidates = list(unique_provs.values())[:3]
@@ -2734,7 +2764,14 @@ def run_model_fusion(
 
     def _worker(cand):
         ok, res, _ = _execute_single_cloud_request(
-            cand, prompt, system_prompt, temperature, max_tokens, timeout, top_p=top_p
+            cand,
+            prompt,
+            system_prompt,
+            temperature,
+            max_tokens,
+            timeout,
+            top_p=top_p,
+            reasoning_effort=reasoning_effort,
         )
         return cand["provider"], cand["model"], ok, res
 
@@ -2772,7 +2809,14 @@ def run_model_fusion(
 
     judge_cand = panel_candidates[0]
     ok_j, judge_text, _ = _execute_single_cloud_request(
-        judge_cand, judge_prompt, system_prompt, 0.2, max_tokens, timeout, top_p=top_p
+        judge_cand,
+        judge_prompt,
+        system_prompt,
+        0.2,
+        max_tokens,
+        timeout,
+        top_p=top_p,
+        reasoning_effort=reasoning_effort,
     )
     if ok_j and judge_text:
         return True, judge_text
@@ -2796,6 +2840,7 @@ def query_cloud_ai(
     abort_fn: Any | None = None,
     top_p: float | None = None,
     response_format: dict[str, Any] | None = None,
+    reasoning_effort: str | None = None,
 ) -> tuple[bool, str]:
     """Execute a chat completion with 4D quota management, in-flight leases, and automatic failover."""
     target_model = model or get_active_cloud_model() or "auto"
@@ -2810,6 +2855,7 @@ def query_cloud_ai(
             timeout,
             top_p=top_p,
             response_format=response_format,
+            reasoning_effort=reasoning_effort,
         )
 
     explicit_ep_err = _check_explicit_provider_endpoint_error(
@@ -2871,6 +2917,7 @@ def query_cloud_ai(
                 abort_fn=abort_fn,
                 top_p=top_p,
                 response_format=response_format,
+                reasoning_effort=reasoning_effort,
             )
             if ok:
                 est_toks = len(prompt.split()) + len(resp_text.split())
@@ -3058,8 +3105,34 @@ def discover_provider_models(
         inferred = _infer_provider_from_url(target_url)
         prov = inferred if inferred != "custom" else "custom"
 
-    k = (api_key or "").strip() or (
-        get_provider_key(prov) if prov in CLOUD_PROVIDERS else ""
+    is_canonical_endpoint = _endpoint_matches_canonical_provider(target_url, prov)
+    is_loopback_gateway = _is_vetted_loopback_candidate(target_url)
+    explicit_key = (api_key or "").strip()
+    can_use_stored_key = (
+        not explicit_key
+        and not is_loopback_gateway
+        and is_canonical_endpoint
+        and prov in CLOUD_PROVIDERS
+    )
+    if (
+        not explicit_key
+        and not is_loopback_gateway
+        and not is_canonical_endpoint
+        and prov in CLOUD_PROVIDERS
+        and prov != "custom"
+    ):
+        return {
+            "success": False,
+            "error": (
+                f"Refusing to send stored '{prov}' API key to non-canonical endpoint '{target_url}'. "
+                "Provide an explicit API key to discover models on a custom endpoint."
+            ),
+            "models": [],
+            "latency_sec": 0.0,
+        }
+
+    k = explicit_key or (
+        (get_provider_key(prov) or "").strip() if can_use_stored_key else ""
     )
     req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     is_gemini = _is_gemini_endpoint(target_url)

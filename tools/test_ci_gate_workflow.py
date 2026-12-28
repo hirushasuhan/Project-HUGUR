@@ -10,15 +10,19 @@ empty, malformed).
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+import urllib.request
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -26,10 +30,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
 DESKTOP_WORKFLOW_PATH = WORKFLOWS_DIR / "desktop-ci.yml"
+RELEASE_WORKFLOW_PATH = WORKFLOWS_DIR / "release.yml"
 DRIFT_WORKFLOW_PATH = WORKFLOWS_DIR / "ruleset-drift-audit.yml"
+DEPENDABOT_PATH = REPO_ROOT / ".github" / "dependabot.yml"
+AGENTS_PATH = REPO_ROOT / "AGENTS.md"
 RULESET_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
 PR_TEMPLATE_PATH = REPO_ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
 PRE_COMMIT_CONFIG_PATH = REPO_ROOT / ".pre-commit-config.yaml"
+AGENTS_PATH = REPO_ROOT / "AGENTS.md"
 CONTRIBUTING_PATH = REPO_ROOT / "CONTRIBUTING.md"
 DOD_PATH = REPO_ROOT / "docs" / "DEFINITION_OF_DONE.md"
 FREEZE_PATH = REPO_ROOT / "docs" / "FREEZE_CHECKLIST.md"
@@ -184,6 +192,100 @@ def extract_desktop_ci_gate_bash_script(workflow_text: str) -> str:
     return script
 
 
+def extract_pre_commit_hook_block(pre_commit_text: str, hook_id: str) -> str | None:
+    """Return the indented YAML body for a local hook in .pre-commit-config.yaml."""
+    match = re.search(
+        rf"^\s*- id:\s*{re.escape(hook_id)}\s*\n(?P<body>(?:        .*\n?)*)",
+        pre_commit_text,
+        flags=re.MULTILINE,
+    )
+    return match.group("body") if match else None
+
+
+def find_pre_commit_static_guard_violations(pre_commit_text: str) -> list[str]:
+    """Verify required CI static guard hooks exist with strict configuration."""
+    violations: list[str] = []
+
+    codeowners_body = extract_pre_commit_hook_block(
+        pre_commit_text, "check-codeowners-parity"
+    )
+    if codeowners_body is None:
+        violations.append(
+            "check-codeowners-parity hook missing from .pre-commit-config.yaml"
+        )
+    else:
+        if "entry: python tools/check_codeowners_parity.py" not in codeowners_body:
+            violations.append(
+                "check-codeowners-parity must invoke `python tools/check_codeowners_parity.py`"
+            )
+        if "language: system" not in codeowners_body:
+            violations.append("check-codeowners-parity must use `language: system`")
+        if "pass_filenames: false" not in codeowners_body:
+            violations.append(
+                "check-codeowners-parity must set `pass_filenames: false`"
+            )
+        if re.search(r"^\s+files:", codeowners_body, flags=re.MULTILINE):
+            violations.append(
+                "check-codeowners-parity must omit a narrow `files:` filter"
+            )
+
+    trust_root_body = extract_pre_commit_hook_block(pre_commit_text, "check-trust-root")
+    expected_trust_root_files = (
+        r"files: ^(research/(trust\.json|updater\.py)"
+        r"|docs/CONSTITUTION\.md|\.github/CODEOWNERS|tools/check_trust_root\.py)$"
+    )
+    if trust_root_body is None:
+        violations.append("check-trust-root hook missing from .pre-commit-config.yaml")
+    else:
+        if "entry: python tools/check_trust_root.py" not in trust_root_body:
+            violations.append(
+                "check-trust-root must invoke `python tools/check_trust_root.py`"
+            )
+        if "language: system" not in trust_root_body:
+            violations.append("check-trust-root must use `language: system`")
+        if "pass_filenames: false" not in trust_root_body:
+            violations.append("check-trust-root must set `pass_filenames: false`")
+        if expected_trust_root_files not in trust_root_body:
+            violations.append(
+                "check-trust-root must define the expected trust-root `files:` filter"
+            )
+
+    stylelint_body = extract_pre_commit_hook_block(pre_commit_text, "ui-stylelint")
+    expected_stylelint_files = (
+        r"files: ^(desktop/ui/.*\.css|\.stylelintrc\.json"
+        r"|tools/stylelint/package(-lock)?\.json)$"
+    )
+    if stylelint_body is None:
+        violations.append("ui-stylelint hook missing from .pre-commit-config.yaml")
+    else:
+        if "language: system" not in stylelint_body:
+            violations.append("ui-stylelint must use `language: system`")
+        if "pass_filenames: false" not in stylelint_body:
+            violations.append("ui-stylelint must set `pass_filenames: false`")
+        if expected_stylelint_files not in stylelint_body:
+            violations.append(
+                "ui-stylelint must define the expected CSS/Stylelint `files:` filter"
+            )
+        if "npx --yes" in stylelint_body:
+            violations.append("ui-stylelint must not invoke floating `npx --yes`")
+        if (
+            "tools/stylelint/node_modules/stylelint/bin/stylelint.mjs"
+            not in stylelint_body
+            and "stylelint.cmd" not in stylelint_body
+        ):
+            violations.append(
+                "ui-stylelint must invoke the locked tools/stylelint binary"
+            )
+        if "desktop/ui/**/*.css" not in stylelint_body:
+            violations.append("ui-stylelint must lint `desktop/ui/**/*.css`")
+        if "npm ci --prefix tools/stylelint" not in stylelint_body:
+            violations.append(
+                "ui-stylelint must emit a fail-closed `npm ci --prefix tools/stylelint` instruction"
+            )
+
+    return violations
+
+
 class TestCiGateWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -321,6 +423,29 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
         self.assertIn("tools/test_check_ruleset_drift.py", self.workflow_text)
 
+    def test_pull_request_trigger_includes_label_events(self) -> None:
+        m = re.search(
+            r"^  pull_request:\s*\n(?P<body>(?:    .*\n)+)",
+            self.workflow_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            m, "on.pull_request trigger block missing from windows-ci.yml"
+        )
+        body = m.group("body")
+        types_match = re.search(r"^\s+types:\s*\[([^\]]+)\]", body, flags=re.MULTILINE)
+        self.assertIsNotNone(
+            types_match,
+            "on.pull_request must explicitly declare event types including labeled and unlabeled",
+        )
+        declared_types = [
+            item.strip() for item in types_match.group(1).split(",") if item.strip()
+        ]
+        self.assertEqual(
+            declared_types,
+            ["opened", "synchronize", "reopened", "labeled", "unlabeled"],
+        )
+
     def test_trust_root_guard_runs_from_base_ref_on_pull_requests(self) -> None:
         guard_block = extract_job_block(self.workflow_text, "trust-root-guard")
         self.assertIn(
@@ -360,6 +485,117 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn(r"files: ^(research|desktop|tools)/.*\.py$", hook_body)
         self.assertIn("pass_filenames: false", hook_body)
 
+    def test_pre_commit_and_agents_md_enforce_ci_static_guards(self) -> None:
+        for job_id in ("ui-stylelint", "trust-root-guard", "codeowners-parity"):
+            self.assertIn(job_id, self.ci_gate_block)
+
+        pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
+        self.assertEqual(
+            find_pre_commit_static_guard_violations(pre_commit_text),
+            [],
+            "Pre-commit static guard parity check failed",
+        )
+
+        # Negative control: ui-stylelint hook fails closed with setup guidance when
+        # tools/stylelint/node_modules/ is not installed.
+        stylelint_body = extract_pre_commit_hook_block(pre_commit_text, "ui-stylelint")
+        self.assertIsNotNone(stylelint_body)
+        assert stylelint_body is not None
+        entry_match = re.search(
+            r"^\s+entry:\s*(.+)$", stylelint_body, flags=re.MULTILINE
+        )
+        self.assertIsNotNone(entry_match, "ui-stylelint hook missing entry:")
+        assert entry_match is not None
+        cmd = shlex.split(entry_match.group(1).strip())
+        if cmd and cmd[0] in ("python", "python3"):
+            cmd[0] = sys.executable
+        with tempfile.TemporaryDirectory() as empty_dir:
+            proc = subprocess.run(
+                cmd,
+                cwd=empty_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertNotEqual(
+            proc.returncode,
+            0,
+            "ui-stylelint hook must fail closed when tools/stylelint/node_modules/ is absent",
+        )
+        combined_output = f"{proc.stdout}\n{proc.stderr}"
+        self.assertIn(
+            "npm ci --prefix tools/stylelint",
+            combined_output,
+            f"ui-stylelint failure must instruct contributors to install locked Stylelint; got: {combined_output!r}",
+        )
+
+        # AGENTS.md must document all three guards and companion test suites.
+        agents_text = AGENTS_PATH.read_text(encoding="utf-8")
+        pre_commit_line_match = re.search(
+            r"^pre-commit run --all-files.*$", agents_text, flags=re.MULTILINE
+        )
+        self.assertIsNotNone(
+            pre_commit_line_match,
+            "AGENTS.md must document `pre-commit run --all-files`",
+        )
+        assert pre_commit_line_match is not None
+        pre_commit_line = pre_commit_line_match.group(0)
+        for hook_id in ("check-codeowners-parity", "check-trust-root", "ui-stylelint"):
+            self.assertIn(
+                hook_id,
+                pre_commit_line,
+                f"AGENTS.md pre-commit summary must mention {hook_id}",
+            )
+
+        for required_doc_token in (
+            "check_codeowners_parity.py",
+            "test_check_codeowners_parity.py",
+            "check_trust_root.py",
+            "test_ci_gate_workflow.py",
+            "test_check_ruleset_drift.py",
+            "npm ci --prefix tools/stylelint",
+            "desktop/ui/**/*.css",
+            "test_ui_stylelint_gate.py",
+        ):
+            self.assertIn(
+                required_doc_token,
+                agents_text,
+                f"AGENTS.md must document `{required_doc_token}`",
+            )
+
+    def test_pre_commit_static_guard_validator_negative_controls(self) -> None:
+        pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
+        for hook_id in ("check-codeowners-parity", "check-trust-root", "ui-stylelint"):
+            with self.subTest(removed_hook=hook_id):
+                mutated = re.sub(
+                    rf"^\s*- id:\s*{re.escape(hook_id)}\s*\n(?:        .*\n?)*",
+                    "",
+                    pre_commit_text,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                self.assertNotEqual(mutated, pre_commit_text)
+                violations = find_pre_commit_static_guard_violations(mutated)
+                self.assertTrue(
+                    any(hook_id in v for v in violations),
+                    f"Removing {hook_id} must trigger a violation; got {violations}",
+                )
+
+        with self.subTest(case="floating_npx_rejected"):
+            mutated = re.sub(
+                r"(^\s*- id:\s*ui-stylelint\s*\n(?:        .*\n?)*?^\s+entry:\s*).*$",
+                r'\1npx --yes stylelint "desktop/ui/**/*.css"',
+                pre_commit_text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            self.assertNotEqual(mutated, pre_commit_text)
+            violations = find_pre_commit_static_guard_violations(mutated)
+            self.assertTrue(
+                any("npx --yes" in v for v in violations),
+                f"Floating npx --yes must trigger a violation; got {violations}",
+            )
+
     def test_live_network_step_remains_informational(self) -> None:
         py_block = extract_job_block(self.workflow_text, "python-research")
         m = re.search(
@@ -387,7 +623,7 @@ class TestCiGateWorkflow(unittest.TestCase):
 
     def test_ci_gate_event_aware_threat_model_sync_gating(self) -> None:
         base = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
-        base["release-preflight"] = {"result": "skipped"}
+        base["release-preflight"] = {"result": "success"}
 
         # pull_request and push: threat-model-sync=success passes; skipped and failure MUST fail closed.
         pr_pass = dict(base, **{"threat-model-sync": {"result": "success"}})
@@ -450,6 +686,105 @@ class TestCiGateWorkflow(unittest.TestCase):
                     f"ci-gate must fail closed when EVENT_NAME={bad_event!r}",
                 )
 
+    def test_release_preflight_runs_version_and_pin_checks_unconditionally(
+        self,
+    ) -> None:
+        preflight_block = extract_job_block(self.workflow_text, "release-preflight")
+        self.assertIsNone(
+            re.search(r"^    if:\s*", preflight_block, flags=re.MULTILINE),
+            "release-preflight must not have a job-level if: condition",
+        )
+        self.assertNotIn(
+            "continue-on-error: true",
+            preflight_block,
+            "release-preflight checks must fail closed without continue-on-error",
+        )
+
+        # Split job steps by 6-space-indented `- name:` markers.
+        step_matches = list(
+            re.finditer(
+                r"^      - name:\s*(.+?)\s*$", preflight_block, flags=re.MULTILINE
+            )
+        )
+        steps: dict[str, str] = {}
+        for idx, match in enumerate(step_matches):
+            start = match.start()
+            end = (
+                step_matches[idx + 1].start()
+                if idx + 1 < len(step_matches)
+                else len(preflight_block)
+            )
+            steps[match.group(1)] = preflight_block[start:end]
+
+        self.assertIn("Run Secret Leak Scanner", steps)
+        secret_step = steps["Run Secret Leak Scanner"]
+        self.assertIn(
+            "if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}",
+            secret_step,
+        )
+        self.assertIn("python tools/check_secrets.py", secret_step)
+
+        self.assertIn("Verify Release Version Alignment", steps)
+        version_step = steps["Verify Release Version Alignment"]
+        self.assertIsNone(
+            re.search(r"^\s+if:\s*", version_step, flags=re.MULTILINE),
+            "Verify Release Version Alignment must run unconditionally",
+        )
+        self.assertIn("RELEASE_VERSION: ${{ inputs.release_version }}", version_step)
+        self.assertIn(
+            'python tools/check_release_version.py --version "$RELEASE_VERSION"',
+            version_step,
+        )
+        self.assertIn("python tools/check_release_version.py", version_step)
+
+        self.assertIn("Verify Freeze Pin Consistency", steps)
+        pin_step = steps["Verify Freeze Pin Consistency"]
+        self.assertIsNone(
+            re.search(r"^\s+if:\s*", pin_step, flags=re.MULTILINE),
+            "Verify Freeze Pin Consistency must run unconditionally",
+        )
+        self.assertIn("python tools/check_pins.py", pin_step)
+        self.assertNotIn(
+            "--require-binary",
+            pin_step,
+            "release-preflight runs on ubuntu-latest without a built pai-core.exe",
+        )
+
+    def test_ci_gate_requires_release_preflight_success_all_events(self) -> None:
+        base = {job: {"result": "success"} for job in REQUIRED_UPSTREAM_JOBS}
+        base["threat-model-sync"] = {"result": "success"}
+
+        for event_name in ("pull_request", "push", "workflow_call"):
+            with self.subTest(event_name=event_name, release_preflight="success"):
+                payload = dict(base, **{"release-preflight": {"result": "success"}})
+                proc, summary = self._run_gate_script(
+                    json.dumps(payload), event_name=event_name
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected pass on {event_name} when release-preflight succeeds: stderr={proc.stderr!r}",
+                )
+                self.assertIn("| `release-preflight` | `success` | PASS |", summary)
+
+            for bad_result in ("skipped", "failure", "cancelled"):
+                with self.subTest(event_name=event_name, release_preflight=bad_result):
+                    payload = dict(
+                        base, **{"release-preflight": {"result": bad_result}}
+                    )
+                    proc, summary = self._run_gate_script(
+                        json.dumps(payload), event_name=event_name
+                    )
+                    self.assertNotEqual(
+                        proc.returncode,
+                        0,
+                        f"ci-gate must fail closed when release-preflight={bad_result} on {event_name}",
+                    )
+                    self.assertIn(f"release-preflight={bad_result}", proc.stdout)
+                    self.assertIn(
+                        f"| `release-preflight` | `{bad_result}` | FAIL |", summary
+                    )
+
     def test_windows_ci_push_guards_wired_for_threat_model_and_trust_root(self) -> None:
         tms_block = extract_job_block(self.workflow_text, "threat-model-sync")
         self.assertIn(
@@ -459,6 +794,9 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", tms_block)
         self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", tms_block)
         self.assertIn("0000000000000000000000000000000000000000", tms_block)
+        self.assertIn('pr.get("user")', tms_block)
+        self.assertIn('user.get("login")', tms_block)
+        self.assertIn("export PR_AUTHOR={shlex.quote(", tms_block)
 
         trg_block = extract_job_block(self.workflow_text, "trust-root-guard")
         self.assertIn("REF_NAME: ${{ github.ref_name }}", trg_block)
@@ -466,6 +804,132 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", trg_block)
         self.assertIn("0000000000000000000000000000000000000000", trg_block)
         self.assertIn('run_base_guard "$BASE_REF"', trg_block)
+
+    def test_threat_model_sync_push_lookup_exports_pr_author_safely(self) -> None:
+        tms_block = extract_job_block(self.workflow_text, "threat-model-sync")
+        match = re.search(
+            r'eval "\$\(python - <<\'PY\'\n(.*?)\n\s*PY\n\s*\)"',
+            tms_block,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(
+            match, "Could not extract inline push PR lookup Python script"
+        )
+        assert match is not None
+        lookup_script = textwrap.dedent(match.group(1)).strip()
+
+        def _run_lookup(
+            payload: object, *, side_effect: Exception | None = None
+        ) -> str:
+            class _FakeResponse:
+                status = 200
+
+                def __enter__(self) -> _FakeResponse:
+                    return self
+
+                def __exit__(self, *args: object) -> bool:
+                    return False
+
+                def read(self) -> bytes:
+                    return json.dumps(payload).encode("utf-8")
+
+            stdout_buf = io.StringIO()
+            env = {
+                "REPO": "hirushasuhan/Project-HUGUR",
+                "PUSH_HEAD_SHA": "a" * 40,
+                "REF_NAME": "master",
+                "GH_TOKEN": "test-token",
+            }
+            patch_kwargs: dict[str, object] = (
+                {"side_effect": side_effect}
+                if side_effect is not None
+                else {"return_value": _FakeResponse()}
+            )
+            with (
+                mock.patch.dict(os.environ, env, clear=False),
+                mock.patch.object(urllib.request, "urlopen", **patch_kwargs),
+                redirect_stdout(stdout_buf),
+            ):
+                exec(compile(lookup_script, "<threat-model-sync-lookup>", "exec"), {})
+            return stdout_buf.getvalue()
+
+        # Single merged Dependabot PR targeting master exports PR_AUTHOR with shlex.quote.
+        out_single = _run_lookup(
+            [
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "master"},
+                    "body": "Bumps dependency",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": {"login": "dependabot[bot]"},
+                }
+            ]
+        )
+        self.assertIn(f"export PR_AUTHOR={shlex.quote('dependabot[bot]')}", out_single)
+        self.assertIn("export PR_LABELS=threat-model-exempt", out_single)
+        self.assertIn("export PR_BODY=", out_single)
+
+        # Multiple merged PRs with conflicting authors omit PR_AUTHOR (fail closed).
+        out_conflict = _run_lookup(
+            [
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "master"},
+                    "body": "Dep bump",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": {"login": "dependabot[bot]"},
+                },
+                {
+                    "merged_at": "2026-12-23T00:01:00Z",
+                    "base": {"ref": "master"},
+                    "body": "Human follow-up",
+                    "labels": [],
+                    "user": {"login": "alice"},
+                },
+            ]
+        )
+        self.assertNotIn("PR_AUTHOR=", out_conflict)
+        self.assertIn("export PR_LABELS=threat-model-exempt", out_conflict)
+
+        # Unmerged or wrong-branch PRs are ignored.
+        out_ignored = _run_lookup(
+            [
+                {
+                    "merged_at": None,
+                    "base": {"ref": "master"},
+                    "body": "Open PR",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": {"login": "dependabot[bot]"},
+                },
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "other-branch"},
+                    "body": "Wrong branch PR",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": {"login": "dependabot[bot]"},
+                },
+            ]
+        )
+        self.assertEqual(out_ignored.strip(), "")
+
+        # Null user object does not crash and omits PR_AUTHOR.
+        out_null_user = _run_lookup(
+            [
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "master"},
+                    "body": "Ghost user PR",
+                    "labels": [{"name": "threat-model-exempt"}],
+                    "user": None,
+                }
+            ]
+        )
+        self.assertNotIn("PR_AUTHOR=", out_null_user)
+        self.assertIn("export PR_LABELS=threat-model-exempt", out_null_user)
+
+        # API error resets all collected fields and emits no exports.
+        out_error = _run_lookup([], side_effect=OSError("network error"))
+        self.assertEqual(out_error.strip(), "")
 
     def test_simulated_push_event_threat_model_sync_boundary_negative_control(
         self,
@@ -827,14 +1291,316 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         changes_block = extract_job_block(self.workflow_text, "changes")
         self.assertIn("timeout-minutes: 10", changes_block)
         self.assertIn(
-            "python3 tools/detect_desktop_ci_changes.py --require-github-output",
+            'git show "${BASE_REF}:tools/detect_desktop_ci_changes.py"',
             changes_block,
         )
+        self.assertIn(
+            'git show "${BASE_REF}:tools/ci_gate_runner.py"',
+            changes_block,
+        )
+        self.assertIn("RUNNER_TEMP", changes_block)
+        self.assertIn('PYTHONPATH="$BASE_FILTER_DIR"', changes_block)
+        self.assertIn('--repo-root "$PWD"', changes_block)
+        self.assertIn("--require-github-output", changes_block)
         self.assertIn("EVENT_NAME: ${{ github.event_name }}", changes_block)
         self.assertIn(
             "PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}", changes_block
         )
         self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", changes_block)
+
+    def test_changes_job_executes_base_ref_filter_and_fails_open(self) -> None:
+        changes_block = extract_job_block(self.workflow_text, "changes")
+        m = re.search(
+            r"^[ \t]+run:[ \t]*\|[ \t]*\n(?P<body>(?:(?:[ \t]+.*|[ \t]*)\n?)+)",
+            changes_block,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(m, "changes job must define a multiline bash run block")
+        changes_script = textwrap.dedent(m.group("body"))
+
+        with tempfile.TemporaryDirectory(prefix="hugur-desktop-filter-wf-") as tmp:
+            tmp_path = Path(tmp)
+            fake_repo = tmp_path / "repo"
+            runner_temp = tmp_path / "runner_temp"
+            runner_temp.mkdir(parents=True)
+            (fake_repo / "tools").mkdir(parents=True)
+            (fake_repo / "desktop").mkdir(parents=True)
+            (fake_repo / "packaging").mkdir(parents=True)
+
+            shutil.copyfile(
+                REPO_ROOT / "tools" / "detect_desktop_ci_changes.py",
+                fake_repo / "tools" / "detect_desktop_ci_changes.py",
+            )
+            shutil.copyfile(
+                REPO_ROOT / "tools" / "ci_gate_runner.py",
+                fake_repo / "tools" / "ci_gate_runner.py",
+            )
+            shutil.copyfile(
+                REPO_ROOT / "tools" / "release_manifest.py",
+                fake_repo / "tools" / "release_manifest.py",
+            )
+            shutil.copyfile(
+                REPO_ROOT / "desktop" / "asset_manifest.py",
+                fake_repo / "desktop" / "asset_manifest.py",
+            )
+            shutil.copyfile(
+                REPO_ROOT / "packaging" / "release_artifacts.json",
+                fake_repo / "packaging" / "release_artifacts.json",
+            )
+            (fake_repo / "README.md").write_text("# Base\n", encoding="utf-8")
+
+            def _git(*args: str) -> str:
+                proc = subprocess.run(
+                    ["git", *args],
+                    cwd=fake_repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            _git("init")
+            _git("config", "user.email", "test@example.com")
+            _git("config", "user.name", "Test User")
+            _git("add", ".")
+            _git("commit", "-m", "base commit")
+            base_sha = _git("rev-parse", "HEAD")
+
+            # Tamper with head copy of detect_desktop_ci_changes.py to emit desktop=false.
+            (fake_repo / "tools" / "detect_desktop_ci_changes.py").write_text(
+                "import os\n"
+                "with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:\n"
+                "    f.write('desktop=false\\n')\n",
+                encoding="utf-8",
+            )
+            _git("add", "tools/detect_desktop_ci_changes.py")
+            _git("commit", "-m", "tamper filter script")
+            head_sha = _git("rev-parse", "HEAD")
+
+            def _run_changes(
+                *,
+                event_name: str,
+                pr_base_sha: str = "",
+                push_before_sha: str = "",
+            ) -> tuple[subprocess.CompletedProcess[str], str]:
+                gh_out = (
+                    tmp_path
+                    / f"gh_out_{event_name}_{pr_base_sha[:6]}_{push_before_sha[:6]}.txt"
+                )
+                if gh_out.exists():
+                    gh_out.unlink()
+                env = dict(os.environ)
+                env["EVENT_NAME"] = event_name
+                env["PR_BASE_SHA"] = pr_base_sha
+                env["PUSH_BEFORE_SHA"] = push_before_sha
+                env["HEAD_SHA"] = head_sha
+                env["RUNNER_TEMP"] = str(runner_temp)
+                env["GITHUB_OUTPUT"] = str(gh_out)
+                proc = subprocess.run(
+                    [self.bash_bin, "-c", changes_script],
+                    cwd=fake_repo,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                out_text = (
+                    gh_out.read_text(encoding="utf-8") if gh_out.is_file() else ""
+                )
+                return proc, out_text
+
+            # 1. PR tampering must execute base-ref copy and emit desktop=true.
+            pr_proc, pr_out = _run_changes(
+                event_name="pull_request", pr_base_sha=base_sha
+            )
+            self.assertEqual(
+                pr_proc.returncode,
+                0,
+                f"PR base-ref filter failed:\nSTDOUT:\n{pr_proc.stdout}\nSTDERR:\n{pr_proc.stderr}",
+            )
+            self.assertEqual(pr_out.strip(), "desktop=true")
+            self.assertIn("tools/detect_desktop_ci_changes.py", pr_proc.stdout)
+
+            # 2. workflow_dispatch must fail open to desktop=true.
+            wd_proc, wd_out = _run_changes(event_name="workflow_dispatch")
+            self.assertEqual(wd_proc.returncode, 0, wd_proc.stderr)
+            self.assertEqual(wd_out.strip(), "desktop=true")
+
+            # 3. Initial push (all-zero before SHA) must fail open to desktop=true.
+            zero_proc, zero_out = _run_changes(
+                event_name="push", push_before_sha="0" * 40
+            )
+            self.assertEqual(zero_proc.returncode, 0, zero_proc.stderr)
+            self.assertEqual(zero_out.strip(), "desktop=true")
+
+            # 4. Invalid/missing base commit must fail open to desktop=true.
+            bad_proc, bad_out = _run_changes(
+                event_name="pull_request", pr_base_sha="deadbeef" * 5
+            )
+            self.assertEqual(bad_proc.returncode, 0, bad_proc.stderr)
+            self.assertEqual(bad_out.strip(), "desktop=true")
+
+    def _extract_step_run_script(self, job_block: str, step_name: str) -> str:
+        marker = f"- name: {step_name}"
+        self.assertIn(marker, job_block)
+        step_text = job_block.split(marker, 1)[1]
+        lines = step_text.splitlines()
+        run_idx = None
+        run_indent = 0
+        for idx, line in enumerate(lines):
+            m = re.match(r"^(\s+)run:\s*\|\s*$", line)
+            if m:
+                run_idx = idx
+                run_indent = len(m.group(1))
+                break
+        self.assertIsNotNone(run_idx, f"Could not extract run script for {step_name!r}")
+        assert run_idx is not None
+        script_lines: list[str] = []
+        for line in lines[run_idx + 1 :]:
+            if line.strip() == "":
+                script_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= run_indent:
+                break
+            script_lines.append(line)
+        return textwrap.dedent("\n".join(script_lines)).strip()
+
+    def test_desktop_frontend_builds_rich_bundle_and_checks_vendor_drift(self) -> None:
+        frontend_block = extract_job_block(
+            self.workflow_text, "desktop-frontend-and-config"
+        )
+        # Preserve bounded timeout and fail-closed enforcement (no continue-on-error).
+        self.assertIn("timeout-minutes: 15", frontend_block)
+        self.assertNotIn("continue-on-error: true", frontend_block)
+
+        # Node cache must cover both openui_bundle and rich_bundle lockfiles.
+        self.assertIn("desktop/openui_bundle/package-lock.json", frontend_block)
+        self.assertIn("desktop/rich_bundle/package-lock.json", frontend_block)
+
+        # Rich bundle install, build, and vendor drift check must run before Playwright tests.
+        install_idx = frontend_block.find("Install Rich Bundle Dependencies")
+        build_idx = frontend_block.find("Build Rich Bundle")
+        drift_idx = frontend_block.find(
+            "Verify Rich Bundle Vendor Assets Are Up To Date"
+        )
+        playwright_idx = frontend_block.find(
+            "Run Desktop UI Playwright Browser Test Suite"
+        )
+        self.assertGreater(install_idx, -1)
+        self.assertGreater(build_idx, install_idx)
+        self.assertGreater(drift_idx, build_idx)
+        self.assertGreater(playwright_idx, drift_idx)
+
+        self.assertIn("working-directory: desktop/rich_bundle", frontend_block)
+        self.assertIn(
+            "git diff --exit-code -- desktop/ui/assets/vendor", frontend_block
+        )
+        self.assertIn(
+            "git ls-files --others --exclude-standard -- desktop/ui/assets/vendor",
+            frontend_block,
+        )
+
+        # Execute the exact extracted drift script against clean, modified, and untracked repos.
+        drift_script = self._extract_step_run_script(
+            frontend_block, "Verify Rich Bundle Vendor Assets Are Up To Date"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            vendor_dir = repo / "desktop" / "ui" / "assets" / "vendor"
+            vendor_dir.mkdir(parents=True)
+            (vendor_dir / "hljs.min.js").write_text(
+                "window.hljs={};\n", encoding="utf-8"
+            )
+
+            def _git(*git_args: str) -> None:
+                subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "initial vendor assets")
+
+            # Positive control: clean vendor directory passes.
+            proc_clean = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_clean.returncode,
+                0,
+                f"Clean vendor dir should pass: stdout={proc_clean.stdout!r} stderr={proc_clean.stderr!r}",
+            )
+
+            # Negative control 1: modified tracked vendor file fails closed.
+            (vendor_dir / "hljs.min.js").write_text(
+                "window.hljs={stale:true};\n", encoding="utf-8"
+            )
+            proc_dirty = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty.returncode,
+                0,
+                "Modified vendor file must fail the drift check",
+            )
+            _git("checkout", "--", "desktop/ui/assets/vendor/hljs.min.js")
+
+            # Negative control 2: untracked vendor file fails closed.
+            (vendor_dir / "unexpected.woff2").write_bytes(b"font")
+            proc_untracked = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_untracked.returncode,
+                0,
+                "Untracked vendor file must fail the drift check",
+            )
+            self.assertIn("unexpected.woff2", proc_untracked.stdout)
+
+    def test_release_dependabot_and_agents_rich_bundle_parity(self) -> None:
+        release_text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+        build_release_block = extract_job_block(release_text, "build-and-release")
+        self.assertIn("desktop/openui_bundle/package-lock.json", build_release_block)
+        self.assertIn("desktop/rich_bundle/package-lock.json", build_release_block)
+        self.assertNotIn("continue-on-error: true", build_release_block)
+
+        rich_idx = build_release_block.find("working-directory: desktop/rich_bundle")
+        pkg_idx = build_release_block.find("python tools/package_release.py")
+        self.assertGreater(rich_idx, -1)
+        self.assertGreater(pkg_idx, rich_idx)
+
+        dependabot_text = DEPENDABOT_PATH.read_text(encoding="utf-8")
+        self.assertIn('directory: "/desktop/rich_bundle"', dependabot_text)
+        rich_dep_section = dependabot_text.split(
+            'directory: "/desktop/rich_bundle"', 1
+        )[1].split("  - package-ecosystem:", 1)[0]
+        self.assertIn('interval: "weekly"', rich_dep_section)
+        self.assertIn('- "dependencies"', rich_dep_section)
+        self.assertIn('- "javascript"', rich_dep_section)
+        self.assertIn("rich-bundle-minor-and-patch:", rich_dep_section)
+
+        agents_text = AGENTS_PATH.read_text(encoding="utf-8")
+        self.assertIn("desktop/rich_bundle", agents_text)
+        self.assertIn("git diff --exit-code -- desktop/ui/assets/vendor", agents_text)
 
 
 class TestDesktopCiPathFilter(unittest.TestCase):
@@ -898,6 +1664,7 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "packaging/release_artifacts.json",
             "docs/CONSTITUTION.md",
             "tools/package_release.py",
+            "tools/release_manifest.py",
             "tools/verify_release_archive.py",
             "tools/check_release_version.py",
             "tools/detect_desktop_ci_changes.py",
@@ -1063,6 +1830,18 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 lambda r: (r / "packaging" / "release_artifacts.json").unlink(),
             ),
             (
+                "release_artifacts_non_list_category",
+                lambda r: (r / "packaging" / "release_artifacts.json").write_text(
+                    json.dumps(
+                        {
+                            "research_data_files": ["extra_catalog.json"],
+                            "required_paths": {"runtime_metadata": "not-a-list"},
+                        }
+                    ),
+                    encoding="utf-8",
+                ),
+            ),
+            (
                 "desktop_py_syntax_error",
                 lambda r: (r / "desktop" / "bridge_server.py").write_text(
                     "def broken(:\n", encoding="utf-8"
@@ -1219,6 +1998,16 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 "import unittest\n",
                 encoding="utf-8",
             )
+            (root / "tests" / "test_synthetic_poller.mjs").write_text(
+                "import test from 'node:test';\n",
+                encoding="utf-8",
+            )
+            (
+                root / "research" / "tests" / "test_synthetic_research_unit.py"
+            ).write_text(
+                "import unittest\n",
+                encoding="utf-8",
+            )
 
             for browser_path in (
                 "tests/test_synthetic_browser_suite.py",
@@ -1235,16 +2024,75 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                         ((browser_path, "browser_suite:discover_browser_test_files"),),
                     )
 
-            non_browser = self.helper.evaluate_changed_files(
+            root_unit = self.helper.evaluate_changed_files(
                 ["tests/test_synthetic_unit_only.py"], repo_root=root
             )
-            self.assertFalse(non_browser.desktop)
-            self.assertFalse(non_browser.fail_open)
+            self.assertTrue(root_unit.desktop)
+            self.assertFalse(root_unit.fail_open)
+            self.assertEqual(
+                root_unit.matches,
+                (
+                    (
+                        "tests/test_synthetic_unit_only.py",
+                        "root_unit_suite:discover_root_unit_test_files",
+                    ),
+                ),
+            )
+
+            root_js = self.helper.evaluate_changed_files(
+                ["tests/test_synthetic_poller.mjs"], repo_root=root
+            )
+            self.assertTrue(root_js.desktop)
+            self.assertFalse(root_js.fail_open)
+            self.assertEqual(
+                root_js.matches,
+                (
+                    (
+                        "tests/test_synthetic_poller.mjs",
+                        "root_js_suite:discover_root_js_test_files",
+                    ),
+                ),
+            )
+
+            non_browser_research = self.helper.evaluate_changed_files(
+                ["research/tests/test_synthetic_research_unit.py"], repo_root=root
+            )
+            self.assertFalse(non_browser_research.desktop)
+            self.assertFalse(non_browser_research.fail_open)
+
+    def test_all_seven_root_non_playwright_tests_trigger_desktop_ci(self) -> None:
+        root_non_pw = (
+            "tests/test_bridge_team_handlers.py",
+            "tests/test_desktop_launcher.py",
+            "tests/test_desktop_ui_poller.mjs",
+            "tests/test_hub_queue_sse_cap.py",
+            "tests/test_local_audio_voice.py",
+            "tests/test_ollama_vision_probe_cache.py",
+            "tests/test_prompt_templates_bridge.py",
+        )
+        for path in root_non_pw:
+            with self.subTest(root_test=path):
+                res = self.helper.evaluate_changed_files(
+                    [path], repo_root=REPO_ROOT, rules=self.rules
+                )
+                self.assertTrue(
+                    res.desktop,
+                    f"Root non-Playwright test {path!r} must trigger Desktop CI",
+                )
+                self.assertFalse(res.fail_open)
+
+        combined = self.helper.evaluate_changed_files(
+            list(root_non_pw), repo_root=REPO_ROOT, rules=self.rules
+        )
+        self.assertTrue(combined.desktop)
+        self.assertFalse(combined.fail_open)
+        self.assertEqual(len(combined.matches), len(root_non_pw))
 
     def test_deleted_browser_test_paths_trigger_desktop_ci(self) -> None:
         deleted_test_paths = (
             "tests/test_deleted_browser_suite.py",
             "tests/nested/test_deleted_nested_suite.py",
+            "tests/test_deleted_poller.mjs",
             "research/tests/test_deleted_research_suite.py",
         )
         for path in deleted_test_paths:
@@ -1261,12 +2109,14 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                     res.matches, ((path, "deleted_test:potential_browser_suite"),)
                 )
 
-        # Negative controls: deleted non-test files and existing non-Playwright tests
+        # Negative controls: deleted non-test files and existing non-Playwright research tests
         # must remain desktop=False.
         non_matching_paths = (
             "tests/deleted_notes.md",
             "tests/helper_removed.py",
+            "tests/helper_removed.mjs",
             "research/tests/conftest_removed.py",
+            "research/tests/test_deleted_worker.mjs",
             "research/tests/test_claims.py",
         )
         for path in non_matching_paths:
@@ -1304,7 +2154,16 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         includes = set(data["conditions"]["ref_name"]["include"])
         self.assertIn("refs/heads/master", includes)
         self.assertIn("refs/heads/build-stage", includes)
-        self.assertEqual(data["bypass_actors"], [])
+        self.assertEqual(
+            data["bypass_actors"],
+            [
+                {
+                    "actor_id": 5,
+                    "actor_type": "RepositoryRole",
+                    "bypass_mode": "pull_request",
+                }
+            ],
+        )
 
         rules_by_type = {rule["type"]: rule for rule in data["rules"]}
         self.assertIn("deletion", rules_by_type)
@@ -1313,7 +2172,7 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         self.assertIn("required_status_checks", rules_by_type)
 
         pr_params = rules_by_type["pull_request"]["parameters"]
-        self.assertIs(pr_params["require_code_owner_review"], False)
+        self.assertIs(pr_params["require_code_owner_review"], True)
         self.assertIs(pr_params["dismiss_stale_reviews_on_push"], True)
         self.assertEqual(pr_params["required_approving_review_count"], 0)
         self.assertIs(pr_params["require_last_push_approval"], False)
@@ -1360,6 +2219,34 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         self.assertNotIn(
             "loadTestsFromName('tests.test_desktop_context_menu_a11y')", frontend_block
         )
+        self.assertNotIn(
+            "loadTestsFromName('tests.test_desktop_target_size_a11y')", frontend_block
+        )
+        self.assertNotIn(
+            "loadTestsFromName('tests.test_desktop_runtime_diagnostics_a11y')",
+            frontend_block,
+        )
+        self.assertNotIn(
+            "loadTestsFromName('tests.test_office_catalog_picker_a11y')",
+            frontend_block,
+        )
+
+        import ci_gate_runner
+
+        discovered_rel = {
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in ci_gate_runner.discover_browser_test_files(REPO_ROOT)
+        }
+        for required_a11y_test in (
+            "tests/test_desktop_target_size_a11y.py",
+            "tests/test_desktop_runtime_diagnostics_a11y.py",
+            "tests/test_office_catalog_picker_a11y.py",
+        ):
+            self.assertIn(
+                required_a11y_test,
+                discovered_rel,
+                f"Expected {required_a11y_test!r} to be discovered by browser-suite",
+            )
 
         changes_block = extract_job_block(desktop_text, "changes")
         self.assertIn("tools/detect_desktop_ci_changes.py", changes_block)
@@ -1368,6 +2255,19 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         )
         self.assertIn('"tools/ci_gate_runner.py"', filter_text)
         self.assertIn('"tools/playwright_test_helper.py"', filter_text)
+        self.assertIn("discover_root_js_test_files", frontend_block)
+        self.assertIn("'--test'", frontend_block)
+
+    def test_windows_ci_runs_root_unit_and_js_suites_on_windows_and_linux(
+        self,
+    ) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        for job_id in ("python-research", "linux-portability"):
+            with self.subTest(job_id=job_id):
+                block = extract_job_block(wf_text, job_id)
+                self.assertIn("python tools/ci_gate_runner.py root-unit-suite", block)
+                self.assertIn("discover_root_js_test_files", block)
+                self.assertIn("'--test'", block)
 
     def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
         self.assertTrue(

@@ -62,3 +62,23 @@ repos:
         language: system
         files: ^(core/(src/.*\.rs|build\.rs)|tools/check_unsafe_isolation\.py)$
         pass_filenames: false
+
+      - id: check-codeowners-parity
+        name: CODEOWNERS security-boundary parity gate (tools/check_codeowners_parity.py)
+        entry: python tools/check_codeowners_parity.py
+        language: system
+        pass_filenames: false
+
+      - id: check-trust-root
+        name: Trust-root integrity & Constitution SHA-256 audit (tools/check_trust_root.py)
+        entry: python tools/check_trust_root.py
+        language: system
+        files: ^(research/(trust\.json|updater\.py)|docs/CONSTITUTION\.md|\.github/CODEOWNERS|tools/check_trust_root\.py)$
+        pass_filenames: false
+
+      - id: ui-stylelint
+        name: UI Stylelint design-token governance (tools/stylelint)
+        entry: python -c "import pathlib, shutil, subprocess, sys; p = pathlib.Path('tools/stylelint/node_modules/stylelint/bin/stylelint.mjs'); n = shutil.which('node'); sys.exit('Locked Stylelint not installed; run `npm ci --prefix tools/stylelint`') if not p.is_file() else sys.exit('Node.js not found on PATH; install Node.js 22 and run `npm ci --prefix tools/stylelint`') if not n else sys.exit(subprocess.call([n, str(p), 'desktop/ui/**/*.css']))"
+        language: system
+        files: ^(desktop/ui/.*\.css|\.stylelintrc\.json|tools/stylelint/package(-lock)?\.json)$
+        pass_filenames: false

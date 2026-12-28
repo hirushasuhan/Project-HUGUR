@@ -9,6 +9,7 @@ Implements:
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -24,13 +25,12 @@ from pathlib import Path
 from typing import Any
 
 if __package__ == "research":
-    from research import credential_store, ingest, mcp_client, net_guard
+    from research import credential_store, ingest, mcp_client
     from research.capabilities import Risk, ToolRequest
 else:
     import credential_store
     import ingest
     import mcp_client
-    import net_guard
     from capabilities import Risk, ToolRequest
 
 
@@ -232,7 +232,9 @@ def parse_mcp_json_config(
                 if not endpoint_url:
                     raise ValueError("HTTP/SSE MCP server requires a non-empty 'url'.")
                 is_loopback = mcp_client._is_loopback_http_url(endpoint_url)
-                net_guard.validate_url(endpoint_url, allow_private=is_loopback)
+                mcp_client.validate_mcp_http_url(
+                    endpoint_url, allow_private=is_loopback
+                )
                 safe_headers, secret_headers = split_mcp_header_secrets(
                     raw_cfg.get("headers")
                 )
@@ -1155,10 +1157,27 @@ def servers_list_to_mcp_json(servers: Sequence[dict[str, Any]]) -> dict[str, Any
                 for hk, hv in srv["headers"].items():
                     if isinstance(hk, str) and isinstance(hv, str):
                         headers[hk] = hv
+            raw_hdr_refs = srv.get("secret_header_refs")
+            if isinstance(raw_hdr_refs, dict):
+                existing_hdr_lower = {k.lower() for k in headers}
+                for hk, ref_id in raw_hdr_refs.items():
+                    if not isinstance(hk, str) or not isinstance(ref_id, str):
+                        continue
+                    clean_hk = hk.strip()
+                    clean_ref = ref_id.strip()
+                    if (
+                        not clean_hk
+                        or not clean_ref
+                        or clean_hk.lower() in existing_hdr_lower
+                    ):
+                        continue
+                    headers[clean_hk] = f"${{VAULT:{clean_ref}}}"
+                    existing_hdr_lower.add(clean_hk.lower())
             cred_ref = str(srv.get("credential_ref") or "").strip()
+            has_auth_header = any(k.lower() == "authorization" for k in headers)
             if (
                 cred_ref
-                and "Authorization" not in headers
+                and not has_auth_header
                 and not any(
                     VAULT_PLACEHOLDER_SEARCH_RE.search(hv) for hv in headers.values()
                 )
@@ -1191,6 +1210,16 @@ def servers_list_to_mcp_json(servers: Sequence[dict[str, Any]]) -> dict[str, Any
                 for ek, ev in srv["env"].items():
                     if isinstance(ek, str) and isinstance(ev, str):
                         env_map[ek] = ev
+            raw_env_refs = srv.get("secret_env_refs")
+            if isinstance(raw_env_refs, dict):
+                for ek, ref_id in raw_env_refs.items():
+                    if not isinstance(ek, str) or not isinstance(ref_id, str):
+                        continue
+                    clean_ek = ek.strip()
+                    clean_ref = ref_id.strip()
+                    if not clean_ek or not clean_ref or clean_ek in env_map:
+                        continue
+                    env_map[clean_ek] = f"${{VAULT:{clean_ref}}}"
             cred_ref = str(srv.get("credential_ref") or "").strip()
             if cred_ref and not any(
                 VAULT_PLACEHOLDER_SEARCH_RE.search(ev) for ev in env_map.values()
@@ -1294,7 +1323,7 @@ def mcp_json_to_servers_list(
                 else "sse"
             )
             is_loopback = mcp_client._is_loopback_http_url(endpoint)
-            net_guard.validate_url(endpoint, allow_private=is_loopback)
+            mcp_client.validate_mcp_http_url(endpoint, allow_private=is_loopback)
 
             raw_headers = raw_cfg.get("headers")
             if raw_headers is not None:
@@ -1558,7 +1587,7 @@ class ToolIndex:
       - `compact_index_prompt(max_chars=1200)`
     """
 
-    def __init__(self, hub: "MCPHubManager") -> None:
+    def __init__(self, hub: MCPHubManager) -> None:
         self._hub = hub
 
     def compact_index_prompt(
@@ -1782,6 +1811,8 @@ class MCPHubManager:
     def build_policy_from_config(cfg: dict[str, Any]) -> mcp_client.MCPServerPolicy:
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
         is_loopback = mcp_client._is_loopback_http_url(cmd_or_url)
+        if is_loopback:
+            mcp_client.validate_mcp_loopback_port(cmd_or_url)
         return mcp_client.MCPServerPolicy(
             read_only=bool(cfg.get("read_only", False)),
             lockdown_mode=bool(cfg.get("lockdown_mode", False)),
@@ -2096,9 +2127,20 @@ class MCPHubManager:
             )
             for hk, hv in secret_header_map.items():
                 headers[hk] = hv
+            raw_hdr_refs = cfg.get("secret_header_refs")
+            has_secret_header_refs = isinstance(raw_hdr_refs, dict) and any(
+                isinstance(hk, str)
+                and isinstance(ref_id, str)
+                and hk.strip()
+                and ref_id.strip()
+                for hk, ref_id in raw_hdr_refs.items()
+            )
+            has_auth_header = any(k.lower() == "authorization" for k in headers)
             if (
                 secret_val
-                and "Authorization" not in headers
+                and not secret_header_map
+                and not has_secret_header_refs
+                and not has_auth_header
                 and not any(
                     VAULT_PLACEHOLDER_SEARCH_RE.search(str(v))
                     for v in raw_headers.values()
@@ -2355,6 +2397,212 @@ class MCPHubManager:
                     pass
             if worker is not None and worker.is_alive():
                 worker.join(timeout=1.0)
+
+    MAX_BATCH_WORKERS: int = 8
+
+    def connect_server_configs(
+        self,
+        configs: Sequence[dict[str, Any]],
+        confirm_fn: Callable[[ToolRequest], bool] | None = None,
+        allow_unpinned: bool = False,
+        max_workers: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Connects multiple MCP server configs concurrently with a bounded thread pool.
+
+        Preserves input order, isolates per-server failures, and deduplicates duplicate
+        server names so only the final entry per name is connected (preventing races on
+        ``self._clients[name]``).
+        """
+        targets = list(configs)
+        if not targets:
+            return []
+
+        def _connect_one(cfg: dict[str, Any]) -> dict[str, Any]:
+            name = str(cfg.get("name") or "").strip()
+            try:
+                return self.connect_server_config(
+                    cfg,
+                    confirm_fn=confirm_fn,
+                    allow_unpinned=allow_unpinned,
+                )
+            except Exception as exc:
+                return {
+                    "name": name,
+                    "connected": False,
+                    "error": str(exc),
+                }
+
+        last_idx_by_name: dict[str, int] = {}
+        for idx, cfg in enumerate(targets):
+            name = str(cfg.get("name") or "").strip()
+            if name:
+                last_idx_by_name[name] = idx
+
+        results_by_idx: dict[int, dict[str, Any]] = {}
+        unique_targets: list[tuple[int, dict[str, Any]]] = []
+        for idx, cfg in enumerate(targets):
+            name = str(cfg.get("name") or "").strip()
+            if name and last_idx_by_name.get(name) != idx:
+                results_by_idx[idx] = {
+                    "name": name,
+                    "connected": False,
+                    "error": "Superseded by later config with the same server name.",
+                }
+                continue
+            unique_targets.append((idx, cfg))
+
+        if len(unique_targets) == 1:
+            idx, cfg = unique_targets[0]
+            results_by_idx[idx] = _connect_one(cfg)
+        elif unique_targets:
+            worker_cap = (
+                self.MAX_BATCH_WORKERS
+                if max_workers is None
+                else max(1, int(max_workers))
+            )
+            pool_size = max(1, min(worker_cap, len(unique_targets)))
+            pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=pool_size,
+                thread_name_prefix="mcp-connect",
+            )
+            try:
+                future_to_idx: dict[concurrent.futures.Future, int] = {
+                    pool.submit(_connect_one, cfg): idx for idx, cfg in unique_targets
+                }
+                for fut in concurrent.futures.as_completed(future_to_idx):
+                    idx = future_to_idx[fut]
+                    results_by_idx[idx] = fut.result()
+            finally:
+                pool.shutdown(wait=True)
+
+        return [results_by_idx[i] for i in range(len(targets))]
+
+    def probe_server_configs(
+        self,
+        targets: Sequence[
+            dict[str, Any] | tuple[dict[str, Any], dict[str, str] | None]
+        ],
+        confirm_fn: Callable[[ToolRequest], bool] | None = None,
+        allow_unpinned: bool = False,
+        timeout_sec: float = 15.0,
+        max_workers: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Probes multiple MCP server configs concurrently with a bounded thread pool.
+
+        Each item in ``targets`` may be either a config dict or a ``(cfg, secret_overrides)``
+        tuple. Preserves input order, isolates per-server failures, and cancels pending
+        futures cleanly if any probe raises ``PermissionError`` or exceeds the bounded
+        timeout.
+        """
+        raw_targets = list(targets)
+        if not raw_targets:
+            return []
+
+        bounded_timeout = max(1.0, min(float(timeout_sec), 15.0))
+        normalized: list[tuple[dict[str, Any], dict[str, str] | None]] = []
+        for item in raw_targets:
+            if isinstance(item, tuple):
+                cfg, overrides = item
+                normalized.append((cfg, overrides))
+            else:
+                normalized.append((item, None))
+
+        def _probe_error_result(
+            cfg: dict[str, Any], exc: BaseException
+        ) -> dict[str, Any]:
+            return {
+                "name": str(cfg.get("name") or ""),
+                "transport": str(cfg.get("transport") or "stdio"),
+                "ok": False,
+                "tools_count": 0,
+                "tools": [],
+                "error": str(exc),
+            }
+
+        def _probe_one(
+            cfg: dict[str, Any], overrides: dict[str, str] | None
+        ) -> dict[str, Any]:
+            return self.probe_server_config(
+                cfg,
+                secret_overrides=overrides,
+                confirm_fn=confirm_fn,
+                allow_unpinned=allow_unpinned,
+                timeout_sec=bounded_timeout,
+            )
+
+        if len(normalized) == 1:
+            cfg, overrides = normalized[0]
+            try:
+                return [_probe_one(cfg, overrides)]
+            except PermissionError:
+                raise
+            except Exception as exc:
+                return [_probe_error_result(cfg, exc)]
+
+        worker_cap = (
+            self.MAX_BATCH_WORKERS if max_workers is None else max(1, int(max_workers))
+        )
+        pool_size = max(1, min(worker_cap, len(normalized)))
+        waves = (len(normalized) + pool_size - 1) // pool_size
+        overall_timeout = (bounded_timeout + 2.0) * waves
+
+        results_by_idx: dict[int, dict[str, Any]] = {}
+        aborted = False
+        pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=pool_size,
+            thread_name_prefix="mcp-probe",
+        )
+        try:
+            future_to_meta: dict[
+                concurrent.futures.Future, tuple[int, dict[str, Any]]
+            ] = {}
+            for idx, (cfg, overrides) in enumerate(normalized):
+                fut = pool.submit(_probe_one, cfg, overrides)
+                future_to_meta[fut] = (idx, cfg)
+
+            try:
+                for fut in concurrent.futures.as_completed(
+                    future_to_meta, timeout=overall_timeout
+                ):
+                    idx, cfg = future_to_meta[fut]
+                    try:
+                        results_by_idx[idx] = fut.result()
+                    except PermissionError:
+                        aborted = True
+                        for pending in future_to_meta:
+                            if not pending.done():
+                                pending.cancel()
+                        raise
+                    except Exception as exc:
+                        results_by_idx[idx] = _probe_error_result(cfg, exc)
+            except concurrent.futures.TimeoutError:
+                aborted = True
+                for fut, (idx, cfg) in future_to_meta.items():
+                    if idx in results_by_idx:
+                        continue
+                    if fut.done():
+                        try:
+                            results_by_idx[idx] = fut.result()
+                        except PermissionError:
+                            for pending in future_to_meta:
+                                if not pending.done():
+                                    pending.cancel()
+                            raise
+                        except Exception as exc:
+                            results_by_idx[idx] = _probe_error_result(cfg, exc)
+                    else:
+                        fut.cancel()
+                        name = str(cfg.get("name") or "").strip() or "probe-server"
+                        results_by_idx[idx] = _probe_error_result(
+                            cfg,
+                            TimeoutError(
+                                f"MCP probe for '{name}' timed out after {bounded_timeout:.0f}s."
+                            ),
+                        )
+        finally:
+            pool.shutdown(wait=not aborted, cancel_futures=aborted)
+
+        return [results_by_idx[i] for i in range(len(normalized))]
 
     def disconnect_server(self, name: str) -> None:
         with self._lock:

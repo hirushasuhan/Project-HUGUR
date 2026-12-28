@@ -75,7 +75,11 @@ def sanitize_zip_path(arcname: str) -> str:
     return norm
 
 
-def create_deterministic_zip(source_dir: Path, out_zip: Path) -> tuple[Path, str, int]:
+def create_deterministic_zip(
+    source_dir: Path,
+    out_zip: Path,
+    write_checksum_file: bool = True,
+) -> tuple[Path, str, int]:
     """
     Creates a deterministic zip archive from source_dir.
     Files are ordered lexicographically by relative path with fixed timestamps.
@@ -108,6 +112,7 @@ def create_deterministic_zip(source_dir: Path, out_zip: Path) -> tuple[Path, str
             data = file_path.read_bytes()
             zinfo = zipfile.ZipInfo(arcname, date_time=FIXED_ZIP_DATETIME)
             zinfo.compress_type = zipfile.ZIP_DEFLATED
+            zinfo.create_system = 3
             # Standard file permissions (0o644 / 0o755)
             is_exec = (
                 arcname.endswith(".exe")
@@ -123,9 +128,10 @@ def create_deterministic_zip(source_dir: Path, out_zip: Path) -> tuple[Path, str
     tmp_zip.replace(out_zip)
 
     digest = sha256_file(out_zip)
-    # Write accompanying .sha256 checksum file
-    sha_file = out_zip.with_suffix(out_zip.suffix + ".sha256")
-    sha_file.write_text(f"{digest} *{out_zip.name}\n", encoding="utf-8")
+    if write_checksum_file:
+        # Write accompanying .sha256 checksum file
+        sha_file = out_zip.with_suffix(out_zip.suffix + ".sha256")
+        sha_file.write_text(f"{digest} *{out_zip.name}\n", encoding="utf-8")
 
     return out_zip, digest, len(all_files)
 

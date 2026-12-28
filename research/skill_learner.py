@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 if __package__ == "research":
-    from research import ingest
+    from research import ephemeral_policy, ingest
     from research.atomic_io import atomic_write_json
     from research.plugin_manager import (
         PluginBundleManager,
@@ -39,6 +39,7 @@ if __package__ == "research":
         sanitize_skill_slug,
     )
 else:
+    import ephemeral_policy
     import ingest
     from atomic_io import atomic_write_json
     from plugin_manager import (
@@ -1055,6 +1056,8 @@ class SkillDistiller:
         pinned: bool = False,
     ) -> LearnedSkillSummary | None:
         """Creates or evolves a learned SKILL.md bundle after fail-closed security validation."""
+        if ephemeral_policy.is_ephemeral_active(source_session_id):
+            return None
         # Sanitize all notes & reject secrets fail-closed
         safe_notes: list[str] = []
         for note in new_notes:
@@ -1168,8 +1171,11 @@ class SkillDistiller:
         session_id: str = "",
         project_path: str = "",
         force_save: bool = False,
+        ephemeral: bool = False,
     ) -> LearnedSkillSummary | None:
         """Evaluates a completed chat turn and distills/evolves a reusable skill if substantive."""
+        if ephemeral or ephemeral_policy.is_ephemeral_active(session_id):
+            return None
         u_txt = (user_prompt or "").strip()
         a_txt = (assistant_reply or "").strip()
         if not u_txt or not a_txt:

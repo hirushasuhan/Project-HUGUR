@@ -158,7 +158,7 @@ class CCRCache:
     def __init__(self, max_items: int = 64, max_total_bytes: int = 512 * 1024) -> None:
         self.max_items = max_items
         self.max_total_bytes = max_total_bytes
-        self._store: "OrderedDict[str, str]" = OrderedDict()
+        self._store: OrderedDict[str, str] = OrderedDict()
         self._total_bytes = 0
         self._lock = threading.Lock()
 

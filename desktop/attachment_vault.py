@@ -12,11 +12,13 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import math
 import os
 import re
 import shutil
 import stat
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -24,6 +26,30 @@ import zipfile
 import zlib
 from pathlib import Path
 from typing import Any
+
+_log = logging.getLogger(__name__)
+
+_EPHEMERAL_POLICY_UNSET = object()
+_ephemeral_policy_mod: Any = _EPHEMERAL_POLICY_UNSET
+_ephemeral_policy_lock = threading.Lock()
+
+
+def _get_ephemeral_policy() -> Any:
+    """Lazily import ephemeral_policy so cold-importing attachment_vault does not load research.*."""
+    global _ephemeral_policy_mod
+    if _ephemeral_policy_mod is _EPHEMERAL_POLICY_UNSET:
+        with _ephemeral_policy_lock:
+            if _ephemeral_policy_mod is _EPHEMERAL_POLICY_UNSET:
+                try:
+                    import ephemeral_policy as _mod
+                except ModuleNotFoundError:
+                    try:
+                        from research import ephemeral_policy as _mod
+                    except ModuleNotFoundError:
+                        _mod = None
+                _ephemeral_policy_mod = _mod
+    return _ephemeral_policy_mod
+
 
 MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB per file
 MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024  # 250 MiB per session
@@ -434,8 +460,14 @@ def _resolve_xlsx_sheet_names(
 def _parse_xlsx_structured(
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_ARCHIVE_TOTAL_DECOMP_BYTES,
-) -> tuple[str, list[dict[str, Any]], int]:
-    """Parse ALL sheets of an .xlsx workbook into structured sections with streaming byte caps."""
+    max_sheets: int | None = None,
+) -> tuple[str, list[dict[str, Any]], int, int]:
+    """Parse sheets of an .xlsx workbook into structured sections with streaming byte caps.
+
+    When *max_sheets* is ``None``, all sheets are parsed; otherwise at most *max_sheets*
+    sheets (in numeric worksheet order) are parsed. Returns
+    ``(full_text, sections, total_sheets, parsed_sheets)``.
+    """
     sections: list[dict[str, Any]] = []
     full_parts: list[str] = []
     remaining_budget = max_decomp_bytes
@@ -466,10 +498,18 @@ def _parse_xlsx_structured(
             ],
             key=_sheet_sort_key,
         )
+        total_sheets = len(sheets)
+        sheets_to_parse = (
+            sheets[:max_sheets]
+            if (max_sheets is not None and max_sheets >= 0)
+            else sheets
+        )
+        parsed_sheets = 0
 
-        for idx, sheet_path in enumerate(sheets, start=1):
+        for idx, sheet_path in enumerate(sheets_to_parse, start=1):
             sheet_bytes = _read_zip_member_bounded(z, sheet_path, remaining_budget)
             remaining_budget -= len(sheet_bytes)
+            parsed_sheets += 1
             stree = ET.fromstring(sheet_bytes)
             sheet_rows: list[str] = []
             for row in stree.iter():
@@ -526,11 +566,13 @@ def _parse_xlsx_structured(
                     }
                 )
 
-    return "\n\n".join(full_parts).strip(), sections, len(sheets)
+    return "\n\n".join(full_parts).strip(), sections, total_sheets, parsed_sheets
 
 
 _MAX_PDF_CMAP_ENTRIES = 16384
 _MAX_PDF_CMAP_RANGE_SPAN = 4096
+_MAX_PDF_CMAP_DEST_BYTES = 64  # 32 UTF-16 code units; preserves ligatures while blocking single-CID amplification
+_PDF_HEX_DIGITS = frozenset(b"0123456789abcdefABCDEF")
 _PDF_BINARY_CID_RE = re.compile(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
@@ -588,6 +630,31 @@ def _decode_pdf_hex_bytes(hex_s: bytes) -> bytes:
         cleaned += b"0"
     try:
         return bytes.fromhex(cleaned.decode("ascii"))
+    except ValueError:
+        return b""
+
+
+def _decode_pdf_cmap_dest_bytes(hex_s: bytes, max_bytes: int) -> bytes:
+    """Decode a CMap destination hex string, rejecting values exceeding ``max_bytes`` before full decoding."""
+    if max_bytes < 1:
+        raise VaultSecurityError(
+            "PDF /ToUnicode CMap destination byte cap must be at least 1."
+        )
+    max_nibbles = max_bytes * 2
+    nibbles = bytearray()
+    for b in hex_s:
+        if b in _PDF_HEX_DIGITS:
+            if len(nibbles) >= max_nibbles:
+                raise VaultSecurityError(
+                    f"PDF /ToUnicode CMap destination exceeds {max_bytes} byte cap."
+                )
+            nibbles.append(b)
+    if not nibbles:
+        return b""
+    if len(nibbles) % 2 == 1:
+        nibbles.append(ord("0"))
+    try:
+        return bytes.fromhex(nibbles.decode("ascii"))
     except ValueError:
         return b""
 
@@ -686,6 +753,10 @@ def _decompress_pdf_stream_bounded(
     max_decomp_bytes: int,
 ) -> tuple[bytes, int, bool]:
     """Decompress a PDF stream with strict cumulative cap; returns (data, remaining_budget, was_flate)."""
+    if remaining_budget <= 0:
+        raise VaultSecurityError(
+            f"PDF cumulative decompressed size exceeds {max_decomp_bytes} byte cap."
+        )
     stream_cap = min(MAX_PDF_STREAM_DECOMP_BYTES, remaining_budget)
     try:
         decomp_obj = zlib.decompressobj()
@@ -696,17 +767,19 @@ def _decompress_pdf_stream_bounded(
             )
         return decomp, remaining_budget - len(decomp), True
     except zlib.error:
-        return (
-            stream_bytes[: min(MAX_PDF_STREAM_DECOMP_BYTES, max_decomp_bytes)],
-            remaining_budget,
-            False,
-        )
+        if len(stream_bytes) > stream_cap:
+            raise VaultSecurityError(
+                f"PDF cumulative stream size exceeds {max_decomp_bytes} byte cap."
+            )
+        data = stream_bytes[:stream_cap]
+        return data, remaining_budget - len(data), False
 
 
 def _parse_tounicode_cmap(
     cmap_bytes: bytes,
     max_entries: int = _MAX_PDF_CMAP_ENTRIES,
     max_range_span: int = _MAX_PDF_CMAP_RANGE_SPAN,
+    max_dest_bytes: int = _MAX_PDF_CMAP_DEST_BYTES,
 ) -> tuple[dict[bytes, str], tuple[int, ...]]:
     """Parse a PDF /ToUnicode CMap stream into ({src_bytes: unicode_str}, code_widths_desc)."""
     cmap: dict[bytes, str] = {}
@@ -729,7 +802,7 @@ def _parse_tounicode_cmap(
             if len(cmap) >= max_entries:
                 break
             src_b = _decode_pdf_hex_bytes(pair.group(1))
-            dst_b = _decode_pdf_hex_bytes(pair.group(2))
+            dst_b = _decode_pdf_cmap_dest_bytes(pair.group(2), max_dest_bytes)
             if src_b:
                 cmap[src_b] = _decode_pdf_utf16be_bytes(dst_b)
                 widths.add(len(src_b))
@@ -758,9 +831,8 @@ def _parse_tounicode_cmap(
                 if len(cmap) >= max_entries:
                     break
                 key = (start_i + offset).to_bytes(w, "big")
-                cmap[key] = _decode_pdf_utf16be_bytes(
-                    _decode_pdf_hex_bytes(dst_list[offset])
-                )
+                dst_b = _decode_pdf_cmap_dest_bytes(dst_list[offset], max_dest_bytes)
+                cmap[key] = _decode_pdf_utf16be_bytes(dst_b)
         # Scalar range form: <start> <end> <dstStart>
         for m in re.finditer(
             rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>", text
@@ -769,7 +841,7 @@ def _parse_tounicode_cmap(
                 break
             start_b = _decode_pdf_hex_bytes(m.group(1))
             end_b = _decode_pdf_hex_bytes(m.group(2))
-            dst_b = _decode_pdf_hex_bytes(m.group(3))
+            dst_b = _decode_pdf_cmap_dest_bytes(m.group(3), max_dest_bytes)
             if not start_b or len(start_b) != len(end_b) or not dst_b:
                 continue
             start_i = int.from_bytes(start_b, "big")
@@ -796,10 +868,16 @@ def _parse_tounicode_cmap(
 
 
 def _map_bytes_with_cmap(
-    data: bytes, cmap: dict[bytes, str], widths: tuple[int, ...]
+    data: bytes,
+    cmap: dict[bytes, str],
+    widths: tuple[int, ...],
+    max_chars: int | None = None,
 ) -> str:
     """Translate raw CID bytes into Unicode text using a parsed /ToUnicode CMap."""
+    if max_chars is not None and max_chars < 0:
+        raise VaultSecurityError("PDF extracted text exceeds cumulative character cap.")
     out: list[str] = []
+    emitted = 0
     i = 0
     n = len(data)
     while i < n:
@@ -809,6 +887,11 @@ def _map_bytes_with_cmap(
                 chunk = data[i : i + w]
                 mapped = cmap.get(chunk)
                 if mapped is not None:
+                    emitted += len(mapped)
+                    if max_chars is not None and emitted > max_chars:
+                        raise VaultSecurityError(
+                            "PDF extracted text exceeds cumulative character cap."
+                        )
                     out.append(mapped)
                     i += w
                     matched = True
@@ -817,6 +900,11 @@ def _map_bytes_with_cmap(
             b = data[i]
             # Preserve printable ASCII only as a last resort; drop NUL/control bytes
             if 0x20 <= b <= 0x7E:
+                emitted += 1
+                if max_chars is not None and emitted > max_chars:
+                    raise VaultSecurityError(
+                        "PDF extracted text exceeds cumulative character cap."
+                    )
                 out.append(chr(b))
             i += 1
     return "".join(out)
@@ -848,32 +936,56 @@ def _extract_pdf_dict_section(body: bytes, key: bytes) -> bytes | None:
 def _decode_pdf_content_string(
     raw_bytes: bytes,
     active_cmap: tuple[dict[bytes, str], tuple[int, ...]] | None,
+    max_chars: int | None = None,
 ) -> tuple[str, bool]:
     """Decode one PDF string operand using the active CMap if available.
 
     Returns ``(decoded_text, saw_unmapped_binary_cid)``.
     """
+    if max_chars is not None and max_chars < 0:
+        raise VaultSecurityError("PDF extracted text exceeds cumulative character cap.")
     if not raw_bytes:
         return "", False
     if active_cmap is not None and active_cmap[0]:
-        return _map_bytes_with_cmap(raw_bytes, active_cmap[0], active_cmap[1]), False
+        return (
+            _map_bytes_with_cmap(
+                raw_bytes, active_cmap[0], active_cmap[1], max_chars=max_chars
+            ),
+            False,
+        )
     if raw_bytes.startswith(b"\xfe\xff"):
-        return raw_bytes[2:].decode("utf-16-be", errors="replace"), False
+        utf16_payload = raw_bytes[2:]
+        if max_chars is not None and len(utf16_payload) // 4 > max_chars:
+            raise VaultSecurityError(
+                "PDF extracted text exceeds cumulative character cap."
+            )
+        text = utf16_payload.decode("utf-16-be", errors="replace")
+        if max_chars is not None and len(text) > max_chars:
+            raise VaultSecurityError(
+                "PDF extracted text exceeds cumulative character cap."
+            )
+        return text, False
     if _looks_like_binary_cid_bytes(raw_bytes):
         return "", True
     text = raw_bytes.decode("utf-8", errors="replace")
+    if max_chars is not None and len(text) > max_chars:
+        raise VaultSecurityError("PDF extracted text exceeds cumulative character cap.")
     return text.replace("\r", " ").replace("\n", " ").replace("\t", " "), False
 
 
 def _tokenize_pdf_content_stream(
     content: bytes,
     font_cmaps: dict[bytes, tuple[dict[bytes, str], tuple[int, ...]]],
+    max_chars: int | None = None,
 ) -> tuple[str, bool]:
     """Linear single-pass PDF content stream text extractor with CMap, Tf, Tm/Td/T* support.
 
     Returns ``(extracted_text, saw_unmapped_binary_cid)``.
     """
+    if max_chars is not None and max_chars < 0:
+        raise VaultSecurityError("PDF extracted text exceeds cumulative character cap.")
     out_parts: list[str] = []
+    emitted_chars = 0
     operands: list[tuple[str, Any]] = []
     current_font: bytes | None = None
     in_array = False
@@ -883,23 +995,40 @@ def _tokenize_pdf_content_stream(
     last_x: float | None = None
 
     def _emit_break(new_line: bool) -> None:
+        nonlocal emitted_chars
         if not out_parts:
             return
         last = out_parts[-1]
         if new_line:
-            if not last.endswith("\n"):
-                out_parts.append("\n")
+            if last.endswith("\n"):
+                return
+            sep = "\n"
         else:
-            if not last.endswith((" ", "\n", "\t")):
-                out_parts.append(" ")
+            if last.endswith((" ", "\n", "\t")):
+                return
+            sep = " "
+        emitted_chars += 1
+        if max_chars is not None and emitted_chars > max_chars:
+            raise VaultSecurityError(
+                "PDF extracted text exceeds cumulative character cap."
+            )
+        out_parts.append(sep)
 
     def _emit_str_bytes(raw_b: bytes) -> None:
-        nonlocal saw_binary_cid
+        nonlocal saw_binary_cid, emitted_chars
         active_cmap = font_cmaps.get(current_font) if current_font is not None else None
-        piece, was_bin = _decode_pdf_content_string(raw_b, active_cmap)
+        remaining_chars = max_chars - emitted_chars if max_chars is not None else None
+        piece, was_bin = _decode_pdf_content_string(
+            raw_b, active_cmap, max_chars=remaining_chars
+        )
         if was_bin:
             saw_binary_cid = True
         if piece:
+            emitted_chars += len(piece)
+            if max_chars is not None and emitted_chars > max_chars:
+                raise VaultSecurityError(
+                    "PDF extracted text exceeds cumulative character cap."
+                )
             out_parts.append(piece)
 
     i = 0
@@ -1108,6 +1237,134 @@ def _resolve_page_font_cmaps(
     return font_cmaps, remaining_budget
 
 
+def _extract_pdf_text_structured(
+    raw_bytes: bytes,
+    max_decomp_bytes: int = MAX_PDF_TOTAL_DECOMP_BYTES,
+    max_pages: int = MAX_PDF_STREAM_COUNT,
+) -> tuple[str, list[dict[str, Any]], int] | None:
+    """Try optional structured PDF parsers (pypdf, PyPDF2, fitz/PyMuPDF, pdfplumber) within cumulative bounds."""
+    if max_decomp_bytes < 0:
+        raise VaultSecurityError(
+            "PDF decompression budget exhausted before parsing document."
+        )
+    if max_pages < 1:
+        raise VaultSecurityError("PDF stream count cap must be at least 1.")
+
+    # 1. pypdf / PyPDF2
+    for mod_name in ("pypdf", "PyPDF2"):
+        try:
+            mod = __import__(mod_name)
+            reader_cls = getattr(mod, "PdfReader", None)
+            if reader_cls is not None:
+                reader = reader_cls(io.BytesIO(raw_bytes))
+                sections: list[dict[str, Any]] = []
+                parts: list[str] = []
+                total_chars = 0
+                for idx, page in enumerate(getattr(reader, "pages", []), start=1):
+                    if idx > max_pages:
+                        raise VaultSecurityError(
+                            f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                        )
+                    p_text = (page.extract_text() or "").strip()
+                    total_chars += len(p_text)
+                    if total_chars > max_decomp_bytes:
+                        raise VaultSecurityError(
+                            f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                        )
+                    sections.append(
+                        {"title": f"Page {idx}", "page": idx, "text": p_text}
+                    )
+                    if p_text:
+                        parts.append(f"=== Page {idx} ===\n{p_text}")
+                if parts:
+                    return "\n\n".join(parts).strip(), sections, len(sections)
+        except VaultSecurityError:
+            raise
+        except Exception:
+            _log.debug(
+                "_extract_pdf_text_structured: %s unavailable or failed",
+                mod_name,
+                exc_info=True,
+            )
+
+    # 2. PyMuPDF (fitz)
+    try:
+        fitz = __import__("fitz")
+        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        try:
+            sections = []
+            parts = []
+            total_chars = 0
+            for idx, page in enumerate(doc, start=1):
+                if idx > max_pages:
+                    raise VaultSecurityError(
+                        f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                    )
+                p_text = (page.get_text("text") or "").strip()
+                total_chars += len(p_text)
+                if total_chars > max_decomp_bytes:
+                    raise VaultSecurityError(
+                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                    )
+                sections.append({"title": f"Page {idx}", "page": idx, "text": p_text})
+                if p_text:
+                    parts.append(f"=== Page {idx} ===\n{p_text}")
+            if parts:
+                joined = "\n\n".join(parts).strip()
+                if "\x00" not in joined:
+                    return joined, sections, len(sections)
+                _log.debug(
+                    "_extract_pdf_text_structured: fitz emitted NUL bytes; falling back to /ToUnicode CMap parser"
+                )
+        finally:
+            doc.close()
+    except VaultSecurityError:
+        raise
+    except Exception:
+        _log.debug(
+            "_extract_pdf_text_structured: fitz unavailable or failed",
+            exc_info=True,
+        )
+
+    # 3. pdfplumber
+    try:
+        pdfplumber = __import__("pdfplumber")
+        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+            sections = []
+            parts = []
+            total_chars = 0
+            for idx, page in enumerate(pdf.pages, start=1):
+                if idx > max_pages:
+                    raise VaultSecurityError(
+                        f"PDF page count exceeds maximum allowed limit of {max_pages}."
+                    )
+                p_text = (page.extract_text() or "").strip()
+                total_chars += len(p_text)
+                if total_chars > max_decomp_bytes:
+                    raise VaultSecurityError(
+                        f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                    )
+                sections.append({"title": f"Page {idx}", "page": idx, "text": p_text})
+                if p_text:
+                    parts.append(f"=== Page {idx} ===\n{p_text}")
+            if parts:
+                joined = "\n\n".join(parts).strip()
+                if "\x00" not in joined:
+                    return joined, sections, len(sections)
+                _log.debug(
+                    "_extract_pdf_text_structured: pdfplumber emitted NUL bytes; falling back to /ToUnicode CMap parser"
+                )
+    except VaultSecurityError:
+        raise
+    except Exception:
+        _log.debug(
+            "_extract_pdf_text_structured: pdfplumber unavailable or failed",
+            exc_info=True,
+        )
+
+    return None
+
+
 def _parse_pdf_structured(
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_PDF_TOTAL_DECOMP_BYTES,
@@ -1121,39 +1378,20 @@ def _parse_pdf_structured(
     if max_streams < 1:
         raise VaultSecurityError("PDF stream count cap must be at least 1.")
 
-    # 1. Optional pypdf if installed
-    try:
-        import pypdf  # type: ignore
-
-        reader = pypdf.PdfReader(io.BytesIO(raw_bytes))
-        sections: list[dict[str, Any]] = []
-        parts: list[str] = []
-        total_chars = 0
-        for idx, page in enumerate(reader.pages, start=1):
-            if idx > max_streams:
-                raise VaultSecurityError(
-                    f"PDF page count exceeds maximum allowed limit of {max_streams}."
-                )
-            p_text = (page.extract_text() or "").strip()
-            total_chars += len(p_text)
-            if total_chars > max_decomp_bytes:
-                raise VaultSecurityError(
-                    f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
-                )
-            sections.append({"title": f"Page {idx}", "page": idx, "text": p_text})
-            if p_text:
-                parts.append(f"=== Page {idx} ===\n{p_text}")
-        if parts:
-            return "\n\n".join(parts).strip(), sections, len(reader.pages)
-    except VaultSecurityError:
-        raise
-    except Exception:
-        pass
+    # 1. Optional structured PDF libraries (pypdf, PyPDF2, fitz, pdfplumber)
+    structured = _extract_pdf_text_structured(
+        raw_bytes,
+        max_decomp_bytes=max_decomp_bytes,
+        max_pages=max_streams,
+    )
+    if structured is not None:
+        return structured
 
     # 2. Pure-Python structured page + /ToUnicode CMap extraction (handles Canva / Identity-H PDFs)
     page_marker_count = len(re.findall(rb"/Type\s*/Page\b", raw_bytes))
     remaining_budget = max_decomp_bytes
     total_extracted_chars = 0
+    streams_seen = 0
     saw_any_binary_cid = False
 
     objs = _extract_pdf_objects(raw_bytes)
@@ -1172,7 +1410,6 @@ def _parse_pdf_structured(
             sections = []
             parts = []
             cmap_cache: dict[int, tuple[dict[bytes, str], tuple[int, ...]]] = {}
-            streams_seen = 0
             for page_num, (_oid, page_body) in enumerate(page_objs, start=1):
                 font_cmaps, remaining_budget = _resolve_page_font_cmaps(
                     page_body, objs, cmap_cache, remaining_budget, max_decomp_bytes
@@ -1204,20 +1441,24 @@ def _parse_pdf_structured(
                     decomp, remaining_budget, _ = _decompress_pdf_stream_bounded(
                         payload, remaining_budget, max_decomp_bytes
                     )
+                    join_overhead = 1 if page_chunks else 0
+                    remaining_chars = (
+                        max_decomp_bytes - total_extracted_chars - join_overhead
+                    )
                     chunk_text, was_bin = _tokenize_pdf_content_stream(
-                        decomp, font_cmaps
+                        decomp, font_cmaps, max_chars=remaining_chars
                     )
                     if was_bin:
                         saw_any_binary_cid = True
                     if chunk_text:
+                        total_extracted_chars += len(chunk_text) + join_overhead
+                        if total_extracted_chars > max_decomp_bytes:
+                            raise VaultSecurityError(
+                                f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
+                            )
                         page_chunks.append(chunk_text)
                 page_text = "\n".join(page_chunks).strip()
                 if page_text:
-                    total_extracted_chars += len(page_text)
-                    if total_extracted_chars > max_decomp_bytes:
-                        raise VaultSecurityError(
-                            f"PDF extracted text exceeds cumulative {max_decomp_bytes} character cap."
-                        )
                     sections.append(
                         {
                             "title": f"Page {page_num}",
@@ -1237,18 +1478,20 @@ def _parse_pdf_structured(
     sections = []
     parts = []
     streams = re.findall(rb"(?<!end)stream\r?\n([\s\S]*?)\r?\n?endstream", raw_bytes)
-    if len(streams) > max_streams:
+    if streams_seen + len(streams) > max_streams:
         raise VaultSecurityError(
-            f"PDF stream count ({len(streams)}) exceeds maximum allowed limit of {max_streams}."
+            f"PDF stream count ({streams_seen + len(streams)}) exceeds maximum allowed limit of {max_streams}."
         )
-    remaining_budget = max_decomp_bytes
-    total_extracted_chars = 0
 
     for s in streams:
+        streams_seen += 1
         decomp, remaining_budget, _ = _decompress_pdf_stream_bounded(
             s, remaining_budget, max_decomp_bytes
         )
-        page_text, was_bin = _tokenize_pdf_content_stream(decomp, {})
+        remaining_chars = max_decomp_bytes - total_extracted_chars
+        page_text, was_bin = _tokenize_pdf_content_stream(
+            decomp, {}, max_chars=remaining_chars
+        )
         if was_bin:
             saw_any_binary_cid = True
         if page_text:
@@ -1315,6 +1558,7 @@ def parse_document_full(
     filename: str,
     raw_bytes: bytes,
     max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES,
+    max_sheets: int | None = None,
 ) -> dict[str, Any]:
     """Parse uploaded document completely into structured sections without silent 40k/3-sheet truncation."""
     safe_name = sanitize_display_filename(filename)
@@ -1323,6 +1567,8 @@ def parse_document_full(
     sections: list[dict[str, Any]] = []
     page_count = 0
     sheet_count = 0
+    total_sheets: int | None = None
+    parsed_sheets: int | None = None
 
     if ext in (
         "txt",
@@ -1350,6 +1596,7 @@ def parse_document_full(
         "h",
         "hpp",
         "sh",
+        "bat",
         "ps1",
         "sql",
         "toml",
@@ -1361,7 +1608,7 @@ def parse_document_full(
         except UnicodeDecodeError:
             text = raw_bytes.decode("latin-1", errors="replace")
         sections = _split_markdown_or_text_sections(text, safe_name)
-    elif ext == "docx":
+    elif ext in ("docx", "doc"):
         try:
             text, sections = _parse_docx_structured(
                 raw_bytes, max_decomp_bytes=max_decomp_bytes
@@ -1375,11 +1622,14 @@ def parse_document_full(
             )
             if text.strip():
                 sections = [{"title": safe_name, "text": text.strip()}]
-    elif ext == "xlsx":
+    elif ext in ("xlsx", "xls"):
         try:
-            text, sections, sheet_count = _parse_xlsx_structured(
-                raw_bytes, max_decomp_bytes=max_decomp_bytes
+            text, sections, sheet_count, parsed_sheets = _parse_xlsx_structured(
+                raw_bytes,
+                max_decomp_bytes=max_decomp_bytes,
+                max_sheets=max_sheets,
             )
+            total_sheets = sheet_count
         except Exception:
             runs = re.findall(rb"[\x20-\x7E\r\n]{4,}", raw_bytes)
             text = "\n".join(
@@ -1391,7 +1641,9 @@ def parse_document_full(
                 sections = [{"title": safe_name, "text": text.strip()}]
     elif ext == "pdf":
         text, sections, page_count = _parse_pdf_structured(
-            raw_bytes, max_decomp_bytes=max_decomp_bytes
+            raw_bytes,
+            max_decomp_bytes=max_decomp_bytes,
+            max_streams=MAX_PDF_STREAM_COUNT,
         )
     else:
         try:
@@ -1410,6 +1662,8 @@ def parse_document_full(
         "sections": sections,
         "page_count": page_count,
         "sheet_count": sheet_count,
+        "total_sheets": total_sheets,
+        "parsed_sheets": parsed_sheets,
         "char_count": len(clean_text),
         "token_estimate": estimate_tokens(clean_text, is_image=False),
     }
@@ -1645,14 +1899,33 @@ def _generate_image_thumbnail(raw_bytes: bytes, ext: str) -> tuple[bytes, str]:
         return raw_bytes, EXT_TO_MIME.get(ext, "image/png")
 
 
+DEFAULT_EPHEMERAL_ATTACHMENT_TTL_SECONDS = 7200.0
+
+
+def _is_ephemeral_policy_active(session_id: str | None = None) -> bool:
+    ep = _get_ephemeral_policy()
+    if ep is None:
+        return False
+    return bool(ep.is_ephemeral_active(session_id))
+
+
+def _register_ephemeral_policy_session(session_id: str) -> None:
+    ep = _get_ephemeral_policy()
+    if ep is not None and session_id:
+        ep.register_ephemeral_session(session_id)
+
+
 class AttachmentVault:
-    """Manages persistent local attachment storage under ``~/.pai/attachments/<session_id>/<attachment_id>``."""
+    """Manages persistent local attachment storage under ``~/.pai/attachments/<session_id>/<attachment_id>``
+    and memory-only attachment storage for ephemeral sessions.
+    """
 
     def __init__(
         self,
         root_dir: Path | None = None,
         max_file_bytes: int = MAX_ATTACHMENT_FILE_BYTES,
         max_session_bytes: int = MAX_SESSION_VAULT_BYTES,
+        ephemeral_ttl_seconds: float | None = None,
     ) -> None:
         if root_dir is not None:
             self.root_dir = Path(root_dir)
@@ -1663,6 +1936,126 @@ class AttachmentVault:
             )
         self.max_file_bytes = int(max_file_bytes)
         self.max_session_bytes = int(max_session_bytes)
+        self._mem_lock = threading.RLock()
+        self._mem_sessions: dict[str, dict[str, dict[str, Any]]] = {}
+        self._mem_session_timestamps: dict[str, float] = {}
+        ep = _get_ephemeral_policy()
+        self._ephemeral_ttl_seconds: float = (
+            float(ephemeral_ttl_seconds)
+            if ephemeral_ttl_seconds is not None and ephemeral_ttl_seconds > 0
+            else (
+                ep.get_ephemeral_registry().ttl_seconds
+                if ep is not None
+                else DEFAULT_EPHEMERAL_ATTACHMENT_TTL_SECONDS
+            )
+        )
+        if ep is not None:
+            ep.register_expire_callback(self.clear_ephemeral_session, weak=True)
+
+    def purge_expired_ephemeral_sessions(self, now: float | None = None) -> list[str]:
+        """Drop memory-only ephemeral session attachments whose TTL has elapsed."""
+        ts_now = time.monotonic() if now is None else float(now)
+        expired: list[str] = []
+        with self._mem_lock:
+            ttl = self._ephemeral_ttl_seconds
+            for sid, last_seen in list(self._mem_session_timestamps.items()):
+                if (ts_now - last_seen) > ttl:
+                    self._mem_session_timestamps.pop(sid, None)
+                    self._mem_sessions.pop(sid, None)
+                    expired.append(sid)
+        return expired
+
+    def clear_ephemeral_session(self, session_id: str) -> int:
+        """Remove all memory-only ephemeral attachments for ``session_id``."""
+        try:
+            clean_sid = sanitize_session_id(session_id)
+        except VaultSecurityError:
+            return 0
+        with self._mem_lock:
+            removed_map = self._mem_sessions.pop(clean_sid, None)
+            self._mem_session_timestamps.pop(clean_sid, None)
+            return len(removed_map) if removed_map else 0
+
+    def has_ephemeral_attachments(self, session_id: str) -> bool:
+        """Return True if ``session_id`` currently holds memory-only attachments."""
+        try:
+            clean_sid = sanitize_session_id(session_id)
+        except VaultSecurityError:
+            return False
+        self.purge_expired_ephemeral_sessions()
+        with self._mem_lock:
+            return bool(self._mem_sessions.get(clean_sid))
+
+    def _get_mem_entry(
+        self, session_id: str, attachment_id: str
+    ) -> dict[str, Any] | None:
+        clean_sid = sanitize_session_id(session_id)
+        clean_aid = validate_attachment_id(attachment_id)
+        self.purge_expired_ephemeral_sessions()
+        with self._mem_lock:
+            ses_map = self._mem_sessions.get(clean_sid)
+            if not ses_map:
+                return None
+            entry = ses_map.get(clean_aid)
+            if entry is not None:
+                self._mem_session_timestamps[clean_sid] = time.monotonic()
+            return entry
+
+    def promote_ephemeral_attachments(self, session_id: str) -> int:
+        """Persist all active memory-only attachments for ``session_id`` to disk and clear RAM."""
+        clean_sid = sanitize_session_id(session_id)
+        self.purge_expired_ephemeral_sessions()
+        with self._mem_lock:
+            ses_map = self._mem_sessions.get(clean_sid)
+            if not ses_map:
+                return 0
+            entries_snapshot = list(ses_map.items())
+
+        promoted = 0
+        written_dirs: list[Path] = []
+        try:
+            for att_id, entry in entries_snapshot:
+                att_dir = self._safe_attachment_dir(clean_sid, att_id, create=True)
+                written_dirs.append(att_dir)
+                meta = dict(entry["meta"])
+                orig_filename = str(
+                    meta.get("original_file") or f"original.{meta.get('ext', 'bin')}"
+                )
+                (att_dir / orig_filename).write_bytes(entry["raw_bytes"])
+                if meta.get("type") == "image":
+                    thumb_filename = str(meta.get("thumb_file") or "")
+                    thumb_bytes = entry.get("thumb_bytes")
+                    if thumb_filename and isinstance(thumb_bytes, (bytes, bytearray)):
+                        (att_dir / thumb_filename).write_bytes(bytes(thumb_bytes))
+                else:
+                    full_text = str(entry.get("parsed_text") or "")
+                    (att_dir / "parsed.txt").write_text(full_text, encoding="utf-8")
+                    chunks = entry.get("chunks") or []
+                    sections_count = int(entry.get("sections_count") or 0)
+                    (att_dir / "chunks.json").write_text(
+                        json.dumps(
+                            {"sections_count": sections_count, "chunks": chunks},
+                            ensure_ascii=False,
+                        ),
+                        encoding="utf-8",
+                    )
+                meta["ephemeral"] = False
+                meta["storage"] = "disk"
+                meta["vault_saved"] = True
+                (att_dir / "meta.json").write_text(
+                    json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
+                )
+                promoted += 1
+        except Exception:
+            for d in written_dirs:
+                if not _is_symlink_or_reparse(d):
+                    shutil.rmtree(d, ignore_errors=True)
+            raise
+
+        with self._mem_lock:
+            self._mem_sessions.pop(clean_sid, None)
+            self._mem_session_timestamps.pop(clean_sid, None)
+        return promoted
 
     def _ensure_root(self) -> Path:
         self.root_dir.mkdir(parents=True, exist_ok=True)
@@ -1738,10 +2131,18 @@ class AttachmentVault:
         return resolved
 
     def get_session_usage_bytes(self, session_id: str) -> int:
-        ses_dir = self._safe_session_dir(session_id, create=False)
-        if not ses_dir.is_dir():
-            return 0
+        clean_sid = sanitize_session_id(session_id)
+        self.purge_expired_ephemeral_sessions()
         total = 0
+        with self._mem_lock:
+            ses_map = self._mem_sessions.get(clean_sid)
+            if ses_map:
+                total += sum(int(e.get("byte_size") or 0) for e in ses_map.values())
+        if not self.root_dir.exists():
+            return total
+        ses_dir = self._safe_session_dir(clean_sid, create=False)
+        if not ses_dir.is_dir():
+            return total
         for dirpath, dirnames, filenames in os.walk(ses_dir, followlinks=False):
             cur = Path(dirpath)
             dirnames[:] = [d for d in dirnames if not _is_symlink_or_reparse(cur / d)]
@@ -1766,8 +2167,9 @@ class AttachmentVault:
         declared_mime: str | None = None,
         context_window: int = 16384,
         source: str = "picker",
+        ephemeral: bool = False,
     ) -> dict[str, Any]:
-        """Validate, parse/thumbnail, and persist an uploaded attachment to the local vault."""
+        """Validate, parse/thumbnail, and store an uploaded attachment (disk or memory-only if ephemeral)."""
         if not isinstance(raw_bytes, (bytes, bytearray)):
             raise VaultSecurityError("Attachment payload must be bytes.")
         raw_bytes = bytes(raw_bytes)
@@ -1779,6 +2181,16 @@ class AttachmentVault:
             )
 
         clean_sid = sanitize_session_id(session_id)
+        use_memory = (
+            bool(ephemeral)
+            or _is_ephemeral_policy_active(session_id)
+            or _is_ephemeral_policy_active(clean_sid)
+        )
+        if use_memory:
+            _register_ephemeral_policy_session(session_id)
+            if clean_sid != session_id:
+                _register_ephemeral_policy_session(clean_sid)
+
         current_usage = self.get_session_usage_bytes(clean_sid)
         if current_usage + len(raw_bytes) > self.max_session_bytes:
             raise VaultSecurityError(
@@ -1791,24 +2203,118 @@ class AttachmentVault:
             safe_name, raw_bytes, declared_mime=declared_mime
         )
         attachment_id = uuid.uuid4().hex
-        att_dir = self._safe_attachment_dir(clean_sid, attachment_id, create=True)
-
         is_image = ext in IMAGE_EXTENSIONS
         orig_filename = f"original.{ext}"
+        eff_ctx = max(2048, int(context_window or 16384))
+        thumb_mime = ""
+        thumb_filename = ""
+        thumb_bytes_mem: bytes | None = None
+        full_text_mem = ""
+        chunks_mem: list[dict[str, Any]] = []
+        sections_count_mem = 0
+        page_count = 0
+        sheet_count = 0
+        char_count = 0
+        chunk_count = 0
+        preview_text = ""
+        token_est = 0
+        exceeds_window = False
+        recommended_fit_mode = "inline"
+
+        if use_memory:
+            if is_image:
+                thumb_bytes_mem, thumb_mime = _generate_image_thumbnail(raw_bytes, ext)
+                thumb_ext = "png" if thumb_mime == "image/png" else ext
+                thumb_filename = f"thumb.{thumb_ext}"
+                token_est = estimate_tokens("", is_image=True, byte_size=len(raw_bytes))
+                char_count = len(raw_bytes)
+                preview_text = f"[Attached Image: {safe_name} - {round(len(raw_bytes) / 1024, 1)} KB]"
+                recommended_fit_mode = "inline"
+                exceeds_window = False
+                mem_byte_size = len(raw_bytes) + len(thumb_bytes_mem)
+            else:
+                parsed = parse_document_full(safe_name, raw_bytes)
+                full_text_mem = parsed["text"]
+                sections = parsed["sections"]
+                sections_count_mem = len(sections)
+                page_count = int(parsed.get("page_count") or 0)
+                sheet_count = int(parsed.get("sheet_count") or 0)
+                char_count = int(parsed.get("char_count") or len(full_text_mem))
+                token_est = int(
+                    parsed.get("token_estimate") or estimate_tokens(full_text_mem)
+                )
+                preview_text = full_text_mem[:240] + (
+                    "..." if len(full_text_mem) > 240 else ""
+                )
+                chunks_mem = build_document_chunks(
+                    sections, fallback_text=full_text_mem
+                )
+                chunk_count = len(chunks_mem)
+                chunk_threshold = max(2048, int(eff_ctx * 0.5))
+                exceeds_window = token_est > eff_ctx
+                if token_est > chunk_threshold or exceeds_window or sheet_count >= 10:
+                    recommended_fit_mode = "auto_chunk"
+                else:
+                    recommended_fit_mode = "inline"
+                mem_byte_size = len(raw_bytes) + len(full_text_mem.encode("utf-8"))
+
+            meta: dict[str, Any] = {
+                "attachment_id": attachment_id,
+                "session_id": clean_sid,
+                "filename": safe_name,
+                "type": "image" if is_image else ext,
+                "ext": ext,
+                "mime_type": verified_mime,
+                "size": len(raw_bytes),
+                "char_count": char_count,
+                "token_estimate": token_est,
+                "page_count": page_count,
+                "sheet_count": sheet_count,
+                "chunk_count": chunk_count,
+                "fit_mode": recommended_fit_mode,
+                "recommended_fit_mode": recommended_fit_mode,
+                "exceeds_window": exceeds_window,
+                "context_window": eff_ctx,
+                "source": str(source or "picker"),
+                "original_file": orig_filename,
+                "thumb_file": thumb_filename,
+                "thumb_mime": thumb_mime,
+                "preview": preview_text,
+                "created_at": time.time(),
+                "thumbnail_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/thumbnail"
+                if is_image
+                else "",
+                "preview_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/preview",
+                "vault_saved": False,
+                "ephemeral": True,
+                "storage": "memory",
+            }
+            with self._mem_lock:
+                # Re-check session quota under lock to guard concurrent uploads
+                cur_mem = sum(
+                    int(e.get("byte_size") or 0)
+                    for e in self._mem_sessions.get(clean_sid, {}).values()
+                )
+                if cur_mem + len(raw_bytes) > self.max_session_bytes:
+                    raise VaultSecurityError(
+                        f"Session attachment vault quota ({self.max_session_bytes // (1024 * 1024)} MB) exceeded. "
+                        "Remove unused attachments or clear old sessions."
+                    )
+                self._mem_sessions.setdefault(clean_sid, {})[attachment_id] = {
+                    "meta": meta,
+                    "raw_bytes": raw_bytes,
+                    "thumb_bytes": thumb_bytes_mem,
+                    "parsed_text": full_text_mem,
+                    "chunks": chunks_mem,
+                    "sections_count": sections_count_mem,
+                    "byte_size": mem_byte_size,
+                }
+                self._mem_session_timestamps[clean_sid] = time.monotonic()
+            return dict(meta)
+
+        att_dir = self._safe_attachment_dir(clean_sid, attachment_id, create=True)
         try:
             (att_dir / orig_filename).write_bytes(raw_bytes)
-
-            eff_ctx = max(2048, int(context_window or 16384))
-            thumb_mime = ""
-            thumb_filename = ""
-            page_count = 0
-            sheet_count = 0
-            char_count = 0
-            chunk_count = 0
-            preview_text = ""
-            token_est = 0
-            exceeds_window = False
-            recommended_fit_mode = "inline"
 
             if is_image:
                 thumb_bytes, thumb_mime = _generate_image_thumbnail(raw_bytes, ext)
@@ -1851,7 +2357,7 @@ class AttachmentVault:
                 else:
                     recommended_fit_mode = "inline"
 
-            meta: dict[str, Any] = {
+            meta = {
                 "attachment_id": attachment_id,
                 "session_id": clean_sid,
                 "filename": safe_name,
@@ -1879,6 +2385,8 @@ class AttachmentVault:
                 else "",
                 "preview_url": f"/api/chat/attachments/{clean_sid}/{attachment_id}/preview",
                 "vault_saved": True,
+                "ephemeral": False,
+                "storage": "disk",
             }
             (att_dir / "meta.json").write_text(
                 json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8"
@@ -1892,6 +2400,14 @@ class AttachmentVault:
     def get_metadata(
         self, session_id: str, attachment_id: str
     ) -> dict[str, Any] | None:
+        try:
+            mem_entry = self._get_mem_entry(session_id, attachment_id)
+        except VaultSecurityError:
+            return None
+        if mem_entry is not None:
+            return dict(mem_entry["meta"])
+        if not self.root_dir.exists():
+            return None
         try:
             att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         except VaultSecurityError:
@@ -1908,6 +2424,16 @@ class AttachmentVault:
         self, session_id: str, attachment_id: str
     ) -> tuple[str, str] | None:
         """Load full-resolution image bytes from vault as ``(base64_ascii, mime_type)``."""
+        try:
+            mem_entry = self._get_mem_entry(session_id, attachment_id)
+        except VaultSecurityError:
+            return None
+        if mem_entry is not None:
+            meta = mem_entry["meta"]
+            if meta.get("type") != "image":
+                return None
+            b64 = base64.b64encode(mem_entry["raw_bytes"]).decode("ascii")
+            return b64, str(meta.get("mime_type") or "image/png")
         meta = self.get_metadata(session_id, attachment_id)
         if not meta or meta.get("type") != "image":
             return None
@@ -1923,6 +2449,29 @@ class AttachmentVault:
         self, session_id: str, attachment_id: str
     ) -> tuple[bytes, str] | None:
         """Load cached raster image thumbnail bytes and MIME type for authenticated loopback serving."""
+        try:
+            mem_entry = self._get_mem_entry(session_id, attachment_id)
+        except VaultSecurityError:
+            return None
+        if mem_entry is not None:
+            meta = mem_entry["meta"]
+            if meta.get("type") != "image":
+                return None
+            data = mem_entry.get("thumb_bytes") or mem_entry.get("raw_bytes")
+            if not isinstance(data, (bytes, bytearray)):
+                return None
+            raw_mime = (
+                meta.get("thumb_mime") or meta.get("mime_type") or ""
+                if mem_entry.get("thumb_bytes")
+                else (meta.get("mime_type") or "")
+            )
+            mime = str(raw_mime).strip().lower()
+            if "\r" in mime or "\n" in mime or mime not in SAFE_THUMBNAIL_MIME_TYPES:
+                return None
+            data_bytes = bytes(data)
+            if not _is_valid_raster_image_bytes(data_bytes, mime):
+                return None
+            return data_bytes, mime
         meta = self.get_metadata(session_id, attachment_id)
         if not meta or meta.get("type") != "image":
             return None
@@ -1951,6 +2500,14 @@ class AttachmentVault:
 
     def load_document_text(self, session_id: str, attachment_id: str) -> str | None:
         """Load full parsed document text from vault."""
+        mem_entry = self._get_mem_entry(session_id, attachment_id)
+        if mem_entry is not None:
+            meta = mem_entry["meta"]
+            if meta.get("type") == "image":
+                return None
+            return str(mem_entry.get("parsed_text") or "")
+        if not self.root_dir.exists():
+            return None
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         parsed_path = self._safe_attachment_file(att_dir, "parsed.txt")
         if parsed_path is None:
@@ -1966,6 +2523,19 @@ class AttachmentVault:
         top_k: int = 8,
     ) -> list[dict[str, Any]]:
         """Retrieve top-k relevant document chunks locally for query-time context injection."""
+        mem_entry = self._get_mem_entry(session_id, attachment_id)
+        if mem_entry is not None:
+            chunks = mem_entry.get("chunks") or []
+            if not chunks:
+                text = str(mem_entry.get("parsed_text") or "")
+                if not text:
+                    return []
+                chunks = build_document_chunks([], fallback_text=text)
+            return score_and_select_chunks(
+                chunks, query=query, token_budget=token_budget, top_k=top_k
+            )
+        if not self.root_dir.exists():
+            return []
         att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
         chunks_path = self._safe_attachment_file(att_dir, "chunks.json")
         if chunks_path is None:
@@ -1984,10 +2554,26 @@ class AttachmentVault:
         )
 
     def delete_attachment(self, session_id: str, attachment_id: str) -> bool:
+        deleted_mem = False
         try:
-            att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
+            clean_sid = sanitize_session_id(session_id)
+            clean_aid = validate_attachment_id(attachment_id)
         except VaultSecurityError:
             return False
+        with self._mem_lock:
+            ses_map = self._mem_sessions.get(clean_sid)
+            if ses_map and clean_aid in ses_map:
+                del ses_map[clean_aid]
+                deleted_mem = True
+                if not ses_map:
+                    self._mem_sessions.pop(clean_sid, None)
+                    self._mem_session_timestamps.pop(clean_sid, None)
+        if not self.root_dir.exists():
+            return deleted_mem
+        try:
+            att_dir = self._safe_attachment_dir(clean_sid, clean_aid, create=False)
+        except VaultSecurityError:
+            return deleted_mem
         if att_dir.is_dir():
             shutil.rmtree(att_dir, ignore_errors=True)
             # Clean empty parent session dir
@@ -1998,23 +2584,25 @@ class AttachmentVault:
             except OSError:
                 pass
             return True
-        return False
+        return deleted_mem
 
     def delete_session(self, session_id: str) -> int:
-        """Delete all vault attachments for a given session. Returns count of removed attachment dirs."""
+        """Delete all vault attachments for a given session. Returns count of removed attachments."""
+        mem_removed = self.clear_ephemeral_session(session_id)
+        if not self.root_dir.exists():
+            return mem_removed
         try:
             ses_dir = self._safe_session_dir(session_id, create=False)
         except VaultSecurityError:
-            return 0
+            return mem_removed
         if not ses_dir.is_dir():
-            return 0
+            return mem_removed
         count = sum(1 for p in ses_dir.iterdir() if p.is_dir())
         shutil.rmtree(ses_dir, ignore_errors=True)
-        return count
+        return mem_removed + count
 
     def clear_all_sessions(self, keep_session_ids: list[str] | None = None) -> int:
-        """Remove all attachment session directories (or all except ``keep_session_ids``)."""
-        root_resolved = self._ensure_root()
+        """Remove all attachment session directories and memory sessions (except ``keep_session_ids``)."""
         keep_set = set()
         if keep_session_ids:
             for sid in keep_session_ids:
@@ -2023,6 +2611,16 @@ class AttachmentVault:
                 except VaultSecurityError:
                     continue
         removed = 0
+        with self._mem_lock:
+            for sid in list(self._mem_sessions.keys()):
+                if sid in keep_set:
+                    continue
+                self._mem_sessions.pop(sid, None)
+                self._mem_session_timestamps.pop(sid, None)
+                removed += 1
+        if not self.root_dir.exists():
+            return removed
+        root_resolved = self._ensure_root()
         for child in list(root_resolved.iterdir()):
             if _is_symlink_or_reparse(child) or not child.is_dir():
                 continue

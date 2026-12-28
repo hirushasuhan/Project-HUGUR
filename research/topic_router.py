@@ -13,7 +13,7 @@ Also guards `get_project_codebase_context()` and project-scoped skills via
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -396,6 +396,7 @@ def should_attach_workspace(
     has_project: bool = False,
     graph_symbols: Sequence[str] | None = None,
     branch_uses_workspace: bool = False,
+    symbol_matcher: Callable[[Iterable[str]], bool] | None = None,
 ) -> bool:
     """Decides whether mounted IDE workspace files belong in this turn's prompt."""
     if not has_project:
@@ -409,7 +410,11 @@ def should_attach_workspace(
         return True
 
     # 2. Exact symbol match against WorkspaceGraph / project symbol index
-    if graph_symbols:
+    if symbol_matcher is not None:
+        q_tokens = _tokenize_topic_terms(q)
+        if q_tokens and symbol_matcher(q_tokens):
+            return True
+    elif graph_symbols:
         q_tokens = set(_tokenize_topic_terms(q))
         sym_low = {
             str(s).strip().lower() for s in graph_symbols if len(str(s).strip()) >= 3
@@ -610,6 +615,7 @@ class SemanticTopicRouter:
         history: Sequence[dict[str, str]] | None = None,
         has_project: bool = False,
         graph_symbols: Sequence[str] | None = None,
+        symbol_matcher: Callable[[Iterable[str]], bool] | None = None,
     ) -> TopicRoutingDecision:
         """Builds a validated TopicRoutingDecision for explicit parent_turn_id / topic_id continuations."""
         clean_q = (query or "").strip()
@@ -640,6 +646,7 @@ class SemanticTopicRouter:
             branch_uses_workspace=bool(target_branch.uses_workspace)
             if target_branch
             else False,
+            symbol_matcher=symbol_matcher,
         )
         return TopicRoutingDecision(
             decision="same_topic",
@@ -666,6 +673,7 @@ class SemanticTopicRouter:
         legacy_history: Sequence[dict[str, Any]] | None = None,
         has_project: bool = False,
         graph_symbols: Sequence[str] | None = None,
+        symbol_matcher: Callable[[Iterable[str]], bool] | None = None,
     ) -> tuple[TopicRoutingDecision, ConversationDAG]:
         clean_q = (query or "").strip()
         if dag is not None:
@@ -687,6 +695,7 @@ class SemanticTopicRouter:
                 has_project=has_project,
                 graph_symbols=graph_symbols,
                 branch_uses_workspace=(dom == "software_dev"),
+                symbol_matcher=symbol_matcher,
             )
             branch = _safe_spawn_branch(
                 working_dag,
@@ -780,6 +789,7 @@ class SemanticTopicRouter:
                 has_project=has_project,
                 graph_symbols=graph_symbols,
                 branch_uses_workspace=best_dormant.uses_workspace,
+                symbol_matcher=symbol_matcher,
             )
             return (
                 TopicRoutingDecision(
@@ -822,6 +832,7 @@ class SemanticTopicRouter:
                 has_project=has_project,
                 graph_symbols=graph_symbols,
                 branch_uses_workspace=active.uses_workspace,
+                symbol_matcher=symbol_matcher,
             )
             return (
                 TopicRoutingDecision(
@@ -853,6 +864,7 @@ class SemanticTopicRouter:
                 has_project=has_project,
                 graph_symbols=graph_symbols,
                 branch_uses_workspace=active.uses_workspace,
+                symbol_matcher=symbol_matcher,
             )
             aligned_q = (
                 coref_active.resolved_search_query
@@ -892,6 +904,7 @@ class SemanticTopicRouter:
                 has_project=has_project,
                 graph_symbols=graph_symbols,
                 branch_uses_workspace=False,
+                symbol_matcher=symbol_matcher,
             )
             side_branch = _safe_spawn_branch(
                 working_dag,
@@ -935,6 +948,7 @@ class SemanticTopicRouter:
             has_project=has_project,
             graph_symbols=graph_symbols,
             branch_uses_workspace=active.uses_workspace,
+            symbol_matcher=symbol_matcher,
         )
         anchor = (
             f'<prior_topic_anchor label="{active.label}">'

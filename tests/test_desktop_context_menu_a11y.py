@@ -205,11 +205,13 @@ class TestDesktopContextMenuStatic(unittest.TestCase):
         self.assertEqual(self.inspector.menu_attrs.get("role"), "menu")
         self.assertEqual(self.inspector.menu_attrs.get("aria-label"), "Context menu")
 
-        self.assertEqual(len(self.inspector.items), 5)
+        self.assertEqual(len(self.inspector.items), 7)
         expected_shortcuts = {
             "ctx-copy": "Control+C",
             "ctx-cut": "Control+X",
             "ctx-paste": "Control+V",
+            "ctx-quote-chat": None,
+            "ctx-explain-selection": None,
             "ctx-web-search": None,
             "ctx-select-all": "Control+A",
         }
@@ -237,7 +239,7 @@ class TestDesktopContextMenuStatic(unittest.TestCase):
         for divider in self.inspector.dividers:
             self.assertEqual(divider.get("role"), "separator")
 
-        self.assertEqual(len(self.inspector.icons), 5)
+        self.assertEqual(len(self.inspector.icons), 7)
         for icon in self.inspector.icons:
             self.assertEqual(icon.get("aria-hidden"), "true")
 
@@ -486,12 +488,19 @@ class TestDesktopContextMenuBehavior(unittest.TestCase):
             }"""
         )
         ro_sequence = [snapshot_active()["activeId"]]
-        for _ in range(3):
+        for _ in range(5):
             self.page.keyboard.press("ArrowDown")
             ro_sequence.append(snapshot_active()["activeId"])
         self.assertEqual(
             ro_sequence,
-            ["ctx-copy", "ctx-web-search", "ctx-select-all", "ctx-copy"],
+            [
+                "ctx-copy",
+                "ctx-quote-chat",
+                "ctx-explain-selection",
+                "ctx-web-search",
+                "ctx-select-all",
+                "ctx-copy",
+            ],
         )
 
     def test_escape_restores_focus_stops_propagation_and_handles_dismissal_modes(
@@ -845,6 +854,122 @@ class TestDesktopContextMenuBehavior(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             assert_context_menu_keyboard_contract(unprotected_zero_coords)
+
+    def test_context_menu_quote_and_explain_preserve_existing_draft(self) -> None:
+        result = self.page.evaluate(
+            """() => {
+                const input = document.getElementById('chat-input');
+                input.value = 'How does this affect latency?';
+                const msg = document.createElement('div');
+                msg.className = 'message assistant';
+                msg.setAttribute('data-ctx-test-fixture', '1');
+                msg.style.position = 'fixed';
+                msg.style.left = '200px';
+                msg.style.top = '200px';
+                const body = document.createElement('div');
+                body.className = 'msg-body';
+                const p = document.createElement('p');
+                p.style.whiteSpace = 'pre-wrap';
+                p.textContent = 'Line one\\nLine two';
+                body.appendChild(p);
+                msg.appendChild(body);
+                document.body.appendChild(msg);
+                const range = document.createRange();
+                range.selectNodeContents(p);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                p.dispatchEvent(new MouseEvent('contextmenu', {
+                    bubbles: true,
+                    cancelable: true,
+                    clientX: 220,
+                    clientY: 220,
+                }));
+                document.getElementById('ctx-quote-chat').click();
+                const afterQuote = input.value;
+                const activeAfterQuote = document.activeElement ? document.activeElement.id : null;
+
+                // Now test Explain Selection with empty draft
+                input.value = '';
+                const range2 = document.createRange();
+                range2.selectNodeContents(p);
+                sel.removeAllRanges();
+                sel.addRange(range2);
+                p.dispatchEvent(new MouseEvent('contextmenu', {
+                    bubbles: true,
+                    cancelable: true,
+                    clientX: 220,
+                    clientY: 220,
+                }));
+                document.getElementById('ctx-explain-selection').click();
+                return {
+                    afterQuote,
+                    activeAfterQuote,
+                    afterExplain: input.value,
+                    activeAfterExplain: document.activeElement ? document.activeElement.id : null,
+                };
+            }"""
+        )
+        self.assertIn("> Line one", result["afterQuote"])
+        self.assertIn("> Line two", result["afterQuote"])
+        self.assertIn("How does this affect latency?", result["afterQuote"])
+        self.assertEqual(result["activeAfterQuote"], "chat-input")
+        self.assertIn("> Line one", result["afterExplain"])
+        self.assertIn("Explain this in detail.", result["afterExplain"])
+        self.assertEqual(result["activeAfterExplain"], "chat-input")
+
+    def test_selection_popover_keyboard_dismissal_and_viewport_bounds(self) -> None:
+        state = self.page.evaluate(
+            """() => {
+                const msg = document.createElement('div');
+                msg.className = 'message assistant';
+                msg.setAttribute('data-ctx-test-fixture', '1');
+                msg.style.position = 'fixed';
+                msg.style.left = '240px';
+                msg.style.top = '220px';
+                const body = document.createElement('div');
+                body.className = 'msg-body';
+                const p = document.createElement('p');
+                p.textContent = 'KV cache quantization reduces memory bandwidth';
+                body.appendChild(p);
+                msg.appendChild(body);
+                document.body.appendChild(msg);
+
+                const range = document.createRange();
+                range.selectNodeContents(p);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }));
+
+                const pop = document.getElementById('msg-selection-popover');
+                const visible = !pop.classList.contains('hidden');
+                const left = parseFloat(pop.style.left || '0');
+                const top = parseFloat(pop.style.top || '0');
+                const width = pop.offsetWidth || 0;
+                const height = pop.offsetHeight || 0;
+
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                const hiddenAfterEsc = pop.classList.contains('hidden');
+
+                return {
+                    visible,
+                    left,
+                    top,
+                    width,
+                    height,
+                    innerWidth: window.innerWidth,
+                    innerHeight: window.innerHeight,
+                    hiddenAfterEsc,
+                };
+            }"""
+        )
+        self.assertTrue(state["visible"])
+        self.assertGreaterEqual(state["left"], 8.0)
+        self.assertGreaterEqual(state["top"], 8.0)
+        self.assertLessEqual(state["left"] + state["width"], state["innerWidth"] - 7.0)
+        self.assertLessEqual(state["top"] + state["height"], state["innerHeight"] - 7.0)
+        self.assertTrue(state["hiddenAfterEsc"])
 
 
 if __name__ == "__main__":

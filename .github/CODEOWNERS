@@ -20,6 +20,15 @@
 /tools/check_pins.py @hirushasuhan
 /tools/check_n_plus_1.py @hirushasuhan
 /tools/ci_gate_runner.py @hirushasuhan
+/tools/detect_desktop_ci_changes.py @hirushasuhan
+/tools/check_ruleset_drift.py @hirushasuhan
+/tools/apply_ruleset.py @hirushasuhan
+/tools/check_subprocess_win32.py @hirushasuhan
+/tools/check_release_version.py @hirushasuhan
+/tools/playwright_test_helper.py @hirushasuhan
+/tools/windows_parity_run.py @hirushasuhan
+/pyproject.toml @hirushasuhan
+/.stylelintrc.json @hirushasuhan
 
 # --- Domain 1: Win32 & Linux Sandboxing and Execution Guards ---
 /research/sandbox.py @hirushasuhan
@@ -44,6 +53,7 @@
 /desktop/apply_pending_update.py @hirushasuhan
 /packaging/ @hirushasuhan
 /tools/package_release.py @hirushasuhan
+/tools/release_manifest.py @hirushasuhan
 /tools/verify_release_archive.py @hirushasuhan
 /tools/sign_catalog.py @hirushasuhan
 /tools/update_installed_desktop_pai.py @hirushasuhan
