@@ -11011,11 +11011,6 @@ function initChatHistory() {
         }
       }
     });
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "hidden" || document.hidden) {
-        if (typeof flushChatDrafts === "function") flushChatDrafts();
-      }
-    });
   }
 
   function setChatHistoryCollapsed(collapsed, options = {}) {
@@ -52749,6 +52744,11 @@ function buildChatSubmitPayload(options = {}) {
     top_p: activeInfParams.top_p,
     max_tokens: activeInfParams.max_tokens,
     num_ctx: activeInfParams.num_ctx,
+    repeat_penalty: activeInfParams.repeat_penalty,
+    min_p: activeInfParams.min_p,
+    top_k: activeInfParams.top_k,
+    seed: activeInfParams.seed,
+    stop: activeInfParams.stop,
     custom_system_prompt: activeInfParams.custom_system_prompt,
     response_format: activeInfParams.response_format ?? null,
     collection_ids: resolvedCollectionIds,

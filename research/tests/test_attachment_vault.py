@@ -900,7 +900,7 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
             self.assertLessEqual(peak, 2 * MAX_PDF_TOTAL_DECOMP_BYTES)
 
             with patch.object(
-                bridge_server, "_extract_pdf_text_structured", return_value=None
+                attachment_vault, "_extract_pdf_text_structured", return_value=None
             ):
                 tracemalloc.start()
                 try:

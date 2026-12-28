@@ -1310,7 +1310,12 @@ def _extract_pdf_text_structured(
                 if p_text:
                     parts.append(f"=== Page {idx} ===\n{p_text}")
             if parts:
-                return "\n\n".join(parts).strip(), sections, len(sections)
+                joined = "\n\n".join(parts).strip()
+                if "\x00" not in joined:
+                    return joined, sections, len(sections)
+                _log.debug(
+                    "_extract_pdf_text_structured: fitz emitted NUL bytes; falling back to /ToUnicode CMap parser"
+                )
         finally:
             doc.close()
     except VaultSecurityError:
@@ -1343,7 +1348,12 @@ def _extract_pdf_text_structured(
                 if p_text:
                     parts.append(f"=== Page {idx} ===\n{p_text}")
             if parts:
-                return "\n\n".join(parts).strip(), sections, len(sections)
+                joined = "\n\n".join(parts).strip()
+                if "\x00" not in joined:
+                    return joined, sections, len(sections)
+                _log.debug(
+                    "_extract_pdf_text_structured: pdfplumber emitted NUL bytes; falling back to /ToUnicode CMap parser"
+                )
     except VaultSecurityError:
         raise
     except Exception:

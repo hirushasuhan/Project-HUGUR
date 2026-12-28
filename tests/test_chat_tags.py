@@ -584,11 +584,19 @@ class TestChatTagsBrowserE2E(unittest.TestCase):
                     '#chat-history-tag-filter-bar .chat-tag-filter-chip[data-tag-filter="__all__"]'
                 ).click()
                 page.fill("#chat-history-search", "tag:ollama")
+                page.wait_for_function(
+                    "() => document.querySelectorAll('.chat-history-item').length === 1",
+                    timeout=3000,
+                )
                 visible_ids = page.locator(".chat-history-item").evaluate_all(
                     "els => els.map(e => e.dataset.sessionId)"
                 )
                 self.assertEqual(visible_ids, ["ses_vram"])
                 page.fill("#chat-history-search", "")
+                page.wait_for_function(
+                    "() => document.querySelectorAll('.chat-history-item').length === 4",
+                    timeout=3000,
+                )
 
                 # 4. Open chat header tag popover, capture screenshot, test keyboard autocomplete & Escape focus restore
                 page.locator("#btn-chat-header-tags").click()

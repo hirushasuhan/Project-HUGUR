@@ -23,6 +23,7 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import sqlite3
@@ -518,7 +519,7 @@ class TestAssistantPresetStoreReasoningEffort(unittest.TestCase):
     def test_legacy_db_migrates_reasoning_effort_column(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "legacy_presets.db"
-            with sqlite3.connect(str(db_path)) as conn:
+            with contextlib.closing(sqlite3.connect(str(db_path))) as conn:
                 conn.execute(
                     """
                     CREATE TABLE assistant_presets (
