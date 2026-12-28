@@ -1008,6 +1008,16 @@ Residual: active ephemeral transcripts and attachments remain in process RAM unt
 - **Elevation of privilege:** No new backend permissions or capability changes; preset editor, memory optimizer, and model manager actions retain their existing `B1` bridge token and workspace checks.
 
 Residual: future interactive controls added to `#cmd-models-col` must explicitly declare `role="menuitem"` (or `menuitemradio`/`menuitemcheckbox`) and `tabindex="-1"` to maintain ARIA required-children compliance. Verified by `tools/test_header_model_memory_popover_js.js` and `desktop/scripts/test_header_model_memory_popover.py`.
+### T145 — Accessible-name mismatch (`WCAG 2.2 SC 2.5.3`) across Chat, Documents, Artifact Preview, Mermaid, and display math controls (B1)
+
+- **Spoofing:** Mismatched `aria-label` overrides on `#btn-toggle-temp-chat`, `#btn-save-temp-chat`, `#rag-dropzone`, `#btn-preview-svg-zoom-reset`, `.mermaid-zoom-reset`, and `.hugur-math-display` caused assistive technologies and voice-control engines to expose names that omitted or reworded visible labels, risking unintended control activation or missed commands. Removing overriding `aria-label` attributes, referencing `#rag-dropzone-text` and `#rag-dropzone-target` via `aria-labelledby`/`aria-describedby`, and using `.sr-only` suffix spans align the accessible name with visible text per `G211`, `G208`, and `ARIA16`.
+- **Tampering:** Dynamic zoom updates in `desktop/ui/rich_render.js` (`_applyMermaidZoom`) and `desktop/ui/assets/artifact_preview_host.js` write only `textContent` on dedicated percentage spans (`.mermaid-zoom-label`, `#preview-svg-zoom-label`) without `innerHTML` sinks or inline event handlers; `markdown_core.js` continues escaping LaTeX attributes with `escapeHtml()` and rendering KaTeX with `trust: false`.
+- **Repudiation:** `#btn-toggle-temp-chat` preserves `aria-pressed` state, `#btn-save-temp-chat` reflects dynamic `Saving...` text directly in its accessible name, and `.hugur-math-display` exposes its copy hint via `title` and `aria-describedby="hugur-math-copy-hint"`.
+- **Information disclosure:** No new HTTP endpoints, network requests, or persistent storage fields are added; all markup updates remain strictly within local static WebView assets under `script-src 'self'` CSP.
+- **Denial of service:** Eliminating mismatched `aria-label` overrides unblocks speech-input and assistive-technology activation of Chat, Documents, Artifact Preview, Mermaid, and display math controls; CI enforces `label-content-name-mismatch` (`wcag253`) checks via locked `tools/axe` (`4.14.1`) in `tests/test_desktop_label_in_name_a11y.py`.
+- **Elevation of privilege:** No new Tauri commands, bridge routes, or privilege boundaries are introduced.
+
+Residual: `tests/test_desktop_label_in_name_a11y.py` covers Chat, Temporary Chat, Documents drawer, Artifact Preview SVG controls, Mermaid diagrams, and display math in dark and light themes; newly added interactive widgets outside those surfaces must continue avoiding `F96` `aria-label` overrides. Verified by `tests/test_desktop_label_in_name_a11y.py`, `tests/test_desktop_documents_drawer.py`, `tests/test_artifact_preview_drawer.py`, and `tools/ci_gate_runner.py browser-suite`.
 
 ## 4. Feature-Change Sync Protocol
 
