@@ -50,6 +50,7 @@ class _CodeownersRule:
     def matches(self, repo_rel_path: str) -> bool:
         return bool(self.regex.match(repo_rel_path))
 
+
 def normalize_repo_path(path: str) -> str:
     """Normalizes a repository-relative path using forward slashes."""
     norm = path.strip().replace("\\", "/")

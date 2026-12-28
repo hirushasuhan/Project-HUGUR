@@ -1,7 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-27)**
-> **Living Security Analysis (synced 2026-12-24)**
+> **Living Security Analysis (synced 2026-12-28)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -17,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -801,7 +800,7 @@ Residual: authenticated local processes holding `X-PAI-Token` can still occupy u
 - **Elevation of privilege:** No new host privileges or subprocess flags are introduced; `llama-server` continues to run with `shell=False` and pinned binary discovery (`T53`).
 
 Residual: path-based `stat` and symlink/reparse checks before `llama-server` startup retain a narrow local filesystem TOCTOU window if a same-user process swaps a sibling shard after validation and before `llama-server` opens it. Verified by `test_multishard_gguf_discovery_mmproj_pairing_and_deduplication` and `test_ensure_llama_server_multishard_admission_sizing_and_negative_controls` in `research/tests/test_sidecars_and_image.py`, and `test_indexer_shares_bundle_helper_and_skips_incomplete_split_bundles` in `research/tests/test_model_hub.py`.
-### T145 — Parallel Model Council Rebuttal & Pairwise Judge Thread Exhaustion and Cross-Thread State Mutation (B1 / B2 / B3)
+### T146 — Parallel Model Council Rebuttal & Pairwise Judge Thread Exhaustion and Cross-Thread State Mutation (B1 / B2 / B3)
 
 - **Spoofing:** No new identity, authentication, or model-routing surface is introduced; Round 2 blind peer review preserves anonymized `Reviewer A/B/...` labels and pairwise judging preserves forward/swapped candidate presentation.
 - **Tampering:** Prebuilding immutable `(model, reb_prompt)` and `(order_name, first, second, j_prompt)` task lists before dispatching workers and aggregating `rebuttals`, `contested`, `totals`, and `used` exclusively on the main thread in deterministic `pool.map` order prevents cross-thread state races and preserves exact sequential parity (including `entries[:6]`, `contested[:10]`, and `round(sum(vals) / len(vals), 3)`).
@@ -811,7 +810,7 @@ Residual: path-based `stat` and symlink/reparse checks before `llama-server` sta
 - **Elevation of privilege:** No new capabilities, tool grants, or bridge routes are added; Council invocations through `desktop/bridge_server.py` and `research/pai.py` retain existing authentication and workspace policies.
 
 Residual: callers providing custom `generator_fn` or `judge_fn` callables must supply thread-safe functions (matching Round 1), and up to `min(max_workers, len(tasks))` concurrent model or judge invocations may execute simultaneously against local Ollama or cloud providers. Verified by `TestModelCouncilV2` in `research/tests/test_swarm_and_cowork_v2.py`.
-### T145 — Streamable HTTP MCP transport lock contention & stale `Mcp-Session-Id` restoration on close (B2 / B6)
+### T147 — Streamable HTTP MCP transport lock contention & stale `Mcp-Session-Id` restoration on close (B2 / B6)
 
 - **Spoofing:** Every `StreamableHttpMCPTransport.send_request()` call continues to enforce offline air-gap checks (`offline_check_fn`), `net_guard.validate_url()`, and a fresh per-request `net_guard.build_safe_opener()` (`PinnedHTTPHandler`/`PinnedHTTPSHandler` + `GuardedRedirectHandler` stripping cross-origin credentials and blocking cross-origin loopback redirects) outside `self._lock`, preventing DNS-rebinding or redirect-based endpoint spoofing without sharing mutable opener state across threads.
 - **Tampering:** `StreamableHttpMCPTransport.__init__` tracks a monotonic `self._session_epoch`; `send_request()` snapshots `(self._session_id, self._session_epoch)` and increments `self._req_id` under `self._lock`, and only writes back a response `Mcp-Session-Id` header under `self._lock` when `self._session_epoch` still matches the snapshotted epoch. `close()` acquires `self._lock`, clears `self._session_id = None`, and increments `self._session_epoch`, preventing an in-flight response from tampering with or restoring a closed session.
@@ -821,7 +820,7 @@ Residual: callers providing custom `generator_fn` or `judge_fn` callables must s
 - **Elevation of privilege:** Public signatures, `ToolBroker` / `mcp_connect` confirmation gating, `MCPServerPolicy`, and `net_guard` SSRF/air-gap checks are unchanged.
 
 Residual: `StreamableHttpMCPTransport` does not enforce per-server outbound concurrency rate limits or HTTP keep-alive connection pooling; concurrent request volume remains bounded by callers (such as `MCPRegistry._collect_from_servers` and `desktop/bridge_server.py`) and per-request `timeout_sec`. Verified by `test_streamable_http_concurrent_requests_run_in_parallel_with_unique_ids` and `test_streamable_http_close_during_inflight_request_prevents_stale_session_restore` in `research/tests/test_mcp_and_plugin_ecosystem.py`.
-### T145 — Release Version Drift & Stale Desktop Fallback Version Reporting (`desktop/src-tauri/src/main.rs`, `desktop/ui/index.html`, `tools/check_release_version.py`, B1 / B8)
+### T148 — Release Version Drift & Stale Desktop Fallback Version Reporting (`desktop/src-tauri/src/main.rs`, `desktop/ui/index.html`, `tools/check_release_version.py`, B1 / B8)
 
 - **Spoofing:** Stale hardcoded version strings in `desktop/src-tauri/src/main.rs::resolve_active_version()` or `desktop/ui/index.html` (`#update-status-title`) can misreport the active desktop version in `get_engine_status`, the system tray status label, and the initial update banner before runtime update checks complete. Deriving the Rust fallback from `env!("CARGO_PKG_VERSION")` ties it to `desktop/src-tauri/Cargo.toml` at compile time, and `tools/check_release_version.py` guards `#update-status-title` in `desktop/ui/index.html`.
 - **Tampering:** `tools/check_release_version.py` parses `desktop/ui/index.html` with Python's stdlib `HTMLParser`, extracts the `#update-status-title` semantic version through `normalize_version()`, and fails closed (exit code `1`) on missing files, missing/duplicate `#update-status-title` elements, unparseable version text, or mismatched versions across all CI, packaging (`tools/package_release.py`), and publishing (`tools/publish_release.py`) gates.
@@ -831,7 +830,7 @@ Residual: `StreamableHttpMCPTransport` does not enforce per-server outbound conc
 - **Elevation of privilege:** No new Tauri commands, capabilities, or runtime privileges are added; `resolve_active_version()` retains its existing install-slot lookup precedence with a compile-time crate version fallback.
 
 Residual: runtime version reporting in `resolve_active_version()` still prefers local install-slot metadata (`releases/current.json` or `VERSION`) when present on disk, and non-HTML documentation or marketing copy outside the five guarded release files is not validated by `tools/check_release_version.py`. Verified by `tools/test_release_gates.py`, `tools/test_release_packaging.py`, and `desktop/src-tauri` Cargo checks.
-### T145 — Runtime telemetry broadcaster producer-exit race stranding active SSE clients (B1 / B5)
+### T149 — Runtime telemetry broadcaster producer-exit race stranding active SSE clients (B1 / B5)
 
 - **Spoofing:** No new identity or authentication surface is introduced; `GET /api/system/runtime_stream` retains loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and `_MAX_RUNTIME_SSE_CLIENTS` caps on `B1`.
 - **Tampering:** Producer lifecycle transitions (`self._worker`, `self._worker_gen`, `self._subscribers`, `self._closed`) remain serialized under `self._lock`; `_should_stop_locked(gen)` clears `self._worker = None` only when `self._worker_gen == gen`, preventing a stale exiting worker's `finally:` block from clearing a newly spawned replacement worker.
@@ -841,7 +840,7 @@ Residual: runtime version reporting in `resolve_active_version()` still prefers 
 - **Elevation of privilege:** No new permissions, routes, or host capabilities are introduced.
 
 Residual: authenticated local callers holding `X-PAI-Token` remain bounded by `_MAX_RUNTIME_SSE_CLIENTS` on `/api/system/runtime_stream`, and `shutdown()` intentionally prevents subsequent `subscribe()` calls until reset. Verified by `tests/test_runtime_telemetry_broadcaster.py` and `research/tests/test_runtime_telemetry.py`.
-### T145 — Compare-job cancellation DAG duplication & concurrent worker persistence race (B1/B7)
+### T150 — Compare-job cancellation DAG duplication & concurrent worker persistence race (B1/B7)
 
 - **Spoofing:** No new identity or authentication surface is introduced; `POST /api/chat/submit` and `POST /api/chat/stop` retain existing `B1` loopback `Host`/`Origin` and `X-PAI-Token`/`X-HUGUR-Token` enforcement.
 - **Tampering:** `ChatJobManager.cancel_job` (`desktop/bridge_server.py`) reads `shared_user_turn_id` and `compare_group_id` under `self.lock` and persists non-ephemeral compare cancellations outside `self.lock` via `save_compare_sibling_turn(..., select_if_first=True)` rather than `save_turn_to_session_disk`, avoiding duplicate user turns and preserving parent-child DAG lineage (while thinking-only or missing-parent cancellations return `{}` without creating orphaned user turns); `_compare_worker` gates `save_compare_sibling_turn`, `update_job(status="completed")`, and `"done"` event emission on `claim_turn_persistence(tid_w)` under `ChatJobManager.lock`, preventing a concurrent cancel and finishing worker from writing two assistant turns for the same compare job.
@@ -851,7 +850,7 @@ Residual: authenticated local callers holding `X-PAI-Token` remain bounded by `_
 - **Elevation of privilege:** No new routes, workspace overrides, or privileges are introduced; single-model jobs (`shared_user_turn_id == ""`) keep existing `save_turn_to_session_disk` behavior.
 
 Residual: an in-flight compare job whose worker finishes and claims persistence immediately before `POST /api/chat/stop` acquires `ChatJobManager.lock` completes normally (`cancel_job` returns `False`), and in-memory `ChatJobManager.jobs` state does not survive a full bridge server restart (`B1`/`B7`). Verified by `TestCompareCancelJobPersistence` and `TestBridgeCompareHttpApi.test_compare_worker_and_cancel_job_race_persists_single_assistant_turn` in `research/tests/test_multi_model_compare.py`.
-### T145 — Sandboxed Artifact Preview Diagnostic Bridge, Copy Source, and Live Theme Sync (B1)
+### T151 — Sandboxed Artifact Preview Diagnostic Bridge, Copy Source, and Live Theme Sync (B1)
 
 - **Spoofing:** Untrusted windows or stale preview renders could attempt to inject fake diagnostic banner messages into the host window. `HugurArtifactPreviewHost` (`desktop/ui/assets/artifact_preview_host.js`) validates `ev.source === frame.contentWindow` and a per-render random `_renderToken` regenerated on every artifact render and reload before accepting any `hugur-preview-diagnostic` payload.
 - **Tampering:** Malicious HTML/SVG artifacts could throw exceptions or trigger CSP violations containing HTML/script markup to attempt host DOM XSS, or attempt to override `STRICT_PREVIEW_CSP`. All diagnostic summaries and detail rows in `#artifact-preview-diagnostics` (`desktop/ui/index.html`) are rendered strictly via `textContent` and `createElement` (never `innerHTML`), `STRICT_PREVIEW_CSP` remains unchanged and precedes the injected bridge script, and `sandbox="allow-scripts"` is enforced on every render without `allow-same-origin` or `allow-top-navigation`.
@@ -861,7 +860,7 @@ Residual: an in-flight compare job whose worker finishes and claims persistence 
 - **Elevation of privilege:** No new HTTP routes, Tauri commands, or iframe sandbox permissions are added; `window.parent.document` and `window.__TAURI__` remain inaccessible from the opaque-origin preview iframe.
 
 Residual: an untrusted script executing inside the active preview iframe can read the per-render token in its own `srcdoc` and post up to 50 bounded plain-text diagnostic entries for that active render. Verified by `tests/test_artifact_preview_drawer.py`.
-### T145 — Bulk MCP parallel connect/probe worker exhaustion, client-map races & vault-scope bypass (B1 / B5 / B6)
+### T152 — Bulk MCP parallel connect/probe worker exhaustion, client-map races & vault-scope bypass (B1 / B5 / B6)
 
 - **Spoofing:** No new authentication surface or route is introduced; `POST /api/mcp/config_json`, `POST /api/mcp/probe`, and `POST /api/mcp/import` retain existing `B1` `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and explicit `confirm: true` HTTP `403` gates.
 - **Tampering:** In `POST /api/mcp/import`, entry validation, `_mcp_vault.set_secret(...)` vaulting, and `by_name` construction complete sequentially before any concurrent connect worker starts, preventing concurrent writes to `mcp_vault.json`; `connect_server_configs` and `/api/mcp/import` deduplicate duplicate server names to the final entry so workers cannot race on `self._clients[name]` or `MCPRegistry._servers[name]`, while final registry swaps remain protected by `self._lock` and `MCPRegistry._lock`.
@@ -871,7 +870,7 @@ Residual: an untrusted script executing inside the active preview iframe can rea
 - **Elevation of privilege:** No new privilege or confirmation bypass is introduced; read-only/lockdown probe policies, vault ownership scopes (`T68`), and command/URL allowlist validation remain enforced identically per server.
 
 Residual: up to `8` user-approved STDIO/HTTP MCP servers may initialize concurrently during bulk import, apply, or probe operations, and user-approved STDIO binaries continue to execute with the local OS user's privileges (`T68`). Verified by `TestMCPStudioBridgeEndpoints` and `TestMCPHubBatchHelpers` in `research/tests/test_mcp_studio_config.py`.
-### T145 — Per-turn O(N) graph symbol lock contention and stale-index workspace attachment drift in topic routing (B1 / B3)
+### T153 — Per-turn O(N) graph symbol lock contention and stale-index workspace attachment drift in topic routing (B1 / B3)
 
 - **Spoofing:** No new identity or authentication boundary is introduced; `/api/chat`, `/api/chat/submit`, and `/api/chat/compare` retain existing `B1` token/origin checks and `B3` registered-workspace validation.
 - **Tampering:** `WorkspaceGraphBridge` (`research/graph_bridge.py`) maintains `self._symbol_index` and `self._node_symbol_key` incrementally inside `_clear_search_indexes()`, `_index_node_search()`, and `_unindex_node_search()` under `self._lock`, excluding `doc_section` nodes and labels with stripped length under 3 characters while leaving `self._exact_label` unchanged for `query_context()` scoring. If `self.nodes` is mutated directly without index maintenance, `has_any_symbol()` detects `len(self._node_search_meta) != len(self.nodes)` under `self._lock` and triggers `_rebuild_search_indexes()`.
@@ -881,7 +880,7 @@ Residual: up to `8` user-approved STDIO/HTTP MCP servers may initialize concurre
 - **Elevation of privilege:** No new permissions, routes, or workspace access capabilities are added; `should_attach_workspace()` still requires `has_project=True` and preserves all existing workspace isolation heuristics.
 
 Residual: in-place mutation of an existing node dictionary's `"label"` or `"kind"` field without changing `len(self.nodes)` or calling `_index_node_search()` is not detected by the length check (matching existing `query_context()` behavior). Verified by `test_has_any_symbol_parity_incremental_updates_and_direct_mutation_rebuild`, `test_graph_read_methods_synchronize_on_bridge_lock`, and `test_concurrent_graph_reads_and_incremental_updates_raise_no_errors` in `research/tests/test_graph_bridge.py`, and `test_symbol_matcher_lazy_evaluation_and_router_forwarding` and `test_bridge_chat_pipeline_uses_lazy_symbol_matcher_without_all_symbol_names` in `research/tests/test_topic_isolation.py`.
-### T145 — Linux capability probe subprocess fan-out, serial timeout amplification & stale ownership cache (B1/B5)
+### T154 — Linux capability probe subprocess fan-out, serial timeout amplification & stale ownership cache (B1/B5)
 
 - **Spoofing:** `GET /api/system/capabilities` retains existing `B1` loopback `Host`/`Origin` and `X-PAI-Token` authentication, `desktop/linux_portal.py` continues to resolve `gdbus` exclusively via T53-hardened `_resolve_trusted_linux_binary("gdbus")`, and `research/service_manager.py` preserves `_get_linux_systemctl_path()` and loopback-only proxy-bypassed HTTP requests to `127.0.0.1:11434`.
 - **Tampering:** `get_ownership_info()` returns defensive `dict(...)` copies so callers cannot mutate shared cache entries, tracks a monotonic invalidation generation (`_ownership_cache_generation`) under `self._ownership_cache_lock` so in-flight probes started before `invalidate_ownership_cache()` cannot repopulate stale state, and keeps `switch_model_storage` and `start_service` calling `inspect_linux_ollama_service()` directly for fresh state.
@@ -891,7 +890,7 @@ Residual: in-place mutation of an existing node dictionary's `"label"` or `"kind
 - **Elevation of privilege:** No new privileges or external executables are introduced; `subprocess.run` continues to run with `shell=False`, `stdin=subprocess.DEVNULL`, explicit timeouts, and T53 root-owned trusted-root binary verification.
 
 Residual: external Ollama daemon starts or stops performed outside HUGUR can remain cached in `get_ownership_info()` for up to 15.0s unless `force_refresh=True` or a HUGUR lifecycle mutation (`start_service`, `stop_service`, `switch_model_storage`, `_update_systemd_user_models_path`) runs; path-based T53 binary checks retain the existing Linux check-then-exec TOCTOU residual documented in `T53`. Verified by `research/tests/test_linux_integration.py`.
-### T145 — In-chat find bar DOM injection, ReDoS, DOM bloat, and shortcut/Escape hijacking (B1)
+### T155 — In-chat find bar DOM injection, ReDoS, DOM bloat, and shortcut/Escape hijacking (B1)
 
 - **Spoofing:** No new identity, authentication, or backend API surface is introduced; `#chat-find-bar` runs entirely in the local desktop WebView (`B1`) and scopes `Ctrl+F`/`Cmd+F` strictly to `currentTab === "chat"` so non-chat workspaces such as the Projects editor retain their own find handling.
 - **Tampering:** `applyChatFindHighlights()` walks only text nodes inside `#messages-list .msg-body`, skips `<script>`, `<style>`, interactive controls (`<button>`, `<input>`, `<textarea>`, `<select>`, `[role="button"]`, `[contenteditable="true"]`), and OpenUI shadow hosts (`.openui-host`, `[data-openui-root]`, `el.shadowRoot`), and wraps matches exclusively via `document.createTextNode` + `document.createElement("mark")` (`mark.textContent = ...`, zero `innerHTML` writes), preventing XSS or widget DOM corruption from untrusted assistant output or user search strings.
@@ -901,7 +900,7 @@ Residual: external Ollama daemon starts or stops performed outside HUGUR can rem
 - **Elevation of privilege:** No new Tauri commands, bridge HTTP routes, or capability grants are added; existing CSP (`script-src 'self'`) and OpenUI shadow-root isolation remain intact.
 
 Residual: matches beyond the first `2000` occurrences in unusually large threads are omitted from highlighting to keep DOM updates responsive (`B1`). Verified by `desktop/scripts/test_chat_find_bar.py` and `tools/test_chat_find_bar_js.js`.
-### T145 — Dictation focus loss, focus theft, and 500ms live-region flooding in composer audio controls (B1)
+### T156 — Dictation focus loss, focus theft, and 500ms live-region flooding in composer audio controls (B1)
 
 - **Spoofing:** No new identity, route, or authentication surface is introduced; local STT (`/api/audio/transcriptions`) and TTS (`/api/audio/speech`) requests retain existing `B1` loopback `Host`/`Origin` and `X-PAI-Token`/`X-HUGUR-Token` enforcement (`T132`).
 - **Tampering:** All dictation and Read Aloud status announcements route through `window.HugurA11y.announceStatus()` (`desktop/ui/a11y_live.js`), which writes fixed static strings via `textContent`-only DOM updates with zero `innerHTML` sinks.
@@ -911,7 +910,7 @@ Residual: matches beyond the first `2000` occurrences in unusually large threads
 - **Elevation of privilege:** No new backend permissions, Tauri commands, or bridge routes are added.
 
 Residual: assistive-technology live-region speech cadence remains subject to OS screen-reader queueing and WebView focus behavior; verified by `TestDesktopA11yLiveStaticContracts` and `TestDictationAndReadAloudA11yBehavioral` in `research/tests/test_desktop_a11y_live.py` and `tools/test_dictation_audio_a11y_js.js`.
-### T145 — OpenUI `FormControl` / `Select` unnamed combobox controls, duplicate ARIA IDs & low-contrast trigger borders (B1)
+### T157 — OpenUI `FormControl` / `Select` unnamed combobox controls, duplicate ARIA IDs & low-contrast trigger borders (B1)
 
 - **Spoofing:** Unnamed `.openui-select-trigger` (`role="combobox"`) buttons inside model-generated OpenUI forms obscured which field an assistive-technology user was activating, and low-contrast resting borders (`--border-subtle`, 1.12:1 dark / 1.26:1 light) obscured interactive control boundaries. `AccessibleFormControl` and `AccessibleSelect` in `desktop/openui_bundle/src/hugurLibrary.tsx` now link each `Select` trigger to its `FormControl` `<label>` via `aria-labelledby` (ARIA16) or fall back to `aria-label` (ARIA14) from `placeholder`/`name`/`"Select option"`, and `desktop/ui/openui_theme.css` maps enabled `.hugur-openui-root .openui-select-trigger` borders to `var(--openui-border-interactive)` (`--border-control`, >= 3:1 in both themes).
 - **Tampering:** Label text, placeholders, and option labels are rendered strictly as React text/attribute props without `dangerouslySetInnerHTML`, `innerHTML`, or inline event attributes under existing `script-src 'self'` CSP; `React.useId()` prevents untrusted OpenUI `name` collisions from creating duplicate ARIA label IDs across multiple `FormControl` blocks.
@@ -921,7 +920,7 @@ Residual: assistive-technology live-region speech cadence remains subject to OS 
 - **Elevation of privilege:** No new permissions or action handlers are added; OpenUI form actions continue to route through existing `openui_host.js` and HITL-gated `B1` bridge boundaries.
 
 Residual: assistive-technology announcement phrasing for `role="combobox"` with `aria-labelledby` varies across screen-reader/WebView combinations beyond tested headless Chromium, and untrusted model prompts can still supply misleading label text within `B1`. Verified by `tools/test_openui_host_js.js` and `tests/test_openui_select_a11y.py` (including axe-core `button-name` negative control and dark/light computed border-color checks).
-### T145 — MCP App raw JSON disclosure keyboard-inaccessible scroll regions & unlabeled regions (`desktop/ui/mcp_app_host.js`, B1)
+### T158 — MCP App raw JSON disclosure keyboard-inaccessible scroll regions & unlabeled regions (`desktop/ui/mcp_app_host.js`, B1)
 
 - **Spoofing:** No new identity, authentication, or origin boundary is introduced; native built-in `ui://hugur/*` panes continue to render inside the authenticated Studio WebView (`B1`) while external `ui://` apps remain isolated in `<iframe sandbox="allow-scripts">` (`T50`).
 - **Tampering:** Routing `_ensureHardwareInspectorView` (active runtime slots), `_buildRawJsonDisclosure`, and `_renderBuiltinJsonPane` through `_createRawJsonSection` sets `aria-label` via `setAttribute` and JSON payloads strictly via `textContent` (never `innerHTML`), preserving `T105` text-only hygiene even for hostile URI slugs or payload keys.
@@ -931,7 +930,7 @@ Residual: assistive-technology announcement phrasing for `role="combobox"` with 
 - **Elevation of privilege:** No new permissions, bridge endpoints, or tool-call paths are added; mutating MCP actions remain gated behind `confirm: true` (`T50`).
 
 Residual: empty or short JSON payloads remain focusable when `<details>` is expanded (consistent with other `.a11y-scroll-region` blocks across `desktop/ui/`), and assistive-technology speech phrasing for `role="region"` varies by screen reader. Verified by `tools/test_mcp_app_host_js.js` and `tests/test_mcp_raw_json_a11y.py` (including axe-core `scrollable-region-focusable` dark/light checks, keyboard scroll checks, and a failing negative control).
-### T145 — Assistant-message KaTeX keyboard delegation, Mermaid SVG accessible naming, and version-switcher focus/live-region DOM hygiene (B1)
+### T159 — Assistant-message KaTeX keyboard delegation, Mermaid SVG accessible naming, and version-switcher focus/live-region DOM hygiene (B1)
 
 - **Spoofing:** Inline KaTeX `role="button"` spans lacked an explicit `aria-label` and hydrated Mermaid `<svg>` diagrams lacked `<title>` / `aria-label`, obscuring control purpose and diagram identity for assistive technology users. `desktop/ui/markdown_core.js` now adds `aria-label="Math equation (click to copy LaTeX)"` on inline math spans, and `desktop/ui/rich_render.js` derives deterministic accessible names from `accTitle`, `aria-roledescription`, or the diagram keyword (falling back to `Mermaid diagram`) without overwriting existing `accTitle` labels.
 - **Tampering:** Untrusted model-generated Mermaid `accTitle` text could attempt HTML/SVG injection if inserted via `innerHTML`. `_ensureMermaidSvgAccessibleName` in `desktop/ui/rich_render.js` constructs `<title>` using `document.createElementNS("http://www.w3.org/2000/svg", "title")` with `.textContent` only and sets `aria-label` via `setAttribute` with a 160-character cap under `script-src 'self'` CSP and Mermaid `securityLevel: "strict"`.
@@ -941,7 +940,7 @@ Residual: empty or short JSON payloads remain focusable when `<details>` is expa
 - **Elevation of privilege:** No new backend permissions, Tauri commands, or bridge capabilities are added; all changes remain confined to client-side DOM rendering and keyboard event handling on `B1`.
 
 Residual: clipboard writes remain subject to browser/WebView clipboard permissions, and Mermaid rendering of untrusted model output continues to rely on Mermaid `securityLevel: "strict"` and the WebView CSP (`B1`). Verified by `tests/test_keyboard_diagram_version_switcher_a11y.py`.
-### T145 — In-Place Chat Continuation Turn Tampering, Overlapping Writes & Selection Quote Injection (B1)
+### T160 — In-Place Chat Continuation Turn Tampering, Overlapping Writes & Selection Quote Injection (B1)
 
 - **Spoofing:** No new authentication surface is added; `POST /api/chat/submit` with `continue_turn_id` retains loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
 - **Tampering:** Crafted `continue_turn_id` values with path-traversal tokens (`..`, `/`, `\`, `\x00`) or length > 128 are rejected with HTTP `400`, unknown turns return HTTP `404`, non-assistant turns return HTTP `400`, and in-place appends execute under `_chat_job_manager.get_session_lock(session_id)` via `dag.edit_turn_in_place` without inserting synthetic user turns. Highlighted message text quoted through `#msg-selection-popover` (`Ask`/`Explain`) or `#desktop-context-menu` (`Quote in Chat`/`Explain Selection`) is formatted as plain-text markdown blockquotes (`> line`) and assigned to `#chat-input.value` without HTML parsing or `innerHTML` sinks.
@@ -951,7 +950,7 @@ Residual: clipboard writes remain subject to browser/WebView clipboard permissio
 - **Elevation of privilege:** No new HTTP routes or workspace/tool permissions are added; `POST /api/chat/submit` retains existing `WorkspaceRoutePolicy(mode="workspace")` and air-gap enforcement.
 
 Residual: any local caller already holding `X-PAI-Token` can invoke `POST /api/chat/submit` with `continue_turn_id` on an existing assistant turn within the same session (`B1`). Verified by `tests/test_chat_continuation_and_popover.py` and `tests/test_desktop_context_menu_a11y.py`.
-### T145 — Multi-model compare card streaming focus loss, clipped controls at 320px, and untrusted model label injection (B1)
+### T161 — Multi-model compare card streaming focus loss, clipped controls at 320px, and untrusted model label injection (B1)
 
 - **Spoofing:** Untrusted or misleading model identifiers in compare columns are bound to each `<article class="compare-column">` via unique sanitized `id`/`aria-labelledby` targets and model-qualified `aria-label` strings (starting with the visible action text) on Stop, Retry, Copy, and Continue buttons, while winner selection, tab pills, and view toggle expose explicit `aria-pressed` states so assistive technologies cannot confuse which model is being stopped, copied, retried, or selected as the active branch.
 - **Tampering:** Dynamic model names and generated `modelHeadingId` values use `escapeHtml` inside column markup and `setAttribute` DOM APIs for `aria-label`/`aria-labelledby`/`aria-pressed` (no inline `on*` handlers or unescaped HTML interpolation); button click handlers read live `cardEl._compareState.columns[colIdx]` state so reused action nodes cannot act on stale task or turn IDs.
@@ -961,7 +960,7 @@ Residual: any local caller already holding `X-PAI-Token` can invoke `POST /api/c
 - **Elevation of privilege:** No new backend permissions, CSP relaxations, or route expansions; existing `B1` token and workspace policies remain unchanged.
 
 Residual: model identifiers remain caller/provider-supplied display strings, so authenticated local callers or configured remote model catalogs can still supply visually similar model names across sibling columns (`B1`). Verified by `tests/test_compare_cards_a11y.py` (including 320px/1280px Playwright reflow, streaming focus preservation, `aria-labelledby`/`aria-pressed` transitions, and an `<img onerror>` XSS negative control) and `research/tests/test_multi_model_compare.py`.
-### T145 — Multi-model compare streaming UI freeze & stale off-thread Markdown worker DOM mutation (B1)
+### T162 — Multi-model compare streaming UI freeze & stale off-thread Markdown worker DOM mutation (B1)
 
 - **Spoofing:** No new identity, route, or authentication surface is introduced; compare mode streams over existing authenticated loopback `GET /api/chat/stream` and `POST /api/chat/submit`/`/api/chat/stop`/`/api/chat/compare/merge` endpoints on `B1`.
 - **Tampering:** Asynchronous `parse_chunk` responses from `desktop/ui/markdown_worker.js` could overwrite a retried, stopped, completed, or detached compare column if not invalidated, and untrusted model output could attempt DOM XSS. `_renderCompareLiveMarkdownInto` binds every `requestChunkParse` callback to an `isStillValid` guard verifying `cardEl.isConnected`, `cardEl._compareState`, `col.status === "running"`, `col.taskId`, and `activeChatJobs` identity, while `done`, `aborted`, `error`, `stopCompareColumnJob`, and `retryCompareColumn` cancel pending timers/rAF and call `_cancelStreamingMarkdownJob(taskId)` + `resetStreamingContainerState(bodyEl)`. Both `markdown_worker.js` and main-thread fallback execute identical `markdown_core.js` `sanitizeUrl`/`escapeHtml` sanitization under `script-src 'self'` CSP, and terminal states render settled text once through `_renderCompareMarkdownInto`.
@@ -971,7 +970,7 @@ Residual: model identifiers remain caller/provider-supplied display strings, so 
 - **Elevation of privilege:** No new backend permissions, Tauri capabilities, or worker privileges are granted.
 
 Residual: when Web Workers are unavailable in a constrained WebView environment, committed compare chunks fall back cleanly to synchronous main-thread incremental block parsing via `createStreamingParseClient`. Verified by `tools/test_compare_streaming_js.js` (including batched rAF coalescing, zero action-bar teardown during streaming, worker `parse_chunk` offload, and stale-callback negative controls on stop, retry, done, and detached cards) and `research/tests/test_multi_model_compare.py`.
-### T145 — Stale cross-model load-config submission, silent VRAM preview masking, and false reload confirmation (B1)
+### T163 — Stale cross-model load-config submission, silent VRAM preview masking, and false reload confirmation (B1)
 
 - **Spoofing:** No new identity or authentication surface is introduced; `GET`/`POST /api/models/load_config` retain existing loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` checks on `B1`.
 - **Tampering:** `openModelLoadSettingsDrawer` in `desktop/ui/app.js` resets all visible form inputs to neutral placeholders before fetching, tracks monotonic `loadSeq`/`previewSeq` counters to discard stale out-of-order responses, disables all drawer inputs and footer buttons (`#btn-load-settings-reset`, `#btn-load-settings-save`, `#btn-load-settings-save-load`) during `loading` and `error` states, and writes all error/reload messages via `textContent`-only DOM nodes.
@@ -981,7 +980,7 @@ Residual: when Web Workers are unavailable in a constrained WebView environment,
 - **Elevation of privilege:** No new endpoints, parameters, or permissions are added; existing server-side validation of `ctx_size`, `n_gpu_layers`, `kv_cache_k`, `kv_cache_v`, `flash_attention`, `offload_kv_cache_to_gpu`, `idle_ttl_minutes`, and `auto_evict` remains enforced on `B1`.
 
 Residual: direct authenticated loopback callers holding `X-PAI-Token` can still submit valid per-model load-config overrides to `POST /api/models/load_config` independently of the drawer UI (`B1`). Verified by `tests/test_model_load_settings_drawer.py`, `research/tests/test_model_load_settings.py`, and `research/tests/test_hardware_fit_ui.py`.
-### T145 — OpenAI local server payload store memory exhaustion, secret leakage & inspector DOM injection (B1/B1b)
+### T164 — OpenAI local server payload store memory exhaustion, secret leakage & inspector DOM injection (B1/B1b)
 
 - **Spoofing:** `GET /api/local-server/logs/<id>` is exposed exclusively on the internal loopback bridge (`PAIBridgeHandler`, never on the isolated `OpenAILocalServer` listener) and enforces `_validate_request()` (loopback `Host`/`Origin`) and per-launch `X-PAI-Token`/`X-HUGUR-Token` authentication (`403` when missing or invalid).
 - **Tampering:** `<id>` path parameters are strictly validated against `^[1-9][0-9]{0,12}$` (`400` on traversal or non-numeric inputs); the Request Inspector drawer (`#dev-request-inspector` in `desktop/ui/app.js`) renders all endpoint metadata, headers, tool schemas, and payloads strictly via `textContent` (no `innerHTML` sinks) and coordinates with `RightDrawerCoordinator`.
@@ -991,7 +990,7 @@ Residual: direct authenticated loopback callers holding `X-PAI-Token` can still 
 - **Elevation of privilege:** `("GET", "/api/local-server/logs/", _WORKSPACE_FREE_POLICY)` is registered in `BRIDGE_API_WORKSPACE_PREFIX_POLICIES` and remains read-only; the isolated `OpenAILocalServer` listener stays pinned to `127.0.0.1` (Threat T21) and never exposes `/api/*` routes.
 
 Residual: sanitized prompt and completion payloads for up to 100 recent local requests remain in process memory until evicted or cleared via `POST /api/local-server/logs/clear`, so any local caller already holding `X-PAI-Token` can read them (`B1`); custom non-standard secret formats embedded in prompt text outside `Bearer`, `sk-hugur-`, and sensitive key names are not automatically detected. Verified by `tests/test_openai_payload_inspector.py`.
-### T145 — Ephemeral Session Persistence & SSE Broadcast Leakage Across Shared Sinks (B1 / B7)
+### T165 — Ephemeral Session Persistence & SSE Broadcast Leakage Across Shared Sinks (B1 / B7)
 
 - **Spoofing:** `POST /api/chat/sessions/ephemeral/close` and `POST /api/chat/parse_file` retain B1 loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, `_WORKSPACE_FREE_POLICY`, and `_validate_session_id` path-traversal rejection.
 - **Tampering:** `research/ephemeral_policy.py` enforces fail-closed semantics: once a `session_id` is registered in `EphemeralSessionRegistry`, subsequent requests or helpers cannot downgrade it to persistent mode by omitting `ephemeral: true` until explicitly promoted via `promote_ephemeral_session` or closed/expired.
@@ -1001,7 +1000,7 @@ Residual: sanitized prompt and completion payloads for up to 100 recent local re
 - **Elevation of privilege:** No new privilege surface or persistent write paths are introduced for unpromoted temporary sessions; normal non-ephemeral sessions keep existing disk persistence, skill distillation, RAG indexing, and SSE notifications intact.
 
 Residual: active ephemeral transcripts and attachments remain in process RAM until session close, TTL expiry, or process exit; encrypting persistent storage for standard saved sessions is out of scope. Verified by `research/tests/test_ephemeral_session_isolation.py`.
-### T145 — Model selector menu ARIA structural mismatch & keyboard-inaccessible action buttons (B1)
+### T166 — Model selector menu ARIA structural mismatch & keyboard-inaccessible action buttons (B1)
 
 - **Spoofing:** No new identity, authentication, or bridge route surface is introduced; `#cmd-models-col` action controls invoke existing authenticated Studio drawers, tabs, and local UI state handlers on `B1`.
 - **Tampering:** All six dynamically injected buttons inside `#cmd-models-col` (`#cmd-new-preset-btn`, `.cmd-preset-edit-btn`, `#cmd-compare-clear-btn`, `#cmd-compare-done-btn`, `#cmd-footer-optimize-btn`, and `#cmd-footer-models-btn`) now declare `role="menuitem"` and `tabindex="-1"`, and `#cmd-compare-banner`, `#cmd-hw-footer`, and the empty local-models fallback group declare `role="group"` with `aria-label`; preset names in `aria-label` continue to be sanitized via `escapeHtml()` under `script-src 'self'` CSP.
@@ -1011,7 +1010,7 @@ Residual: active ephemeral transcripts and attachments remain in process RAM unt
 - **Elevation of privilege:** No new backend permissions or capability changes; preset editor, memory optimizer, and model manager actions retain their existing `B1` bridge token and workspace checks.
 
 Residual: future interactive controls added to `#cmd-models-col` must explicitly declare `role="menuitem"` (or `menuitemradio`/`menuitemcheckbox`) and `tabindex="-1"` to maintain ARIA required-children compliance. Verified by `tools/test_header_model_memory_popover_js.js` and `desktop/scripts/test_header_model_memory_popover.py`.
-### T145 — Accessible-name mismatch (`WCAG 2.2 SC 2.5.3`) across Chat, Documents, Artifact Preview, Mermaid, and display math controls (B1)
+### T167 — Accessible-name mismatch (`WCAG 2.2 SC 2.5.3`) across Chat, Documents, Artifact Preview, Mermaid, and display math controls (B1)
 
 - **Spoofing:** Mismatched `aria-label` overrides on `#btn-toggle-temp-chat`, `#btn-save-temp-chat`, `#rag-dropzone`, `#btn-preview-svg-zoom-reset`, `.mermaid-zoom-reset`, and `.hugur-math-display` caused assistive technologies and voice-control engines to expose names that omitted or reworded visible labels, risking unintended control activation or missed commands. Removing overriding `aria-label` attributes, referencing `#rag-dropzone-text` and `#rag-dropzone-target` via `aria-labelledby`/`aria-describedby`, and using `.sr-only` suffix spans align the accessible name with visible text per `G211`, `G208`, and `ARIA16`.
 - **Tampering:** Dynamic zoom updates in `desktop/ui/rich_render.js` (`_applyMermaidZoom`) and `desktop/ui/assets/artifact_preview_host.js` write only `textContent` on dedicated percentage spans (`.mermaid-zoom-label`, `#preview-svg-zoom-label`) without `innerHTML` sinks or inline event handlers; `markdown_core.js` continues escaping LaTeX attributes with `escapeHtml()` and rendering KaTeX with `trust: false`.
@@ -1021,7 +1020,7 @@ Residual: future interactive controls added to `#cmd-models-col` must explicitly
 - **Elevation of privilege:** No new Tauri commands, bridge routes, or privilege boundaries are introduced.
 
 Residual: `tests/test_desktop_label_in_name_a11y.py` covers Chat, Temporary Chat, Documents drawer, Artifact Preview SVG controls, Mermaid diagrams, and display math in dark and light themes; newly added interactive widgets outside those surfaces must continue avoiding `F96` `aria-label` overrides. Verified by `tests/test_desktop_label_in_name_a11y.py`, `tests/test_desktop_documents_drawer.py`, `tests/test_artifact_preview_drawer.py`, and `tools/ci_gate_runner.py browser-suite`.
-### T145 — MCP Studio silent config wipe on invalid JSON, dropped per-server errors, DOM injection & offline strip drift (B1)
+### T168 — MCP Studio silent config wipe on invalid JSON, dropped per-server errors, DOM injection & offline strip drift (B1)
 
 - **Spoofing:** No new identity, route, or authentication surface is introduced; `/api/mcp/config_json`, `/api/mcp/probe`, and `/api/mcp/connect` retain existing loopback `Host`/`Origin`, `X-PAI-Token`/`X-HUGUR-Token`, and `confirm: true` enforcement on `B1`.
 - **Tampering:** Clicking `.btn-mcp-preset` or importing a file via `#mcp-json-file-input` while `#mcp-json-editor` contained invalid JSON previously fell back to `{ mcpServers: {} }` and overwrote existing server entries. `parseMcpEditorConfigForMerge()` now blocks destructive merges on non-empty invalid JSON or invalid schema, preserves user text, focuses `#mcp-json-editor`, and renders an inline recovery bar (`renderMcpJsonErrorBar`) with explicit opt-in `Restore Last Saved` backed by `_mcpLastValidJsonSnapshot`. Untrusted server names and connection/probe failure reasons in `_mcpServerErrors` are rendered strictly via `escapeHtml`/`textContent` under `script-src 'self'` CSP, preventing DOM/script injection.
@@ -1031,7 +1030,7 @@ Residual: `tests/test_desktop_label_in_name_a11y.py` covers Chat, Temporary Chat
 - **Elevation of privilege:** No new backend endpoints or privilege expansions; read-only `/api/mcp/probe` and saved-server `/api/mcp/connect` remain scoped to authenticated `B1` sessions with server-side command/environment scrubbing and ToolFirewall enforcement.
 
 Residual: `confirm: true` on `/api/mcp/probe` and `/api/mcp/connect` remains a caller-supplied UI interlock for callers already holding `X-PAI-Token`, and server-supplied error strings are displayed verbatim (escaped) in the inspector. Verified by `tests/test_mcp_studio_guardrails.py`.
-### T145 — Chat archiving API traversal, unauthenticated bulk mutation, orphaned generation jobs & Archived Chats modal DOM injection (B1/B7)
+### T169 — Chat archiving API traversal, unauthenticated bulk mutation, orphaned generation jobs & Archived Chats modal DOM injection (B1/B7)
 
 - **Spoofing:** `POST /api/sessions/<id>/archive`, `POST /api/sessions/archive-all`, `POST /api/sessions/unarchive-all`, and `GET /api/sessions?status=...` enforce existing `B1` loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` checks (`403` without valid token).
 - **Tampering:** `_parse_session_dag_path` and `ChatJobManager._validate_session_id` reject path-traversal sequences (`..`, `/`, `\`, `\x00`) with HTTP `400` and verify resolved `is_relative_to(base)` containment under `sessions_dir`; non-boolean `archived` fields and invalid `GET /api/sessions?status=` values are rejected with HTTP `400`; `set_session_archived` writes flat session JSON atomically via `_atomic_write_json` under `get_session_lock(clean_sid)` without modifying message content or calling attachment deletion; `#archived-chats-modal` and undo toasts render session titles/metadata exclusively via `textContent` and `escapeHtml`.
@@ -1041,7 +1040,7 @@ Residual: `confirm: true` on `/api/mcp/probe` and `/api/mcp/connect` remains a c
 - **Elevation of privilege:** Archive endpoints are registered under `_WORKSPACE_FREE_POLICY` in `BRIDGE_API_WORKSPACE_POLICIES` / `BRIDGE_API_WORKSPACE_PREFIX_POLICIES` and operate strictly on session metadata JSON inside `sessions_dir` without touching workspace files or tool capabilities.
 
 Residual: archived conversations remain plaintext JSON in WebView `IndexedDB` (`hugur_chat_db`) and `~/.pai/sessions` scoped to the active OS user profile, and any local process holding `X-PAI-Token` can archive or unarchive sessions (`B1`/`B7`). Verified by `tests/test_chat_archiving.py`.
-### T145 — Chat header overflow, focus-scroll UI shear, hidden-menu focus exposure, and ephemeral mode visibility (B1)
+### T170 — Chat header overflow, focus-scroll UI shear, hidden-menu focus exposure, and ephemeral mode visibility (B1)
 
 - **Spoofing:** Packing 10 non-wrapping controls into `.chat-header-bar` collapsed `#current-chat-title` and clipped `Params`/`Chat Options` off-screen, obscuring active session identity and mode controls. Consolidating secondary actions into `#chat-tools-menu`, reserving `>= 180px` for `.chat-session-indicator` / `#current-chat-title`, and surfacing an active `Temp Chat` pill in `#chat-active-mode-chips` keeps conversation identity and ephemeral session state visible across 1024px–1440px desktop viewports.
 - **Tampering:** No new DOM HTML sinks, inline `on*` handlers, or CSP relaxations are introduced; `#chat-tools-badge` and `#chat-active-mode-chips` write strictly via `textContent`/`createElement` under `script-src 'self'` CSP, and existing drawer `aria-controls` and export filename sanitization remain unchanged.
@@ -1051,7 +1050,7 @@ Residual: archived conversations remain plaintext JSON in WebView `IndexedDB` (`
 - **Elevation of privilege:** Registering `#chat-tools-menu` with `DisclosureOverlayController` (`inert`/`aria-hidden`, outside-click/Escape dismissal, and `restoreFocusFallback: "#btn-chat-tools"` on moved drawers plus focus fallback in `closePresetEditorDrawer` and `artifact_preview_host.js`) prevents collapsed menu items from exposing hidden interactive controls or interfering with higher-priority confirmation modals.
 
 Residual: `overflow: clip` and `inert` enforcement rely on modern Chromium/WebView2 rendering engines, and direct loopback callers holding `X-PAI-Token` remain governed by existing `B1` bridge route policies. Verified by `tests/test_focused_chat_header_tools_menu.py`, `tests/test_desktop_disclosure_overlay_a11y.py`, `tests/test_desktop_target_size_a11y.py`, `tests/test_prompt_templates_ui.py`, `tests/test_desktop_documents_drawer.py`, and `research/tests/test_assistant_presets.py`.
-### T145 — Unmanaged modal dialog focus escape, disabled-control activation, and invalid ARIA widget semantics (B1)
+### T171 — Unmanaged modal dialog focus escape, disabled-control activation, and invalid ARIA widget semantics (B1)
 
 - **Spoofing:** No new identity, authentication, or network boundary is introduced; modal dialogs and composite widgets operate strictly within the existing `B1` Studio WebView CSP (`script-src 'self'`) without inline event handlers or `eval`.
 - **Tampering:** Broadening `_modalA11yController` (`desktop/ui/app.js`) to match `[role="dialog"][aria-modal="true"]` alongside `.modal-backdrop` and `#chat-interactive-dock`, adding `modal-backdrop` to `#prompt-variables-modal`, and registering `#hub-import-drawer`, `#prompt-variables-modal`, and `#hugur-mcp-app-drawer` in `closeModalById` prevents keyboard focus from leaking to background controls while an active modal or drawer is open, reducing unintended background mutation or confirmation bypass.
@@ -1061,7 +1060,7 @@ Residual: `overflow: clip` and `inert` enforcement rely on modern Chromium/WebVi
 - **Elevation of privilege:** No new backend permissions or bridge routes are added; disabled controls in `#mcp-secret-placement-group` remain skipped by keyboard navigation and gated by `_mcpSecretModalState.canInsert`.
 
 Residual: dialogs injected dynamically into the DOM after initial load without `.hidden` / `display: none` toggling or a matching `closeModalById` handler rely on fallback `.btn-close-modal` / `.hidden` dismissal on Escape (`B1`). Verified by `tests/test_desktop_widget_a11y_controllers.py`, `tests/test_desktop_modal_a11y.py`, `tests/test_desktop_context_menu_a11y.py`, and `tests/test_prompt_templates_ui.py`.
-### T145 — Divergent duplicated CSP meta sanitizers across Desktop preview hosts (B1; relates to T50 & T128)
+### T172 — Divergent duplicated CSP meta sanitizers across Desktop preview hosts (B1; relates to T50 & T128)
 
 - **Spoofing:** No new identity or authentication surface is introduced; `/csp_sanitizer.js` is served from the same static UI allowlist in `desktop/bridge_server.py` and loaded under the existing `script-src 'self'` WebView CSP in `desktop/ui/index.html`.
 - **Tampering:** Maintaining two 300-line copies of the HTML CSP meta-tag sanitizer in `desktop/ui/mcp_app_host.js` and `desktop/ui/assets/artifact_preview_host.js` risked security-patch drift and untested tokenizer behavior in `artifact_preview_host.js`. Both hosts now delegate to a single canonical `desktop/ui/csp_sanitizer.js` (`HugurCspSanitizer`), stripping attacker `Content-Security-Policy` and `Content-Security-Policy-Report-Only` meta tags (including HTML-entity-encoded `http-equiv` values) and prepending each host's immutable default policy (`_DEFAULT_CSP_POLICY` and `STRICT_PREVIEW_CSP`).
@@ -1071,7 +1070,7 @@ Residual: dialogs injected dynamically into the DOM after initial load without `
 - **Elevation of privilege:** Both `mcp_app_host.js` and `artifact_preview_host.js` retain `sandbox="allow-scripts"` without `allow-same-origin` or `allow-top-navigation`; no WebView CSP directives or bridge privileges are relaxed.
 
 Residual: client-side CSP meta sanitization is defense in depth layered on top of opaque-origin `<iframe sandbox="allow-scripts">` isolation; downloaded `.html`/`.svg` artifacts opened outside HUGUR remain outside the sandbox. Verified by `tools/test_mcp_app_host_js.js` (including `DOMParser` exception fallback and `HugurArtifactPreviewHost` adversarial HTML parity tests), `research/tests/test_mcp_app_host.py`, `research/tests/test_desktop_parity.py`, and `tests/test_artifact_preview_drawer.py`.
-### T145 — Interactive chat Advanced Sampling parameter tampering & unbounded stop-sequence payloads (B1/B5)
+### T173 — Interactive chat Advanced Sampling parameter tampering & unbounded stop-sequence payloads (B1/B5)
 
 - **Spoofing:** No new HTTP routes or authentication surfaces are added; `POST /api/chat` and `POST /api/chat/submit` retain existing loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` checks, and `WorkspaceRoutePolicy(mode="workspace")` on `B1`.
 - **Tampering:** Unbounded or malformed `repeat_penalty`, `min_p`, `top_k`, `seed`, or `stop` values could produce invalid JSON (`NaN`/`Infinity`) or unexpected runtime sampler behavior in local Ollama or `llama-server`. `_parse_inference_params`, `_execute_local_ollama_query`, `_execute_local_ollama_chat` (`desktop/bridge_server.py`), and `SidecarRuntimeManager.query_llama_cpp` (`research/local_sidecars.py`) independently reject booleans, non-finite floats, and wrong types, clamp numeric ranges (`repeat_penalty` `[0.5, 2.0]`, `min_p` `[0.0, 1.0]`, `top_k` `[1, 1000]`, signed 64-bit `seed`), and cap `stop` to at most 8 trimmed non-empty strings of at most 64 characters each, while omitting unset Auto/Random/empty fields so model defaults remain intact.
@@ -1081,7 +1080,7 @@ Residual: client-side CSP meta sanitization is defense in depth layered on top o
 - **Elevation of privilege:** No new backend permissions or CLI/process flags are exposed; sampling values are serialized strictly as JSON request fields to loopback HTTP APIs.
 
 Residual: authenticated local callers holding `X-PAI-Token` can supply any valid values within the documented bounds (`B1`/`B5`). Verified by `tests/test_advanced_sampling_controls.py` and `research/tests/test_chat_inference_inspector.py`.
-### T145 — Untrusted chat tag metadata injection, unbounded tag arrays & Open WebUI tag import tampering (B1/B7)
+### T174 — Untrusted chat tag metadata injection, unbounded tag arrays & Open WebUI tag import tampering (B1/B7)
 
 - **Spoofing:** No new HTTP routes, authentication paths, or external network endpoints are introduced; `POST /api/sessions/import` retains existing `B1` loopback `Host`/`Origin` checks and `X-PAI-Token`/`X-HUGUR-Token` enforcement, while tag edits persist strictly locally in IndexedDB and local flat session metadata.
 - **Tampering:** Malicious Open WebUI or HUGUR JSON exports containing HTML/script payloads or non-string entries in `meta.tags` / `chat.tags` / `tags` could attempt DOM XSS or corrupt session metadata. Both `desktop/bridge_server.py` (`ChatJobManager._normalize_chat_tag`, `_normalize_chat_tags`, `_extract_import_tags`) and `desktop/ui/app.js` (`normalizeChatTag`, `normalizeChatTags`, `extractImportTags`) ignore non-string entries and normalize tags to lowercase `[a-z0-9._-]` slugs before persistence, and all UI rendering (`renderChatTagFilterBar`, `openChatTagPopover`, `createChatHistoryItemElement`, `renderChatImportModal`) uses `textContent` or `escapeHtml` under `script-src 'self'` CSP.
@@ -1091,7 +1090,7 @@ Residual: authenticated local callers holding `X-PAI-Token` can supply any valid
 - **Elevation of privilege:** No new backend permissions, routes, or workspace capabilities are introduced; `POST /api/sessions/import` retains its existing `_WORKSPACE_FREE_POLICY` and session-ID path-traversal validation.
 
 Residual: chat tags are stored in local plaintext inside the user's browser IndexedDB and `~/.pai/` session JSON files (`B1`/`B7`), and any local process holding `X-PAI-Token` can import sessions with up to 20 normalized tags. Verified by `tests/test_chat_tags.py`.
-### T145 — Sidebar multi-select bulk deletion, batch vault cleanup, and partial-failure exposure (B1 / B7)
+### T175 — Sidebar multi-select bulk deletion, batch vault cleanup, and partial-failure exposure (B1 / B7)
 
 - **Spoofing:** No new identity or authentication surface is introduced; `POST /api/chat/attachments/delete` retains existing loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
 - **Tampering:** Unconfirmed or malformed batch vault delete requests (`session_ids` omitted, empty, non-list, or lacking boolean `confirm: true`) are rejected fail-closed with HTTP `400` or `403` (`needs_confirmation: True`) before touching disk. Each element in `session_ids` is validated via `sanitize_session_id` and `AttachmentVault._safe_session_dir` (preserving symlink/reparse and containment checks); invalid or path-traversal IDs are isolated into `failed_session_ids` without touching paths outside `~/.pai/attachments/`. In the Desktop UI (`desktop/ui/app.js`), bulk delete requires explicit `showPaiConfirm` modal confirmation, persists bulk moves/pins/deletes via single IndexedDB `readwrite` transactions (`saveSessionsBatch`, `deleteSessions`), and escapes rendered titles/labels via `escapeHtml` and `textContent`.
@@ -1101,7 +1100,7 @@ Residual: chat tags are stored in local plaintext inside the user's browser Inde
 - **Elevation of privilege:** No new permissions or route expansions; `POST /api/chat/attachments/delete` stays scoped strictly to `AttachmentVault` session directories under `~/.pai/attachments/` with `B1` token enforcement.
 
 Residual: `confirm: true` on `POST /api/chat/attachments/delete` is a caller-supplied safety interlock rather than an out-of-band server-side HITL challenge, so any local caller already holding `X-PAI-Token` can still invoke batch vault deletion programmatically (`B1`/`B7`). Verified by `tests/test_sidebar_bulk_selection.py`.
-### T145 — Cowork null-payload bridge crashes, unconfirmed memory deletion, silent failure masking, and fabricated task handoff evidence (B1)
+### T176 — Cowork null-payload bridge crashes, unconfirmed memory deletion, silent failure masking, and fabricated task handoff evidence (B1)
 
 - **Spoofing:** No new authentication surface or route is added; all `/api/cowork/*` endpoints retain `B1` loopback `Host`/`Origin` validation, per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement, and `BRIDGE_API_WORKSPACE_POLICIES` registration checks (including `WorkspaceRoutePolicy(mode="registration")` on `/api/cowork/folders/connect`).
 - **Tampering:** Previously, clicking the inner `×` `<span>` inside `.btn-del-mem` sent `null` values to `/api/cowork/memory/delete` while clicking the outer button edge deleted persistent memory without confirmation, and `.btn-handoff-task` injected fabricated verification commands (`python -m unittest research/tests/test_thinking_and_cowork.py`) into persisted author handoff artifacts. Click handlers now resolve attributes from `e.currentTarget` / `e.target.closest("button")`, memory deletions require explicit `showPaiConfirm` confirmation naming the memory key and category, and `#cowork-handoff-modal` requires user review/confirmation before posting to `/api/cowork/tasks/handoff` with an empty default verified-commands field (`textContent` rendering for task metadata).
@@ -1111,7 +1110,7 @@ Residual: `confirm: true` on `POST /api/chat/attachments/delete` is a caller-sup
 - **Elevation of privilege:** No new backend permissions or route expansions; `/api/cowork/folders/connect` continues to enforce workspace registration containment (`B1`/`B3`).
 
 Residual: authenticated local processes holding `X-PAI-Token` retain direct loopback access to `/api/cowork/*` endpoints (`B1`). Verified by `tests/test_cowork_actions_validation_recovery.py`.
-### T145 — MCP HTTP loopback SSRF against privileged ports and HUGUR bridge port (B1 / B2 / B6)
+### T177 — MCP HTTP loopback SSRF against privileged ports and HUGUR bridge port (B1 / B2 / B6)
 
 - **Spoofing:** Authenticated callers or untrusted `mcp.json` configurations targeting `localhost`, `127.0.0.0/8`, `::1`, or IPv4-mapped loopback addresses on privileged ports (`< 1024`) or `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT` cannot impersonate valid local MCP servers; `_is_loopback_http_url` normalizes all loopback forms (including trailing-dot `localhost.` and `::ffff:127.0.0.0/104` via `net_guard._is_loopback_ip`) before port validation.
 - **Tampering:** `validate_mcp_loopback_port` and `validate_mcp_http_url` in `research/mcp_client.py` delegate port checks to the single-source-of-truth `cloud_ai.is_forbidden_loopback_port` (`T120`) and are enforced across `StreamableHttpMCPTransport.__init__`, `StreamableHttpMCPTransport.send_request` (including redirect hops via `net_guard.build_safe_opener(..., validator=validate_mcp_http_url)`), `parse_mcp_json_config`, `_normalize_mcp_server_entry`, `MCPHubManager.build_policy_from_config`, `/api/mcp/save`, `/api/mcp/probe`, and `/api/mcp/connect`, preventing tampered on-disk `mcp_servers.json` entries or runtime `HUGUR_BRIDGE_PORT` changes from reaching forbidden ports.
@@ -1121,7 +1120,7 @@ Residual: authenticated local processes holding `X-PAI-Token` retain direct loop
 - **Elevation of privilege:** `MCPHubManager.build_policy_from_config` never enables `allow_loopback_http` for forbidden ports, Offline Mode air-gap checks remain unchanged, and legitimate local MCP servers on unprivileged non-bridge ports (`1024`–`65535` excluding `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT`) remain supported.
 
 Residual: authenticated `B1` callers with `confirm: true` can still probe or connect to user-configured local services listening on unprivileged non-bridge loopback ports (`1024`–`65535` excluding `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT`). Verified by `TestMCPForbiddenLoopbackPortEnforcement` in `research/tests/test_mcp_and_plugin_ecosystem.py`.
-### T145 — Inline `#` context autocomplete & `POST /api/chat/attach_url` SSRF, air-gap bypass, DOM injection & oversized webpage ingestion (B1/B2)
+### T178 — Inline `#` context autocomplete & `POST /api/chat/attach_url` SSRF, air-gap bypass, DOM injection & oversized webpage ingestion (B1/B2)
 
 - **Spoofing:** `POST /api/chat/attach_url` requires existing loopback `Host`/`Origin` checks and per-launch `X-PAI-Token`/`X-HUGUR-Token` validation on `B1` (`_WORKSPACE_FREE_POLICY` in `BRIDGE_API_WORKSPACE_POLICIES`); unauthenticated or cross-origin callers are rejected with HTTP `403`.
 - **Tampering:** Extracted webpage text is sanitized into a safe `.txt` display filename (`re.sub` slug) and persisted through `AttachmentVault.save_attachment(..., declared_mime="text/plain", source="url")`, preventing path traversal or MIME spoofing; in `desktop/ui/app.js`, `#context-mentions-popup` escapes all collection names and URLs with `escapeHtml` and `textContent` so untrusted strings cannot inject HTML or event handlers into the DOM.
@@ -1131,7 +1130,7 @@ Residual: authenticated `B1` callers with `confirm: true` can still probe or con
 - **Elevation of privilege:** `POST /api/chat/attach_url` is strictly workspace-free (`_WORKSPACE_FREE_POLICY`) and cannot read local files or register workspaces; offline URL selection in `#context-mentions-popup` does not bypass consent and instead routes users to `#btn-composer-privacy-action` (`openOnlineConsentModal("internet")`).
 
 Residual: fetched public webpage text is untrusted external content attached to the active chat session's local vault (`B2` -> `B1`), and any local process holding `X-PAI-Token` while Online mode is enabled can trigger public `http(s)` fetches within `net_guard` and `256 KiB` bounds. Verified by `tests/test_chat_attach_url.py` and `tests/test_context_autocomplete_ui.py`.
-### T145 — Concurrent PC Control in Compare Mode, pre-send validation banner XSS, and silent Compare/Folder state divergence (B1/B6/B7)
+### T179 — Concurrent PC Control in Compare Mode, pre-send validation banner XSS, and silent Compare/Folder state divergence (B1/B6/B7)
 
 - **Spoofing:** No new identity or authentication surface is introduced; `POST /api/chat/submit` retains existing loopback `Host`/`Origin` validation, workspace policy checks, and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
 - **Tampering:** Pre-send validation failures (`validateBeforeChatSubmit`) now abort before mutating composer text, one-shot attachments, session history, or DOM state; `#composer-validation-banner` and `#composer-compare-status-bar` render untrusted schema error text and preset names strictly via `textContent` under `script-src 'self'` CSP, preventing DOM injection.
@@ -1141,7 +1140,7 @@ Residual: fetched public webpage text is untrusted external content attached to 
 - **Elevation of privilege:** Backend enforcement of `model_body["pc_control_mode"] = False` in `_handle_chat_compare_submit` ensures direct loopback API callers cannot bypass UI toggle disabling to invoke concurrent desktop automation across multiple compare workers; forwarded `preset_id` and `response_format` continue through `_execute_chat_pipeline_sync` with existing preset allowlist and schema bounds (`T141`).
 
 Residual: authenticated local processes holding `X-PAI-Token` can still invoke single-model `POST /api/chat/submit` with `pc_control_mode: true` subject to existing HITL and capability checks (`B1`/`B6`). Verified by `tests/test_chat_validation_compare_folder_persistence.py`.
-### T145 — Async follow-up suggestion endpoint (`POST /api/chat/followups`), local-only privacy boundary, and chip/ghost DOM rendering (B1 / B2 / B5 / B7)
+### T180 — Async follow-up suggestion endpoint (`POST /api/chat/followups`), local-only privacy boundary, and chip/ghost DOM rendering (B1 / B2 / B5 / B7)
 
 - **Spoofing:** `POST /api/chat/followups` is dispatched through `PAIBridgeHandler.do_POST` under `_WORKSPACE_FREE_POLICY`, inheriting existing loopback `Host`/`Origin` checks and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
 - **Tampering:** Untrusted conversation turns passed to `_generate_chat_followups` are delimited inside `<turn_transcript>` blocks and constrained via `_FOLLOWUP_RESPONSE_FORMAT` JSON schema. `_parse_followup_suggestions` strips control characters, numbering prefixes, and excess length (`4..140` chars), returning `[]` on malformed JSON. In `desktop/ui/app.js`, follow-up chip labels and attributes are rendered via `escapeHtml` and composer ghost text is assigned via `textContent`.
@@ -1151,7 +1150,7 @@ Residual: authenticated local processes holding `X-PAI-Token` can still invoke s
 - **Elevation of privilege:** `POST /api/chat/followups` performs pure text suggestion generation with no tool calls, filesystem writes, or workspace access (`_WORKSPACE_FREE_POLICY`).
 
 Residual: authenticated local callers holding `X-PAI-Token` can invoke `POST /api/chat/followups` directly on `B1`, and persisted `follow_ups` remain plaintext in local session storage. Verified by `research/tests/test_chat_followups.py`.
-### T145 — Background LLM auto-titling prompt/output injection, air-gap bypass, and manual-title overwrite (`POST /api/chat/title`, B1/B2/B5)
+### T181 — Background LLM auto-titling prompt/output injection, air-gap bypass, and manual-title overwrite (`POST /api/chat/title`, B1/B2/B5)
 
 - **Spoofing:** `POST /api/chat/title` is gated by existing `B1` loopback `Host`/`Origin` checks, per-launch `X-PAI-Token`/`X-HUGUR-Token` authentication, and `BRIDGE_API_WORKSPACE_POLICIES` (`_WORKSPACE_FREE_POLICY`); session IDs are validated via `_validate_session_id` and `is_relative_to(base)` before reading or persisting session files.
 - **Tampering:** Model output is sanitized by `_sanitize_generated_title` (stripping `<think>` blocks, fenced code, markdown markers, control characters, quotes, prefixes, and newlines and clamping to 60 characters) and rendered via `textContent` / `escapeHtml` in `desktop/ui/app.js`; user-edited titles (`titleEdited: true`) are preserved unless `force: true` is explicitly passed by a manual Regenerate Title click, and client-side monotonic `_titleGenSeq` prevents stale in-flight auto-title responses from overwriting a manual rename.
@@ -1161,7 +1160,7 @@ Residual: authenticated local callers holding `X-PAI-Token` can invoke `POST /ap
 - **Elevation of privilege:** `POST /api/chat/title` performs title generation and optional session-title persistence only; it executes no tools, shell commands, or workspace file writes outside `sessions_dir`.
 
 Residual: an authenticated local process holding `X-PAI-Token` can invoke `POST /api/chat/title` with `force: true` to overwrite an existing session title or trigger bounded 15-second local model inference (`B1`); when online mode is explicitly enabled by the user and a cloud title model is selected, bounded conversation excerpts are sent to the configured cloud provider (`B2`). Verified by `tests/test_chat_auto_titling.py`.
-### T145 — Per-chat, folder & preset `reasoning_effort` parameter injection and HTTP 400 retry amplification (B1/B4/B6)
+### T182 — Per-chat, folder & preset `reasoning_effort` parameter injection and HTTP 400 retry amplification (B1/B4/B6)
 
 - **Spoofing:** No new identity, authentication, or route surface is introduced; `/api/chat/submit`, `/api/chat`, `/api/presets`, and `/v1/chat/completions` retain existing loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and workspace route policies (`B1`).
 - **Tampering:** Client-supplied `reasoning_effort` values from chat requests, folder defaults, and `AssistantPresetStore` are validated against a strict 5-value allowlist (`auto`, `off`, `low`, `medium`, `high`) in both `desktop/ui/app.js` (`normalizeReasoningEffort`) and `desktop/bridge_server.py` (`_sanitize_reasoning_effort`, `_parse_inference_params`), plus independent allowlist checks in `research/local_sidecars.py` and `research/cloud_ai.py`; arbitrary strings, booleans, numbers, or nested objects fall back to `"auto"` and never reach local or cloud JSON payloads.
@@ -1171,7 +1170,7 @@ Residual: an authenticated local process holding `X-PAI-Token` can invoke `POST 
 - **Elevation of privilege:** No new capabilities, outbound URLs, or execution permissions are added; `AssistantPresetStore` stores `reasoning_effort` via parameterized SQLite queries and an idempotent `ALTER TABLE` migration without relaxing preset validation or MCP allowlist enforcement.
 
 Residual: authenticated local callers holding `X-PAI-Token` can request `high` reasoning effort, increasing local compute latency or cloud token spend within existing provider and quota limits (`B1`/`B4`). Verified by `tests/test_reasoning_effort.py`.
-### T145 — Stale, drifted, or missing vendored rich Markdown assets in Desktop CI and release packaging (B8)
+### T183 — Stale, drifted, or missing vendored rich Markdown assets in Desktop CI and release packaging (B8)
 
 - **Spoofing:** No new runtime origin, CDN, or authentication boundary is introduced; Highlight.js, KaTeX, and Mermaid remain self-hosted under `desktop/ui/assets/vendor/` and Tauri `'self'` CSP (`T130`), while `.github/dependabot.yml` monitors `/desktop/rich_bundle` weekly so upstream security patches are tracked alongside `/desktop/openui_bundle`.
 - **Tampering:** Unverified or stale edits to `desktop/rich_bundle` or `desktop/ui/assets/vendor/` could previously ship silently because Desktop CI and release workflows omitted `desktop/rich_bundle`. `.github/workflows/desktop-ci.yml` (`desktop-frontend-and-config`) now caches `desktop/rich_bundle/package-lock.json`, runs `npm ci` and `npm run build`, and enforces `git diff --exit-code -- desktop/ui/assets/vendor` plus an untracked-file check fail-closed without `continue-on-error: true`. `.github/workflows/release.yml` (`build-and-release`) rebuilds `desktop/rich_bundle` before `tools/package_release.py`, and `packaging/release_artifacts.json` (`rich_vendor_assets`) plus `tools/package_release.py` and `tools/verify_release_archive.py` fail closed if any required vendor asset is missing or empty.
@@ -1181,7 +1180,7 @@ Residual: authenticated local callers holding `X-PAI-Token` can request `high` r
 - **Elevation of privilege:** No new runtime permissions, Tauri commands, or bot auto-commit privileges are granted; Dependabot PRs still require maintainer rebuilds and standard CI/CODEOWNERS review.
 
 Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoints (`hljs.min.js`, `katex.min.js`, `katex.min.css`, `mermaid.min.js` under both `ui/assets/vendor/` and `assets/vendor/`) rather than enumerating all 20 individual KaTeX `.woff2` font filenames, and Dependabot PRs for `/desktop/rich_bundle` require a maintainer to regenerate and commit `desktop/ui/assets/vendor/` before merge. Verified by `tools/test_release_packaging.py` and `tools/test_ci_gate_workflow.py`.
-### T145 — Release workflow concurrent publish race & prerelease/stable channel mismatch (B8)
+### T184 — Release workflow concurrent publish race & prerelease/stable channel mismatch (B8)
 - **Spoofing:** Prevents prerelease builds (such as `1.5.4-beta.9`) from being labeled as `"channel": "stable"` in outer `dist/manifest.json` metadata during manual `workflow_dispatch` runs or direct invocations of `tools/package_release.py`.
 - **Tampering:** Enforces allowlisted release channels (`stable`, `beta`) and SemVer prerelease parity across `.github/workflows/release.yml` (`Determine Version & Channel`), `tools/package_release.py` (`validate_release_channel`, `package_release`, `smoke_test_release`), and `tools/verify_release_archive.py` (`verify_release_archives`), rejecting tampered or contradictory outer `dist/manifest.json` channel fields before draft release upload.
 - **Repudiation:** Release workflow, packaging script, and archive verifier each emit explicit fail-closed error diagnostics identifying the invalid channel or prerelease/stable mismatch rather than silently writing contradictory metadata.

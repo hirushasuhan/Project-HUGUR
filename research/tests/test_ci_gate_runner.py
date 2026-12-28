@@ -829,6 +829,7 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
                 f"({root_browser_count}) so losing research/tests/ fails CI",
             )
 
+
 class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
     @staticmethod
     def _uncovered_top_level_root_tests(
@@ -1046,6 +1047,7 @@ class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
                 ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
             )
         self.assertNotEqual(rc_empty, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

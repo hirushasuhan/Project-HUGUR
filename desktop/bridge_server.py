@@ -6121,6 +6121,7 @@ class ChatJobManager:
             "removed_attachments": removed_attachments,
             "unregistered": unregistered,
         }
+
     def update_session_title(
         self,
         session_id: str,
@@ -14474,6 +14475,8 @@ def _sanitize_stop_sequences(raw: Any) -> Optional[List[str]]:
             if len(cleaned) >= 8:
                 break
     return cleaned or None
+
+
 VALID_REASONING_EFFORT_LEVELS = ("auto", "off", "low", "medium", "high")
 
 
@@ -32798,7 +32801,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
         self._send_json(result, status=200)
 
-
     def _handle_chat_title(self, body: Dict[str, Any]) -> None:
         """Generates and optionally persists a concise AI title for a chat session."""
         if not isinstance(body, dict):
@@ -32907,7 +32909,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             },
             status=200,
         )
-
 
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""

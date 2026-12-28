@@ -50,6 +50,7 @@ def _get_ephemeral_policy() -> Any:
                 _ephemeral_policy_mod = _mod
     return _ephemeral_policy_mod
 
+
 MAX_ATTACHMENT_FILE_BYTES = 50 * 1024 * 1024  # 50 MiB per file
 MAX_SESSION_VAULT_BYTES = 250 * 1024 * 1024  # 250 MiB per session
 MAX_ARCHIVE_ENTRY_DECOMP_BYTES = (
