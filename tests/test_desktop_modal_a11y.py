@@ -158,13 +158,18 @@ class TestDesktopHtmlAccessibilityStatic(unittest.TestCase):
     def test_all_modals_have_required_dialog_aria_attributes(self):
         self.assertEqual(
             len(self.inspector.modals),
-            15,
-            f"Expected 15 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
+            16,
+            f"Expected 16 .modal-backdrop dialogs, found {len(self.inspector.modals)}",
         )
-        alertdialog_ids = {"model-delete-confirm-modal", "api-key-remove-modal"}
+        alertdialog_ids = {
+            "model-delete-confirm-modal",
+            "api-key-remove-modal",
+            "settings-reset-confirm-modal",
+        }
         expected_describedby = {
             "model-delete-confirm-modal": "model-delete-modal-desc",
             "api-key-remove-modal": "remove-key-modal-desc",
+            "settings-reset-confirm-modal": "settings-reset-modal-desc",
             "online-consent-modal": "online-consent-lead",
             "pai-dialog-modal": "pai-dialog-message",
             "mcp-secret-modal": "mcp-secret-storage-notice",
@@ -471,6 +476,7 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         remaining = [
             "preflight-modal",
             "model-delete-confirm-modal",
+            "settings-reset-confirm-modal",
             "writing-style-modal",
             "api-key-modal",
             "api-key-remove-modal",
