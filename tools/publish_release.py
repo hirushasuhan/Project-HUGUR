@@ -117,7 +117,6 @@ def check_trust_root_parity(repo_root: Path = REPO_ROOT) -> None:
     passed, report_lines = verify_trust_root(
         trust_json_path=repo_root / "research" / "trust.json",
         constitution_path=repo_root / "docs" / "CONSTITUTION.md",
-        repo_root=repo_root,
     )
     if not passed:
         details = "\n".join(report_lines)

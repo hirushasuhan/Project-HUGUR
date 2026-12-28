@@ -1,6 +1,7 @@
 # STRIDE Threat Model
 
 > **Living Security Analysis (synced 2026-12-27)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1180,6 +1181,14 @@ Residual: authenticated local callers holding `X-PAI-Token` can request `high` r
 - **Elevation of privilege:** No new runtime permissions, Tauri commands, or bot auto-commit privileges are granted; Dependabot PRs still require maintainer rebuilds and standard CI/CODEOWNERS review.
 
 Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoints (`hljs.min.js`, `katex.min.js`, `katex.min.css`, `mermaid.min.js` under both `ui/assets/vendor/` and `assets/vendor/`) rather than enumerating all 20 individual KaTeX `.woff2` font filenames, and Dependabot PRs for `/desktop/rich_bundle` require a maintainer to regenerate and commit `desktop/ui/assets/vendor/` before merge. Verified by `tools/test_release_packaging.py` and `tools/test_ci_gate_workflow.py`.
+### T145 — Release workflow concurrent publish race & prerelease/stable channel mismatch (B8)
+- **Spoofing:** Prevents prerelease builds (such as `1.5.4-beta.9`) from being labeled as `"channel": "stable"` in outer `dist/manifest.json` metadata during manual `workflow_dispatch` runs or direct invocations of `tools/package_release.py`.
+- **Tampering:** Enforces allowlisted release channels (`stable`, `beta`) and SemVer prerelease parity across `.github/workflows/release.yml` (`Determine Version & Channel`), `tools/package_release.py` (`validate_release_channel`, `package_release`, `smoke_test_release`), and `tools/verify_release_archive.py` (`verify_release_archives`), rejecting tampered or contradictory outer `dist/manifest.json` channel fields before draft release upload.
+- **Repudiation:** Release workflow, packaging script, and archive verifier each emit explicit fail-closed error diagnostics identifying the invalid channel or prerelease/stable mismatch rather than silently writing contradictory metadata.
+- **Information disclosure:** No new secrets, tokens, or external network endpoints are introduced; workflow-level `permissions: contents: read` and job-scoped `contents: write` on `build-and-release` remain unchanged.
+- **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
+- **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
+Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
 
 ## 4. Feature-Change Sync Protocol
 
