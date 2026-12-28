@@ -968,6 +968,16 @@ Residual: model identifiers remain caller/provider-supplied display strings, so 
 - **Elevation of privilege:** No new backend permissions, Tauri capabilities, or worker privileges are granted.
 
 Residual: when Web Workers are unavailable in a constrained WebView environment, committed compare chunks fall back cleanly to synchronous main-thread incremental block parsing via `createStreamingParseClient`. Verified by `tools/test_compare_streaming_js.js` (including batched rAF coalescing, zero action-bar teardown during streaming, worker `parse_chunk` offload, and stale-callback negative controls on stop, retry, done, and detached cards) and `research/tests/test_multi_model_compare.py`.
+### T145 — Stale cross-model load-config submission, silent VRAM preview masking, and false reload confirmation (B1)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `GET`/`POST /api/models/load_config` retain existing loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` checks on `B1`.
+- **Tampering:** `openModelLoadSettingsDrawer` in `desktop/ui/app.js` resets all visible form inputs to neutral placeholders before fetching, tracks monotonic `loadSeq`/`previewSeq` counters to discard stale out-of-order responses, disables all drawer inputs and footer buttons (`#btn-load-settings-reset`, `#btn-load-settings-save`, `#btn-load-settings-save-load`) during `loading` and `error` states, and writes all error/reload messages via `textContent`-only DOM nodes.
+- **Repudiation:** `_handle_post_model_load_config` in `desktop/bridge_server.py` includes an optional plain-language `reload_reason` when `load_now` is true and `_start_async_model_preload` returns `False`; `saveHandler` displays a green `"success"` reload toast only when `res.data.reloading === true`, and otherwise displays an amber `"warning"` toast and inline `#load-settings-reload-notice` explaining that settings were saved without starting a reload.
+- **Information disclosure:** `_renderLoadSettingsFitBar` routes every `fit_mode` through `formatLoadSettingsFitMode` (extending `formatFitModeInfo`) so raw backend enum identifiers are not rendered in the drawer; `reload_reason` returns static user-facing strings without exposing internal file paths or stack traces.
+- **Denial of service:** Failed initial `GET /api/models/load_config` requests surface an inline `#load-settings-error-banner` with `#btn-load-settings-retry`, and failed live preview checks mark `#load-settings-vram-fit-bar` as `"Memory preview unavailable"` with `#btn-load-settings-preview-retry` while keeping Save/Save & Load available so users are not blocked from saving valid settings.
+- **Elevation of privilege:** No new endpoints, parameters, or permissions are added; existing server-side validation of `ctx_size`, `n_gpu_layers`, `kv_cache_k`, `kv_cache_v`, `flash_attention`, `offload_kv_cache_to_gpu`, `idle_ttl_minutes`, and `auto_evict` remains enforced on `B1`.
+
+Residual: direct authenticated loopback callers holding `X-PAI-Token` can still submit valid per-model load-config overrides to `POST /api/models/load_config` independently of the drawer UI (`B1`). Verified by `tests/test_model_load_settings_drawer.py`, `research/tests/test_model_load_settings.py`, and `research/tests/test_hardware_fit_ui.py`.
 
 ## 4. Feature-Change Sync Protocol
 
