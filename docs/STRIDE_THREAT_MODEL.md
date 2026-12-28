@@ -838,6 +838,16 @@ Residual: runtime version reporting in `resolve_active_version()` still prefers 
 - **Elevation of privilege:** No new permissions, routes, or host capabilities are introduced.
 
 Residual: authenticated local callers holding `X-PAI-Token` remain bounded by `_MAX_RUNTIME_SSE_CLIENTS` on `/api/system/runtime_stream`, and `shutdown()` intentionally prevents subsequent `subscribe()` calls until reset. Verified by `tests/test_runtime_telemetry_broadcaster.py` and `research/tests/test_runtime_telemetry.py`.
+### T145 — Compare-job cancellation DAG duplication & concurrent worker persistence race (B1/B7)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `POST /api/chat/submit` and `POST /api/chat/stop` retain existing `B1` loopback `Host`/`Origin` and `X-PAI-Token`/`X-HUGUR-Token` enforcement.
+- **Tampering:** `ChatJobManager.cancel_job` (`desktop/bridge_server.py`) reads `shared_user_turn_id` and `compare_group_id` under `self.lock` and persists non-ephemeral compare cancellations outside `self.lock` via `save_compare_sibling_turn(..., select_if_first=True)` rather than `save_turn_to_session_disk`, avoiding duplicate user turns and preserving parent-child DAG lineage (while thinking-only or missing-parent cancellations return `{}` without creating orphaned user turns); `_compare_worker` gates `save_compare_sibling_turn`, `update_job(status="completed")`, and `"done"` event emission on `claim_turn_persistence(tid_w)` under `ChatJobManager.lock`, preventing a concurrent cancel and finishing worker from writing two assistant turns for the same compare job.
+- **Repudiation:** Cancelled compare replies retain `stopped=True`, `aborted=True`, `task_id`, `model`, and `compare_group_id` metadata on the persisted sibling turn, and losing the `claim_turn_persistence` race suppresses conflicting `"done"` events after `"aborted"` is recorded.
+- **Information disclosure:** Ephemeral compare jobs remain gated by `not job.get("ephemeral")` in `cancel_job` and `if is_ephemeral:` in `_compare_worker`, keeping temporary transcripts off disk (`T136`), and persisted sibling content continues to pass through `ConversationDAG` secret screening (`T48`).
+- **Denial of service:** Disk writes in `cancel_job` remain outside `ChatJobManager.lock` so per-session file I/O does not block other job state updates or SSE consumers; bounding each compare job to at most one persisted assistant sibling avoids unbounded duplicate DAG/WAL growth under repeated stop races.
+- **Elevation of privilege:** No new routes, workspace overrides, or privileges are introduced; single-model jobs (`shared_user_turn_id == ""`) keep existing `save_turn_to_session_disk` behavior.
+
+Residual: an in-flight compare job whose worker finishes and claims persistence immediately before `POST /api/chat/stop` acquires `ChatJobManager.lock` completes normally (`cancel_job` returns `False`), and in-memory `ChatJobManager.jobs` state does not survive a full bridge server restart (`B1`/`B7`). Verified by `TestCompareCancelJobPersistence` and `TestBridgeCompareHttpApi.test_compare_worker_and_cancel_job_race_persists_single_assistant_turn` in `research/tests/test_multi_model_compare.py`.
 
 ## 4. Feature-Change Sync Protocol
 
