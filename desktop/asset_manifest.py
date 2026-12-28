@@ -17,6 +17,7 @@ UI_FILES: tuple[str, ...] = (
     "a11y_live.js",
     "poller.js",
     "app.js",
+    "csp_sanitizer.js",
     "keyboard_menu_helper.js",
     "manifest.json",
     "markdown_core.js",

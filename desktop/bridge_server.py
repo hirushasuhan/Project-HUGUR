@@ -18302,6 +18302,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path in (
             "/a11y_live.js",
             "/app.js",
+            "/csp_sanitizer.js",
             "/keyboard_menu_helper.js",
             "/mcp_app_host.js",
             "/openui_host.js",

@@ -1058,6 +1058,16 @@ Residual: `overflow: clip` and `inert` enforcement rely on modern Chromium/WebVi
 - **Elevation of privilege:** No new backend permissions or bridge routes are added; disabled controls in `#mcp-secret-placement-group` remain skipped by keyboard navigation and gated by `_mcpSecretModalState.canInsert`.
 
 Residual: dialogs injected dynamically into the DOM after initial load without `.hidden` / `display: none` toggling or a matching `closeModalById` handler rely on fallback `.btn-close-modal` / `.hidden` dismissal on Escape (`B1`). Verified by `tests/test_desktop_widget_a11y_controllers.py`, `tests/test_desktop_modal_a11y.py`, `tests/test_desktop_context_menu_a11y.py`, and `tests/test_prompt_templates_ui.py`.
+### T145 — Divergent duplicated CSP meta sanitizers across Desktop preview hosts (B1; relates to T50 & T128)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `/csp_sanitizer.js` is served from the same static UI allowlist in `desktop/bridge_server.py` and loaded under the existing `script-src 'self'` WebView CSP in `desktop/ui/index.html`.
+- **Tampering:** Maintaining two 300-line copies of the HTML CSP meta-tag sanitizer in `desktop/ui/mcp_app_host.js` and `desktop/ui/assets/artifact_preview_host.js` risked security-patch drift and untested tokenizer behavior in `artifact_preview_host.js`. Both hosts now delegate to a single canonical `desktop/ui/csp_sanitizer.js` (`HugurCspSanitizer`), stripping attacker `Content-Security-Policy` and `Content-Security-Policy-Report-Only` meta tags (including HTML-entity-encoded `http-equiv` values) and prepending each host's immutable default policy (`_DEFAULT_CSP_POLICY` and `STRICT_PREVIEW_CSP`).
+- **Repudiation:** If `HugurCspSanitizer` is missing in an unexpected load order, both hosts fail closed by throwing an explicit `Error("HugurCspSanitizer is not loaded")` rather than silently bypassing CSP meta injection.
+- **Information disclosure:** `desktop/ui/csp_sanitizer.js` performs pure in-memory string/DOM sanitization with zero network calls, zero host API access, and zero DOM side effects on load, preserving `connect-src 'none'` and `frame-src 'none'` defense in depth across both preview iframes.
+- **Denial of service:** Unifying `try/catch` around `new global.DOMParser().parseFromString(...)` in `HugurCspSanitizer.injectCspMeta` ensures `DOMParser` exceptions in `mcp_app_host.js` fall through cleanly to `injectCspMetaTokenizer` instead of throwing uncaught exceptions and breaking preview rendering.
+- **Elevation of privilege:** Both `mcp_app_host.js` and `artifact_preview_host.js` retain `sandbox="allow-scripts"` without `allow-same-origin` or `allow-top-navigation`; no WebView CSP directives or bridge privileges are relaxed.
+
+Residual: client-side CSP meta sanitization is defense in depth layered on top of opaque-origin `<iframe sandbox="allow-scripts">` isolation; downloaded `.html`/`.svg` artifacts opened outside HUGUR remain outside the sandbox. Verified by `tools/test_mcp_app_host_js.js` (including `DOMParser` exception fallback and `HugurArtifactPreviewHost` adversarial HTML parity tests), `research/tests/test_mcp_app_host.py`, `research/tests/test_desktop_parity.py`, and `tests/test_artifact_preview_drawer.py`.
 
 ## 4. Feature-Change Sync Protocol
 
