@@ -36,6 +36,14 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.release_manifest import (  # noqa: E402
+    ARTIFACT_MANIFEST_REL,
+    list_categorized_artifact_paths,
+    load_release_artifact_manifest,
+)
 
 # Maximum depth for bounded local transitive import walk inside research/.
 MAX_TRANSITIVE_DEPTH = 4
@@ -58,6 +66,7 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
     ("packaging/release_artifacts.json", "explicit:packaging/release_artifacts.json"),
     ("docs/CONSTITUTION.md", "explicit:docs/CONSTITUTION.md"),
     ("tools/package_release.py", "explicit:tools/package_release.py"),
+    ("tools/release_manifest.py", "explicit:tools/release_manifest.py"),
     ("tools/verify_release_archive.py", "explicit:tools/verify_release_archive.py"),
     ("tools/check_release_version.py", "explicit:tools/check_release_version.py"),
     (
@@ -177,62 +186,18 @@ def load_asset_manifest_data_files(repo_root: Path) -> list[str]:
 
 def load_release_artifact_paths(repo_root: Path) -> list[tuple[str, str]]:
     """Extract `research_data_files` and `required_paths` from `packaging/release_artifacts.json`."""
-    manifest_path = repo_root / "packaging" / "release_artifacts.json"
+    manifest_path = repo_root / ARTIFACT_MANIFEST_REL
     try:
-        raw = manifest_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise DependencyDiscoveryError(
-            f"Unable to read {manifest_path}: {exc}"
-        ) from exc
-
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise DependencyDiscoveryError(
-            f"Invalid JSON in {manifest_path}: {exc}"
-        ) from exc
-
-    if not isinstance(data, dict):
-        raise DependencyDiscoveryError(
-            f"Expected JSON object in {manifest_path}, got {type(data).__name__}"
+        manifest = load_release_artifact_manifest(
+            manifest_path,
+            require_research_data_files=True,
+            require_required_paths=True,
+            require_forbidden_paths=False,
+            strict_entries=True,
         )
-
-    results: list[tuple[str, str]] = []
-
-    research_files = data.get("research_data_files")
-    if not isinstance(research_files, list) or not research_files:
-        raise DependencyDiscoveryError(
-            f"Missing or invalid 'research_data_files' list in {manifest_path}"
-        )
-    for item in research_files:
-        if not isinstance(item, str) or not item.strip():
-            raise DependencyDiscoveryError(
-                f"Invalid research_data_files entry {item!r} in {manifest_path}"
-            )
-        norm = normalize_path(item)
-        if not norm.startswith("research/"):
-            norm = f"research/{norm}"
-        results.append((norm, "release_artifacts:research_data_files"))
-
-    required_paths = data.get("required_paths")
-    if not isinstance(required_paths, dict) or not required_paths:
-        raise DependencyDiscoveryError(
-            f"Missing or invalid 'required_paths' mapping in {manifest_path}"
-        )
-    for category, entries in required_paths.items():
-        if not isinstance(category, str) or not isinstance(entries, list):
-            raise DependencyDiscoveryError(
-                f"Invalid required_paths category {category!r} in {manifest_path}"
-            )
-        for item in entries:
-            if not isinstance(item, str) or not item.strip():
-                raise DependencyDiscoveryError(
-                    f"Invalid required_paths entry {item!r} under {category!r} in {manifest_path}"
-                )
-            norm = normalize_path(item)
-            results.append((norm, f"release_artifacts:required_paths:{category}"))
-
-    return results
+    except (OSError, ValueError) as exc:
+        raise DependencyDiscoveryError(str(exc)) from exc
+    return list_categorized_artifact_paths(manifest)
 
 
 def _is_desktop_loader_kwarg(call: ast.Call) -> bool:

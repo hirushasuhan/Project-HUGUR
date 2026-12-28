@@ -9,13 +9,13 @@ generating release zip archives, cryptographic SHA-256 digests, and ADR-005 mani
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
 import sys
 import time
 import zipfile
+from collections.abc import Mapping
 from pathlib import Path
 
 # Ensure UTF-8 console output on Windows runners
@@ -34,8 +34,17 @@ if str(TOOLS_DIR) not in sys.path:
 from check_release_version import normalize_version, verify_release_versions  # noqa: E402
 
 from desktop.asset_manifest import DESKTOP_BACKEND_FILES  # noqa: E402
+from tools.release_manifest import (  # noqa: E402
+    ARTIFACT_MANIFEST_REL,
+    ReleaseArtifactManifest,
+    load_release_artifact_manifest,
+    parse_sha256sums,
+    sha256_file,
+)
+from tools.release_manifest import (  # noqa: E402
+    flatten_required_paths as _flatten_required_paths,
+)
 
-ARTIFACT_MANIFEST_REL = Path("packaging") / "release_artifacts.json"
 REQUIRED_ARCHIVE_MEMBERS = (
     "hugur-desktop.exe",
     "pai-desktop.exe",
@@ -45,51 +54,20 @@ REQUIRED_ARCHIVE_MEMBERS = (
 
 
 def load_artifact_manifest(repo_root: Path = REPO_ROOT) -> dict[str, object]:
-    manifest_path = repo_root / ARTIFACT_MANIFEST_REL
-    if not manifest_path.is_file():
-        raise FileNotFoundError(
-            f"Shared release artifact manifest not found: {manifest_path}"
-        )
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"Invalid artifact manifest format in {manifest_path}")
-    research_files = data.get("research_data_files")
-    required_paths = data.get("required_paths")
-    forbidden_paths = data.get("forbidden_paths")
-    if not isinstance(research_files, list) or not research_files:
-        raise ValueError(
-            f"Artifact manifest missing non-empty 'research_data_files': {manifest_path}"
-        )
-    if not isinstance(required_paths, dict) or not required_paths:
-        raise ValueError(
-            f"Artifact manifest missing non-empty 'required_paths': {manifest_path}"
-        )
-    if not isinstance(forbidden_paths, list):
-        raise ValueError(
-            f"Artifact manifest missing 'forbidden_paths' list: {manifest_path}"
-        )
-    return data
+    manifest = load_release_artifact_manifest(
+        repo_root / ARTIFACT_MANIFEST_REL,
+        require_research_data_files=True,
+        require_required_paths=True,
+        require_forbidden_paths=True,
+        strict_entries=False,
+    )
+    return manifest.to_dict()
 
 
-def flatten_required_paths(artifact_manifest: dict[str, object]) -> list[str]:
-    required_groups = artifact_manifest.get("required_paths", {})
-    if not isinstance(required_groups, dict):
-        return []
-    paths: list[str] = []
-    seen: set[str] = set()
-    for group_paths in required_groups.values():
-        if not isinstance(group_paths, list):
-            continue
-        for p in group_paths:
-            if isinstance(p, str) and p not in seen:
-                seen.add(p)
-                paths.append(p)
-    return paths
-
-
-def sha256_file(filepath: Path) -> str:
-    with open(filepath, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+def flatten_required_paths(
+    artifact_manifest: ReleaseArtifactManifest | Mapping[str, object],
+) -> list[str]:
+    return _flatten_required_paths(artifact_manifest, include_research_data=False)
 
 
 def find_binary(search_paths: list[Path], name: str) -> Path | None:
@@ -142,20 +120,7 @@ def smoke_test_release(version: str, output_dir: Path) -> None:
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Missing release manifest: {manifest_path}")
 
-    recorded_sums: dict[str, str] = {}
-    for line_no, raw_line in enumerate(
-        checksums_path.read_text(encoding="utf-8").splitlines(), 1
-    ):
-        line = raw_line.strip()
-        if not line:
-            continue
-        parts = line.split()
-        if len(parts) != 2 or len(parts[0]) != 64:
-            raise ValueError(
-                f"Malformed SHA256SUMS.txt entry on line {line_no}: {raw_line!r}"
-            )
-        digest, fname = parts[0].lower(), parts[1]
-        recorded_sums[fname] = digest
+    recorded_sums = parse_sha256sums(checksums_path)
 
     outer_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if outer_manifest.get("version") != version:

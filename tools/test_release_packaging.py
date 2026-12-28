@@ -693,6 +693,188 @@ class TestUpdaterManifestLoading(unittest.TestCase):
                 upd_mod._FALLBACK_RESEARCH_DATA_FILES,
             )
 
+    def test_update_installed_desktop_falls_back_on_malformed_json_and_uses_required_paths(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            bad_repo = Path(td) / "bad_repo"
+            bad_manifest = bad_repo / "packaging" / "release_artifacts.json"
+            bad_manifest.parent.mkdir(parents=True, exist_ok=True)
+            bad_manifest.write_text("{invalid json", encoding="utf-8")
+            with self.assertLogs(upd_mod._log, level="WARNING") as cm:
+                result = upd_mod._load_research_data_files(bad_repo)
+            self.assertEqual(result, upd_mod._FALLBACK_RESEARCH_DATA_FILES)
+            self.assertTrue(any("Could not parse" in msg for msg in cm.output))
+
+            fallback_req_repo = Path(td) / "req_repo"
+            req_manifest = fallback_req_repo / "packaging" / "release_artifacts.json"
+            req_manifest.parent.mkdir(parents=True, exist_ok=True)
+            req_manifest.write_text(
+                json.dumps(
+                    {
+                        "required_paths": {
+                            "research_data": [
+                                "research/trust.json",
+                                "research/../escape.json",
+                                "research/conformance/tier_policy_vectors.json",
+                                "other/ignored.json",
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                upd_mod._load_research_data_files(fallback_req_repo),
+                ("trust.json", "conformance/tier_policy_vectors.json"),
+            )
+
+
+class TestReleaseManifestModule(unittest.TestCase):
+    def test_release_manifest_uses_stdlib_only(self):
+        import ast
+
+        source = (REPO_ROOT / "tools" / "release_manifest.py").read_text(
+            encoding="utf-8"
+        )
+        tree = ast.parse(source)
+        imported_roots: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported_roots.add(alias.name.split(".", 1)[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported_roots.add(node.module.split(".", 1)[0])
+        non_stdlib = imported_roots - sys.stdlib_module_names
+        self.assertEqual(
+            non_stdlib,
+            set(),
+            f"tools/release_manifest.py must use stdlib only, found: {sorted(non_stdlib)}",
+        )
+
+    def test_manifest_immutability_and_flattening(self):
+        from tools import release_manifest as rm_mod
+
+        manifest = rm_mod.load_release_artifact_manifest(
+            REPO_ROOT / "packaging" / "release_artifacts.json",
+            require_forbidden_paths=True,
+            strict_entries=True,
+        )
+        with self.assertRaises(Exception):
+            manifest.forbidden_paths = ()  # type: ignore[misc]
+        with self.assertRaises(TypeError):
+            manifest.required_paths["new_group"] = ()  # type: ignore[index]
+
+        flat_without = rm_mod.flatten_required_paths(
+            manifest, include_research_data=False
+        )
+        flat_with = rm_mod.flatten_required_paths(manifest, include_research_data=True)
+        self.assertEqual(
+            flat_without, pkg_mod.flatten_required_paths(manifest.to_dict())
+        )
+        for fname in manifest.research_data_files:
+            self.assertIn(f"research/{fname}", flat_with)
+
+    def test_strict_validation_and_domain_exception_wrapping(self):
+        from tools import release_manifest as rm_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            bad_manifest = Path(td) / "release_artifacts.json"
+            bad_manifest.write_text(
+                json.dumps(
+                    {
+                        "research_data_files": ["trust.json"],
+                        "required_paths": {"broken_group": "not-a-list"},
+                        "forbidden_paths": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                rm_mod.load_release_artifact_manifest(bad_manifest, strict_entries=True)
+
+            with self.assertRaises(ver_mod.ReleaseVerificationError):
+                ver_mod._load_artifact_manifest(Path(td) / "missing.json")
+
+            with self.assertRaises(FileNotFoundError):
+                pkg_mod.load_artifact_manifest(Path(td) / "missing_repo")
+
+    def test_parse_sha256sums_binary_marker_spaces_and_negative_controls(self):
+        from tools import release_manifest as rm_mod
+
+        valid_hex = "a" * 64
+        upper_hex = "B" * 64
+        with tempfile.TemporaryDirectory() as td:
+            sums_path = Path(td) / "SHA256SUMS.txt"
+            sums_path.write_text(
+                f"{valid_hex} *pai-payload-1.5.2-win-x64.zip\n"
+                f"{upper_hex}  file with spaces.zip\n"
+                "\n",
+                encoding="utf-8",
+            )
+            parsed = rm_mod.parse_sha256sums(sums_path)
+            self.assertEqual(
+                parsed,
+                {
+                    "pai-payload-1.5.2-win-x64.zip": valid_hex,
+                    "file with spaces.zip": upper_hex.lower(),
+                },
+            )
+            self.assertEqual(ver_mod._parse_sha256sums(sums_path), parsed)
+
+            for label, bad_line in (
+                ("non_hex_64_chars", f"{'g' * 64}  archive.zip\n"),
+                ("missing_filename", f"{valid_hex}\n"),
+                ("star_only_filename", f"{valid_hex} *\n"),
+            ):
+                with self.subTest(case=label):
+                    bad_sums = Path(td) / f"{label}.txt"
+                    bad_sums.write_text(bad_line, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        rm_mod.parse_sha256sums(bad_sums)
+
+    def test_package_smoke_test_accepts_binary_marker_and_rejects_non_hex(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td) / "repo"
+            out_dir = Path(td) / "dist"
+            _create_fake_repo(fake_repo)
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                pkg_mod.package_release("1.5.2", "stable", out_dir, repo_root=fake_repo)
+
+            sums_path = out_dir / "SHA256SUMS.txt"
+            original_lines = sums_path.read_text(encoding="utf-8").splitlines()
+            binary_marker_lines = [
+                f"{line.split()[0]} *{line.split()[1]}"
+                for line in original_lines
+                if line.strip()
+            ]
+            sums_path.write_text(
+                "\n".join(binary_marker_lines) + "\n", encoding="utf-8"
+            )
+            pkg_mod.smoke_test_release("1.5.2", out_dir)
+
+            sums_path.write_text(
+                f"{'z' * 64}  pai-payload-1.5.2-win-x64.zip\n"
+                f"{'z' * 64}  pai-desktop-1.5.2-win-x64.zip\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Invalid SHA-256 hex"):
+                pkg_mod.smoke_test_release("1.5.2", out_dir)
+
+    def test_sha256_file_parity_across_release_tools(self):
+        from tools import release_manifest as rm_mod
+
+        with tempfile.TemporaryDirectory() as td:
+            sample = Path(td) / "sample.bin"
+            sample.write_bytes(b"hugur-release-manifest-parity" * 1024)
+            expected = rm_mod.sha256_file(sample)
+            self.assertEqual(pkg_mod.sha256_file(sample), expected)
+            self.assertEqual(ver_mod._sha256_file(sample), expected)
+            self.assertIs(pkg_mod.sha256_file, rm_mod.sha256_file)
+
 
 if __name__ == "__main__":
     unittest.main()
