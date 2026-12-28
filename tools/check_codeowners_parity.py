@@ -160,6 +160,13 @@ CORE_SECURITY_BOUNDARY_DOMAINS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "tools/check_unsafe_isolation.py",
             "tools/check_secrets.py",
             "tools/ci_gate_runner.py",
+            "tools/detect_desktop_ci_changes.py",
+            "tools/check_ruleset_drift.py",
+            "tools/apply_ruleset.py",
+            "tools/check_subprocess_win32.py",
+            "tools/check_release_version.py",
+            "tools/playwright_test_helper.py",
+            "tools/windows_parity_run.py",
         ),
     ),
 )

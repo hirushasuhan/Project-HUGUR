@@ -128,6 +128,22 @@ class TestLiveRepositoryParity(unittest.TestCase):
         )
         self.assertIn("/desktop/src-tauri/tauri.conf.json", codeowners_text)
 
+        rules = parity.parse_codeowners(codeowners_text)
+        for gate_script in (
+            "tools/detect_desktop_ci_changes.py",
+            "tools/check_ruleset_drift.py",
+            "tools/apply_ruleset.py",
+            "tools/check_subprocess_win32.py",
+            "tools/check_release_version.py",
+            "tools/playwright_test_helper.py",
+            "tools/windows_parity_run.py",
+        ):
+            with self.subTest(gate_script=gate_script):
+                self.assertEqual(
+                    parity.resolve_owners(rules, gate_script),
+                    ("@hirushasuhan",),
+                )
+
 
 class TestCodeownersParityNegativeControls(unittest.TestCase):
     def setUp(self) -> None:
