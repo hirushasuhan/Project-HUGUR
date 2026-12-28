@@ -403,6 +403,12 @@
                     aria-label="Clear search"
                   >&times;</button>
                 </div>
+                <div
+                  class="chat-tag-filter-bar"
+                  id="chat-history-tag-filter-bar"
+                  role="toolbar"
+                  aria-label="Filter chats by tag"
+                ></div>
               </div>
               <div class="chat-history-title-row">
                 <span class="chat-history-heading">Saved Chats</span>
@@ -451,6 +457,21 @@
                     <span id="current-chat-title" class="current-chat-title" tabindex="0" role="button" title="Click to rename conversation" aria-describedby="current-chat-title-hint">New Conversation</span>
                     <span id="current-chat-title-hint" class="sr-only">Activate to rename current conversation</span>
                     <span id="hugur-math-copy-hint" class="sr-only">Click to copy LaTeX</span>
+                    <button
+                      type="button"
+                      id="btn-chat-header-tags"
+                      class="btn-chat-header-tags"
+                      aria-haspopup="dialog"
+                      aria-expanded="false"
+                      aria-controls="chat-tag-editor-popover"
+                      title="Manage conversation tags"
+                    >
+                      <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
+                        <line x1="7" y1="7" x2="7.01" y2="7"></line>
+                      </svg>
+                      <span id="chat-header-tags-label">Tags</span>
+                    </button>
                   </div>
                 </div>
                 <div class="chat-header-actions flex-center-gap">

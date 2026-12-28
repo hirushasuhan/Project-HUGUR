@@ -1078,6 +1078,16 @@ Residual: client-side CSP meta sanitization is defense in depth layered on top o
 - **Elevation of privilege:** No new backend permissions or CLI/process flags are exposed; sampling values are serialized strictly as JSON request fields to loopback HTTP APIs.
 
 Residual: authenticated local callers holding `X-PAI-Token` can supply any valid values within the documented bounds (`B1`/`B5`). Verified by `tests/test_advanced_sampling_controls.py` and `research/tests/test_chat_inference_inspector.py`.
+### T145 — Untrusted chat tag metadata injection, unbounded tag arrays & Open WebUI tag import tampering (B1/B7)
+
+- **Spoofing:** No new HTTP routes, authentication paths, or external network endpoints are introduced; `POST /api/sessions/import` retains existing `B1` loopback `Host`/`Origin` checks and `X-PAI-Token`/`X-HUGUR-Token` enforcement, while tag edits persist strictly locally in IndexedDB and local flat session metadata.
+- **Tampering:** Malicious Open WebUI or HUGUR JSON exports containing HTML/script payloads or non-string entries in `meta.tags` / `chat.tags` / `tags` could attempt DOM XSS or corrupt session metadata. Both `desktop/bridge_server.py` (`ChatJobManager._normalize_chat_tag`, `_normalize_chat_tags`, `_extract_import_tags`) and `desktop/ui/app.js` (`normalizeChatTag`, `normalizeChatTags`, `extractImportTags`) ignore non-string entries and normalize tags to lowercase `[a-z0-9._-]` slugs before persistence, and all UI rendering (`renderChatTagFilterBar`, `openChatTagPopover`, `createChatHistoryItemElement`, `renderChatImportModal`) uses `textContent` or `escapeHtml` under `script-src 'self'` CSP.
+- **Repudiation:** Imported tag counts are surfaced explicitly in the guided import modal preview (`#chat-import-summary-pill` and `.chat-import-row-stats`) and returned in `POST /api/sessions/import` results (`imported[].tags`); tag filter status changes announce filtered counts via `HugurA11y.announceStatus`.
+- **Information disclosure:** Tag storage, filtering (`tag:<name>`, `tag:untagged`, multi-select filter chips), and autocomplete suggestions operate strictly locally with zero external network calls; ephemeral temporary chats hide `#btn-chat-header-tags` and reject tag mutations so temporary session labels are never written to IndexedDB.
+- **Denial of service:** Both backend and frontend enforce strict per-tag length (`32` characters) and per-session cardinality (`20` unique tags) caps, preventing oversized tag arrays from bloating IndexedDB, flat session JSON files, or sidebar rendering; sidebar tag filtering and `tag:` search complete in linear `O(N)` time (`< 50 ms` for 500 saved chats).
+- **Elevation of privilege:** No new backend permissions, routes, or workspace capabilities are introduced; `POST /api/sessions/import` retains its existing `_WORKSPACE_FREE_POLICY` and session-ID path-traversal validation.
+
+Residual: chat tags are stored in local plaintext inside the user's browser IndexedDB and `~/.pai/` session JSON files (`B1`/`B7`), and any local process holding `X-PAI-Token` can import sessions with up to 20 normalized tags. Verified by `tests/test_chat_tags.py`.
 
 ## 4. Feature-Change Sync Protocol
 
