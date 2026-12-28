@@ -9,15 +9,16 @@ structured pass (0) and fail (1) exit codes across five gate modes:
   Linux Bubblewrap) and fails closed if host isolation is broken.
 - sandbox-suite: Executes platform sandbox adversarial test suite
   (`tests.test_sandbox_win32` on Windows, `tests.test_sandbox_linux` on Linux)
-  and requires zero skips and a non-zero test count.
+  and requires zero skips with per-platform minimum test floors
+  (`>= 25` on Windows, `>= 22` on Linux).
 - full-suite: Runs the full `research/tests` unittest discovery with per-platform
-  minimum test floors and narrowly scoped OS-specific skip allowlists.
+  minimum test floors (`>= 2000`) and narrowly scoped OS-specific skip allowlists.
 - differential: Runs Rust-vs-Python differential suites under both
   `PAI_USE_RUST_CORE=0` and `PAI_USE_RUST_CORE=1` with minimum test floors
-  (`>= 45`) and explicit skip allowlists.
+  (`>= 90`) and explicit skip allowlists.
 - browser-suite: Discovers all Playwright browser test modules under
   `research/tests/` and `tests/`, sets `HUGUR_REQUIRE_BROWSER_TESTS=1`,
-  enforces zero skips, and enforces a minimum test floor (`>= 27`).
+  enforces zero skips, and enforces a minimum test floor (`>= 170`).
 """
 
 from __future__ import annotations
@@ -42,20 +43,20 @@ ROOT_TESTS_DIR = REPO_ROOT / "tests"
 # Default minimum test floors per gate mode and platform.
 DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
     "sandbox-suite": {
-        "win32": 1,
-        "linux": 1,
+        "win32": 25,
+        "linux": 22,
     },
     "full-suite": {
-        "win32": 900,
-        "linux": 900,
+        "win32": 2000,
+        "linux": 2000,
     },
     "differential": {
-        "win32": 45,
-        "linux": 45,
+        "win32": 90,
+        "linux": 90,
     },
     "browser-suite": {
-        "win32": 27,
-        "linux": 27,
+        "win32": 170,
+        "linux": 170,
     },
 }
 
@@ -757,7 +758,9 @@ def run_browser_suite(
     floor = (
         min_tests
         if min_tests is not None
-        else DEFAULT_MIN_TESTS["browser-suite"].get(plat, 27)
+        else DEFAULT_MIN_TESTS["browser-suite"].get(
+            plat, min(DEFAULT_MIN_TESTS["browser-suite"].values())
+        )
     )
     test_files = discover_browser_test_files(repo_root=repo_root)
     if not test_files:
