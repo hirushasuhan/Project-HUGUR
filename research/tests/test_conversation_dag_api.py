@@ -555,6 +555,202 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertFalse(payload.get("success", True))
 
+    def test_branch_rename_and_delete_unit_and_wal_persistence(self) -> None:
+        """Verifies rename_branch, delete_branch, child re-parenting, shared ancestor preservation, and WAL reload."""
+        sid = "branch_rename_delete_unit"
+        dag = conversation_dag.ConversationDAG(session_id=sid)
+        b_main = dag.spawn_branch("Main thread")
+        u1 = dag.append_turn(b_main.topic_id, "user", "Baseline question")
+        a1 = dag.append_turn(b_main.topic_id, "assistant", "Baseline answer")
+        u2 = dag.append_turn(b_main.topic_id, "user", "Main-only follow-up")
+        a2 = dag.append_turn(b_main.topic_id, "assistant", "Main-only reply")
+
+        b_child = dag.fork_from_turn(a1.turn_id, label="Index Idea", activate=True)
+        u_c = dag.append_turn(b_child.topic_id, "user", "Child question")
+        a_c = dag.append_turn(b_child.topic_id, "assistant", "Child answer")
+
+        b_grand = dag.fork_from_turn(
+            a_c.turn_id, label="Grandchild Idea", activate=True
+        )
+        u_g = dag.append_turn(b_grand.topic_id, "user", "Grandchild question")
+
+        # Rename branch validates non-empty and rejects secrets (T48)
+        renamed = dag.rename_branch(b_child.topic_id, "  Index Optimization  ")
+        self.assertEqual(renamed.label, "Index Optimization")
+        with self.assertRaises(ValueError):
+            dag.rename_branch(b_child.topic_id, "   ")
+        with self.assertRaises(ValueError):
+            dag.rename_branch(b_child.topic_id, f"Secret {_fake_secret_token()}")
+        with self.assertRaises(KeyError):
+            dag.rename_branch("topic_missing", "Valid")
+
+        # Delete middle branch (b_child): grandchild must re-parent to b_main,
+        # and shared ancestors u1, a1, u_c, a_c must be preserved because b_grand uses them.
+        dag.switch_active_branch(b_child.topic_id)
+        active_after = dag.delete_branch(b_child.topic_id)
+        self.assertEqual(active_after, b_main.topic_id)
+        self.assertEqual(dag.active_topic_id, b_main.topic_id)
+        self.assertNotIn(b_child.topic_id, dag.branches)
+        self.assertEqual(
+            dag.branches[b_grand.topic_id].parent_topic_id, b_main.topic_id
+        )
+        for tid in (
+            u1.turn_id,
+            a1.turn_id,
+            u2.turn_id,
+            a2.turn_id,
+            u_c.turn_id,
+            a_c.turn_id,
+            u_g.turn_id,
+        ):
+            self.assertIn(tid, dag.turns)
+
+        # Persist via WAL delta and verify reload retains rename/delete/re-parenting
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            dag.save(base)
+            dag.rename_branch(b_grand.topic_id, "Grandchild Renamed")
+            dag.append_wal_delta(base)
+            # Delete b_main (root): b_grand becomes root (parent_topic_id=None),
+            # main-only turns u2, a2 are pruned while shared ancestors u1, a1 survive!
+            active_after_root_del = dag.delete_branch(b_main.topic_id)
+            self.assertEqual(active_after_root_del, b_grand.topic_id)
+            dag.append_wal_delta(base)
+
+            reloaded = conversation_dag.ConversationDAG.load(base, sid)
+            self.assertEqual(list(reloaded.branches.keys()), [b_grand.topic_id])
+            self.assertEqual(
+                reloaded.branches[b_grand.topic_id].label, "Grandchild Renamed"
+            )
+            self.assertIsNone(reloaded.branches[b_grand.topic_id].parent_topic_id)
+            self.assertIn(u1.turn_id, reloaded.turns)
+            self.assertIn(a1.turn_id, reloaded.turns)
+            self.assertIn(u_g.turn_id, reloaded.turns)
+            self.assertNotIn(u2.turn_id, reloaded.turns)
+            self.assertNotIn(a2.turn_id, reloaded.turns)
+
+            # Negative control: deleting the sole remaining branch fails closed
+            with self.assertRaises(ValueError):
+                reloaded.delete_branch(b_grand.topic_id)
+
+    def test_http_branch_rename_and_delete_endpoints_and_negative_controls(
+        self,
+    ) -> None:
+        """Verifies PATCH/DELETE /api/sessions/<id>/branches/<topic_id>, auth, traversal, T48 secret block, and sole-branch 400."""
+        sid = "http_branch_mgmt_sess"
+        meta1 = bridge_server._chat_job_manager.save_turn_to_session_disk(
+            sid,
+            {"role": "user", "text": "Initial prompt"},
+            {"role": "assistant", "text": "Initial answer"},
+        )
+        main_tid = meta1["topic_id"]
+
+        # Fork a second branch
+        status_fk, forked = self._request(
+            "POST",
+            f"/api/sessions/{sid}/branches/fork",
+            body={"turn_id": meta1["assistant_turn_id"], "label": "Temp Fork"},
+        )
+        self.assertEqual(status_fk, 200)
+        fork_tid = forked["branch"]["topic_id"]
+
+        # Unauthenticated PATCH and DELETE return 403
+        st_unauth_patch, _ = self._request(
+            "PATCH",
+            f"/api/sessions/{sid}/branches/{fork_tid}",
+            body={"label": "No Auth"},
+            auth=False,
+        )
+        self.assertEqual(st_unauth_patch, 403)
+        st_unauth_del, _ = self._request(
+            "DELETE",
+            f"/api/sessions/{sid}/branches/{fork_tid}",
+            auth=False,
+        )
+        self.assertEqual(st_unauth_del, 403)
+
+        # Path traversal in topic_id returns 400
+        st_trav_patch, _ = self._request(
+            "PATCH",
+            f"/api/sessions/{sid}/branches/..%2Fevil",
+            body={"label": "Escape"},
+        )
+        self.assertEqual(st_trav_patch, 400)
+        st_trav_del, _ = self._request(
+            "DELETE",
+            f"/api/sessions/{sid}/branches/..%2Fevil",
+        )
+        self.assertEqual(st_trav_del, 400)
+
+        # Empty label and T48 secret label return 400
+        st_empty, _ = self._request(
+            "PATCH",
+            f"/api/sessions/{sid}/branches/{fork_tid}",
+            body={"label": "   "},
+        )
+        self.assertEqual(st_empty, 400)
+        st_secret, _ = self._request(
+            "PATCH",
+            f"/api/sessions/{sid}/branches/{fork_tid}",
+            body={"label": f"Leak {_fake_secret_token()}"},
+        )
+        self.assertEqual(st_secret, 400)
+
+        # Unknown branch returns 404
+        st_404_patch, _ = self._request(
+            "PATCH",
+            f"/api/sessions/{sid}/branches/topic_nonexistent",
+            body={"label": "Valid"},
+        )
+        self.assertEqual(st_404_patch, 404)
+        st_404_del, _ = self._request(
+            "DELETE",
+            f"/api/sessions/{sid}/branches/topic_nonexistent",
+        )
+        self.assertEqual(st_404_del, 404)
+
+        # Valid PATCH renames branch and persists across GET /dag
+        st_ren, renamed = self._request(
+            "PATCH",
+            f"/api/sessions/{sid}/branches/{fork_tid}",
+            body={"label": "Index Optimization"},
+        )
+        self.assertEqual(st_ren, 200)
+        self.assertTrue(renamed["success"])
+        self.assertEqual(renamed["branch"]["label"], "Index Optimization")
+        by_id = {b["topic_id"]: b for b in renamed["branches"]}
+        self.assertEqual(by_id[fork_tid]["label"], "Index Optimization")
+        self.assertEqual(by_id[fork_tid]["parent_topic_id"], main_tid)
+
+        # Invalidate cache and verify reload persisted the rename
+        bridge_server._chat_job_manager.invalidate_session_cache(sid)
+        st_get, reloaded = self._request("GET", f"/api/sessions/{sid}/dag")
+        self.assertEqual(st_get, 200)
+        self.assertEqual(
+            {b["topic_id"]: b["label"] for b in reloaded["branches"]}[fork_tid],
+            "Index Optimization",
+        )
+
+        # Valid DELETE of active forked branch falls back to parent (main_tid)
+        st_del, deleted = self._request(
+            "DELETE",
+            f"/api/sessions/{sid}/branches/{fork_tid}",
+        )
+        self.assertEqual(st_del, 200)
+        self.assertTrue(deleted["success"])
+        self.assertEqual(deleted["deleted_topic_id"], fork_tid)
+        self.assertEqual(deleted["active_topic_id"], main_tid)
+        self.assertEqual([b["topic_id"] for b in deleted["branches"]], [main_tid])
+        self.assertEqual(len(deleted["active_path"]), 2)
+
+        # Negative control: deleting the sole remaining branch returns HTTP 400
+        st_sole, sole_payload = self._request(
+            "DELETE",
+            f"/api/sessions/{sid}/branches/{main_tid}",
+        )
+        self.assertEqual(st_sole, 400)
+        self.assertFalse(sole_payload.get("success", True))
+
     def test_http_branch_switch_with_only_turn_id_preserves_other_branches(
         self,
     ) -> None:
