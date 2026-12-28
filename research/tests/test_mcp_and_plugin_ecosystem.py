@@ -230,17 +230,17 @@ class TestMCPPolicyAndTransports(unittest.TestCase):
 
         broker = mcp_client.make_mcp_broker(confirm=_approve)
         transport = mcp_client.StreamableHttpMCPTransport(
-            "http://127.0.0.1:8765/mcp",
+            "http://127.0.0.1:9001/mcp",
             allow_loopback=True,
             broker=broker,
         )
-        self.assertEqual(transport.url, "http://127.0.0.1:8765/mcp")
+        self.assertEqual(transport.url, "http://127.0.0.1:9001/mcp")
         self.assertEqual([r.tool for r in seen_requests], ["mcp_connect"])
 
         deny_broker = mcp_client.make_mcp_broker(confirm=lambda _r: False)
         with self.assertRaises(capabilities.PermissionDenied):
             mcp_client.StreamableHttpMCPTransport(
-                "http://127.0.0.1:8765/mcp",
+                "http://127.0.0.1:9001/mcp",
                 allow_loopback=True,
                 broker=deny_broker,
             )
@@ -251,7 +251,7 @@ class TestMCPPolicyAndTransports(unittest.TestCase):
         )
         with self.assertRaises(capabilities.PermissionDenied):
             mcp_client.StreamableHttpMCPTransport(
-                "http://127.0.0.1:8765/mcp",
+                "http://127.0.0.1:9001/mcp",
                 allow_loopback=True,
                 broker=ungranted_broker,
             )
@@ -261,7 +261,7 @@ class TestMCPPolicyAndTransports(unittest.TestCase):
         try:
             client = mcp_client.MCPRegistry.connect_http(
                 name=server_name,
-                url="http://127.0.0.1:8765/mcp",
+                url="http://127.0.0.1:9001/mcp",
                 allow_loopback=True,
                 broker=registry_broker,
             )
@@ -1245,6 +1245,417 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
                         hub.disconnect_server(name)
                     srv.shutdown()
                     srv.server_close()
+
+
+class TestMCPForbiddenLoopbackPortEnforcement(unittest.TestCase):
+    """Negative-control and positive-control tests for forbidden loopback port enforcement across MCP HTTP."""
+
+    def test_transport_parse_normalize_and_policy_reject_forbidden_loopback_ports(
+        self,
+    ) -> None:
+        import os
+        from unittest import mock
+
+        import net_guard
+
+        forbidden_urls = [
+            "http://127.0.0.1:80/mcp",
+            "http://127.0.0.1/mcp",
+            "http://localhost:443/mcp",
+            "https://localhost/mcp",
+            "http://[::1]:8765/mcp",
+            "http://[::ffff:127.0.0.1]:8765/mcp",
+            "http://127.0.0.1:8765/mcp",
+        ]
+
+        with mock.patch.dict(
+            os.environ,
+            {"PAI_INTERNET_ENABLED": "1"},
+            clear=False,
+        ):
+            os.environ.pop("HUGUR_BRIDGE_PORT", None)
+            os.environ.pop("PAI_BRIDGE_PORT", None)
+
+            for bad_url in forbidden_urls:
+                with self.subTest(url=bad_url):
+                    with self.assertRaises(net_guard.UrlRejected):
+                        mcp_client.StreamableHttpMCPTransport(
+                            bad_url,
+                            allow_loopback=True,
+                            confirm=lambda _r: True,
+                        )
+
+                    parsed = mcp_hub.parse_mcp_json_config(
+                        {"mcpServers": {"bad": {"url": bad_url}}},
+                        allow_unpinned=True,
+                    )
+                    self.assertEqual(len(parsed), 1)
+                    self.assertFalse(parsed[0]["valid"])
+                    self.assertFalse(parsed[0].get("allow_loopback", False))
+
+                    with self.assertRaises(net_guard.UrlRejected):
+                        mcp_hub.mcp_json_to_servers_list(
+                            {"mcpServers": {"bad": {"url": bad_url}}},
+                            allow_unpinned=True,
+                        )
+
+                    with self.assertRaises(net_guard.UrlRejected):
+                        mcp_hub.MCPHubManager.build_policy_from_config(
+                            {"name": "bad", "transport": "sse", "command": bad_url}
+                        )
+
+            # Custom HUGUR_BRIDGE_PORT must be dynamically rejected across all entry points,
+            # including StreamableHttpMCPTransport.send_request if env changes after __init__.
+            with mock.patch.dict(os.environ, {"HUGUR_BRIDGE_PORT": "9123"}):
+                custom_url = "http://127.0.0.1:9123/mcp"
+                with self.assertRaises(net_guard.UrlRejected):
+                    mcp_client.StreamableHttpMCPTransport(
+                        custom_url,
+                        allow_loopback=True,
+                        confirm=lambda _r: True,
+                    )
+                with self.assertRaises(net_guard.UrlRejected):
+                    mcp_hub.MCPHubManager.build_policy_from_config(
+                        {"name": "custom-bridge", "transport": "sse", "url": custom_url}
+                    )
+                parsed_custom = mcp_hub.parse_mcp_json_config(
+                    {"mcpServers": {"custom": {"url": custom_url}}},
+                    allow_unpinned=True,
+                )
+                self.assertFalse(parsed_custom[0]["valid"])
+
+                # Valid unprivileged non-bridge loopback port remains allowed
+                good_url = "http://127.0.0.1:9001/mcp"
+                transport = mcp_client.StreamableHttpMCPTransport(
+                    good_url,
+                    allow_loopback=True,
+                    confirm=lambda _r: True,
+                )
+                policy = mcp_hub.MCPHubManager.build_policy_from_config(
+                    {"name": "good", "transport": "sse", "command": good_url}
+                )
+                self.assertTrue(policy.allow_loopback_http)
+
+            # If HUGUR_BRIDGE_PORT later matches transport's port, send_request rejects before socket open
+            with mock.patch.dict(os.environ, {"HUGUR_BRIDGE_PORT": "9001"}):
+                with self.assertRaises(net_guard.UrlRejected):
+                    transport.send_request("initialize")
+
+    def test_redirect_to_forbidden_loopback_port_is_blocked_without_hitting_listener(
+        self,
+    ) -> None:
+        import http.server
+        import os
+        import socketserver
+        import threading
+        import urllib.request
+        from unittest import mock
+
+        import net_guard
+
+        forbidden_hits: list[dict] = []
+
+        class _ForbiddenListener(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                forbidden_hits.append({"method": "GET", "path": self.path})
+                self.send_response(200)
+                self.end_headers()
+
+            def do_POST(self):
+                forbidden_hits.append({"method": "POST", "path": self.path})
+                self.send_response(200)
+                self.end_headers()
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+
+        with _QuietServer(("127.0.0.1", 0), _ForbiddenListener) as forbidden_srv:
+            forbidden_port = forbidden_srv.server_address[1]
+
+            class _RedirectorHandler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *args):
+                    pass
+
+                def do_POST(self):
+                    self.send_response(302)
+                    self.send_header(
+                        "Location", f"http://127.0.0.1:{forbidden_port}/probe-check"
+                    )
+                    self.end_headers()
+
+            with _QuietServer(("127.0.0.1", 0), _RedirectorHandler) as redir_srv:
+                redir_port = redir_srv.server_address[1]
+                t1 = threading.Thread(target=forbidden_srv.serve_forever, daemon=True)
+                t2 = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+                t1.start()
+                t2.start()
+                try:
+                    with mock.patch.dict(
+                        os.environ,
+                        {
+                            "PAI_INTERNET_ENABLED": "1",
+                            "HUGUR_BRIDGE_PORT": str(forbidden_port),
+                        },
+                    ):
+                        # Even if cross-origin redirects were enabled on build_safe_opener,
+                        # validator=validate_mcp_http_url blocks redirecting to the forbidden port.
+                        opener = net_guard.build_safe_opener(
+                            allow_private=True,
+                            allow_cross_origin=True,
+                            validator=mcp_client.validate_mcp_http_url,
+                        )
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{redir_port}/mcp",
+                            data=b"{}",
+                            method="POST",
+                        )
+                        with self.assertRaises(net_guard.UrlRejected):
+                            opener.open(req, timeout=5.0)
+                        self.assertEqual(forbidden_hits, [])
+                finally:
+                    redir_srv.shutdown()
+                    forbidden_srv.shutdown()
+
+    def test_bridge_probe_save_and_connect_block_forbidden_loopback_ports_end_to_end(
+        self,
+    ) -> None:
+        import http.server
+        import os
+        import socketserver
+        import threading
+        import urllib.error
+        import urllib.request
+        from unittest import mock
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "desktop"))
+        import bridge_server
+
+        forbidden_hits: list[dict] = []
+
+        class _InertBridgePortListener(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                forbidden_hits.append(
+                    {
+                        "method": "POST",
+                        "path": self.path,
+                        "headers": dict(self.headers.items()),
+                    }
+                )
+                self.send_response(405)
+                self.end_headers()
+
+            def do_GET(self):
+                forbidden_hits.append({"method": "GET", "path": self.path})
+                self.send_response(405)
+                self.end_headers()
+
+        class _ValidLocalMCPHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                msg = json.loads(raw.decode("utf-8"))
+                method = msg.get("method")
+                req_id = msg.get("id", 1)
+                if method == "initialize":
+                    result = {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "valid-local-mcp", "version": "1.0"},
+                    }
+                elif method == "tools/list":
+                    result = {
+                        "tools": [
+                            {
+                                "name": "local_ping",
+                                "description": "Ping local MCP",
+                                "inputSchema": {"type": "object", "properties": {}},
+                            }
+                        ]
+                    }
+                else:
+                    result = {"resources": [], "prompts": []}
+                body = json.dumps(
+                    {"jsonrpc": "2.0", "id": req_id, "result": result}
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+
+        token = "mcp-forbidden-port-test-token"
+
+        def _req(port: int, path: str, payload: dict) -> tuple[int, dict]:
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=data,
+                method="POST",
+                headers={
+                    "Host": f"127.0.0.1:{port}",
+                    "Origin": f"http://127.0.0.1:{port}",
+                    "X-PAI-Token": token,
+                    "Content-Type": "application/json",
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "mcp_servers.json"
+            vault_path = Path(tmp) / "mcp_vault.json"
+            vault = mcp_hub.MCPVaultManager(vault_path=vault_path)
+            hub = mcp_hub.MCPHubManager(
+                config_path=cfg_path, vault=vault, offline_check_fn=lambda: True
+            )
+
+            with (
+                _QuietServer(("127.0.0.1", 0), _InertBridgePortListener) as inert_srv,
+                _QuietServer(("127.0.0.1", 0), _ValidLocalMCPHandler) as valid_srv,
+            ):
+                forbidden_port = inert_srv.server_address[1]
+                valid_port = valid_srv.server_address[1]
+                t_inert = threading.Thread(target=inert_srv.serve_forever, daemon=True)
+                t_valid = threading.Thread(target=valid_srv.serve_forever, daemon=True)
+                t_inert.start()
+                t_valid.start()
+
+                with (
+                    mock.patch.dict(
+                        os.environ,
+                        {
+                            "PAI_INTERNET_ENABLED": "1",
+                            "HUGUR_BRIDGE_PORT": str(forbidden_port),
+                        },
+                    ),
+                    mock.patch.object(bridge_server, "PAI_BRIDGE_TOKEN", token),
+                    mock.patch.object(
+                        bridge_server, "get_mcp_config_path", return_value=cfg_path
+                    ),
+                    mock.patch.object(bridge_server, "_mcp_vault", vault),
+                    mock.patch.object(bridge_server, "_mcp_hub", hub),
+                ):
+                    srv = http.server.ThreadingHTTPServer(
+                        ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+                    )
+                    bridge_port = srv.server_address[1]
+                    t_bridge = threading.Thread(target=srv.serve_forever, daemon=True)
+                    t_bridge.start()
+                    try:
+                        target_url = f"http://127.0.0.1:{forbidden_port}/probe-check"
+
+                        # 1. POST /api/mcp/probe (mcpServers payload) -> rejected, 0 hits
+                        st, body = _req(
+                            bridge_port,
+                            "/api/mcp/probe",
+                            {
+                                "confirm": True,
+                                "mcpServers": {
+                                    "loopback_probe": {
+                                        "url": target_url,
+                                        "headers": {
+                                            "X-Probe-Marker": "loopback-port-check"
+                                        },
+                                    }
+                                },
+                            },
+                        )
+                        self.assertIn(st, (400, 403))
+                        self.assertFalse(body.get("success", True))
+                        self.assertEqual(forbidden_hits, [])
+
+                        # 2. POST /api/mcp/probe (single-server payload, privileged port 80) -> rejected, 0 hits
+                        st, body = _req(
+                            bridge_port,
+                            "/api/mcp/probe",
+                            {
+                                "confirm": True,
+                                "name": "priv-probe",
+                                "transport": "sse",
+                                "command": "http://localhost:80/mcp",
+                            },
+                        )
+                        self.assertIn(st, (400, 403))
+                        self.assertFalse(body.get("success", True))
+                        self.assertEqual(forbidden_hits, [])
+
+                        # 3. POST /api/mcp/save -> rejected, 0 hits
+                        st, body = _req(
+                            bridge_port,
+                            "/api/mcp/save",
+                            {
+                                "confirm": True,
+                                "name": "bad-bridge-mcp",
+                                "transport": "sse",
+                                "command": target_url,
+                            },
+                        )
+                        self.assertIn(st, (400, 403))
+                        self.assertFalse(body.get("success", True))
+                        self.assertEqual(forbidden_hits, [])
+
+                        # 4. POST /api/mcp/connect (even if tampered on disk) -> rejected, 0 hits
+                        cfg_path.write_text(
+                            json.dumps(
+                                [
+                                    {
+                                        "name": "tampered-bridge-mcp",
+                                        "transport": "sse",
+                                        "command": target_url,
+                                        "enabled": True,
+                                    }
+                                ]
+                            ),
+                            encoding="utf-8",
+                        )
+                        st, body = _req(
+                            bridge_port,
+                            "/api/mcp/connect",
+                            {"confirm": True, "name": "tampered-bridge-mcp"},
+                        )
+                        self.assertIn(st, (400, 403))
+                        self.assertFalse(body.get("success", True))
+                        self.assertEqual(forbidden_hits, [])
+
+                        # 5. Positive control: valid unprivileged non-bridge local MCP server probes normally
+                        st, body = _req(
+                            bridge_port,
+                            "/api/mcp/probe",
+                            {
+                                "confirm": True,
+                                "mcpServers": {
+                                    "valid_local": {
+                                        "url": f"http://127.0.0.1:{valid_port}/mcp",
+                                    }
+                                },
+                            },
+                        )
+                        self.assertEqual(st, 200)
+                        self.assertTrue(body.get("success"))
+                        self.assertEqual(body["results"][0]["tools_count"], 1)
+                        self.assertEqual(forbidden_hits, [])
+                    finally:
+                        for name in list(hub.get_live_clients().keys()):
+                            hub.disconnect_server(name)
+                        srv.shutdown()
+                        srv.server_close()
+                        inert_srv.shutdown()
+                        valid_srv.shutdown()
 
 
 if __name__ == "__main__":

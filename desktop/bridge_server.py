@@ -22193,10 +22193,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
             else:
-                if trans in ("http", "sse", "streamable_http"):
+                if trans in ("http", "sse", "streamable_http", "streamable-http"):
                     is_loopback = mcp_client._is_loopback_http_url(cmd)
                     try:
-                        net_guard.validate_url(cmd, allow_private=is_loopback)
+                        mcp_client.validate_mcp_http_url(cmd, allow_private=is_loopback)
                     except Exception as exc:
                         self._send_json(
                             {
@@ -22604,6 +22604,25 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 probe_targets: List[Tuple[Dict[str, Any], Dict[str, str]]] = []
                 results: List[Dict[str, Any]] = []
                 for item in parsed:
+                    item_trans = str(item.get("transport") or "stdio").strip().lower()
+                    item_cmd = str(item.get("command") or "").strip()
+                    if item_trans in (
+                        "http",
+                        "sse",
+                        "streamable_http",
+                        "streamable-http",
+                    ):
+                        try:
+                            mcp_client.validate_mcp_loopback_port(item_cmd)
+                        except Exception as exc:
+                            self._send_json(
+                                {
+                                    "success": False,
+                                    "error": f"Invalid MCP endpoint URL: {exc}",
+                                },
+                                status=403,
+                            )
+                            return
                     if not item.get("valid"):
                         results.append(
                             {
@@ -22618,6 +22637,26 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             }
                         )
                         continue
+                    if item_trans in (
+                        "http",
+                        "sse",
+                        "streamable_http",
+                        "streamable-http",
+                    ):
+                        is_loopback = mcp_client._is_loopback_http_url(item_cmd)
+                        try:
+                            mcp_client.validate_mcp_http_url(
+                                item_cmd, allow_private=is_loopback
+                            )
+                        except Exception as exc:
+                            self._send_json(
+                                {
+                                    "success": False,
+                                    "error": f"Invalid MCP endpoint URL: {exc}",
+                                },
+                                status=400,
+                            )
+                            return
                     overrides: Dict[str, str] = {}
                     for sk, sv in (item.get("secret_env") or {}).items():
                         overrides[sk] = sv
@@ -22777,10 +22816,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if cmd:
                 name = str(body.get("name") or "").strip() or "preview-mcp"
                 trans = str(body.get("transport") or "stdio").strip().lower()
-                if trans in ("http", "sse", "streamable_http"):
+                if trans in ("http", "sse", "streamable_http", "streamable-http"):
                     is_loopback = mcp_client._is_loopback_http_url(cmd)
                     try:
-                        net_guard.validate_url(cmd, allow_private=is_loopback)
+                        mcp_client.validate_mcp_http_url(cmd, allow_private=is_loopback)
                     except Exception as exc:
                         self._send_json(
                             {
@@ -23190,6 +23229,21 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=404,
                 )
                 return
+            cfg_trans = str(cfg.get("transport") or "stdio").strip().lower()
+            cfg_cmd = str(cfg.get("command") or cfg.get("url") or "").strip()
+            if cfg_trans in ("http", "sse", "streamable_http", "streamable-http"):
+                is_loopback = mcp_client._is_loopback_http_url(cfg_cmd)
+                try:
+                    mcp_client.validate_mcp_http_url(cfg_cmd, allow_private=is_loopback)
+                except Exception as exc:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Invalid MCP endpoint URL: {exc}",
+                        },
+                        status=400,
+                    )
+                    return
             try:
                 info = _mcp_hub.connect_server_config(
                     cfg, confirm_fn=lambda _req: True, allow_unpinned=True

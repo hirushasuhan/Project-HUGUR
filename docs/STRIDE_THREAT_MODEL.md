@@ -1109,6 +1109,16 @@ Residual: `confirm: true` on `POST /api/chat/attachments/delete` is a caller-sup
 - **Elevation of privilege:** No new backend permissions or route expansions; `/api/cowork/folders/connect` continues to enforce workspace registration containment (`B1`/`B3`).
 
 Residual: authenticated local processes holding `X-PAI-Token` retain direct loopback access to `/api/cowork/*` endpoints (`B1`). Verified by `tests/test_cowork_actions_validation_recovery.py`.
+### T145 — MCP HTTP loopback SSRF against privileged ports and HUGUR bridge port (B1 / B2 / B6)
+
+- **Spoofing:** Authenticated callers or untrusted `mcp.json` configurations targeting `localhost`, `127.0.0.0/8`, `::1`, or IPv4-mapped loopback addresses on privileged ports (`< 1024`) or `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT` cannot impersonate valid local MCP servers; `_is_loopback_http_url` normalizes all loopback forms (including trailing-dot `localhost.` and `::ffff:127.0.0.0/104` via `net_guard._is_loopback_ip`) before port validation.
+- **Tampering:** `validate_mcp_loopback_port` and `validate_mcp_http_url` in `research/mcp_client.py` delegate port checks to the single-source-of-truth `cloud_ai.is_forbidden_loopback_port` (`T120`) and are enforced across `StreamableHttpMCPTransport.__init__`, `StreamableHttpMCPTransport.send_request` (including redirect hops via `net_guard.build_safe_opener(..., validator=validate_mcp_http_url)`), `parse_mcp_json_config`, `_normalize_mcp_server_entry`, `MCPHubManager.build_policy_from_config`, `/api/mcp/save`, `/api/mcp/probe`, and `/api/mcp/connect`, preventing tampered on-disk `mcp_servers.json` entries or runtime `HUGUR_BRIDGE_PORT` changes from reaching forbidden ports.
+- **Repudiation:** Rejected `/api/mcp/save`, `/api/mcp/probe`, and `/api/mcp/connect` requests return explicit HTTP `400`/`403` JSON errors citing the forbidden loopback port policy before opening any socket.
+- **Information disclosure:** Blocking forbidden loopback ports before socket connection prevents MCP HTTP probes or custom caller headers from reaching HUGUR's own bridge endpoints or local privileged services.
+- **Denial of service:** Rejecting forbidden loopback targets prior to socket allocation avoids self-referential bridge request loops and unnecessary probe timeouts.
+- **Elevation of privilege:** `MCPHubManager.build_policy_from_config` never enables `allow_loopback_http` for forbidden ports, Offline Mode air-gap checks remain unchanged, and legitimate local MCP servers on unprivileged non-bridge ports (`1024`–`65535` excluding `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT`) remain supported.
+
+Residual: authenticated `B1` callers with `confirm: true` can still probe or connect to user-configured local services listening on unprivileged non-bridge loopback ports (`1024`–`65535` excluding `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT`). Verified by `TestMCPForbiddenLoopbackPortEnforcement` in `research/tests/test_mcp_and_plugin_ecosystem.py`.
 
 ## 4. Feature-Change Sync Protocol
 
