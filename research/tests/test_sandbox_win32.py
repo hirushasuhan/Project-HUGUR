@@ -334,6 +334,8 @@ ctypes.string_at(0)
         nonce_val = f"nonce_{uuid.uuid4().hex[:8]}"
         hmac_val = f"hmac_{uuid.uuid4().hex[:8]}"
         unicode_val = "héllo-🌍"
+        canary_key = "HUGUR_ENV_CANARY"
+        canary_val = f"dummy_secret_{uuid.uuid4().hex[:8]}"
         os.environ.pop("PAI_SESSION_NONCE", None)
         os.environ.pop("PAI_HMAC_KEY", None)
         os.environ.pop("PAI_UNICODE_CHECK", None)
@@ -344,18 +346,22 @@ data = {
     "nonce": os.environ.get("PAI_SESSION_NONCE"),
     "hmac": os.environ.get("PAI_HMAC_KEY"),
     "unicode": os.environ.get("PAI_UNICODE_CHECK"),
+    "canary": os.environ.get("HUGUR_ENV_CANARY"),
 }
 with open("std_output.txt", "w", encoding="utf-8") as f:
     json.dump(data, f, ensure_ascii=False)
 """)
-        res = self.sandbox.execute(
-            script,
-            extra_env={
-                "PAI_SESSION_NONCE": nonce_val,
-                "PAI_HMAC_KEY": hmac_val,
-                "PAI_UNICODE_CHECK": unicode_val,
-            },
-        )
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {canary_key: canary_val}):
+            res = self.sandbox.execute(
+                script,
+                extra_env={
+                    "PAI_SESSION_NONCE": nonce_val,
+                    "PAI_HMAC_KEY": hmac_val,
+                    "PAI_UNICODE_CHECK": unicode_val,
+                },
+            )
         self.assertNotIn("PAI_SESSION_NONCE", os.environ)
         self.assertNotIn("PAI_HMAC_KEY", os.environ)
         self.assertNotIn("PAI_UNICODE_CHECK", os.environ)
@@ -365,6 +371,7 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
         self.assertEqual(parsed["nonce"], nonce_val)
         self.assertEqual(parsed["hmac"], hmac_val)
         self.assertEqual(parsed["unicode"], unicode_val)
+        self.assertIsNone(parsed["canary"])
 
         # Negative controls: malformed extra_env must fail closed before CreateProcessW
         for bad_extra in ({"BAD=KEY": "1"}, {"KEY": "bad\x00value"}, {"": "empty"}):
@@ -373,6 +380,37 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
                     self.sandbox.execute(script, extra_env=bad_extra)
                 self.assertNotIn("BAD=KEY", os.environ)
                 self.assertNotIn("KEY", os.environ)
+
+    def test_scrubbed_env_live_appcontainer_with_no_extra_env(self):
+        """Windows integration negative control: execute() with extra_env=None scrubs host secrets while succeeding in AppContainer."""
+        import json
+        from unittest import mock
+
+        canary_val = f"dummy_secret_{uuid.uuid4().hex[:8]}"
+        api_key_val = f"sk-dummy-canary-{uuid.uuid4().hex[:8]}"
+        script = self._write_script("""
+import json, os
+data = {
+    "canary": os.environ.get("HUGUR_ENV_CANARY"),
+    "api_key": os.environ.get("OPENAI_API_KEY"),
+    "has_localappdata": bool(os.environ.get("LOCALAPPDATA")),
+    "has_systemroot": bool(os.environ.get("SYSTEMROOT")),
+}
+with open("std_output.txt", "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+""")
+        with mock.patch.dict(
+            os.environ,
+            {"HUGUR_ENV_CANARY": canary_val, "OPENAI_API_KEY": api_key_val},
+        ):
+            res = self.sandbox.execute(script, extra_env=None)
+
+        self.assertEqual(res.status, "ok", f"Unexpected sandbox failure: {res.stderr}")
+        parsed = json.loads(res.stdout.strip())
+        self.assertIsNone(parsed["canary"])
+        self.assertIsNone(parsed["api_key"])
+        self.assertTrue(parsed["has_localappdata"])
+        self.assertTrue(parsed["has_systemroot"])
 
     def test_behavioural_capability_probe_with_unicode_env_block_and_negative_control(
         self,
@@ -1395,11 +1433,14 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
             self.assertNotIn(sentinel_key, os.environ)
             self.assertNotIn(nonce_key, os.environ)
 
-    def test_execute_with_none_or_empty_extra_env_passes_null_environment(self):
-        """Calls with extra_env=None or {} must keep lpEnvironment=None and omit CREATE_UNICODE_ENVIRONMENT."""
+    def test_execute_with_none_or_empty_extra_env_passes_scrubbed_environment(self):
+        """Calls with extra_env=None or {} must pass a scrubbed UTF-16LE env block with CREATE_UNICODE_ENVIRONMENT."""
         from unittest import mock
 
         from sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
+
+        canary_key = "HUGUR_ENV_CANARY"
+        canary_val = "dummy_secret_value"
 
         with tempfile.TemporaryDirectory(prefix="pai_win32_noenv_") as td:
             script = os.path.join(td, "worker.py")
@@ -1409,18 +1450,152 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
             for extra in (None, {}):
                 with self.subTest(extra_env=extra):
                     sb, captured = self._make_capturing_sandbox(td)
-                    with mock.patch(
-                        "sandbox_win32.ensure_sandbox_runtime",
-                        return_value="python.exe",
+                    with (
+                        mock.patch.dict(os.environ, {canary_key: canary_val}),
+                        mock.patch(
+                            "sandbox_win32.ensure_sandbox_runtime",
+                            return_value="python.exe",
+                        ),
                     ):
                         res = sb.execute(script, extra_env=extra)
 
                     self.assertEqual(res.status, "ok")
                     self.assertEqual(len(captured), 1)
-                    self.assertIsNone(captured[0]["env_buf"])
+                    self.assertIsNotNone(captured[0]["env_buf"])
+                    self.assertTrue(captured[0]["flags"] & CREATE_UNICODE_ENVIRONMENT)
+                    entries = self._decode_env_block(captured[0]["env_buf"])
+                    self.assertNotIn(f"{canary_key}={canary_val}", entries)
+                    env_map = dict(entry.split("=", 1) for entry in entries)
+                    self.assertEqual(env_map.get("LOCALAPPDATA"), td)
+                    self.assertEqual(env_map.get("TEMP"), td)
+                    self.assertEqual(env_map.get("TMP"), td)
+                    self.assertEqual(env_map.get("PYTHONIOENCODING"), "utf-8")
+                    self.assertEqual(env_map.get("PYTHONDONTWRITEBYTECODE"), "1")
+                    self.assertEqual(env_map.get("PYTHONUNBUFFERED"), "1")
+                    for req_key in (
+                        "SYSTEMROOT",
+                        "SYSTEMDRIVE",
+                        "WINDIR",
+                        "COMSPEC",
+                        "PATHEXT",
+                        "PATH",
+                    ):
+                        self.assertIn(req_key, env_map)
+
+    def test_scrubbed_env_omits_host_secrets_and_preserves_windows_keys_and_extra_env(
+        self,
+    ):
+        """Both default helper calls and Win32Sandbox.execute must strip host secrets while keeping allowlisted keys and extra_env."""
+        from unittest import mock
+
+        from sandbox_win32 import (
+            CREATE_UNICODE_ENVIRONMENT,
+            _build_win32_unicode_env_block,
+        )
+
+        host_patch = {
+            "HUGUR_ENV_CANARY": "dummy_secret_value",
+            "OPENAI_API_KEY": "sk-dummy-canary-key",
+            "USERPROFILE": r"C:\Users\alice",
+            "APPDATA": r"C:\Users\alice\AppData\Roaming",
+            "LOCALAPPDATA": r"C:\Users\alice\AppData\Local",
+            "SystemRoot": r"C:\Windows",
+            "SystemDrive": "C:",
+            "windir": r"C:\Windows",
+            "ComSpec": r"C:\Windows\System32\cmd.exe",
+            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+        }
+
+        with mock.patch.dict(os.environ, host_patch, clear=True):
+            buf = _build_win32_unicode_env_block({"PAI_SESSION_NONCE": "inert-nonce"})
+            entries = self._decode_env_block(buf)
+            self.assertNotIn("HUGUR_ENV_CANARY=dummy_secret_value", entries)
+            self.assertNotIn("OPENAI_API_KEY=sk-dummy-canary-key", entries)
+            self.assertNotIn(r"USERPROFILE=C:\Users\alice", entries)
+            self.assertNotIn(r"APPDATA=C:\Users\alice\AppData\Roaming", entries)
+            self.assertNotIn(r"LOCALAPPDATA=C:\Users\alice\AppData\Local", entries)
+            self.assertIn("PAI_SESSION_NONCE=inert-nonce", entries)
+            self.assertIn(r"LOCALAPPDATA=C:\Windows\Temp", entries)
+            self.assertIn(r"TEMP=C:\Windows\Temp", entries)
+            self.assertIn(r"TMP=C:\Windows\Temp", entries)
+            self.assertIn(r"SYSTEMROOT=C:\Windows", entries)
+            self.assertIn("SYSTEMDRIVE=C:", entries)
+            self.assertIn(r"WINDIR=C:\Windows", entries)
+            self.assertIn(r"COMSPEC=C:\Windows\System32\cmd.exe", entries)
+            self.assertIn("PATHEXT=.COM;.EXE;.BAT;.CMD", entries)
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_scrub_") as td:
+            script = os.path.join(td, "worker.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            cases = [
+                (None, {}),
+                (
+                    {
+                        "PAI_SESSION_NONCE": "inert-nonce",
+                        "pythonioencoding": "utf-8:replace",
+                    },
+                    {
+                        "PAI_SESSION_NONCE": "inert-nonce",
+                        "pythonioencoding": "utf-8:replace",
+                    },
+                ),
+            ]
+            for extra_env, expected_extra in cases:
+                with self.subTest(extra_env=extra_env):
+                    sb, captured = self._make_capturing_sandbox(td)
+                    with (
+                        mock.patch.dict(os.environ, host_patch, clear=True),
+                        mock.patch(
+                            "sandbox_win32.ensure_sandbox_runtime",
+                            return_value=r"C:\ProgramData\PAI\sandbox_runtime\python.exe",
+                        ),
+                    ):
+                        res = sb.execute(script, extra_env=extra_env)
+
+                    self.assertEqual(res.status, "ok")
+                    self.assertEqual(len(captured), 1)
+                    self.assertTrue(captured[0]["flags"] & CREATE_UNICODE_ENVIRONMENT)
+                    entries = self._decode_env_block(captured[0]["env_buf"])
+                    env_map = dict(entry.split("=", 1) for entry in entries)
+                    env_upper = {k.upper(): v for k, v in env_map.items()}
+
+                    for forbidden in (
+                        "HUGUR_ENV_CANARY",
+                        "OPENAI_API_KEY",
+                        "USERPROFILE",
+                        "APPDATA",
+                    ):
+                        self.assertNotIn(forbidden, env_upper)
+
+                    self.assertEqual(env_upper["SYSTEMROOT"], r"C:\Windows")
+                    self.assertEqual(env_upper["SYSTEMDRIVE"], "C:")
+                    self.assertEqual(env_upper["WINDIR"], r"C:\Windows")
                     self.assertEqual(
-                        captured[0]["flags"] & CREATE_UNICODE_ENVIRONMENT, 0
+                        env_upper["COMSPEC"], r"C:\Windows\System32\cmd.exe"
                     )
+                    self.assertEqual(env_upper["PATHEXT"], ".COM;.EXE;.BAT;.CMD")
+                    self.assertEqual(
+                        env_upper["PATH"],
+                        r"C:\ProgramData\PAI\sandbox_runtime;C:\Windows\System32",
+                    )
+                    self.assertEqual(env_upper["LOCALAPPDATA"], td)
+                    self.assertEqual(env_upper["TEMP"], td)
+                    self.assertEqual(env_upper["TMP"], td)
+                    self.assertEqual(env_upper["PYTHONDONTWRITEBYTECODE"], "1")
+                    self.assertEqual(env_upper["PYTHONUNBUFFERED"], "1")
+
+                    if extra_env is None:
+                        self.assertEqual(env_upper["PYTHONIOENCODING"], "utf-8")
+                    else:
+                        for k, v in expected_extra.items():
+                            self.assertEqual(env_map.get(k), v)
+                        # Case-insensitive override must not duplicate PYTHONIOENCODING
+                        pyio_keys = [
+                            k for k in env_map if k.upper() == "PYTHONIOENCODING"
+                        ]
+                        self.assertEqual(pyio_keys, ["pythonioencoding"])
 
     def test_concurrent_execute_isolates_secrets_without_environ_race(self):
         """Concurrent Win32Sandbox.execute calls must isolate per-run keys and leave os.environ untouched."""
