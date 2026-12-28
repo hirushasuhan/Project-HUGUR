@@ -770,14 +770,6 @@ def _extract_max_nvidia_vram_stats(
     }
 
 
-def _extract_max_nvidia_vram_mb(probe_res: Optional[Dict[str, Any]]) -> Optional[int]:
-    """Extracts the maximum finite positive integer vram_total_mb across NVIDIA GPUs."""
-    stats = _extract_max_nvidia_vram_stats(probe_res)
-    if stats is not None and stats.get("vram_total_mb") is not None:
-        return int(stats["vram_total_mb"])
-    return None
-
-
 def _find_nvidia_smi_binary() -> Optional[Path]:
     """Locates nvidia-smi strictly via pinned OS paths (never PATH lookup)."""
     if sys.platform == "win32":
