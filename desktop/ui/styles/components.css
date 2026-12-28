@@ -185,6 +185,125 @@
     border-radius: var(--radius-xs);
   }
 
+  /* Context Mentions (#) Floating Autocomplete Popup */
+  .context-section-label {
+    padding: 8px 10px 4px;
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-dim);
+  }
+  .context-item {
+    gap: 10px;
+    min-height: var(--target-min-size);
+  }
+  .context-item-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+  .context-item-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    color: var(--text-muted);
+  }
+  .context-item.active .context-item-icon,
+  .context-item[aria-selected="true"] .context-item-icon {
+    color: var(--text-main);
+  }
+  .context-item-name {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--text-main);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .context-item-url {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .context-item-meta {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  .context-item-badge {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    color: var(--text-secondary);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-frost);
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .context-active-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    color: var(--status-success-fg);
+    background: var(--status-success-bg);
+    border: 1px solid var(--status-success-border);
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .context-offline-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    margin-bottom: 4px;
+    border-radius: var(--radius-sm);
+    background: var(--status-warn-bg);
+    border: 1px solid var(--status-warn-border);
+    color: var(--text-main);
+  }
+  .context-offline-notice-text {
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    line-height: 1.4;
+    min-width: 0;
+  }
+  .context-offline-action-btn {
+    min-height: var(--target-min-size);
+    padding: 4px 10px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-card);
+    color: var(--text-main);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .context-offline-action-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-glow);
+  }
+  .context-offline-action-btn:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
   /* ==========================================================================
      Cascading Model Selector Dropdown & Flyout Submenu
      ========================================================================== */
