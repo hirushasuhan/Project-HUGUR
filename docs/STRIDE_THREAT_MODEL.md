@@ -908,6 +908,16 @@ Residual: matches beyond the first `2000` occurrences in unusually large threads
 - **Elevation of privilege:** No new backend permissions, Tauri commands, or bridge routes are added.
 
 Residual: assistive-technology live-region speech cadence remains subject to OS screen-reader queueing and WebView focus behavior; verified by `TestDesktopA11yLiveStaticContracts` and `TestDictationAndReadAloudA11yBehavioral` in `research/tests/test_desktop_a11y_live.py` and `tools/test_dictation_audio_a11y_js.js`.
+### T145 — OpenUI `FormControl` / `Select` unnamed combobox controls, duplicate ARIA IDs & low-contrast trigger borders (B1)
+
+- **Spoofing:** Unnamed `.openui-select-trigger` (`role="combobox"`) buttons inside model-generated OpenUI forms obscured which field an assistive-technology user was activating, and low-contrast resting borders (`--border-subtle`, 1.12:1 dark / 1.26:1 light) obscured interactive control boundaries. `AccessibleFormControl` and `AccessibleSelect` in `desktop/openui_bundle/src/hugurLibrary.tsx` now link each `Select` trigger to its `FormControl` `<label>` via `aria-labelledby` (ARIA16) or fall back to `aria-label` (ARIA14) from `placeholder`/`name`/`"Select option"`, and `desktop/ui/openui_theme.css` maps enabled `.hugur-openui-root .openui-select-trigger` borders to `var(--openui-border-interactive)` (`--border-control`, >= 3:1 in both themes).
+- **Tampering:** Label text, placeholders, and option labels are rendered strictly as React text/attribute props without `dangerouslySetInnerHTML`, `innerHTML`, or inline event attributes under existing `script-src 'self'` CSP; `React.useId()` prevents untrusted OpenUI `name` collisions from creating duplicate ARIA label IDs across multiple `FormControl` blocks.
+- **Repudiation:** Form validation error hints and required-field indicators remain preserved in `AccessibleFormControl`, and `.openui-select-trigger:disabled` explicitly retains `var(--openui-border-default)` so streaming/disabled controls remain visually distinct from active triggers.
+- **Information disclosure:** No new HTTP routes, Tauri commands, storage keys, or outbound network requests are introduced; the updated bundle remains self-hosted offline at `desktop/ui/assets/openui/openui-bundle.min.js`.
+- **Denial of service:** Scoped CSS rules apply only to `.hugur-openui-root .openui-select-trigger` without altering structural `--openui-border-default` tokens or introducing runtime layout loops.
+- **Elevation of privilege:** No new permissions or action handlers are added; OpenUI form actions continue to route through existing `openui_host.js` and HITL-gated `B1` bridge boundaries.
+
+Residual: assistive-technology announcement phrasing for `role="combobox"` with `aria-labelledby` varies across screen-reader/WebView combinations beyond tested headless Chromium, and untrusted model prompts can still supply misleading label text within `B1`. Verified by `tools/test_openui_host_js.js` and `tests/test_openui_select_a11y.py` (including axe-core `button-name` negative control and dark/light computed border-color checks).
 
 ## 4. Feature-Change Sync Protocol
 

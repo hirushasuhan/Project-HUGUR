@@ -1,14 +1,29 @@
 import React from "react";
-import { defineComponent } from "@openuidev/react-lang";
+import {
+  defineComponent,
+  parseStructuredRules,
+  useFormValidation,
+  useIsStreaming,
+  useStateField,
+} from "@openuidev/react-lang";
 import {
   Card as OpenUICard,
   CardSourceContext,
   openuiChatLibrary,
   Sources as OpenUISources,
 } from "@openuidev/react-ui";
+import { FormControl as OpenUIFormControl, Hint as OpenUIHint } from "@openuidev/react-ui/FormControl";
+import { Label as OpenUILabel } from "@openuidev/react-ui/Label";
 import { MarkDownRenderer as OpenUIMarkDownRenderer } from "@openuidev/react-ui/MarkDownRenderer";
 import { Image as OpenUIImage } from "@openuidev/react-ui/Image";
 import { ImageBlock as OpenUIImageBlock } from "@openuidev/react-ui/ImageBlock";
+import {
+  Select as OpenUISelect,
+  SelectContent as OpenUISelectContent,
+  SelectItem as OpenUISelectItem,
+  SelectTrigger as OpenUISelectTrigger,
+  SelectValue as OpenUISelectValue,
+} from "@openuidev/react-ui/Select";
 
 /**
  * Sanitize link hrefs emitted inside OpenUI MarkDownRenderer.
@@ -290,6 +305,144 @@ const SafeCard = defineComponent({
   },
 });
 
+interface HugurFormControlLabelContextValue {
+  labelId: string;
+  labelText: string;
+}
+
+const HugurFormControlLabelContext =
+  React.createContext<HugurFormControlLabelContextValue | null>(null);
+
+const AccessibleFormControl = defineComponent({
+  name: "FormControl",
+  props: origComps.FormControl.props as any,
+  description: origComps.FormControl.description,
+  component: ({ props, renderNode }) => {
+    const formValidation = useFormValidation();
+    const labelId = React.useId();
+    const inputObj = props.input as any;
+    const rawName = inputObj?.type === "element" ? inputObj.props?.name : undefined;
+    const fieldName =
+      typeof rawName === "object" && rawName?.name ? rawName.name : (rawName as string | undefined);
+    const error = fieldName ? formValidation?.errors[fieldName] : undefined;
+    const isRequired = inputObj?.type === "element" && inputObj.props?.rules?.required === true;
+    const labelStr = String(props.label ?? "");
+    const labelText = labelStr.trim();
+    const labelCtx = React.useMemo(
+      () => ({ labelId, labelText }),
+      [labelId, labelText],
+    );
+
+    return (
+      <OpenUIFormControl>
+        <OpenUILabel
+          id={labelId}
+          className="text-sm font-medium"
+          required={isRequired}
+          htmlFor={fieldName}
+        >
+          {labelStr}
+        </OpenUILabel>
+        <HugurFormControlLabelContext.Provider value={labelCtx}>
+          {renderNode(props.input)}
+        </HugurFormControlLabelContext.Provider>
+        {error ? (
+          <OpenUIHint hasError={true}>
+            <svg
+              aria-hidden="true"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            {error}
+          </OpenUIHint>
+        ) : props.hint ? (
+          <OpenUIHint>{String(props.hint)}</OpenUIHint>
+        ) : null}
+      </OpenUIFormControl>
+    );
+  },
+});
+
+const AccessibleSelect = defineComponent({
+  name: "Select",
+  props: origComps.Select.props as any,
+  description: origComps.Select.description,
+  component: ({ props }) => {
+    const isStreaming = useIsStreaming();
+    const formValidation = useFormValidation();
+    const labelCtx = React.useContext(HugurFormControlLabelContext);
+
+    const field = useStateField(props.name, props.value);
+
+    const rules = React.useMemo(() => parseStructuredRules(props.rules), [props.rules]);
+    const hasRules = rules.length > 0;
+    const items = (
+      (props.items ?? []) as Array<{ props: { value: string; label?: string } }>
+    ).filter((item) => item?.props?.value);
+
+    const value = field.value ?? "";
+
+    const handleChange = React.useCallback(
+      (val: string) => {
+        field.setValue(val);
+        if (hasRules) {
+          formValidation?.validateField(field.name, val, rules);
+        }
+      },
+      [field, formValidation, hasRules, rules],
+    );
+
+    React.useEffect(() => {
+      if (!isStreaming && hasRules && formValidation) {
+        formValidation.registerField(field.name, rules, () => field.value);
+        return () => formValidation.unregisterField(field.name);
+      }
+      return undefined;
+    }, [field.name, field.value, formValidation, hasRules, isStreaming, rules]);
+
+    const hasContextLabel = Boolean(labelCtx?.labelId && labelCtx.labelText);
+    const placeholderText = String(props.placeholder ?? "").trim();
+    const nameText = String(props.name ?? field.name ?? "").trim();
+    const fallbackAriaLabel = hasContextLabel
+      ? undefined
+      : placeholderText || nameText || "Select option";
+
+    return (
+      <OpenUISelect
+        name={field.name}
+        value={value}
+        onValueChange={handleChange}
+        disabled={isStreaming}
+        size={({ small: "sm", medium: "md", large: "lg" } as const)[props.size as string] ?? "md"}
+      >
+        <OpenUISelectTrigger
+          aria-labelledby={hasContextLabel ? labelCtx!.labelId : undefined}
+          aria-label={fallbackAriaLabel}
+        >
+          <OpenUISelectValue placeholder={props.placeholder || "Select..."} />
+        </OpenUISelectTrigger>
+        <OpenUISelectContent>
+          {items.map((item, i) => (
+            <OpenUISelectItem key={i} value={item.props.value}>
+              {item.props.label || item.props.value}
+            </OpenUISelectItem>
+          ))}
+        </OpenUISelectContent>
+      </OpenUISelect>
+    );
+  },
+});
+
 export const hugurFullLibrary = openuiChatLibrary.extend({
   components: {
     override: [
@@ -301,6 +454,8 @@ export const hugurFullLibrary = openuiChatLibrary.extend({
       SafeImageText,
       SafeImageTextLarge,
       SafeVisualCardBlock,
+      AccessibleFormControl,
+      AccessibleSelect,
     ],
   },
 });
