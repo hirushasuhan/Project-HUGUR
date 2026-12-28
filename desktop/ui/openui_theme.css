@@ -153,9 +153,8 @@
 }
 
 .hugur-openui-error-fallback {
-  min-height: 220px;
   box-sizing: border-box;
-  padding: 18px 20px;
+  padding: 16px 18px;
   border: 1px solid var(--status-danger-border-strong);
   border-radius: var(--radius-lg);
   background: var(--bg-card);
@@ -163,15 +162,14 @@
   font-size: var(--text-xs);
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 14px;
 }
 
 .hugur-openui-error-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
 }
 
 .hugur-openui-error-head {
@@ -219,6 +217,19 @@
   color: var(--text-muted);
 }
 
+.hugur-openui-error-diag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.hugur-openui-error-diag-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+}
+
 .hugur-openui-error-code {
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
@@ -234,6 +245,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .hugur-openui-error-fallback .hugur-openui-source-details {
