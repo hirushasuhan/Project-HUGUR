@@ -1220,15 +1220,6 @@ fn get_file_mode(m: &std::fs::Metadata) -> u32 {
     }
 }
 
-fn bytes_to_hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(s, "{:02x}", b);
-    }
-    s
-}
-
 fn strip_verbatim_prefix(p: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
@@ -1808,7 +1799,7 @@ pub fn ingest_file(
     let mut hasher = crate::verify_loop::Sha256Hasher::new();
     hasher.update(&raw_data);
     let digest = hasher.finalize();
-    let sha256_hash = bytes_to_hex(&digest);
+    let sha256_hash = crate::sha256::hex_encode(&digest);
 
     let bytes_read = raw_data.len();
     let item = IngestedItem {
