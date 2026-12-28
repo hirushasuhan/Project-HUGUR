@@ -1907,29 +1907,13 @@ async function connectStatusStream(targetMode = "foreground", opts = {}) {
     _sseBackoffMs = 1000;
     stopAllFallbackPollers();
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let sseBuf = "";
-
-    while (seq === _sseConnectSeq) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      sseBuf += decoder.decode(value, { stream: true });
-      const blocks = sseBuf.split(/\r?\n\r?\n/);
-      sseBuf = blocks.pop() || "";
-      for (const blk of blocks) {
-        if (!blk.trim() || blk.startsWith(":")) continue;
-        let evName = "message";
-        const dataLines = [];
-        for (const ln of blk.split(/\r?\n/)) {
-          if (ln.startsWith("event:")) evName = ln.slice(6).trim();
-          else if (ln.startsWith("data:")) dataLines.push(ln.slice(5).trim());
-        }
-        if (dataLines.length) {
-          handleMultiplexedSseEvent(evName, dataLines.join("\n"));
-        }
-      }
-    }
+    await consumeSseStream(res.body, {
+      signal: controller.signal,
+      shouldContinue: () => seq === _sseConnectSeq,
+      onEvent: (evName, data) => {
+        handleMultiplexedSseEvent(evName, data);
+      },
+    });
 
     if (seq === _sseConnectSeq && !controller.signal.aborted) {
       _sseConnected = false;
@@ -21446,10 +21430,6 @@ async function streamChatJobUntilComplete(taskId) {
       return;
     }
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let sseBuf = "";
-
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
       let payload = {};
@@ -21550,26 +21530,15 @@ async function streamChatJobUntilComplete(taskId) {
       }
     };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      sseBuf += decoder.decode(value, { stream: true });
-      const blocks = sseBuf.split(/\r?\n\r?\n/);
-      sseBuf = blocks.pop() || "";
-      for (const blk of blocks) {
-        if (!blk.trim() || blk.startsWith(":")) continue;
-        let evName = "message";
-        const dataLines = [];
-        for (const ln of blk.split(/\r?\n/)) {
-          if (ln.startsWith("event:")) evName = ln.slice(6).trim();
-          else if (ln.startsWith("data:")) dataLines.push(ln.slice(5).trim());
-        }
-        if (dataLines.length) {
-          handleEvent(evName, dataLines.join("\n"));
-          if (finished) return;
-        }
-      }
-    }
+    await consumeSseStream(res.body, {
+      signal: sig,
+      shouldContinue: () => !finished,
+      onEvent: (evName, data) => {
+        handleEvent(evName, data);
+        if (finished) return false;
+      },
+    });
+    if (finished) return;
 
     if (!finished && dirty) {
       flushRenderNow();
@@ -35254,126 +35223,98 @@ function startModelDownload(modelInfo, targetPath = "") {
       throw new Error(errDetail);
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let sseBuffer = "";
     let hasCompletedSuccess = false;
+    let terminalHandled = false;
 
-    function read() {
-      reader.read().then(({ done, value }) => {
-        if (done) {
-          const tail = (sseBuffer || "").trim();
-          if (tail.startsWith("data: ")) {
-            try {
-              const dt = JSON.parse(tail.substring(6));
-              if (dt.status === "success") hasCompletedSuccess = true;
-              if (dt.error) {
-                handleDownloadFailure(dt.error);
-                return;
-              }
-            } catch (_) {}
+    await consumeSseStream(response.body, {
+      signal: activeDownloadAbortController.signal,
+      flushTailOnEof: true,
+      onEvent: (_evName, rawData) => {
+        try {
+          const d = JSON.parse(rawData);
+          if (d.error) {
+            terminalHandled = true;
+            handleDownloadFailure(d.error);
+            return false;
           }
+          if (d.status === "error") {
+            terminalHandled = true;
+            handleDownloadFailure(d.error || "Model download error encountered.");
+            return false;
+          }
+          if (d.status === "success" || (typeof d.status === "string" && d.status.toLowerCase().includes("installed successfully"))) {
+            hasCompletedSuccess = true;
+          }
+
+          let statusMsg = d.status || "";
+          let bytesStr = activeDownloadBytes;
+          let speedStr = activeDownloadSpeed;
+          let pct = activeDownloadPct || 0;
+
+          const isRuntimePhase = d.phase === "runtime" || /runtime|cudart|extracting|\.zip|llama\.cpp|stable-diffusion\.cpp/i.test(statusMsg);
+          if (typeof d.total === "number" && d.total > 0 && typeof d.completed === "number") {
+            const nowMs = Date.now();
+            const deltaMs = nowMs - lastSpeedSampleTime;
+            if (d.completed < lastSpeedSampleBytes) {
+              lastSpeedSampleBytes = d.completed;
+              lastSpeedSampleTime = nowMs;
+            } else if (deltaMs >= 450 && d.completed > lastSpeedSampleBytes) {
+              const bytesPerSec = ((d.completed - lastSpeedSampleBytes) * 1000) / deltaMs;
+              if (bytesPerSec >= 1024 * 1024) {
+                speedStr = `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+              } else if (bytesPerSec >= 1024) {
+                speedStr = `${Math.round(bytesPerSec / 1024)} KB/s`;
+              }
+              lastSpeedSampleBytes = d.completed;
+              lastSpeedSampleTime = nowMs;
+            }
+            if (isRuntimePhase) {
+              pct = Math.max(pct, Math.max(1, Math.min(12, Math.round((d.completed / d.total) * 12))));
+              const completedMB = (d.completed / (1024 * 1024)).toFixed(1);
+              const totalMB = (d.total / (1024 * 1024)).toFixed(1);
+              bytesStr = `Runtime ${completedMB} MB / ${totalMB} MB`;
+            } else if (d.total >= 5 * 1024 * 1024) {
+              const baseOffset = pct <= 12 && statusMsg.includes("[1/") ? 12 : 0;
+              const rawPct = Math.round((d.completed / d.total) * 100);
+              pct = Math.min(99, Math.max(baseOffset > 0 ? 12 : 2, rawPct));
+              if (d.completed === 0) pct = Math.max(pct, 1);
+              const completedMB = (d.completed / (1024 * 1024)).toFixed(1);
+              const totalMB = (d.total / (1024 * 1024)).toFixed(1);
+              bytesStr = `${completedMB} MB / ${totalMB} MB`;
+            } else {
+              pct = Math.max(pct, 1);
+              const completedKB = (d.completed / 1024).toFixed(0);
+              const totalKB = (d.total / 1024).toFixed(0);
+              bytesStr = statusMsg.includes("Connecting") ? statusMsg : `${completedKB} KB / ${totalKB} KB (Preparing)`;
+            }
+          } else if (statusMsg) {
+            pct = Math.max(pct, 1);
+          }
+
           if (hasCompletedSuccess) {
+            pct = 100;
+            statusMsg = `Successfully installed ${modelName}!`;
+            speedStr = "";
+          }
+
+          syncDownloadUI(pct, statusMsg, bytesStr, false, speedStr);
+
+          if (hasCompletedSuccess) {
+            terminalHandled = true;
             handleDownloadSuccess(modelName);
-          } else {
-            handleDownloadFailure("Download was interrupted before completion. Model weights were not fully saved.");
+            return false;
           }
-          return;
-        }
+        } catch (e) {}
+      },
+    });
 
-        sseBuffer += decoder.decode(value, { stream: true });
-        const lines = sseBuffer.split("\n");
-        sseBuffer = lines.pop() || "";
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (trimmed.startsWith("data: ")) {
-            try {
-              const d = JSON.parse(trimmed.substring(6));
-              if (d.error) {
-                handleDownloadFailure(d.error);
-                try { reader.cancel(); } catch (_) {}
-                return;
-              }
-              if (d.status === "error") {
-                handleDownloadFailure(d.error || "Model download error encountered.");
-                try { reader.cancel(); } catch (_) {}
-                return;
-              }
-              if (d.status === "success" || (typeof d.status === "string" && d.status.toLowerCase().includes("installed successfully"))) {
-                hasCompletedSuccess = true;
-              }
-
-              let statusMsg = d.status || "";
-              let bytesStr = activeDownloadBytes;
-              let speedStr = activeDownloadSpeed;
-              let pct = activeDownloadPct || 0;
-
-              const isRuntimePhase = d.phase === "runtime" || /runtime|cudart|extracting|\.zip|llama\.cpp|stable-diffusion\.cpp/i.test(statusMsg);
-              if (typeof d.total === "number" && d.total > 0 && typeof d.completed === "number") {
-                const nowMs = Date.now();
-                const deltaMs = nowMs - lastSpeedSampleTime;
-                if (d.completed < lastSpeedSampleBytes) {
-                  lastSpeedSampleBytes = d.completed;
-                  lastSpeedSampleTime = nowMs;
-                } else if (deltaMs >= 450 && d.completed > lastSpeedSampleBytes) {
-                  const bytesPerSec = ((d.completed - lastSpeedSampleBytes) * 1000) / deltaMs;
-                  if (bytesPerSec >= 1024 * 1024) {
-                    speedStr = `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
-                  } else if (bytesPerSec >= 1024) {
-                    speedStr = `${Math.round(bytesPerSec / 1024)} KB/s`;
-                  }
-                  lastSpeedSampleBytes = d.completed;
-                  lastSpeedSampleTime = nowMs;
-                }
-                if (isRuntimePhase) {
-                  pct = Math.max(pct, Math.max(1, Math.min(12, Math.round((d.completed / d.total) * 12))));
-                  const completedMB = (d.completed / (1024 * 1024)).toFixed(1);
-                  const totalMB = (d.total / (1024 * 1024)).toFixed(1);
-                  bytesStr = `Runtime ${completedMB} MB / ${totalMB} MB`;
-                } else if (d.total >= 5 * 1024 * 1024) {
-                  const baseOffset = pct <= 12 && statusMsg.includes("[1/") ? 12 : 0;
-                  const rawPct = Math.round((d.completed / d.total) * 100);
-                  pct = Math.min(99, Math.max(baseOffset > 0 ? 12 : 2, rawPct));
-                  if (d.completed === 0) pct = Math.max(pct, 1);
-                  const completedMB = (d.completed / (1024 * 1024)).toFixed(1);
-                  const totalMB = (d.total / (1024 * 1024)).toFixed(1);
-                  bytesStr = `${completedMB} MB / ${totalMB} MB`;
-                } else {
-                  pct = Math.max(pct, 1);
-                  const completedKB = (d.completed / 1024).toFixed(0);
-                  const totalKB = (d.total / 1024).toFixed(0);
-                  bytesStr = statusMsg.includes("Connecting") ? statusMsg : `${completedKB} KB / ${totalKB} KB (Preparing)`;
-                }
-              } else if (statusMsg) {
-                pct = Math.max(pct, 1);
-              }
-
-              if (hasCompletedSuccess) {
-                pct = 100;
-                statusMsg = `Successfully installed ${modelName}!`;
-                speedStr = "";
-              }
-
-              syncDownloadUI(pct, statusMsg, bytesStr, false, speedStr);
-
-              if (hasCompletedSuccess) {
-                handleDownloadSuccess(modelName);
-                try { reader.cancel(); } catch (_) {}
-                return;
-              }
-            } catch (e) {}
-          }
-        }
-        read();
-      }).catch(err => {
-        if (err.name === "AbortError" || isDownloadPaused) {
-          return;
-        }
-        handleDownloadFailure(err.message);
-      });
+    if (!terminalHandled && !activeDownloadAbortController?.signal?.aborted && !isDownloadPaused) {
+      if (hasCompletedSuccess) {
+        handleDownloadSuccess(modelName);
+      } else {
+        handleDownloadFailure("Download was interrupted before completion. Model weights were not fully saved.");
+      }
     }
-    read();
   }).catch(err => {
     if (err.name === "AbortError" || isDownloadPaused) {
       return;
@@ -40524,26 +40465,17 @@ async function startDeveloperLogStream() {
     if (!resp.ok || !resp.body) {
       throw new Error(`SSE stream HTTP ${resp.status}`);
     }
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let partial = "";
-
-    while (devLogDrawerOpen && !controller.signal.aborted) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      partial += decoder.decode(value, { stream: true });
-      const lines = partial.split(/\r?\n/);
-      partial = lines.pop() || "";
-      for (const line of lines) {
-        if (!line.startsWith("data:")) continue;
-        const rawJson = line.slice(5).trim();
-        if (!rawJson) continue;
+    await consumeSseStream(resp.body, {
+      signal: controller.signal,
+      shouldContinue: () => devLogDrawerOpen && !controller.signal.aborted,
+      onEvent: (_evName, rawJson) => {
+        if (!rawJson) return;
         try {
           const entry = JSON.parse(rawJson);
           appendDevLogEntry(entry);
         } catch (_) {}
-      }
-    }
+      },
+    });
   } catch (err) {
     if (err && err.name === "AbortError") {
       return;
@@ -44470,31 +44402,13 @@ async function connectRuntimeTelemetryStream() {
     stopRuntimePollingFallback();
     updateRuntimeStreamBadge("live");
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done || controller.signal.aborted || _runtimeSseController !== controller) break;
-      buffer += decoder.decode(value, { stream: true });
-      let sepIdx;
-      while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
-        const rawBlock = buffer.slice(0, sepIdx);
-        buffer = buffer.slice(sepIdx + 2);
-        let eventName = "message";
-        const dataLines = [];
-        for (const line of rawBlock.split(/\r?\n/)) {
-          if (!line || line.startsWith(":")) continue;
-          if (line.startsWith("event:")) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith("data:")) {
-            dataLines.push(line.slice(5).trim());
-          }
-        }
-        if (dataLines.length > 0 && (eventName === "telemetry" || eventName === "message")) {
+    await consumeSseStream(res.body, {
+      signal: controller.signal,
+      shouldContinue: () => !controller.signal.aborted && _runtimeSseController === controller,
+      onEvent: (eventName, data) => {
+        if (data && (eventName === "telemetry" || eventName === "message")) {
           try {
-            const payload = JSON.parse(dataLines.join("\n"));
+            const payload = JSON.parse(data);
             if (typeof applyMemoryStatusPayload === "function") {
               applyMemoryStatusPayload(Object.assign({ success: true }, payload));
             } else {
@@ -44502,8 +44416,8 @@ async function connectRuntimeTelemetryStream() {
             }
           } catch (_) {}
         }
-      }
-    }
+      },
+    });
   } catch (err) {
     if (controller.signal.aborted || _runtimeSseController !== controller) return;
   }
@@ -51527,9 +51441,7 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     if (!res.ok || !res.body) {
       throw new Error(`Stream failed (HTTP ${res.status})`);
     }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let sseBuf = "";
+    let finished = false;
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
@@ -51622,39 +51534,16 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
       }
     };
 
-    const processSseBlock = (blk) => {
-      if (!blk || !blk.trim() || blk.startsWith(":")) return;
-      let evName = "message";
-      const dataLines = [];
-      for (const line of blk.split(/\r?\n/)) {
-        if (line.startsWith("event:")) evName = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
-      }
-      if (dataLines.length > 0) handleEvent(evName, dataLines.join("\n"));
-    };
-
-    while (!finished) {
-      const { done, value } = await reader.read();
-      if (done) {
-        sseBuf += decoder.decode();
-        if (sseBuf.trim()) {
-          for (const blk of sseBuf.split(/\r?\n\r?\n/)) {
-            processSseBlock(blk);
-            if (finished) break;
-          }
-          sseBuf = "";
-        }
-        break;
-      }
-      sseBuf += decoder.decode(value, { stream: true });
-      const blocks = sseBuf.split(/\r?\n\r?\n/);
-      sseBuf = blocks.pop() || "";
-      for (const blk of blocks) {
-        processSseBlock(blk);
-        if (finished) break;
-      }
-    }
+    await consumeSseStream(res.body, {
+      signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined,
+      shouldContinue: () => !finished,
+      onEvent: (evName, data) => {
+        handleEvent(evName, data);
+        if (finished) return false;
+      },
+    });
     if (!finished) {
+      cleanupStreamingState();
       activeChatJobs.delete(taskId);
       if (jobInfo.abortController?.signal?.aborted) {
         col.status = "aborted";
