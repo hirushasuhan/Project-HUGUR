@@ -29087,16 +29087,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         """Streams live GPU VRAM, host RAM, resident engines, and lifecycle state over SSE."""
         global _ACTIVE_RUNTIME_SSE_CLIENTS
         with _RUNTIME_SSE_LOCK:
-            if _ACTIVE_RUNTIME_SSE_CLIENTS >= _MAX_RUNTIME_SSE_CLIENTS:
-                self._send_json(
-                    {
-                        "success": False,
-                        "error": "Too many active runtime telemetry streams",
-                    },
-                    status=429,
-                )
-                return
-            _ACTIVE_RUNTIME_SSE_CLIENTS += 1
+            at_capacity = _ACTIVE_RUNTIME_SSE_CLIENTS >= _MAX_RUNTIME_SSE_CLIENTS
+            if not at_capacity:
+                _ACTIVE_RUNTIME_SSE_CLIENTS += 1
+        if at_capacity:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Too many active runtime telemetry streams",
+                },
+                status=429,
+            )
+            return
 
         subscribed = False
         try:
@@ -29183,20 +29185,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"success": False, "error": "task_id required"}, status=400)
             return
         with _chat_job_manager.lock:
-            if task_id not in _chat_job_manager.jobs:
-                self._send_json(
-                    {"success": False, "error": f"Job not found: {task_id}"}, status=404
-                )
-                return
+            job_exists = task_id in _chat_job_manager.jobs
+        if not job_exists:
+            self._send_json(
+                {"success": False, "error": f"Job not found: {task_id}"}, status=404
+            )
+            return
 
         with _CHAT_SSE_LOCK:
-            if _ACTIVE_CHAT_SSE_CLIENTS >= _MAX_CHAT_SSE_CLIENTS:
-                self._send_json(
-                    {"success": False, "error": "Too many active chat streams"},
-                    status=429,
-                )
-                return
-            _ACTIVE_CHAT_SSE_CLIENTS += 1
+            at_capacity = _ACTIVE_CHAT_SSE_CLIENTS >= _MAX_CHAT_SSE_CLIENTS
+            if not at_capacity:
+                _ACTIVE_CHAT_SSE_CLIENTS += 1
+        if at_capacity:
+            self._send_json(
+                {"success": False, "error": "Too many active chat streams"},
+                status=429,
+            )
+            return
 
         def _build_terminal_ev(
             job_obj: Dict[str, Any], status_val: Optional[str]
