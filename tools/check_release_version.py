@@ -2,11 +2,12 @@
 """
 Release Version Alignment Checker for HUGUR AI.
 
-Validates that the release version matches the four canonical release metadata files:
+Validates that the release version matches the five canonical release metadata files:
   1. VERSION (line 1)
   2. desktop/ui/VERSION (line 1)
-  3. desktop/src-tauri/Cargo.toml ([package].version)
-  4. desktop/src-tauri/tauri.conf.json (version)
+  3. desktop/ui/index.html (#update-status-title)
+  4. desktop/src-tauri/Cargo.toml ([package].version)
+  5. desktop/src-tauri/tauri.conf.json (version)
 
 Treats core/Cargo.toml as an independent crate version unless --include-core-crate
 is explicitly enabled. Fails closed (exit code 1) on any mismatch or missing file.
@@ -19,6 +20,7 @@ import json
 import re
 import sys
 import tomllib
+from html.parser import HTMLParser
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -30,6 +32,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SEMVER_REGEX = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
+)
+UI_HTML_VERSION_REGEX = re.compile(
+    r"(?<![0-9A-Za-z._-])([vV]?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![0-9A-Za-z_-])"
 )
 
 
@@ -73,6 +78,58 @@ def _read_tauri_conf_version(path: Path) -> str:
     return version.strip().lstrip("vV")
 
 
+class _UpdateStatusTitleParser(HTMLParser):
+    """Extract inner text of element(s) with id='update-status-title'."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._capture_depth = 0
+        self._current_chunks: list[str] = []
+        self.matches: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._capture_depth > 0:
+            self._capture_depth += 1
+            return
+        for key, value in attrs:
+            if key == "id" and value == "update-status-title":
+                self._capture_depth = 1
+                self._current_chunks = []
+                return
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._capture_depth > 0:
+            self._capture_depth -= 1
+            if self._capture_depth == 0:
+                self.matches.append("".join(self._current_chunks).strip())
+                self._current_chunks = []
+
+    def handle_data(self, data: str) -> None:
+        if self._capture_depth > 0:
+            self._current_chunks.append(data)
+
+
+def _read_ui_html_version(path: Path) -> str:
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing UI HTML file: {path}")
+    parser = _UpdateStatusTitleParser()
+    parser.feed(path.read_text(encoding="utf-8"))
+    parser.close()
+    if not parser.matches:
+        raise ValueError(f"Missing id='update-status-title' element in {path}")
+    if len(parser.matches) > 1:
+        raise ValueError(
+            f"Found multiple id='update-status-title' elements ({len(parser.matches)}) in {path}"
+        )
+    title_text = parser.matches[0]
+    found = UI_HTML_VERSION_REGEX.findall(title_text)
+    if len(found) != 1:
+        raise ValueError(
+            f"Could not parse release version from #update-status-title text {title_text!r} in {path}"
+        )
+    return normalize_version(found[0])
+
+
 def read_release_versions(
     repo_root: Path = REPO_ROOT,
     include_core_crate: bool = False,
@@ -87,6 +144,11 @@ def read_release_versions(
             "desktop/ui/VERSION",
             repo_root / "desktop" / "ui" / "VERSION",
             _read_plain_version_file,
+        ),
+        (
+            "desktop/ui/index.html",
+            repo_root / "desktop" / "ui" / "index.html",
+            _read_ui_html_version,
         ),
         (
             "desktop/src-tauri/Cargo.toml",

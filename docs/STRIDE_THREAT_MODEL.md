@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -818,6 +818,16 @@ Residual: callers providing custom `generator_fn` or `judge_fn` callables must s
 - **Elevation of privilege:** Public signatures, `ToolBroker` / `mcp_connect` confirmation gating, `MCPServerPolicy`, and `net_guard` SSRF/air-gap checks are unchanged.
 
 Residual: `StreamableHttpMCPTransport` does not enforce per-server outbound concurrency rate limits or HTTP keep-alive connection pooling; concurrent request volume remains bounded by callers (such as `MCPRegistry._collect_from_servers` and `desktop/bridge_server.py`) and per-request `timeout_sec`. Verified by `test_streamable_http_concurrent_requests_run_in_parallel_with_unique_ids` and `test_streamable_http_close_during_inflight_request_prevents_stale_session_restore` in `research/tests/test_mcp_and_plugin_ecosystem.py`.
+### T145 — Release Version Drift & Stale Desktop Fallback Version Reporting (`desktop/src-tauri/src/main.rs`, `desktop/ui/index.html`, `tools/check_release_version.py`, B1 / B8)
+
+- **Spoofing:** Stale hardcoded version strings in `desktop/src-tauri/src/main.rs::resolve_active_version()` or `desktop/ui/index.html` (`#update-status-title`) can misreport the active desktop version in `get_engine_status`, the system tray status label, and the initial update banner before runtime update checks complete. Deriving the Rust fallback from `env!("CARGO_PKG_VERSION")` ties it to `desktop/src-tauri/Cargo.toml` at compile time, and `tools/check_release_version.py` guards `#update-status-title` in `desktop/ui/index.html`.
+- **Tampering:** `tools/check_release_version.py` parses `desktop/ui/index.html` with Python's stdlib `HTMLParser`, extracts the `#update-status-title` semantic version through `normalize_version()`, and fails closed (exit code `1`) on missing files, missing/duplicate `#update-status-title` elements, unparseable version text, or mismatched versions across all CI, packaging (`tools/package_release.py`), and publishing (`tools/publish_release.py`) gates.
+- **Repudiation:** Version alignment failures emit per-file diagnostics naming `desktop/ui/index.html` and the expected vs. actual version so release drift is surfaced explicitly in CI and local preflight logs.
+- **Information disclosure:** No new network endpoints, IPC surfaces, or secret-bearing fields are introduced; `env!("CARGO_PKG_VERSION")` exposes only the public crate version already present in `Cargo.toml`.
+- **Denial of service:** Release verification runs offline over local repository files using bounded stdlib parsing without external network or subprocess dependencies.
+- **Elevation of privilege:** No new Tauri commands, capabilities, or runtime privileges are added; `resolve_active_version()` retains its existing install-slot lookup precedence with a compile-time crate version fallback.
+
+Residual: runtime version reporting in `resolve_active_version()` still prefers local install-slot metadata (`releases/current.json` or `VERSION`) when present on disk, and non-HTML documentation or marketing copy outside the five guarded release files is not validated by `tools/check_release_version.py`. Verified by `tools/test_release_gates.py`, `tools/test_release_packaging.py`, and `desktop/src-tauri` Cargo checks.
 
 ## 4. Feature-Change Sync Protocol
 

@@ -1,6 +1,6 @@
 # Trust Boundary Diagram & Inventory
 
-> **Living Security Architecture Document (synced 2026-12-23)**
+> **Living Security Architecture Document (synced 2026-12-24)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, HTTP route, Tauri command, CLI subcommand, IPC channel, network integration, model/cloud provider, MCP server/plugin, automation target, persistent store, or sandbox/updater path is added, modified, or removed, this document and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) **must be updated in the same change**.
 
@@ -274,6 +274,7 @@ At B1, `GET /api/hub/queue?stream=1` (`PAIBridgeHandler._handle_hub_queue_stream
 
 At B3/B5, `local_sidecars.group_gguf_bundles` and `local_sidecars.resolve_gguf_bundle_for_load` unify split-shard GGUF grouping, companion `mmproj` pairing, sibling-shard symlink/reparse rejection (`ingest._is_symlink_or_reparse`), incomplete-bundle detection, and full-bundle byte summation across `SidecarRuntimeManager.list_installed_gguf_models`, `SidecarRuntimeManager.ensure_llama_server`, and `LocalGGUFIndexer.reindex`, preventing single-shard memory admission under-sizing and symlinked sibling-shard substitution before `llama-server` startup (T145).
 At B2/B6, `StreamableHttpMCPTransport.send_request` (`research/mcp_client.py`) holds `self._lock` only while incrementing `self._req_id`, snapshotting `self._session_id` / `self._session_epoch`, and conditionally updating `self._session_id` from response `Mcp-Session-Id` headers when `self._session_epoch` matches the snapshotted epoch, while performing payload encoding, per-request `net_guard.build_safe_opener` construction, `opener.open`, bounded `2 MiB` response reads, and JSON/SSE parsing outside the lock; `StreamableHttpMCPTransport.close()` acquires `self._lock`, clears `self._session_id`, and increments `self._session_epoch` so finishing in-flight responses cannot restore stale session IDs (T145).
+At B1/B8, `desktop/src-tauri/src/main.rs::resolve_active_version()` derives its fallback version at compile time from `env!("CARGO_PKG_VERSION")` (tied to `desktop/src-tauri/Cargo.toml`) instead of a hardcoded literal, and `tools/check_release_version.py` validates `desktop/ui/index.html` (`#update-status-title`) alongside `VERSION`, `desktop/ui/VERSION`, `desktop/src-tauri/Cargo.toml`, and `desktop/src-tauri/tauri.conf.json` so CI, packaging, and publishing gates fail closed when release version strings drift (T145).
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |
 |---|---|---|---|---|---|---|
