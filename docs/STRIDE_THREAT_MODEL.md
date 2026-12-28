@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-23)**
+> **Living Security Analysis (synced 2026-12-27)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — MCP HTTP loopback SSRF against privileged ports and HUGUR bridge port (B1 / B2 / B6)
+
+- **Spoofing:** Authenticated callers or untrusted `mcp.json` configurations targeting `localhost`, `127.0.0.0/8`, `::1`, or IPv4-mapped loopback addresses on privileged ports (`< 1024`) or `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT` cannot impersonate valid local MCP servers; `_is_loopback_http_url` normalizes all loopback forms (including trailing-dot `localhost.` and `::ffff:127.0.0.0/104` via `net_guard._is_loopback_ip`) before port validation.
+- **Tampering:** `validate_mcp_loopback_port` and `validate_mcp_http_url` in `research/mcp_client.py` delegate port checks to the single-source-of-truth `cloud_ai.is_forbidden_loopback_port` (`T120`) and are enforced across `StreamableHttpMCPTransport.__init__`, `StreamableHttpMCPTransport.send_request` (including redirect hops via `net_guard.build_safe_opener(..., validator=validate_mcp_http_url)`), `parse_mcp_json_config`, `_normalize_mcp_server_entry`, `MCPHubManager.build_policy_from_config`, `/api/mcp/save`, `/api/mcp/probe`, and `/api/mcp/connect`, preventing tampered on-disk `mcp_servers.json` entries or runtime `HUGUR_BRIDGE_PORT` changes from reaching forbidden ports.
+- **Repudiation:** Rejected `/api/mcp/save`, `/api/mcp/probe`, and `/api/mcp/connect` requests return explicit HTTP `400`/`403` JSON errors citing the forbidden loopback port policy before opening any socket.
+- **Information disclosure:** Blocking forbidden loopback ports before socket connection prevents MCP HTTP probes or custom caller headers from reaching HUGUR's own bridge endpoints or local privileged services.
+- **Denial of service:** Rejecting forbidden loopback targets prior to socket allocation avoids self-referential bridge request loops and unnecessary probe timeouts.
+- **Elevation of privilege:** `MCPHubManager.build_policy_from_config` never enables `allow_loopback_http` for forbidden ports, Offline Mode air-gap checks remain unchanged, and legitimate local MCP servers on unprivileged non-bridge ports (`1024`–`65535` excluding `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT`) remain supported.
+
+Residual: authenticated `B1` callers with `confirm: true` can still probe or connect to user-configured local services listening on unprivileged non-bridge loopback ports (`1024`–`65535` excluding `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT`). Verified by `TestMCPForbiddenLoopbackPortEnforcement` in `research/tests/test_mcp_and_plugin_ecosystem.py`.
 
 ## 4. Feature-Change Sync Protocol
 

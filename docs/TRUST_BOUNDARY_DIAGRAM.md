@@ -1,6 +1,6 @@
 # Trust Boundary Diagram & Inventory
 
-> **Living Security Architecture Document (synced 2026-12-23)**
+> **Living Security Architecture Document (synced 2026-12-27)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, HTTP route, Tauri command, CLI subcommand, IPC channel, network integration, model/cloud provider, MCP server/plugin, automation target, persistent store, or sandbox/updater path is added, modified, or removed, this document and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) **must be updated in the same change**.
 
@@ -271,6 +271,8 @@ At B1, diagnostics export redacts known runtime secrets and prompt fields before
 At B1, client-side nested IndexedDB v2 chat folders (`hugur_chat_db` `folders` store) enforce cycle and 5-level depth bounds, escape folder labels, coordinate `#folder-settings-drawer` through `RightDrawerCoordinator` with focus restoration on close and inline rename, and reparent contents non-destructively on delete while preserving existing chat state and search digests (T138).
 
 At B1, `GET /api/hub/queue?stream=1` (`PAIBridgeHandler._handle_hub_queue_stream` and `HubDownloadManager.subscribe`) enforces a thread-safe concurrent subscriber cap (`_MAX_HUB_QUEUE_SUBSCRIBERS = 8` in `HubDownloadManager` paired with `_MAX_HUB_QUEUE_SSE_CLIENTS = 8` under `_HUB_QUEUE_SSE_LOCK` in `desktop/bridge_server.py`), rejecting excess SSE connections with HTTP `429` JSON outside `_HUB_QUEUE_SSE_LOCK` before writing SSE headers and releasing acquired slots in `finally:` on disconnect or write error while keeping non-streaming `GET /api/hub/queue` JSON requests unaffected (T144).
+
+At B1/B2/B6, MCP HTTP configuration, policy construction, transport, and bridge endpoints (`research/mcp_client.py`, `research/mcp_hub.py`, `desktop/bridge_server.py`) enforce `validate_mcp_http_url` and `validate_mcp_loopback_port` backed by `cloud_ai.is_forbidden_loopback_port` across `StreamableHttpMCPTransport.__init__`, `StreamableHttpMCPTransport.send_request` (including `net_guard.build_safe_opener(..., validator=validate_mcp_http_url)` redirect hops), `parse_mcp_json_config`, `_normalize_mcp_server_entry`, `MCPHubManager.build_policy_from_config`, `/api/mcp/save`, `/api/mcp/probe`, and `/api/mcp/connect`, rejecting privileged loopback ports (`< 1024`), invalid ports (`> 65535`), and `HUGUR_BRIDGE_PORT`/`PAI_BRIDGE_PORT` (default `8765`) across `localhost`, `127.0.0.0/8`, `::1`, and IPv4-mapped loopback literals before opening any outbound socket while preserving valid unprivileged non-bridge loopback MCP servers (T145).
 
 | Boundary ID | Crossing | Untrusted Side | Trusted Side | Implemented Controls | Primary Source Files | Current Status / Known Gaps |
 |---|---|---|---|---|---|---|

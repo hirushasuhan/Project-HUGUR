@@ -23,13 +23,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
-    from research import credential_store, ingest, mcp_client, net_guard
+    from research import credential_store, ingest, mcp_client
     from research.capabilities import Risk, ToolRequest
 else:
     import credential_store
     import ingest
     import mcp_client
-    import net_guard
     from capabilities import Risk, ToolRequest
 
 
@@ -231,7 +230,9 @@ def parse_mcp_json_config(
                 if not endpoint_url:
                     raise ValueError("HTTP/SSE MCP server requires a non-empty 'url'.")
                 is_loopback = mcp_client._is_loopback_http_url(endpoint_url)
-                net_guard.validate_url(endpoint_url, allow_private=is_loopback)
+                mcp_client.validate_mcp_http_url(
+                    endpoint_url, allow_private=is_loopback
+                )
                 safe_headers, secret_headers = split_mcp_header_secrets(
                     raw_cfg.get("headers")
                 )
@@ -1293,7 +1294,7 @@ def mcp_json_to_servers_list(
                 else "sse"
             )
             is_loopback = mcp_client._is_loopback_http_url(endpoint)
-            net_guard.validate_url(endpoint, allow_private=is_loopback)
+            mcp_client.validate_mcp_http_url(endpoint, allow_private=is_loopback)
 
             raw_headers = raw_cfg.get("headers")
             if raw_headers is not None:
@@ -1781,6 +1782,8 @@ class MCPHubManager:
     def build_policy_from_config(cfg: Dict[str, Any]) -> mcp_client.MCPServerPolicy:
         cmd_or_url = str(cfg.get("command") or cfg.get("url") or "").strip()
         is_loopback = mcp_client._is_loopback_http_url(cmd_or_url)
+        if is_loopback:
+            mcp_client.validate_mcp_loopback_port(cmd_or_url)
         return mcp_client.MCPServerPolicy(
             read_only=bool(cfg.get("read_only", False)),
             lockdown_mode=bool(cfg.get("lockdown_mode", False)),
