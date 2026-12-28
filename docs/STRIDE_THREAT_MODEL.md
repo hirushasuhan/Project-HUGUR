@@ -938,6 +938,16 @@ Residual: empty or short JSON payloads remain focusable when `<details>` is expa
 - **Elevation of privilege:** No new backend permissions, Tauri commands, or bridge capabilities are added; all changes remain confined to client-side DOM rendering and keyboard event handling on `B1`.
 
 Residual: clipboard writes remain subject to browser/WebView clipboard permissions, and Mermaid rendering of untrusted model output continues to rely on Mermaid `securityLevel: "strict"` and the WebView CSP (`B1`). Verified by `tests/test_keyboard_diagram_version_switcher_a11y.py`.
+### T145 — In-Place Chat Continuation Turn Tampering, Overlapping Writes & Selection Quote Injection (B1)
+
+- **Spoofing:** No new authentication surface is added; `POST /api/chat/submit` with `continue_turn_id` retains loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
+- **Tampering:** Crafted `continue_turn_id` values with path-traversal tokens (`..`, `/`, `\`, `\x00`) or length > 128 are rejected with HTTP `400`, unknown turns return HTTP `404`, non-assistant turns return HTTP `400`, and in-place appends execute under `_chat_job_manager.get_session_lock(session_id)` via `dag.edit_turn_in_place` without inserting synthetic user turns. Highlighted message text quoted through `#msg-selection-popover` (`Ask`/`Explain`) or `#desktop-context-menu` (`Quote in Chat`/`Explain Selection`) is formatted as plain-text markdown blockquotes (`> line`) and assigned to `#chat-input.value` without HTML parsing or `innerHTML` sinks.
+- **Repudiation:** Inference `finish_reason` (`"length"`, `"stop"`, `"tool_calls"`) is propagated in `/api/chat/submit` completion payloads and `inference_telemetry`, and truncated responses surface an explicit `Truncated at token limit` status indicator beside `.btn-continue-msg`.
+- **Information disclosure:** Continuation prompts use a bounded tail excerpt (last 1,600 chars) of the existing assistant turn already persisted in the active session DAG; no new external egress or cross-session data paths are introduced.
+- **Denial of service:** `ChatJobManager.has_active_job_for_session()` rejects overlapping continuation submits on an already-generating session with HTTP `409 Conflict`, and the Studio UI disables `.btn-continue-msg` while a session job is active and clamps `#msg-selection-popover` inside viewport bounds.
+- **Elevation of privilege:** No new HTTP routes or workspace/tool permissions are added; `POST /api/chat/submit` retains existing `WorkspaceRoutePolicy(mode="workspace")` and air-gap enforcement.
+
+Residual: any local caller already holding `X-PAI-Token` can invoke `POST /api/chat/submit` with `continue_turn_id` on an existing assistant turn within the same session (`B1`). Verified by `tests/test_chat_continuation_and_popover.py` and `tests/test_desktop_context_menu_a11y.py`.
 
 ## 4. Feature-Change Sync Protocol
 

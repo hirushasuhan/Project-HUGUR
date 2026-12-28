@@ -2242,6 +2242,32 @@
   .msg-footer-actions.has-version-switcher {
     justify-content: space-between;
   }
+  .msg-footer-actions.has-truncation-notice {
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .msg-truncation-notice {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    color: var(--text-dim);
+    letter-spacing: 0.01em;
+    user-select: none;
+  }
+  .btn-msg-action.btn-continue-msg.is-truncated {
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    border-color: var(--btn-primary-bg);
+    font-weight: 600;
+  }
+  .btn-msg-action.btn-continue-msg.is-truncated:hover:not(:disabled) {
+    background: var(--btn-primary-hover);
+    color: var(--btn-primary-fg);
+    border-color: var(--btn-primary-hover);
+  }
+  .btn-msg-action.btn-continue-msg:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
   .msg-footer-right {
     display: flex;
     align-items: center;
