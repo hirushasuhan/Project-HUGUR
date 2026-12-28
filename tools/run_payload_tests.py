@@ -16,11 +16,8 @@ Addresses Findings CI and CJ:
 from __future__ import annotations
 
 import argparse
-import datetime
-import hashlib
 import io
 import os
-import platform
 import subprocess
 import sys
 import time
@@ -28,6 +25,11 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.provenance_header import build_machine_header  # noqa: E402
+
 RESEARCH_DIR = REPO_ROOT / "research"
 TESTS_DIR = RESEARCH_DIR / "tests"
 
@@ -76,97 +78,13 @@ def generate_machine_header(
     Finding CI: Automatically writes a machine and repo header directly from
     Windows CIM and Git queries. Ensures hardware profiles cannot be typed by hand.
     """
-    lines = [
-        "=" * 80,
+    return build_machine_header(
         "PAI PAYLOAD TEST RUN - VERIFIED SYSTEM AND REPOSITORY HEADER (Finding CI)",
-        "=" * 80,
-    ]
-    lines.append(f"Timestamp (UTC): {datetime.datetime.now(datetime.UTC).isoformat()}")
-
-    def run_cmd(args: list[str]) -> str:
-        try:
-            return subprocess.run(
-                args, capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=5
-            ).stdout.strip()
-        except Exception:
-            return "<failed>"
-
-    git_head = run_cmd(["git", "rev-parse", "HEAD"])
-    res_tree = run_cmd(["git", "rev-parse", "HEAD:research"])
-    core_tree = run_cmd(["git", "rev-parse", "HEAD:core"])
-    lines.append(f"Git HEAD:        {git_head}")
-    lines.append(f"Research Tree:   {res_tree}")
-    lines.append(f"Core Tree:       {core_tree}")
-
-    core_bin = (
-        REPO_ROOT
-        / "core"
-        / "target"
-        / "release"
-        / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+        python_exe=python_exe,
+        include_windows_cim=True,
+        payload_dir=payload_dir,
+        repo_root=REPO_ROOT,
     )
-    if core_bin.is_file():
-        core_sha = hashlib.sha256(core_bin.read_bytes()).hexdigest()
-        lines.append(f"pai-core SHA256: {core_sha}")
-
-    py_runtime = python_exe or sys.executable
-    lines.append(f"Python Runtime:  {py_runtime}")
-    lines.append(f"Python Version:  {sys.version.splitlines()[0]}")
-
-    if sys.platform == "win32":
-
-        def run_ps(ps_cmd: str) -> str:
-            try:
-                p = subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", ps_cmd],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                return p.stdout.strip()
-            except Exception as e:
-                return f"<query error: {e}>"
-
-        cpu_info = run_ps(
-            "(Get-CimInstance Win32_Processor | Select-Object -First 1).Name"
-        )
-        cpu_cores = run_ps(
-            "(Get-CimInstance Win32_Processor | Select-Object -First 1).NumberOfCores"
-        )
-        cpu_logical = run_ps(
-            "(Get-CimInstance Win32_Processor | Select-Object -First 1).NumberOfLogicalProcessors"
-        )
-        lines.append(f"Processor:       {cpu_info} ({cpu_cores}C / {cpu_logical}T)")
-
-        gpus = run_ps(
-            "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ', '"
-        )
-        lines.append(f"Video Controller:{gpus}")
-
-        cs_man = run_ps("(Get-CimInstance Win32_ComputerSystem).Manufacturer")
-        cs_mod = run_ps("(Get-CimInstance Win32_ComputerSystem).Model")
-        ram_bytes = run_ps("(Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory")
-        try:
-            ram_gb = round(int(ram_bytes) / (1024**3), 2)
-            lines.append(
-                f"System Model:    {cs_man} {cs_mod} ({ram_gb} GB physical RAM)"
-            )
-        except Exception:
-            lines.append(f"System Model:    {cs_man} {cs_mod}")
-
-        os_caption = run_ps("(Get-CimInstance Win32_OperatingSystem).Caption")
-        os_ver = run_ps("(Get-CimInstance Win32_OperatingSystem).Version")
-        ubr = run_ps(
-            "(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -ErrorAction SilentlyContinue).UBR"
-        )
-        lines.append(
-            f"Operating System:{os_caption} [Version {os_ver}.{ubr}] {platform.architecture()[0]}"
-        )
-
-    if payload_dir:
-        lines.append(f"Payload Dir:     {Path(payload_dir).resolve()}")
-    lines.append("=" * 80)
-    return "\n".join(lines)
 
 
 class TemporaryPayloadOverlay:
