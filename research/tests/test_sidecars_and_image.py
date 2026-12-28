@@ -3355,6 +3355,355 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             self.assertIn("ext-model-q4_k_m", names)
             self.assertIn("idx-model-q4_k_m", names)
 
+    def test_multishard_gguf_discovery_mmproj_pairing_and_deduplication(self) -> None:
+        import struct
+
+        import model_hub
+
+        def _make_gguf(name: str) -> bytes:
+            def _wstr(s: str) -> bytes:
+                b = s.encode("utf-8")
+                return struct.pack("<Q", len(b)) + b
+
+            kvs = [
+                ("general.architecture", 8, _wstr("qwen2")),
+                ("general.name", 8, _wstr(name)),
+                ("qwen2.block_count", 4, struct.pack("<I", 64)),
+                ("qwen2.context_length", 4, struct.pack("<I", 32768)),
+                ("qwen2.attention.head_count", 4, struct.pack("<I", 40)),
+                ("qwen2.attention.head_count_kv", 4, struct.pack("<I", 8)),
+                ("qwen2.embedding_length", 4, struct.pack("<I", 5120)),
+            ]
+            buf = bytearray(b"GGUF")
+            buf.extend(struct.pack("<IQQ", 3, 0, len(kvs)))
+            for k, vt, vbytes in kvs:
+                buf.extend(_wstr(k))
+                buf.extend(struct.pack("<I", vt))
+                buf.extend(vbytes)
+            return bytes(buf)
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            storage_root = Path(td) / "storage"
+            storage_root.mkdir()
+            managed_gguf = local_sidecars.get_gguf_models_dir(storage_root)
+
+            shard1 = managed_gguf / "Qwen2.5-VL-32B-Q4_K_M-00001-of-00003.gguf"
+            shard2 = managed_gguf / "Qwen2.5-VL-32B-Q4_K_M-00002-of-00003.gguf"
+            shard3 = managed_gguf / "Qwen2.5-VL-32B-Q4_K_M-00003-of-00003.gguf"
+            mmproj = managed_gguf / "mmproj-Qwen2.5-VL-32B-f16.gguf"
+            catalog_file = managed_gguf / "Ternary-Bonsai-2.5-27B-Q2_0.gguf"
+
+            raw_gguf = _make_gguf("Qwen2.5-VL-32B")
+            for p in (shard1, shard2, shard3, mmproj):
+                p.write_bytes(raw_gguf)
+            catalog_file.write_bytes(_make_gguf("Ternary-Bonsai-2.5-27B"))
+
+            four_gib = 4 * (1024**3)
+            half_gib = 512 * (1024**2)
+            fake_sizes = {
+                shard1.name: four_gib,
+                shard2.name: four_gib,
+                shard3.name: four_gib,
+                mmproj.name: half_gib,
+            }
+            orig_stat = Path.stat
+
+            class _StatSizeProxy:
+                def __init__(self, real_st: os.stat_result, size: int) -> None:
+                    self._real = real_st
+                    self.st_size = size
+
+                def __getattr__(self, item: str):
+                    return getattr(self._real, item)
+
+            def _fake_stat(self_path: Path, *args: object, **kwargs: object):
+                st = orig_stat(self_path, *args, **kwargs)
+                override = fake_sizes.get(self_path.name)
+                if override is None:
+                    return st
+                return _StatSizeProxy(st, override)
+
+            with (
+                patch.object(Path, "stat", _fake_stat),
+                patch.object(
+                    local_sidecars.model_resource_manager,
+                    "build_model_fit_matrix",
+                    side_effect=AssertionError("Must not call build_model_fit_matrix"),
+                ),
+                patch.object(
+                    local_sidecars.hardware_deep_probe,
+                    "get_deep_hardware_snapshot",
+                    side_effect=AssertionError(
+                        "Must not call get_deep_hardware_snapshot"
+                    ),
+                ),
+            ):
+                mgr = local_sidecars.SidecarRuntimeManager(storage_root=storage_root)
+                listed = mgr.list_installed_gguf_models()
+
+            # Must emit exactly 2 entries: 1 grouped multi-shard model + 1 catalog model (no standalone mmproj or raw shards)
+            self.assertEqual(len(listed), 2, listed)
+            by_name = {m["name"]: m for m in listed}
+            self.assertIn("Qwen2.5-VL-32B-Q4_K_M", by_name)
+            self.assertIn("ternary-bonsai-2.5-27b-q2_0", by_name)
+
+            vl_entry = by_name["Qwen2.5-VL-32B-Q4_K_M"]
+            self.assertEqual(vl_entry["size_gb"], 12.0)
+            self.assertEqual(vl_entry["size_bytes"], 3 * four_gib)
+            self.assertEqual(vl_entry["shard_count"], 3)
+            self.assertEqual(Path(vl_entry["path"]).resolve(), shard1.resolve())
+            self.assertEqual(Path(vl_entry["mmproj_path"]).resolve(), mmproj.resolve())
+
+            cat_entry = by_name["ternary-bonsai-2.5-27b-q2_0"]
+            self.assertEqual(
+                cat_entry["category"], "Coding & Agentic Reasoning (Ternary 27B)"
+            )
+
+            # Parity & deduplication with LocalGGUFIndexer and external_gguf_roots
+            with patch.object(Path, "stat", _fake_stat):
+                indexer = model_hub.LocalGGUFIndexer()
+                add_res = indexer.add_watch_folder(str(managed_gguf), scan_now=True)
+                self.assertTrue(add_res["success"])
+                indexed_models = indexer.list_indexed_models(include_fit=False)
+                idx_vl = next(
+                    m for m in indexed_models if m["name"] == "Qwen2.5-VL-32B-Q4_K_M"
+                )
+                self.assertEqual(idx_vl["name"], vl_entry["name"])
+                self.assertEqual(
+                    Path(idx_vl["path"]).resolve(), Path(vl_entry["path"]).resolve()
+                )
+                self.assertEqual(idx_vl["shard_count"], vl_entry["shard_count"])
+                self.assertEqual(idx_vl["size_bytes"], vl_entry["size_bytes"])
+                self.assertEqual(
+                    Path(idx_vl["mmproj_path"]).resolve(),
+                    Path(vl_entry["mmproj_path"]).resolve(),
+                )
+
+                mgr_dup = local_sidecars.SidecarRuntimeManager(
+                    storage_root=storage_root,
+                    external_gguf_roots=[managed_gguf],
+                )
+                deduped = mgr_dup.list_installed_gguf_models()
+                vl_matches = [
+                    m for m in deduped if m["name"] == "Qwen2.5-VL-32B-Q4_K_M"
+                ]
+                self.assertEqual(len(vl_matches), 1)
+
+    def test_ensure_llama_server_multishard_admission_sizing_and_negative_controls(
+        self,
+    ) -> None:
+        import struct
+
+        def _make_gguf(name: str) -> bytes:
+            def _wstr(s: str) -> bytes:
+                b = s.encode("utf-8")
+                return struct.pack("<Q", len(b)) + b
+
+            kvs = [
+                ("general.architecture", 8, _wstr("qwen2")),
+                ("general.name", 8, _wstr(name)),
+                ("qwen2.block_count", 4, struct.pack("<I", 64)),
+                ("qwen2.context_length", 4, struct.pack("<I", 32768)),
+                ("qwen2.attention.head_count", 4, struct.pack("<I", 40)),
+                ("qwen2.attention.head_count_kv", 4, struct.pack("<I", 8)),
+                ("qwen2.embedding_length", 4, struct.pack("<I", 5120)),
+            ]
+            buf = bytearray(b"GGUF")
+            buf.extend(struct.pack("<IQQ", 3, 0, len(kvs)))
+            for k, vt, vbytes in kvs:
+                buf.extend(_wstr(k))
+                buf.extend(struct.pack("<I", vt))
+                buf.extend(vbytes)
+            return bytes(buf)
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            ext_dir = Path(td) / "ext_bundle"
+            ext_dir.mkdir()
+            shard1 = ext_dir / "BigModel-Q4_K_M-00001-of-00003.gguf"
+            shard2 = ext_dir / "BigModel-Q4_K_M-00002-of-00003.gguf"
+            shard3 = ext_dir / "BigModel-Q4_K_M-00003-of-00003.gguf"
+            mmproj = ext_dir / "mmproj-BigModel-f16.gguf"
+
+            raw_gguf = _make_gguf("BigModel")
+            for p in (shard1, shard2, shard3, mmproj):
+                p.write_bytes(raw_gguf)
+
+            fake_bin = Path(td) / "llama-server"
+            fake_bin.write_bytes(b"ELF")
+
+            four_gib = 4 * (1024**3)
+            half_gib = 512 * (1024**2)
+            fake_sizes = {
+                shard1.name: four_gib,
+                shard2.name: four_gib,
+                shard3.name: four_gib,
+                mmproj.name: half_gib,
+            }
+            orig_stat = Path.stat
+
+            class _StatSizeProxy:
+                def __init__(self, real_st: os.stat_result, size: int) -> None:
+                    self._real = real_st
+                    self.st_size = size
+
+                def __getattr__(self, item: str):
+                    return getattr(self._real, item)
+
+            def _fake_stat(self_path: Path, *args: object, **kwargs: object):
+                st = orig_stat(self_path, *args, **kwargs)
+                override = fake_sizes.get(self_path.name)
+                if override is None:
+                    return st
+                return _StatSizeProxy(st, override)
+
+            class _FakeProc:
+                def __init__(self) -> None:
+                    self.terminated = False
+
+                def poll(self):
+                    return 0 if self.terminated else None
+
+                def terminate(self) -> None:
+                    self.terminated = True
+
+                def wait(self, timeout: float = 3.0) -> int:
+                    return 0
+
+            admitted_sizes: list[float] = []
+            launched_cmds: list[list[str]] = []
+
+            def _fake_admission(model_name, size_gb=0.0, **_kwargs):
+                admitted_sizes.append(float(size_gb))
+                return {
+                    "allowed": True,
+                    "fit_mode": "GPU_FULL",
+                    "recommended_ctx_size": 8192,
+                    "recommended_gpu_layers": 64,
+                    "kv_dtype": "q8_0",
+                    "n_threads": 4,
+                }
+
+            def _fake_popen(cmd, **_kwargs):
+                launched_cmds.append(list(cmd))
+                return _FakeProc()
+
+            sc = local_sidecars.SidecarRuntimeManager(
+                storage_root=Path(td) / "empty_storage",
+                external_gguf_roots=[ext_dir],
+            )
+
+            with (
+                patch.object(Path, "stat", _fake_stat),
+                patch.object(
+                    local_sidecars, "find_llama_server_binary", return_value=fake_bin
+                ),
+                patch.object(
+                    local_sidecars,
+                    "check_runtime_admission",
+                    side_effect=_fake_admission,
+                ),
+                patch.object(
+                    local_sidecars.subprocess, "Popen", side_effect=_fake_popen
+                ),
+                patch.object(sc, "_start_idle_reaper", return_value=None),
+            ):
+                # 1. With active mmproj: 12.0 + 0.5 = 12.5 GB, -m points only to shard 1
+                health_seq = [False, True]
+                with patch.object(
+                    sc,
+                    "is_llama_server_running",
+                    side_effect=lambda timeout=0.8: (
+                        health_seq.pop(0) if health_seq else True
+                    ),
+                ):
+                    ok_mm, msg_mm = sc.ensure_llama_server(
+                        model_path=shard1, mmproj_path=mmproj, timeout=5.0
+                    )
+                self.assertTrue(ok_mm, msg_mm)
+                self.assertAlmostEqual(admitted_sizes[-1], 12.5, places=4)
+                self.assertIn(str(shard1), launched_cmds[-1])
+                self.assertNotIn(str(shard2), launched_cmds[-1])
+                self.assertIn("--mmproj", launched_cmds[-1])
+                self.assertIn(str(mmproj), launched_cmds[-1])
+
+                # 2. Without active mmproj: 12.0 GB
+                sc.stop_llama_server()
+                health_seq2 = [False, True]
+                with patch.object(
+                    sc,
+                    "is_llama_server_running",
+                    side_effect=lambda timeout=0.8: (
+                        health_seq2.pop(0) if health_seq2 else True
+                    ),
+                ):
+                    ok_no_mm, msg_no_mm = sc.ensure_llama_server(
+                        model_path=shard1, timeout=5.0
+                    )
+                self.assertTrue(ok_no_mm, msg_no_mm)
+                self.assertAlmostEqual(admitted_sizes[-1], 12.0, places=4)
+                self.assertNotIn("--mmproj", launched_cmds[-1])
+
+                # 3. Negative control: symlinked sibling shard 2 rejected fail-closed
+                sc.stop_llama_server()
+                orig_sym = local_sidecars.ingest._is_symlink_or_reparse
+                with (
+                    patch.object(sc, "is_llama_server_running", return_value=False),
+                    patch.object(
+                        local_sidecars.ingest,
+                        "_is_symlink_or_reparse",
+                        side_effect=lambda p: (
+                            os.path.normcase(str(p)) == os.path.normcase(str(shard2))
+                            or orig_sym(p)
+                        ),
+                    ),
+                ):
+                    self.assertEqual(sc.list_installed_gguf_models(), [])
+                    ok_sym_sib, msg_sym_sib = sc.ensure_llama_server(
+                        model_path=shard1, timeout=5.0
+                    )
+                self.assertFalse(ok_sym_sib)
+                self.assertIn("symlink", msg_sym_sib.lower())
+
+                # 4. Negative control: symlinked mmproj not attached on discovery & rejected on load
+                with (
+                    patch.object(sc, "is_llama_server_running", return_value=False),
+                    patch.object(
+                        local_sidecars.ingest,
+                        "_is_symlink_or_reparse",
+                        side_effect=lambda p: (
+                            os.path.normcase(str(p)) == os.path.normcase(str(mmproj))
+                            or orig_sym(p)
+                        ),
+                    ),
+                ):
+                    listed_no_mm = sc.list_installed_gguf_models()
+                    self.assertEqual(len(listed_no_mm), 1)
+                    self.assertEqual(listed_no_mm[0]["mmproj_path"], "")
+                    ok_sym_mm, msg_sym_mm = sc.ensure_llama_server(
+                        model_path=shard1, mmproj_path=mmproj, timeout=5.0
+                    )
+                self.assertFalse(ok_sym_mm)
+                self.assertIn("symlink", msg_sym_mm.lower())
+
+                # 5. Negative control: missing sibling shard 2 skipped in discovery & rejected on load
+                shard2.unlink()
+                prev_popen_count = len(launched_cmds)
+                with patch.object(sc, "is_llama_server_running", return_value=False):
+                    self.assertEqual(sc.list_installed_gguf_models(), [])
+                    ok_inc, msg_inc = sc.ensure_llama_server(
+                        model_path=shard1, timeout=5.0
+                    )
+                self.assertFalse(ok_inc)
+                self.assertIn("incomplete", msg_inc.lower())
+                self.assertIn("2", msg_inc)
+                self.assertEqual(len(launched_cmds), prev_popen_count)
+
 
 if __name__ == "__main__":
     unittest.main()

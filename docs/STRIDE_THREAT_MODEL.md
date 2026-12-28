@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T144`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T145`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -787,6 +787,17 @@ Residual: `/api/projects/file/save` contracts remain unchanged (`must_exist=Fals
 - **Elevation of privilege:** No new permissions or route expansions; `GET /api/hub/queue` retains `_WORKSPACE_FREE_POLICY` and `B1` token enforcement.
 
 Residual: authenticated local processes holding `X-PAI-Token` can still occupy up to `_MAX_HUB_QUEUE_SUBSCRIBERS` (`8`) concurrent SSE slots for up to 120 seconds each (`B1`). Verified by `TestHubQueueSSESubscriberCap` in `research/tests/test_model_hub.py` and `tests/test_hub_queue_sse_cap.py`.
+
+### T145 — Multi-shard GGUF admission under-sizing, incomplete split bundles & symlinked sibling shards (B3 / B5)
+
+- **Spoofing:** Split GGUF shard filenames and standalone `mmproj` projector files could previously appear as separate text models in `SidecarRuntimeManager.list_installed_gguf_models` and shadow grouped `LocalGGUFIndexer` entries. Both `SidecarRuntimeManager` and `LocalGGUFIndexer` now delegate to `local_sidecars.group_gguf_bundles`, excluding `mmproj` files from standalone entries, pairing companion projectors per directory, and deduplicating managed, indexed, and external entries by canonical primary path and normalized base name.
+- **Tampering:** A symlink or NTFS reparse point placed on a non-primary sibling shard (e.g., shard 2 of 3) or companion `mmproj` file could evade single-file target checks before `llama-server` autoloaded sibling shards. Both `group_gguf_bundles` and `resolve_gguf_bundle_for_load` enforce `ingest._is_symlink_or_reparse` on every shard file, the shard parent directory, and any active `mmproj` file, rejecting symlinked bundles fail-closed.
+- **Repudiation:** Incomplete split downloads (missing intermediate or final shards) now fail closed with an explicit error listing missing shard indices in `ensure_llama_server` and are skipped cleanly during discovery instead of crashing `llama-server` during startup.
+- **Information disclosure:** No new network egress, external endpoints, or persistent schema fields are introduced; `list_installed_gguf_models` remains free of hardware telemetry probes and fit-matrix computation.
+- **Denial of service:** Measuring only shard 1 during `ensure_llama_server` underestimated multi-shard model footprints (e.g., 4.0 GB instead of 12.0–12.5 GB), bypassing `check_runtime_admission` OOM protection. `resolve_gguf_bundle_for_load` sums byte sizes across all sibling shards and the active `mmproj` projector before calling `check_runtime_admission`, while continuing to pass only shard 1 to `llama-server -m`.
+- **Elevation of privilege:** No new host privileges or subprocess flags are introduced; `llama-server` continues to run with `shell=False` and pinned binary discovery (`T53`).
+
+Residual: path-based `stat` and symlink/reparse checks before `llama-server` startup retain a narrow local filesystem TOCTOU window if a same-user process swaps a sibling shard after validation and before `llama-server` opens it. Verified by `test_multishard_gguf_discovery_mmproj_pairing_and_deduplication` and `test_ensure_llama_server_multishard_admission_sizing_and_negative_controls` in `research/tests/test_sidecars_and_image.py`, and `test_indexer_shares_bundle_helper_and_skips_incomplete_split_bundles` in `research/tests/test_model_hub.py`.
 
 ## 4. Feature-Change Sync Protocol
 
