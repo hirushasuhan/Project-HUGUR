@@ -342,6 +342,205 @@ class TestMCPPolicyAndTransports(unittest.TestCase):
             finally:
                 srv.shutdown()
 
+    def test_streamable_http_concurrent_requests_run_in_parallel_with_unique_ids(
+        self,
+    ) -> None:
+        import http.server
+        import os
+        import socketserver
+        import threading
+
+        worker_count = 4
+        state_lock = threading.Lock()
+        in_flight = 0
+        max_in_flight = 0
+        received_ids: list[int] = []
+        barrier = threading.Barrier(worker_count, timeout=5.0)
+
+        class _ConcurrentHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                nonlocal in_flight, max_in_flight
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw = self.rfile.read(length) if length else b"{}"
+                req_obj = json.loads(raw.decode("utf-8"))
+                req_id = req_obj.get("id")
+                method = req_obj.get("method")
+                with state_lock:
+                    in_flight += 1
+                    if in_flight > max_in_flight:
+                        max_in_flight = in_flight
+                    received_ids.append(req_id)
+                try:
+                    barrier.wait()
+                    payload = json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "result": {"echo_id": req_id, "method": method},
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                finally:
+                    with state_lock:
+                        in_flight -= 1
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = os.name != "nt"
+
+        with _QuietServer(("127.0.0.1", 0), _ConcurrentHandler) as srv:
+            port = srv.server_address[1]
+            server_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            server_thread.start()
+            workers: list[threading.Thread] = []
+            try:
+                broker = mcp_client.make_mcp_broker(confirm=lambda _r: True)
+                transport = mcp_client.StreamableHttpMCPTransport(
+                    f"http://127.0.0.1:{port}/mcp",
+                    allow_loopback=True,
+                    broker=broker,
+                )
+                results: list[dict | None] = [None] * worker_count
+                errors: list[BaseException | None] = [None] * worker_count
+
+                def _worker(idx: int) -> None:
+                    try:
+                        results[idx] = transport.send_request(f"tools/call_{idx}")
+                    except BaseException as exc:
+                        errors[idx] = exc
+
+                for idx in range(worker_count):
+                    t = threading.Thread(target=_worker, args=(idx,), daemon=True)
+                    workers.append(t)
+                    t.start()
+
+                for t in workers:
+                    t.join(timeout=6.0)
+                    self.assertFalse(t.is_alive(), "Concurrent MCP worker timed out")
+
+                self.assertEqual(errors, [None] * worker_count)
+                self.assertGreaterEqual(max_in_flight, worker_count)
+                self.assertEqual(len(received_ids), worker_count)
+                self.assertEqual(len(set(received_ids)), worker_count)
+                echo_ids = [r["echo_id"] for r in results if r is not None]
+                self.assertEqual(set(echo_ids), set(received_ids))
+                for idx, res in enumerate(results):
+                    self.assertIsNotNone(res)
+                    self.assertEqual(res["method"], f"tools/call_{idx}")
+            finally:
+                barrier.abort()
+                for t in workers:
+                    t.join(timeout=2.0)
+                srv.shutdown()
+                server_thread.join(timeout=5.0)
+
+    def test_streamable_http_close_during_inflight_request_prevents_stale_session_restore(
+        self,
+    ) -> None:
+        import http.server
+        import os
+        import socketserver
+        import threading
+
+        request_entered = threading.Event()
+        allow_response = threading.Event()
+        call_count = 0
+        count_lock = threading.Lock()
+
+        class _RaceHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                nonlocal call_count
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw = self.rfile.read(length) if length else b"{}"
+                req_obj = json.loads(raw.decode("utf-8"))
+                with count_lock:
+                    call_count += 1
+                    cur_call = call_count
+
+                if cur_call == 1:
+                    request_entered.set()
+                    allow_response.wait(timeout=5.0)
+                    session_hdr = "stale-session-from-inflight"
+                else:
+                    session_hdr = "fresh-session-after-close"
+
+                payload = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_obj.get("id"),
+                        "result": {"call": cur_call},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Mcp-Session-Id", session_hdr)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        class _QuietServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = os.name != "nt"
+
+        with _QuietServer(("127.0.0.1", 0), _RaceHandler) as srv:
+            port = srv.server_address[1]
+            server_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            server_thread.start()
+            worker: threading.Thread | None = None
+            try:
+                broker = mcp_client.make_mcp_broker(confirm=lambda _r: True)
+                transport = mcp_client.StreamableHttpMCPTransport(
+                    f"http://127.0.0.1:{port}/mcp",
+                    allow_loopback=True,
+                    broker=broker,
+                )
+                transport._session_id = "initial-session"
+                outcome: dict[str, object] = {}
+
+                def _inflight_call() -> None:
+                    try:
+                        outcome["result"] = transport.send_request("tools/list")
+                    except BaseException as exc:
+                        outcome["error"] = exc
+
+                worker = threading.Thread(target=_inflight_call, daemon=True)
+                worker.start()
+
+                self.assertTrue(
+                    request_entered.wait(timeout=5.0),
+                    "In-flight request did not reach mock HTTP server",
+                )
+                transport.close()
+                self.assertIsNone(transport._session_id)
+
+                allow_response.set()
+                worker.join(timeout=5.0)
+                self.assertFalse(worker.is_alive(), "In-flight worker timed out")
+                self.assertNotIn("error", outcome)
+                self.assertEqual(outcome.get("result"), {"call": 1})
+                self.assertIsNone(
+                    transport._session_id,
+                    "In-flight response must not restore stale Mcp-Session-Id after close()",
+                )
+
+                fresh = transport.send_request("ping")
+                self.assertEqual(fresh, {"call": 2})
+                self.assertEqual(transport._session_id, "fresh-session-after-close")
+            finally:
+                allow_response.set()
+                if worker is not None:
+                    worker.join(timeout=2.0)
+                srv.shutdown()
+                server_thread.join(timeout=5.0)
+
     def test_elicitation_rejects_secret_fields_and_tool_redacts_secrets(self) -> None:
         bad_schema = {
             "type": "object",
