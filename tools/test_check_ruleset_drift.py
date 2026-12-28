@@ -275,6 +275,78 @@ class TestCheckRulesetDrift(unittest.TestCase):
             "https://api.github.com",
         )
 
+    def test_parse_repo_valid_and_invalid_inputs(self) -> None:
+        self.assertEqual(drift._parse_repo("owner/repo"), ("owner", "repo"))
+        self.assertEqual(drift._parse_repo("  owner/repo  "), ("owner", "repo"))
+        self.assertIs(apply_ruleset._parse_repo, drift._parse_repo)
+        self.assertIs(apply_ruleset._validate_api_base, drift._validate_api_base)
+        for bad_repo in ("", "   ", "only-owner", "/", "owner/", "/repo", "a/b/c"):
+            with self.subTest(repo=bad_repo):
+                with self.assertRaises(ValueError):
+                    drift._parse_repo(bad_repo)
+
+    def test_github_request_json_rejects_non_https_and_untrusted_host(self) -> None:
+        for bad_url in (
+            "http://api.github.com/repos/o/r/rulesets",
+            "https://evil.example.com/repos/o/r/rulesets",
+            "file:///etc/passwd",
+        ):
+            with self.subTest(url=bad_url):
+                with self.assertRaises(ValueError):
+                    drift._github_request_json("GET", bad_url, token="tok")
+                with self.assertRaises(ValueError):
+                    apply_ruleset._github_request_json("POST", bad_url, token="tok")
+
+    def test_github_request_json_user_agent_header_selection(self) -> None:
+        fake_resp = mock.MagicMock()
+        fake_resp.status = 200
+        fake_resp.read.return_value = b"{}"
+        fake_resp.__enter__.return_value = fake_resp
+
+        with mock.patch("urllib.request.urlopen", return_value=fake_resp) as mock_open:
+            drift._github_get_json(
+                "https://api.github.com/repos/o/r/rulesets", token="tok"
+            )
+            drift_req = mock_open.call_args.args[0]
+            self.assertEqual(
+                drift_req.get_header("User-agent"),
+                "Project-HUGUR-Ruleset-Drift-Audit",
+            )
+
+        with mock.patch("urllib.request.urlopen", return_value=fake_resp) as mock_open:
+            apply_ruleset._github_request_json(
+                "POST",
+                "https://api.github.com/repos/o/r/rulesets",
+                token="tok",
+                payload={"name": "test"},
+            )
+            apply_req = mock_open.call_args.args[0]
+            self.assertEqual(
+                apply_req.get_header("User-agent"),
+                "Project-HUGUR-Ruleset-Apply",
+            )
+
+    def test_github_request_json_empty_body_handling(self) -> None:
+        fake_204 = mock.MagicMock()
+        fake_204.status = 204
+        fake_204.read.return_value = b""
+        fake_204.__enter__.return_value = fake_204
+
+        with mock.patch("urllib.request.urlopen", return_value=fake_204):
+            status, body = apply_ruleset._github_request_json(
+                "DELETE",
+                "https://api.github.com/repos/o/r/branches/master/protection",
+                token="tok",
+                allow_404=True,
+            )
+            self.assertEqual((status, body), (204, None))
+
+        with mock.patch("urllib.request.urlopen", return_value=fake_204):
+            with self.assertRaises(RuntimeError):
+                drift._github_get_json(
+                    "https://api.github.com/repos/o/r/rulesets", token="tok"
+                )
+
 
 class TestApplyRuleset(unittest.TestCase):
     @classmethod
