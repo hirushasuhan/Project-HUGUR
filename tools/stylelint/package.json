@@ -4,6 +4,6 @@
   "private": true,
   "description": "Locked Stylelint toolchain for HUGUR Studio CSS design-token governance.",
   "devDependencies": {
-    "stylelint": "18.2.0"
+    "stylelint": "18.3.0"
   }
 }
