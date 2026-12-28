@@ -211,7 +211,61 @@ function createMockIndexedDB(seedSessions = []) {
   };
 }
 
-function buildHarnessEnv(seedSessions = []) {
+function createFakeClock({ minZeroDelayMs = 0 } = {}) {
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map();
+
+  async function flushMicrotasks() {
+    for (let i = 0; i < 16; i++) {
+      await Promise.resolve();
+    }
+  }
+
+  function fakeSetTimeout(fn, ms = 0, ...args) {
+    const id = nextId++;
+    const rawDelay = Math.max(0, Number(ms) || 0);
+    const delay = rawDelay === 0 ? minZeroDelayMs : rawDelay;
+    timers.set(id, { id, due: now + delay, fn, args });
+    return id;
+  }
+
+  function fakeClearTimeout(id) {
+    timers.delete(id);
+  }
+
+  async function advance(ms) {
+    const target = now + Math.max(0, Number(ms) || 0);
+    await flushMicrotasks();
+    while (true) {
+      let earliest = null;
+      for (const t of timers.values()) {
+        if (t.due <= target) {
+          if (!earliest || t.due < earliest.due || (t.due === earliest.due && t.id < earliest.id)) {
+            earliest = t;
+          }
+        }
+      }
+      if (!earliest) break;
+      timers.delete(earliest.id);
+      now = earliest.due;
+      earliest.fn(...earliest.args);
+      await flushMicrotasks();
+    }
+    now = target;
+    await flushMicrotasks();
+  }
+
+  return {
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    advance,
+    now: () => now,
+  };
+}
+
+function buildHarnessEnv(seedSessions = [], options = {}) {
+  const clock = options.clock || null;
   const byId = new Map();
   const chatHistoryList = createMockElement("div");
   const chatHistorySearchInput = createMockElement("input");
@@ -261,8 +315,8 @@ function buildHarnessEnv(seedSessions = []) {
     Promise,
     Error,
     Event: class Event {},
-    setTimeout,
-    clearTimeout,
+    setTimeout: clock ? clock.setTimeout : setTimeout,
+    clearTimeout: clock ? clock.clearTimeout : clearTimeout,
     queueMicrotask,
     performance,
     indexedDB: createMockIndexedDB(seedSessions),
@@ -487,7 +541,12 @@ async function runTests() {
         _rawMessages: [{ role: "user", text: i === 155 ? "target-backfill-phrase found here" : `Legacy body ${i}` }],
       });
     }
-    const env = buildHarnessEnv(seed);
+    const clock = createFakeClock({ minZeroDelayMs: 0 });
+    const env = buildHarnessEnv(seed, { clock });
+    await env.ctx.initChatHistory();
+    env.ctx.setupCommandPaletteAndShortcuts();
+
+    // Ensure all 160 sessions start unindexed for backfill verification
     env.ctx.chatSessions = seed.map((s) => ({
       id: s.id,
       title: s.title,
@@ -500,9 +559,6 @@ async function runTests() {
       searchIndexed: false,
     }));
 
-    env.ctx.initChatHistory();
-    env.ctx.setupCommandPaletteAndShortcuts();
-
     let sidebarRebuildCount = 0;
     const origRenderSidebar = env.ctx.renderChatHistorySidebar;
     env.ctx.renderChatHistorySidebar = function (opts) {
@@ -510,7 +566,14 @@ async function runTests() {
       return origRenderSidebar.call(this, opts);
     };
 
-    // Simulate 10 rapid keystrokes in sidebar search (spaced 20ms apart)
+    let paletteRenderCount = 0;
+    const origRenderPalette = env.ctx.renderCommandPalette;
+    env.ctx.renderCommandPalette = function (q, opts) {
+      paletteRenderCount += 1;
+      return origRenderPalette.call(this, q, opts);
+    };
+
+    // Simulate 10 rapid keystrokes in sidebar search (spaced 20ms apart < 135ms debounce)
     const typed = "target-bac";
     let maxListenersDuringSidebar = 0;
     for (let i = 1; i <= typed.length; i++) {
@@ -524,15 +587,25 @@ async function runTests() {
         maxListenersDuringSidebar,
         env.ctx.chatHistoryStore.getSearchBackfillListenerCount()
       );
-      await new Promise((r) => setTimeout(r, 20));
+      if (i < typed.length) {
+        await clock.advance(20);
+      }
+    }
+    const rebuildsDuringTyping = sidebarRebuildCount;
+    if (rebuildsDuringTyping !== 0) {
+      throw new Error(`Expected 0 sidebar rebuilds during 10 rapid keystrokes before debounce, got ${rebuildsDuringTyping}`);
     }
 
-    // Wait for debounce + backfill to complete
-    await new Promise((r) => setTimeout(r, 350));
+    // Advance past 135ms debounce + complete 160-session backfill
+    await clock.advance(500);
     maxListenersDuringSidebar = Math.max(
       maxListenersDuringSidebar,
       env.ctx.chatHistoryStore.getSearchBackfillListenerCount()
     );
+    const rebuildsAfterFirstBackfill = sidebarRebuildCount;
+    if (rebuildsAfterFirstBackfill !== 2) {
+      throw new Error(`Expected exactly 2 sidebar rebuilds for start+done (no duplicate sync start render), got ${rebuildsAfterFirstBackfill}`);
+    }
 
     // Also open command palette and type 10 keystrokes during a fresh backfill
     for (const s of env.ctx.chatSessions) {
@@ -540,6 +613,7 @@ async function runTests() {
       s.searchText = "";
     }
     env.ctx.openCommandPalette();
+    paletteRenderCount = 0;
     let maxListenersWithPalette = 0;
     for (let i = 1; i <= typed.length; i++) {
       env.els.paletteInput.value = typed.slice(0, i);
@@ -548,13 +622,21 @@ async function runTests() {
         maxListenersWithPalette,
         env.ctx.chatHistoryStore.getSearchBackfillListenerCount()
       );
-      await new Promise((r) => setTimeout(r, 15));
+      if (i < typed.length) {
+        await clock.advance(15);
+      }
     }
-    await new Promise((r) => setTimeout(r, 350));
+    if (paletteRenderCount !== 0) {
+      throw new Error(`Expected 0 command palette renders during rapid typing before debounce, got ${paletteRenderCount}`);
+    }
+    await clock.advance(500);
     maxListenersWithPalette = Math.max(
       maxListenersWithPalette,
       env.ctx.chatHistoryStore.getSearchBackfillListenerCount()
     );
+    if (paletteRenderCount !== 2) {
+      throw new Error(`Expected exactly 2 command palette renders for start+done (no re-entrant double render), got ${paletteRenderCount}`);
+    }
 
     const listenersBeforeClose = env.ctx.chatHistoryStore.getSearchBackfillListenerCount();
     env.ctx.closeCommandPalette();
@@ -562,13 +644,69 @@ async function runTests() {
     env.ctx.clearChatHistorySearch();
     const listenersAfterSidebarClear = env.ctx.chatHistoryStore.getSearchBackfillListenerCount();
 
+    // Verify backspacing sidebar search input to empty also unsubscribes listener
+    for (const s of env.ctx.chatSessions) {
+      s.searchIndexed = false;
+      s.searchText = "";
+    }
+    env.els.chatHistorySearchInput.value = "target";
+    env.els.chatHistorySearchInput.dispatch("input");
+    await clock.advance(200);
+    if (env.ctx.chatHistoryStore.getSearchBackfillListenerCount() !== 1) {
+      throw new Error("Expected 1 sidebar backfill listener after search backfill");
+    }
+    env.els.chatHistorySearchInput.value = "";
+    env.els.chatHistorySearchInput.dispatch("input");
+    const listenersAfterBackspaceEmpty = env.ctx.chatHistoryStore.getSearchBackfillListenerCount();
+    if (listenersAfterBackspaceEmpty !== 0) {
+      throw new Error(`Expected 0 listeners after backspacing search to empty, got ${listenersAfterBackspaceEmpty}`);
+    }
+
+    // Verify progress coalescing under simulated Windows 15ms timer granularity (20 batches x 15ms = 300ms)
+    const winClock = createFakeClock({ minZeroDelayMs: 15 });
+    const winEnv = buildHarnessEnv(seed, { clock: winClock });
+    await winEnv.ctx.initChatHistory();
+    winEnv.ctx.chatSessions = seed.map((s) => ({
+      id: s.id,
+      title: s.title,
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
+      pinned: false,
+      messages: null,
+      _messagesLoaded: false,
+      searchText: "",
+      searchIndexed: false,
+    }));
+    let slowIoSidebarRebuilds = 0;
+    const origWinRender = winEnv.ctx.renderChatHistorySidebar;
+    winEnv.ctx.renderChatHistorySidebar = function (opts) {
+      slowIoSidebarRebuilds += 1;
+      return origWinRender.call(this, opts);
+    };
+    for (let i = 1; i <= typed.length; i++) {
+      winEnv.els.chatHistorySearchInput.value = typed.slice(0, i);
+      winEnv.els.chatHistorySearchInput.dispatch("input");
+      if (i < typed.length) {
+        await winClock.advance(20);
+      }
+    }
+    await winClock.advance(600);
+    if (slowIoSidebarRebuilds > 8) {
+      throw new Error(`Coalesced slow-IO (15ms/batch) 160-session backfill exceeded bound 8: ${slowIoSidebarRebuilds}`);
+    }
+
     report.backfill = {
       maxListenersDuringSidebar,
       maxListenersWithPalette,
       listenersBeforeClose,
       listenersAfterPaletteClose,
       listenersAfterSidebarClear,
+      listenersAfterBackspaceEmpty,
+      rebuildsDuringTyping,
+      rebuildsAfterFirstBackfill,
+      paletteRenderCount,
       sidebarRebuildCount,
+      slowIoSidebarRebuilds,
     };
 
     if (maxListenersDuringSidebar > 1) {
@@ -592,7 +730,8 @@ async function runTests() {
   // 3. Clear / Escape cancels pending debounce & restores immediately + DocumentFragment
   // -------------------------------------------------------------------------
   {
-    const env = buildHarnessEnv();
+    const clock = createFakeClock({ minZeroDelayMs: 0 });
+    const env = buildHarnessEnv([], { clock });
     await env.ctx.initChatHistory();
     env.ctx.chatSessions = [
       { id: "c1", title: "Alpha Chat", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z", messages: [{ role: "user", text: "hello alpha" }], _messagesLoaded: true },
@@ -636,8 +775,8 @@ async function runTests() {
       throw new Error(`Expected batched DocumentFragment mount (fragments=${stats.fragmentCreateCount}, appends=${stats.sidebarAppendCount})`);
     }
 
-    // Wait past debounce window to ensure cancelled timer never fires
-    await new Promise((r) => setTimeout(r, 220));
+    // Advance past debounce window to ensure cancelled timer never fires
+    await clock.advance(250);
     if (renderCalls !== 1) {
       throw new Error(`Cancelled debounce timer still fired! renderCalls=${renderCalls}`);
     }
@@ -682,7 +821,12 @@ class TestChatSearchPerformance(unittest.TestCase):
         self.assertLessEqual(bf["maxListenersDuringSidebar"], 1)
         self.assertLessEqual(bf["maxListenersWithPalette"], 2)
         self.assertEqual(bf["listenersAfterSidebarClear"], 0)
+        self.assertEqual(bf["listenersAfterBackspaceEmpty"], 0)
+        self.assertEqual(bf["rebuildsDuringTyping"], 0)
+        self.assertEqual(bf["rebuildsAfterFirstBackfill"], 2)
+        self.assertEqual(bf["paletteRenderCount"], 2)
         self.assertLessEqual(bf["sidebarRebuildCount"], 10)
+        self.assertLessEqual(bf["slowIoSidebarRebuilds"], 8)
 
         cf = report["cancelAndFragment"]
         self.assertEqual(cf["renderCalls"], 1)

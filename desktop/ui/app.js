@@ -9057,6 +9057,7 @@ async function ensureSessionMessagesLoaded(session) {
 }
 
 let chatHistorySearchDebounceTimer = null;
+let _sidebarBackfillNotifiedSync = false;
 
 function cancelPendingChatHistorySearch() {
   if (chatHistorySearchDebounceTimer !== null) {
@@ -9066,6 +9067,13 @@ function cancelPendingChatHistorySearch() {
 }
 
 function handleSidebarSearchBackfillUpdate() {
+  _sidebarBackfillNotifiedSync = true;
+  if (!(chatHistorySearchQuery || "").trim()) {
+    if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.unsubscribeSearchBackfill === "function") {
+      chatHistoryStore.unsubscribeSearchBackfill(handleSidebarSearchBackfillUpdate);
+    }
+    return;
+  }
   if (typeof renderChatHistorySidebar === "function") {
     renderChatHistorySidebar({ announceSearch: true });
   }
@@ -9145,13 +9153,21 @@ function initChatHistory() {
       if (typeof closeAllChatExportMenus === "function") {
         closeAllChatExportMenus();
       }
+      if (!chatHistorySearchQuery.trim()) {
+        if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.unsubscribeSearchBackfill === "function") {
+          chatHistoryStore.unsubscribeSearchBackfill(handleSidebarSearchBackfillUpdate);
+        }
+      }
       cancelPendingChatHistorySearch();
       chatHistorySearchDebounceTimer = setTimeout(() => {
         chatHistorySearchDebounceTimer = null;
+        _sidebarBackfillNotifiedSync = false;
         if (chatHistorySearchQuery.trim() && chatHistoryStore.needsSearchBackfill(chatSessions)) {
           chatHistoryStore.ensureSearchIndexBackfill(handleSidebarSearchBackfillUpdate);
         }
-        renderChatHistorySidebar({ announceSearch: true });
+        if (!_sidebarBackfillNotifiedSync) {
+          renderChatHistorySidebar({ announceSearch: true });
+        }
       }, CHAT_SEARCH_DEBOUNCE_MS);
     });
     chatHistorySearchInput.addEventListener("keydown", (e) => {
@@ -43514,7 +43530,10 @@ function flushPendingCommandPaletteRender() {
   }
 }
 
+let _isRenderingCommandPalette = false;
+
 function handleCommandPaletteSearchBackfillUpdate() {
+  if (_isRenderingCommandPalette) return;
   const modal = document.getElementById("command-palette-modal");
   const input = document.getElementById("command-palette-input");
   if (modal && !modal.classList.contains("hidden")) {
@@ -43529,72 +43548,74 @@ function renderCommandPalette(rawQuery = "", opts = {}) {
   const input = document.getElementById("command-palette-input");
   if (!listEl) return;
 
-  const trimmedQuery = String(rawQuery || "").trim();
-  if (
-    trimmedQuery &&
-    typeof chatHistoryStore !== "undefined" &&
-    typeof chatHistoryStore.needsSearchBackfill === "function" &&
-    chatHistoryStore.needsSearchBackfill(chatSessions)
-  ) {
-    chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate);
-  }
+  _isRenderingCommandPalette = true;
+  try {
+    const trimmedQuery = String(rawQuery || "").trim();
+    if (
+      trimmedQuery &&
+      typeof chatHistoryStore !== "undefined" &&
+      typeof chatHistoryStore.needsSearchBackfill === "function" &&
+      chatHistoryStore.needsSearchBackfill(chatSessions)
+    ) {
+      chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate);
+    }
 
-  const backfillState =
-    typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
-      ? chatHistoryStore.getSearchBackfillState()
-      : { status: "idle", total: 0, indexed: 0, error: null };
+    const backfillState =
+      typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
+        ? chatHistoryStore.getSearchBackfillState()
+        : { status: "idle", total: 0, indexed: 0, error: null };
 
-  let statusBannerHtml = "";
-  if (trimmedQuery && backfillState.status === "running") {
-    statusBannerHtml = `<div class="command-palette-status" role="status" aria-live="polite">Indexing saved chats...</div>`;
-  } else if (trimmedQuery && backfillState.status === "error") {
-    statusBannerHtml = `
+    let statusBannerHtml = "";
+    if (trimmedQuery && backfillState.status === "running") {
+      statusBannerHtml = `<div class="command-palette-status" role="status" aria-live="polite">Indexing saved chats...</div>`;
+    } else if (trimmedQuery && backfillState.status === "error") {
+      statusBannerHtml = `
       <div class="command-palette-error" role="alert">
         <span>Could not index all older chats for search.</span>
         <button type="button" class="command-palette-retry-btn" aria-label="Retry indexing saved chats">Retry</button>
       </div>
     `;
-  }
+    }
 
-  const groups = buildCommandPaletteGroups(rawQuery);
-  _paletteFlatItems = [];
-  _paletteActiveIndex = 0;
+    const groups = buildCommandPaletteGroups(rawQuery);
+    _paletteFlatItems = [];
+    _paletteActiveIndex = 0;
 
-  if (!groups.length) {
-    if (statusBannerHtml) {
-      listEl.innerHTML = statusBannerHtml;
-      const retryBtn = listEl.querySelector(".command-palette-retry-btn");
-      retryBtn?.addEventListener("click", () => {
-        chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate, { forceRetry: true });
-      });
+    if (!groups.length) {
+      if (statusBannerHtml) {
+        listEl.innerHTML = statusBannerHtml;
+        const retryBtn = listEl.querySelector(".command-palette-retry-btn");
+        retryBtn?.addEventListener("click", () => {
+          chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate, { forceRetry: true });
+        });
+        return;
+      }
+      listEl.innerHTML = `<div class="command-palette-empty">No matching actions, chats, models, or commands.</div>`;
+      input?.removeAttribute("aria-activedescendant");
+      if (opts.announce !== false && _paletteLastAnnouncedCount !== 0) {
+        window.HugurA11y?.announceStatus("No matching commands found.");
+      }
+      _paletteLastAnnouncedCount = 0;
       return;
     }
-    listEl.innerHTML = `<div class="command-palette-empty">No matching actions, chats, models, or commands.</div>`;
-    input?.removeAttribute("aria-activedescendant");
-    if (opts.announce !== false && _paletteLastAnnouncedCount !== 0) {
-      window.HugurA11y?.announceStatus("No matching commands found.");
-    }
-    _paletteLastAnnouncedCount = 0;
-    return;
-  }
 
-  let html = statusBannerHtml;
-  let flatIdx = 0;
-  groups.forEach((group, groupIdx) => {
-    const groupTitleId = `command-palette-group-title-${groupIdx}`;
-    html += `<div class="command-palette-group" role="group" aria-labelledby="${groupTitleId}">`;
-    html += `<div id="${groupTitleId}" class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
-    html += `<div class="command-palette-items">`;
-    group.items.forEach((item) => {
-      const idx = flatIdx++;
-      _paletteFlatItems.push(item);
-      const isAct = idx === 0;
-      const optionId = `command-palette-option-${idx}`;
-      const rightHtml = item.shortcut
-        ? `<kbd class="command-palette-kbd">${escapeHtml(item.shortcut)}</kbd>`
-        : (item.meta ? `<span class="command-palette-item-meta">${escapeHtml(item.meta)}</span>` : "");
-      const subHtml = item.sub ? `<span class="command-palette-item-sub">${escapeHtml(item.sub)}</span>` : "";
-      html += `
+    let html = statusBannerHtml;
+    let flatIdx = 0;
+    groups.forEach((group, groupIdx) => {
+      const groupTitleId = `command-palette-group-title-${groupIdx}`;
+      html += `<div class="command-palette-group" role="group" aria-labelledby="${groupTitleId}">`;
+      html += `<div id="${groupTitleId}" class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
+      html += `<div class="command-palette-items">`;
+      group.items.forEach((item) => {
+        const idx = flatIdx++;
+        _paletteFlatItems.push(item);
+        const isAct = idx === 0;
+        const optionId = `command-palette-option-${idx}`;
+        const rightHtml = item.shortcut
+          ? `<kbd class="command-palette-kbd">${escapeHtml(item.shortcut)}</kbd>`
+          : (item.meta ? `<span class="command-palette-item-meta">${escapeHtml(item.meta)}</span>` : "");
+        const subHtml = item.sub ? `<span class="command-palette-item-sub">${escapeHtml(item.sub)}</span>` : "";
+        html += `
         <button type="button" id="${optionId}" class="command-palette-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" tabindex="-1" data-palette-idx="${idx}">
           <span class="command-palette-item-main">
             <span class="command-palette-item-label">${escapeHtml(item.label)}</span>
@@ -43603,28 +43624,31 @@ function renderCommandPalette(rawQuery = "", opts = {}) {
           ${rightHtml}
         </button>
       `;
+      });
+      html += `</div></div>`;
     });
-    html += `</div></div>`;
-  });
 
-  listEl.innerHTML = html;
-  const retryBtn = listEl.querySelector(".command-palette-retry-btn");
-  retryBtn?.addEventListener("click", () => {
-    chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate, { forceRetry: true });
-  });
-  input?.setAttribute("aria-activedescendant", "command-palette-option-0");
-  const count = _paletteFlatItems.length;
-  if (opts.announce !== false && count !== _paletteLastAnnouncedCount) {
-    const msg = count === 1 ? "1 matching command available." : `${count} matching commands available.`;
-    window.HugurA11y?.announceStatus(msg);
+    listEl.innerHTML = html;
+    const retryBtn = listEl.querySelector(".command-palette-retry-btn");
+    retryBtn?.addEventListener("click", () => {
+      chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate, { forceRetry: true });
+    });
+    input?.setAttribute("aria-activedescendant", "command-palette-option-0");
+    const count = _paletteFlatItems.length;
+    if (opts.announce !== false && count !== _paletteLastAnnouncedCount) {
+      const msg = count === 1 ? "1 matching command available." : `${count} matching commands available.`;
+      window.HugurA11y?.announceStatus(msg);
+    }
+    _paletteLastAnnouncedCount = count;
+
+    listEl.querySelectorAll(".command-palette-item").forEach((btn) => {
+      const idx = parseInt(btn.getAttribute("data-palette-idx"), 10);
+      btn.addEventListener("mouseenter", () => updateCommandPaletteSelection(idx));
+      btn.addEventListener("click", () => executeCommandPaletteItem(_paletteFlatItems[idx]));
+    });
+  } finally {
+    _isRenderingCommandPalette = false;
   }
-  _paletteLastAnnouncedCount = count;
-
-  listEl.querySelectorAll(".command-palette-item").forEach((btn) => {
-    const idx = parseInt(btn.getAttribute("data-palette-idx"), 10);
-    btn.addEventListener("mouseenter", () => updateCommandPaletteSelection(idx));
-    btn.addEventListener("click", () => executeCommandPaletteItem(_paletteFlatItems[idx]));
-  });
 }
 
 function openCommandPalette() {
