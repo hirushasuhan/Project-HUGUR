@@ -381,6 +381,37 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
                 self.assertNotIn("BAD=KEY", os.environ)
                 self.assertNotIn("KEY", os.environ)
 
+    def test_scrubbed_env_live_appcontainer_with_no_extra_env(self):
+        """Windows integration negative control: execute() with extra_env=None scrubs host secrets while succeeding in AppContainer."""
+        import json
+        from unittest import mock
+
+        canary_val = f"dummy_secret_{uuid.uuid4().hex[:8]}"
+        api_key_val = f"sk-dummy-canary-{uuid.uuid4().hex[:8]}"
+        script = self._write_script("""
+import json, os
+data = {
+    "canary": os.environ.get("HUGUR_ENV_CANARY"),
+    "api_key": os.environ.get("OPENAI_API_KEY"),
+    "has_localappdata": bool(os.environ.get("LOCALAPPDATA")),
+    "has_systemroot": bool(os.environ.get("SYSTEMROOT")),
+}
+with open("std_output.txt", "w", encoding="utf-8") as f:
+    json.dump(data, f, ensure_ascii=False)
+""")
+        with mock.patch.dict(
+            os.environ,
+            {"HUGUR_ENV_CANARY": canary_val, "OPENAI_API_KEY": api_key_val},
+        ):
+            res = self.sandbox.execute(script, extra_env=None)
+
+        self.assertEqual(res.status, "ok", f"Unexpected sandbox failure: {res.stderr}")
+        parsed = json.loads(res.stdout.strip())
+        self.assertIsNone(parsed["canary"])
+        self.assertIsNone(parsed["api_key"])
+        self.assertTrue(parsed["has_localappdata"])
+        self.assertTrue(parsed["has_systemroot"])
+
     def test_behavioural_capability_probe_with_unicode_env_block_and_negative_control(
         self,
     ):
@@ -1435,6 +1466,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
                     entries = self._decode_env_block(captured[0]["env_buf"])
                     self.assertNotIn(f"{canary_key}={canary_val}", entries)
                     env_map = dict(entry.split("=", 1) for entry in entries)
+                    self.assertEqual(env_map.get("LOCALAPPDATA"), td)
                     self.assertEqual(env_map.get("TEMP"), td)
                     self.assertEqual(env_map.get("TMP"), td)
                     self.assertEqual(env_map.get("PYTHONIOENCODING"), "utf-8")
@@ -1466,6 +1498,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
             "OPENAI_API_KEY": "sk-dummy-canary-key",
             "USERPROFILE": r"C:\Users\alice",
             "APPDATA": r"C:\Users\alice\AppData\Roaming",
+            "LOCALAPPDATA": r"C:\Users\alice\AppData\Local",
             "SystemRoot": r"C:\Windows",
             "SystemDrive": "C:",
             "windir": r"C:\Windows",
@@ -1480,7 +1513,11 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
             self.assertNotIn("OPENAI_API_KEY=sk-dummy-canary-key", entries)
             self.assertNotIn(r"USERPROFILE=C:\Users\alice", entries)
             self.assertNotIn(r"APPDATA=C:\Users\alice\AppData\Roaming", entries)
+            self.assertNotIn(r"LOCALAPPDATA=C:\Users\alice\AppData\Local", entries)
             self.assertIn("PAI_SESSION_NONCE=inert-nonce", entries)
+            self.assertIn(r"LOCALAPPDATA=C:\Windows\Temp", entries)
+            self.assertIn(r"TEMP=C:\Windows\Temp", entries)
+            self.assertIn(r"TMP=C:\Windows\Temp", entries)
             self.assertIn(r"SYSTEMROOT=C:\Windows", entries)
             self.assertIn("SYSTEMDRIVE=C:", entries)
             self.assertIn(r"WINDIR=C:\Windows", entries)
@@ -1543,6 +1580,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
                         env_upper["PATH"],
                         r"C:\ProgramData\PAI\sandbox_runtime;C:\Windows\System32",
                     )
+                    self.assertEqual(env_upper["LOCALAPPDATA"], td)
                     self.assertEqual(env_upper["TEMP"], td)
                     self.assertEqual(env_upper["TMP"], td)
                     self.assertEqual(env_upper["PYTHONDONTWRITEBYTECODE"], "1")

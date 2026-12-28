@@ -194,6 +194,12 @@ def _build_scrubbed_win32_base_env(
     Copies only safe Windows system variables required by Python (DLL loading, ctypes,
     Winsock, and standard runtime behavior) and never inherits arbitrary host variables
     such as API keys, tokens, or user profile paths.
+
+    ``LOCALAPPDATA``, ``TEMP``, and ``TMP`` are explicitly scoped to ``scratch_dir``
+    (or ``<SYSTEMROOT>\\Temp`` when ``scratch_dir`` is omitted) rather than copied from
+    the host environment so Windows ``CreateProcessW`` AppContainer setup
+    (``BasepAppContainerEnvironmentExtension``) does not fail with
+    ``ERROR_ENVVAR_NOT_FOUND`` (203).
     """
     source_host = os.environ if host_env is None else host_env
     host_upper = {str(k).upper(): str(v) for k, v in source_host.items()}
@@ -215,6 +221,7 @@ def _build_scrubbed_win32_base_env(
             seen_paths.add(candidate.upper())
             path_parts.append(candidate)
 
+    temp_dir = scratch_dir or ntpath.join(system_root, "Temp")
     env: Dict[str, str] = {
         "SYSTEMROOT": system_root,
         "SYSTEMDRIVE": system_drive,
@@ -222,13 +229,13 @@ def _build_scrubbed_win32_base_env(
         "COMSPEC": comspec,
         "PATHEXT": pathext,
         "PATH": ";".join(path_parts),
+        "LOCALAPPDATA": temp_dir,
+        "TEMP": temp_dir,
+        "TMP": temp_dir,
         "PYTHONIOENCODING": "utf-8",
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONUNBUFFERED": "1",
     }
-    if scratch_dir:
-        env["TEMP"] = scratch_dir
-        env["TMP"] = scratch_dir
     return env
 
 
