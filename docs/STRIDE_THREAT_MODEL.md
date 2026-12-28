@@ -888,6 +888,16 @@ Residual: in-place mutation of an existing node dictionary's `"label"` or `"kind
 - **Elevation of privilege:** No new privileges or external executables are introduced; `subprocess.run` continues to run with `shell=False`, `stdin=subprocess.DEVNULL`, explicit timeouts, and T53 root-owned trusted-root binary verification.
 
 Residual: external Ollama daemon starts or stops performed outside HUGUR can remain cached in `get_ownership_info()` for up to 15.0s unless `force_refresh=True` or a HUGUR lifecycle mutation (`start_service`, `stop_service`, `switch_model_storage`, `_update_systemd_user_models_path`) runs; path-based T53 binary checks retain the existing Linux check-then-exec TOCTOU residual documented in `T53`. Verified by `research/tests/test_linux_integration.py`.
+### T145 — In-chat find bar DOM injection, ReDoS, DOM bloat, and shortcut/Escape hijacking (B1)
+
+- **Spoofing:** No new identity, authentication, or backend API surface is introduced; `#chat-find-bar` runs entirely in the local desktop WebView (`B1`) and scopes `Ctrl+F`/`Cmd+F` strictly to `currentTab === "chat"` so non-chat workspaces such as the Projects editor retain their own find handling.
+- **Tampering:** `applyChatFindHighlights()` walks only text nodes inside `#messages-list .msg-body`, skips `<script>`, `<style>`, interactive controls (`<button>`, `<input>`, `<textarea>`, `<select>`, `[role="button"]`, `[contenteditable="true"]`), and OpenUI shadow hosts (`.openui-host`, `[data-openui-root]`, `el.shadowRoot`), and wraps matches exclusively via `document.createTextNode` + `document.createElement("mark")` (`mark.textContent = ...`, zero `innerHTML` writes), preventing XSS or widget DOM corruption from untrusted assistant output or user search strings.
+- **Repudiation:** `#chat-find-bar` registers in `hasOpenOverlayForEscape()` and the capture-phase `Escape` handler (below active `.modal-backdrop` modals) so pressing `Escape` dismisses the find bar and restores focus without silently aborting active chat generation; closing, clearing the query, or running `loadSessionMessages()` unwraps all `<mark class="chat-find-match">` nodes and calls `parent.normalize()` to restore original text nodes.
+- **Information disclosure:** Search queries remain strictly in-memory in `chatFindState` (never persisted to disk or transmitted over loopback/network), and match highlighting is confined to the currently rendered active session in `#messages-list`.
+- **Denial of service:** Matching uses literal case-insensitive `String.prototype.indexOf` (no dynamic `RegExp` compilation or catastrophic backtracking), caps created highlight elements at `CHAT_FIND_MAX_MATCHES` (`2000`), and debounces `MutationObserver` re-indexing during token streaming by `120 ms` (`CHAT_FIND_REINDEX_DEBOUNCE_MS`) while ignoring its own DOM mutations (`chatFindState.isMutating`).
+- **Elevation of privilege:** No new Tauri commands, bridge HTTP routes, or capability grants are added; existing CSP (`script-src 'self'`) and OpenUI shadow-root isolation remain intact.
+
+Residual: matches beyond the first `2000` occurrences in unusually large threads are omitted from highlighting to keep DOM updates responsive (`B1`). Verified by `desktop/scripts/test_chat_find_bar.py` and `tools/test_chat_find_bar_js.js`.
 
 ## 4. Feature-Change Sync Protocol
 
