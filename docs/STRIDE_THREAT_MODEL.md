@@ -1160,6 +1160,16 @@ Residual: authenticated local callers holding `X-PAI-Token` can invoke `POST /ap
 - **Elevation of privilege:** `POST /api/chat/title` performs title generation and optional session-title persistence only; it executes no tools, shell commands, or workspace file writes outside `sessions_dir`.
 
 Residual: an authenticated local process holding `X-PAI-Token` can invoke `POST /api/chat/title` with `force: true` to overwrite an existing session title or trigger bounded 15-second local model inference (`B1`); when online mode is explicitly enabled by the user and a cloud title model is selected, bounded conversation excerpts are sent to the configured cloud provider (`B2`). Verified by `tests/test_chat_auto_titling.py`.
+### T145 — Per-chat, folder & preset `reasoning_effort` parameter injection and HTTP 400 retry amplification (B1/B4/B6)
+
+- **Spoofing:** No new identity, authentication, or route surface is introduced; `/api/chat/submit`, `/api/chat`, `/api/presets`, and `/v1/chat/completions` retain existing loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and workspace route policies (`B1`).
+- **Tampering:** Client-supplied `reasoning_effort` values from chat requests, folder defaults, and `AssistantPresetStore` are validated against a strict 5-value allowlist (`auto`, `off`, `low`, `medium`, `high`) in both `desktop/ui/app.js` (`normalizeReasoningEffort`) and `desktop/bridge_server.py` (`_sanitize_reasoning_effort`, `_parse_inference_params`), plus independent allowlist checks in `research/local_sidecars.py` and `research/cloud_ai.py`; arbitrary strings, booleans, numbers, or nested objects fall back to `"auto"` and never reach local or cloud JSON payloads.
+- **Repudiation:** Provider HTTP 400 rejections of `think` or `reasoning_effort` emit concise warning logs before falling back, and `is_deep_think` remains strictly separated from `reasoning_effort` so multi-stage `TreeOfThoughtsEngine` runs are not conflated with native model thinking depth.
+- **Information disclosure:** When `reasoning_effort` is `"auto"`, `_build_provider_reasoning_params` and provider builders omit all reasoning keys from local Ollama, llama-server, and cloud requests; no API keys, prompts, or sensitive headers are logged during HTTP 400 fallback warnings (`B4`).
+- **Denial of service:** Fallback on HTTP 400 unsupported-parameter errors is strictly bounded (at most one boolean fallback for Ollama string `think` plus at most one strip-and-retry without the reasoning key across Ollama, llama-server, and cloud providers), preventing retry amplification loops while preserving compatibility with non-reasoning models and older runtimes (`B1`/`B4`/`B6`).
+- **Elevation of privilege:** No new capabilities, outbound URLs, or execution permissions are added; `AssistantPresetStore` stores `reasoning_effort` via parameterized SQLite queries and an idempotent `ALTER TABLE` migration without relaxing preset validation or MCP allowlist enforcement.
+
+Residual: authenticated local callers holding `X-PAI-Token` can request `high` reasoning effort, increasing local compute latency or cloud token spend within existing provider and quota limits (`B1`/`B4`). Verified by `tests/test_reasoning_effort.py`.
 
 ## 4. Feature-Change Sync Protocol
 
