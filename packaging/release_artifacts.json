@@ -39,6 +39,16 @@
       "assets/openui/openui-bundle.min.js",
       "assets/openui/openui-styles.css"
     ],
+    "rich_vendor_assets": [
+      "ui/assets/vendor/hljs.min.js",
+      "ui/assets/vendor/katex.min.js",
+      "ui/assets/vendor/katex.min.css",
+      "ui/assets/vendor/mermaid.min.js",
+      "assets/vendor/hljs.min.js",
+      "assets/vendor/katex.min.js",
+      "assets/vendor/katex.min.css",
+      "assets/vendor/mermaid.min.js"
+    ],
     "research_data": [
       "research/trust.json",
       "research/model_profiles.json",

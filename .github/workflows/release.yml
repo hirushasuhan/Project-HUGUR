@@ -136,7 +136,9 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: desktop/openui_bundle/package-lock.json
+          cache-dependency-path: |
+            desktop/openui_bundle/package-lock.json
+            desktop/rich_bundle/package-lock.json
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -201,6 +203,12 @@ jobs:
 
       - name: Build OpenUI Bundle & Spec
         working-directory: desktop/openui_bundle
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Rich Bundle Vendor Assets
+        working-directory: desktop/rich_bundle
         run: |
           npm ci
           npm run build
