@@ -104,6 +104,25 @@
     }
   }
 
+  function _buildMathPlaceholder(rawLatex, displayMode) {
+    const trimmed = String(rawLatex || "").trim();
+    if (!trimmed) return null;
+    const escaped = escapeHtml(trimmed);
+    if (displayMode) {
+      return `<div class="hugur-math hugur-math-display hugur-math-pending a11y-scroll-region" data-action="copy-latex" data-latex="${escaped}" data-math-display="true" data-math-pending="true" tabindex="0" role="button" aria-label="Math equation (click to copy LaTeX)" title="Click to copy LaTeX">${escaped}</div>`;
+    }
+    return `<span class="hugur-math hugur-math-inline hugur-math-pending" data-action="copy-latex" data-latex="${escaped}" data-math-display="false" data-math-pending="true" tabindex="0" role="button" title="Click to copy LaTeX">${escaped}</span>`;
+  }
+
+  function _renderMathOrPlaceholder(rawLatex, displayMode) {
+    const trimmed = String(rawLatex || "").trim();
+    if (!trimmed) return null;
+    if (_getKatex()) {
+      return renderMath(trimmed, displayMode);
+    }
+    return _buildMathPlaceholder(trimmed, displayMode);
+  }
+
   function _isLikelyCurrencyExpr(inner) {
     if (!inner) return true;
     const t = inner.trim();
@@ -112,6 +131,94 @@
     if (/^\d[\d,.]*(?:\s*(?:k|m|b|usd|eur|gbp|cad|aud|jpy))?$/i.test(t)) return true;
     if (/^\d[\d,.]*\s+(?:to|and|or|per|-|–|—)\b/i.test(t) && !/[\\^_={}]/.test(t)) return true;
     return false;
+  }
+
+  function _hasInlineDollarMath(input) {
+    if (!input || !input.includes("$")) return false;
+    let i = 0;
+    const len = input.length;
+    while (i < len) {
+      if (input[i] === "$" && (i === 0 || input[i - 1] !== "\\")) {
+        if (i + 1 < len && input[i + 1] === "$") {
+          i += 2;
+          continue;
+        }
+        const prevCh = i > 0 ? input[i - 1] : "";
+        if (prevCh && /[\w$]/.test(prevCh)) {
+          i += 1;
+          continue;
+        }
+        if (i + 1 >= len || /\s/.test(input[i + 1])) {
+          i += 1;
+          continue;
+        }
+        let j = i + 1;
+        let closeIdx = -1;
+        while (j < len) {
+          const ch = input[j];
+          if (ch === "\n") break;
+          if (ch === "\\" && j + 1 < len) {
+            j += 2;
+            continue;
+          }
+          if (ch === "$") {
+            const beforeClose = input[j - 1];
+            const afterClose = j + 1 < len ? input[j + 1] : "";
+            if (!/\s/.test(beforeClose) && !/[\d$]/.test(afterClose)) {
+              closeIdx = j;
+              break;
+            }
+          }
+          j++;
+        }
+        if (closeIdx !== -1) {
+          const rawInner = input.slice(i + 1, closeIdx);
+          if (!_isLikelyCurrencyExpr(rawInner)) {
+            return true;
+          }
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+      i++;
+    }
+    return false;
+  }
+
+  function hasRenderableMath(text) {
+    if (!text) return false;
+    const raw = String(text);
+    if (!raw.includes("$") && !raw.includes("\\[") && !raw.includes("\\(")) return false;
+    // Strip fenced code blocks before checking for math delimiters
+    let stripped = raw.replace(/```[a-zA-Z0-9_\-]*\r?\n[\s\S]*?```/g, "");
+    stripped = stripped.replace(/```[a-zA-Z0-9_\-]*\r?\n[\s\S]*$/, "");
+    if (!stripped.includes("$") && !stripped.includes("\\[") && !stripped.includes("\\(")) return false;
+
+    const blockDollar = /(^|\r?\n)[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?=\r?\n|$)/g;
+    let m;
+    while ((m = blockDollar.exec(stripped)) !== null) {
+      if (m[2] && m[2].trim()) return true;
+    }
+    const blockBracket = /(^|\r?\n)[ \t]*\\\[([\s\S]+?)\\\][ \t]*(?=\r?\n|$)/g;
+    while ((m = blockBracket.exec(stripped)) !== null) {
+      if (m[2] && m[2].trim()) return true;
+    }
+
+    // Strip inline code spans before scanning inline math delimiters
+    const noInlineCode = stripped.replace(/`[^`]+`/g, "");
+    if (/\\\[([^\n]+?)\\\]/.test(noInlineCode)) {
+      const bm = noInlineCode.match(/\\\[([^\n]+?)\\\]/);
+      if (bm && bm[1] && bm[1].trim()) return true;
+    }
+    if (/\\\(([^\n]+?)\\\)/.test(noInlineCode)) {
+      const pm = noInlineCode.match(/\\\(([^\n]+?)\\\)/);
+      if (pm && pm[1] && pm[1].trim()) return true;
+    }
+    if (/\$\$([^\n$]+?)\$\$/.test(noInlineCode)) {
+      const dm = noInlineCode.match(/\$\$([^\n$]+?)\$\$/);
+      if (dm && dm[1] && dm[1].trim()) return true;
+    }
+    return _hasInlineDollarMath(noInlineCode);
   }
 
   function _replaceInlineDollarMath(input, mathSpans) {
@@ -165,7 +272,7 @@
           const rawInnerEscaped = input.slice(i + 1, closeIdx);
           const rawInner = _unescapeHtml(rawInnerEscaped);
           if (!_isLikelyCurrencyExpr(rawInner)) {
-            const rendered = renderMath(rawInner, false);
+            const rendered = _renderMathOrPlaceholder(rawInner, false);
             if (rendered) {
               const idx = mathSpans.length;
               mathSpans.push(rendered);
@@ -227,30 +334,28 @@
     });
     // Inline and single-line LaTeX math (protected before bold/italic/links)
     const mathSpans = [];
-    if (_getKatex()) {
-      s = s.replace(/\\\[([^\n]+?)\\\]/g, (match, inner) => {
-        const rendered = renderMath(_unescapeHtml(inner), true);
-        if (!rendered) return match;
-        const idx = mathSpans.length;
-        mathSpans.push(rendered);
-        return `__INLINE_MATH_${idx}__`;
-      });
-      s = s.replace(/\\\(([^\n]+?)\\\)/g, (match, inner) => {
-        const rendered = renderMath(_unescapeHtml(inner), false);
-        if (!rendered) return match;
-        const idx = mathSpans.length;
-        mathSpans.push(rendered);
-        return `__INLINE_MATH_${idx}__`;
-      });
-      s = s.replace(/\$\$([^\n$]+?)\$\$/g, (match, inner) => {
-        const rendered = renderMath(_unescapeHtml(inner), true);
-        if (!rendered) return match;
-        const idx = mathSpans.length;
-        mathSpans.push(rendered);
-        return `__INLINE_MATH_${idx}__`;
-      });
-      s = _replaceInlineDollarMath(s, mathSpans);
-    }
+    s = s.replace(/\\\[([^\n]+?)\\\]/g, (match, inner) => {
+      const rendered = _renderMathOrPlaceholder(_unescapeHtml(inner), true);
+      if (!rendered) return match;
+      const idx = mathSpans.length;
+      mathSpans.push(rendered);
+      return `__INLINE_MATH_${idx}__`;
+    });
+    s = s.replace(/\\\(([^\n]+?)\\\)/g, (match, inner) => {
+      const rendered = _renderMathOrPlaceholder(_unescapeHtml(inner), false);
+      if (!rendered) return match;
+      const idx = mathSpans.length;
+      mathSpans.push(rendered);
+      return `__INLINE_MATH_${idx}__`;
+    });
+    s = s.replace(/\$\$([^\n$]+?)\$\$/g, (match, inner) => {
+      const rendered = _renderMathOrPlaceholder(_unescapeHtml(inner), true);
+      if (!rendered) return match;
+      const idx = mathSpans.length;
+      mathSpans.push(rendered);
+      return `__INLINE_MATH_${idx}__`;
+    });
+    s = _replaceInlineDollarMath(s, mathSpans);
     // Markdown links [text](url)
     s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, lbl, rawUrl) => {
       const clean = sanitizeUrl(rawUrl.replace(/&amp;/g, "&"));
@@ -440,28 +545,26 @@
 
     // Extract display math blocks ($$...$$ and \[...\]) before escaping/block parsing
     const mathBlocks = [];
-    if (_getKatex()) {
-      withPlaceholders = withPlaceholders.replace(
-        /(^|\r?\n)[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?=\r?\n|$)/g,
-        (match, lead, expr) => {
-          const rendered = renderMath(expr, true);
-          if (!rendered) return match;
-          const idx = mathBlocks.length;
-          mathBlocks.push(rendered);
-          return `${lead}\n__MATH_BLOCK_${idx}__\n`;
-        }
-      );
-      withPlaceholders = withPlaceholders.replace(
-        /(^|\r?\n)[ \t]*\\\[([\s\S]+?)\\\][ \t]*(?=\r?\n|$)/g,
-        (match, lead, expr) => {
-          const rendered = renderMath(expr, true);
-          if (!rendered) return match;
-          const idx = mathBlocks.length;
-          mathBlocks.push(rendered);
-          return `${lead}\n__MATH_BLOCK_${idx}__\n`;
-        }
-      );
-    }
+    withPlaceholders = withPlaceholders.replace(
+      /(^|\r?\n)[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?=\r?\n|$)/g,
+      (match, lead, expr) => {
+        const rendered = _renderMathOrPlaceholder(expr, true);
+        if (!rendered) return match;
+        const idx = mathBlocks.length;
+        mathBlocks.push(rendered);
+        return `${lead}\n__MATH_BLOCK_${idx}__\n`;
+      }
+    );
+    withPlaceholders = withPlaceholders.replace(
+      /(^|\r?\n)[ \t]*\\\[([\s\S]+?)\\\][ \t]*(?=\r?\n|$)/g,
+      (match, lead, expr) => {
+        const rendered = _renderMathOrPlaceholder(expr, true);
+        if (!rendered) return match;
+        const idx = mathBlocks.length;
+        mathBlocks.push(rendered);
+        return `${lead}\n__MATH_BLOCK_${idx}__\n`;
+      }
+    );
 
     const lines = escapeHtml(withPlaceholders).split(/\r?\n/);
     const out = [];
@@ -1137,6 +1240,7 @@
     _buildCodeBlockHtml,
     highlightCode,
     renderMath,
+    hasRenderableMath,
     _buildMdTableHeaderMeta,
     _renderMdTableRowCellsHtml,
     formatMarkdownBlocks,
