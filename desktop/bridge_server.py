@@ -16583,20 +16583,24 @@ def _detect_local_audio_capabilities() -> Dict[str, Any]:
     stt_engines: List[str] = []
     if _module_available("faster_whisper"):
         stt_engines.append("faster-whisper")
+    whisper_cpp_model = os.environ.get("HUGUR_WHISPER_CPP_MODEL", "").strip()
+    has_whisper_cpp_model = bool(
+        whisper_cpp_model and os.path.isfile(whisper_cpp_model)
+    )
     for bin_name in ("whisper-cli", "whisper-cpp", "whisper"):
-        if shutil.which(bin_name):
-            stt_engines.append(bin_name)
-            break
+        if not shutil.which(bin_name):
+            continue
+        if bin_name in ("whisper-cli", "whisper-cpp") and not has_whisper_cpp_model:
+            continue
+        stt_engines.append(bin_name)
+        break
 
     tts_engines: List[str] = []
     tts_voices: List[Dict[str, str]] = []
-    if _module_available("piper") or shutil.which("piper"):
+    piper_model = os.environ.get("HUGUR_PIPER_MODEL", "").strip()
+    if shutil.which("piper") and piper_model and os.path.isfile(piper_model):
         tts_engines.append("piper")
         tts_voices.append({"id": "piper:default", "label": "Piper (Local Neural)"})
-    if _module_available("kokoro_onnx"):
-        tts_engines.append("kokoro-onnx")
-        tts_voices.append({"id": "kokoro:af_heart", "label": "Kokoro (af_heart)"})
-        tts_voices.append({"id": "kokoro:am_michael", "label": "Kokoro (am_michael)"})
 
     sys_name = platform.system().lower()
     if sys_name == "windows":
@@ -16635,10 +16639,13 @@ def _detect_local_audio_capabilities() -> Dict[str, Any]:
 
     stt_setup = (
         "Install local offline STT with: pip install faster-whisper "
-        "(or place whisper-cli on PATH) and pre-cache a Whisper model locally."
+        "(pre-cached locally), install the OpenAI whisper CLI, or place "
+        "whisper-cli / whisper-cpp on PATH and set HUGUR_WHISPER_CPP_MODEL "
+        "to a local GGML/GGUF model file."
     )
     tts_setup = (
-        "Install local neural TTS with: pip install piper-tts (or kokoro-onnx), "
+        "Install local neural TTS with piper on PATH (pip install piper-tts) "
+        "and set HUGUR_PIPER_MODEL to a local .onnx voice model file, "
         "or install espeak-ng on Linux. Windows uses built-in System.Speech offline."
     )
 
@@ -16697,6 +16704,7 @@ def _transcribe_local_audio(
         }
 
     tmp_path = None
+    tmp_out_dir = None
     try:
         with tempfile.NamedTemporaryFile(
             prefix="hugur_stt_", suffix=suffix, delete=False
@@ -16746,16 +16754,37 @@ def _transcribe_local_audio(
                 "language": getattr(info, "language", norm_lang or ""),
             }
 
-        # Fallback to local whisper-cli / whisper-cpp binary if installed
+        # Fallback to local whisper-cli / whisper-cpp / OpenAI whisper binary if runnable
+        whisper_cpp_model = os.environ.get("HUGUR_WHISPER_CPP_MODEL", "").strip()
+        has_whisper_cpp_model = bool(
+            whisper_cpp_model and os.path.isfile(whisper_cpp_model)
+        )
         cli_bin = next(
-            (b for b in ("whisper-cli", "whisper-cpp", "whisper") if shutil.which(b)),
+            (
+                b
+                for b in ("whisper-cli", "whisper-cpp", "whisper")
+                if shutil.which(b)
+                and (b not in ("whisper-cli", "whisper-cpp") or has_whisper_cpp_model)
+            ),
             None,
         )
-        if cli_bin:
+        if cli_bin in ("whisper-cli", "whisper-cpp"):
+            cmd = [
+                cli_bin,
+                "-m",
+                whisper_cpp_model,
+                "-f",
+                tmp_path,
+                "--no-timestamps",
+            ]
+            if norm_lang:
+                cmd.extend(["-l", norm_lang])
             proc = subprocess.run(
-                [cli_bin, "-f", tmp_path, "--no-timestamps"],
+                cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=60,
                 check=False,
             )
@@ -16769,6 +16798,53 @@ def _transcribe_local_audio(
             return 200, {
                 "success": True,
                 "text": (proc.stdout or "").strip(),
+                "engine": cli_bin,
+                "model": norm_model,
+            }
+
+        if cli_bin == "whisper":
+            tmp_out_dir = tempfile.mkdtemp(prefix="hugur_stt_out_")
+            cmd = [
+                cli_bin,
+                tmp_path,
+                "--model",
+                norm_model,
+                "--output_format",
+                "txt",
+                "--output_dir",
+                tmp_out_dir,
+            ]
+            if norm_lang:
+                cmd.extend(["--language", norm_lang])
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                check=False,
+            )
+            if proc.returncode != 0:
+                err_msg = (proc.stderr or proc.stdout or "Transcription failed").strip()
+                return 500, {
+                    "success": False,
+                    "error": f"Local STT binary failed: {err_msg[:300]}",
+                    "setup_instructions": caps["stt"]["setup_instructions"],
+                }
+            out_dir_path = Path(tmp_out_dir)
+            txt_path = out_dir_path / f"{Path(tmp_path).stem}.txt"
+            if not txt_path.is_file():
+                txt_path = next(out_dir_path.glob("*.txt"), None)
+            if txt_path is not None and txt_path.is_file():
+                transcript = txt_path.read_text(
+                    encoding="utf-8", errors="replace"
+                ).strip()
+            else:
+                transcript = (proc.stdout or "").strip()
+            return 200, {
+                "success": True,
+                "text": transcript,
                 "engine": cli_bin,
                 "model": norm_model,
             }
@@ -16794,6 +16870,11 @@ def _transcribe_local_audio(
                 os.unlink(tmp_path)
             except OSError:
                 pass
+        if tmp_out_dir:
+            try:
+                shutil.rmtree(tmp_out_dir, ignore_errors=True)
+            except OSError:
+                pass
 
 
 def _synthesize_local_speech(
@@ -16801,7 +16882,7 @@ def _synthesize_local_speech(
     voice: str = "system:default",
     speed: float = 1.0,
 ) -> Tuple[int, Optional[bytes], Dict[str, Any]]:
-    """Synthesize speech WAV bytes strictly offline via piper, kokoro-onnx, or OS-native TTS."""
+    """Synthesize speech WAV bytes strictly offline via piper or OS-native TTS."""
     raw_text = str(text or "")
     if len(raw_text) > _MAX_TTS_TEXT_CHARS:
         return (
@@ -16888,6 +16969,7 @@ def _synthesize_local_speech(
                 # Map speed (0.5..2.5) to SAPI Rate (-10..10, 0 = 1.0x)
                 sapi_rate = max(-10, min(10, int(round((norm_speed - 1.0) * 6))))
                 ps_script = (
+                    "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
                     "Add-Type -AssemblyName System.Speech; "
                     "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
                     f"$synth.Rate = {sapi_rate}; "

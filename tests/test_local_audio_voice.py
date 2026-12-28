@@ -5,7 +5,10 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
+import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -313,6 +316,378 @@ class TestLocalAudioVoice(unittest.TestCase):
             "/api/audio/status",
         ):
             self.assertIn(expected_symbol, app_js)
+
+    def test_capabilities_omit_kokoro_and_gate_piper_on_binary_and_model_file(
+        self,
+    ) -> None:
+        env_without_models = os.environ.copy()
+        env_without_models.pop("HUGUR_PIPER_MODEL", None)
+        env_without_models.pop("HUGUR_WHISPER_CPP_MODEL", None)
+
+        # Negative control: kokoro_onnx and piper python modules importable, piper on PATH,
+        # but HUGUR_PIPER_MODEL unset -> neither kokoro-onnx nor piper should be advertised.
+        with (
+            mock.patch.dict(os.environ, env_without_models, clear=True),
+            mock.patch.object(
+                bridge_server,
+                "_module_available",
+                side_effect=lambda mod: mod in ("kokoro_onnx", "piper"),
+            ),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: "/usr/bin/piper" if name == "piper" else None,
+            ),
+            mock.patch.object(bridge_server.platform, "system", return_value="Linux"),
+        ):
+            caps = bridge_server._detect_local_audio_capabilities()
+            self.assertFalse(caps["tts"]["available"])
+            self.assertNotIn("kokoro-onnx", caps["tts"]["engines"])
+            self.assertNotIn("piper", caps["tts"]["engines"])
+            voice_ids = [v["id"] for v in caps["tts"]["voices"]]
+            self.assertFalse(any(vid.startswith("kokoro:") for vid in voice_ids))
+            self.assertNotIn("piper:default", voice_ids)
+            self.assertNotIn("kokoro-onnx", caps["tts"]["setup_instructions"])
+            self.assertIn("HUGUR_PIPER_MODEL", caps["tts"]["setup_instructions"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            model_file = Path(tmpdir) / "voice.onnx"
+            model_file.write_bytes(b"fake-onnx-model")
+
+            # Negative control: HUGUR_PIPER_MODEL points to a directory, not a file.
+            env_dir_model = env_without_models.copy()
+            env_dir_model["HUGUR_PIPER_MODEL"] = tmpdir
+            with (
+                mock.patch.dict(os.environ, env_dir_model, clear=True),
+                mock.patch.object(
+                    bridge_server, "_module_available", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server.shutil,
+                    "which",
+                    side_effect=lambda name: (
+                        "/usr/bin/piper" if name == "piper" else None
+                    ),
+                ),
+                mock.patch.object(
+                    bridge_server.platform, "system", return_value="Linux"
+                ),
+            ):
+                caps = bridge_server._detect_local_audio_capabilities()
+                self.assertNotIn("piper", caps["tts"]["engines"])
+
+            # Positive case: piper binary on PATH and HUGUR_PIPER_MODEL points to an existing file.
+            env_valid_model = env_without_models.copy()
+            env_valid_model["HUGUR_PIPER_MODEL"] = str(model_file)
+            with (
+                mock.patch.dict(os.environ, env_valid_model, clear=True),
+                mock.patch.object(
+                    bridge_server, "_module_available", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server.shutil,
+                    "which",
+                    side_effect=lambda name: (
+                        "/usr/bin/piper" if name == "piper" else None
+                    ),
+                ),
+                mock.patch.object(
+                    bridge_server.platform, "system", return_value="Linux"
+                ),
+            ):
+                caps = bridge_server._detect_local_audio_capabilities()
+                self.assertTrue(caps["tts"]["available"])
+                self.assertIn("piper", caps["tts"]["engines"])
+                self.assertIn("piper:default", [v["id"] for v in caps["tts"]["voices"]])
+
+    def test_capabilities_gate_whisper_cpp_on_model_and_fallthrough_to_openai_whisper(
+        self,
+    ) -> None:
+        env_without_models = os.environ.copy()
+        env_without_models.pop("HUGUR_WHISPER_CPP_MODEL", None)
+
+        # Negative control: whisper-cli and whisper-cpp on PATH without HUGUR_WHISPER_CPP_MODEL.
+        for bin_name in ("whisper-cli", "whisper-cpp"):
+            with (
+                mock.patch.dict(os.environ, env_without_models, clear=True),
+                mock.patch.object(
+                    bridge_server, "_module_available", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server.shutil,
+                    "which",
+                    side_effect=lambda name, target=bin_name: (
+                        f"/usr/bin/{target}" if name == target else None
+                    ),
+                ),
+            ):
+                caps = bridge_server._detect_local_audio_capabilities()
+                self.assertFalse(caps["stt"]["available"])
+                self.assertEqual(caps["stt"]["engines"], [])
+                self.assertIn(
+                    "HUGUR_WHISPER_CPP_MODEL", caps["stt"]["setup_instructions"]
+                )
+
+        # Fallthrough: whisper-cli lacks model, but OpenAI whisper is on PATH.
+        with (
+            mock.patch.dict(os.environ, env_without_models, clear=True),
+            mock.patch.object(bridge_server, "_module_available", return_value=False),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: (
+                    f"/usr/bin/{name}" if name in ("whisper-cli", "whisper") else None
+                ),
+            ),
+        ):
+            caps = bridge_server._detect_local_audio_capabilities()
+            self.assertTrue(caps["stt"]["available"])
+            self.assertEqual(caps["stt"]["engines"], ["whisper"])
+
+        # Positive case: whisper-cli / whisper-cpp advertised when model file exists.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            model_file = Path(tmpdir) / "ggml-base.bin"
+            model_file.write_bytes(b"fake-ggml-model")
+            env_valid = env_without_models.copy()
+            env_valid["HUGUR_WHISPER_CPP_MODEL"] = str(model_file)
+            for bin_name in ("whisper-cli", "whisper-cpp"):
+                with (
+                    mock.patch.dict(os.environ, env_valid, clear=True),
+                    mock.patch.object(
+                        bridge_server, "_module_available", return_value=False
+                    ),
+                    mock.patch.object(
+                        bridge_server.shutil,
+                        "which",
+                        side_effect=lambda name, target=bin_name: (
+                            f"/usr/bin/{target}" if name == target else None
+                        ),
+                    ),
+                ):
+                    caps = bridge_server._detect_local_audio_capabilities()
+                    self.assertTrue(caps["stt"]["available"])
+                    self.assertEqual(caps["stt"]["engines"], [bin_name])
+
+    def test_transcribe_whisper_cpp_cli_flags_and_optional_language(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            model_file = Path(tmpdir) / "ggml-base.bin"
+            model_file.write_bytes(b"fake-ggml-model")
+            env_valid = os.environ.copy()
+            env_valid["HUGUR_WHISPER_CPP_MODEL"] = str(model_file)
+
+            for bin_name in ("whisper-cli", "whisper-cpp"):
+                recorded_cmds: list[list[str]] = []
+
+                def _fake_run(cmd, **kwargs):
+                    recorded_cmds.append(list(cmd))
+                    return subprocess.CompletedProcess(
+                        cmd, 0, stdout="  hello from whisper cpp  \n", stderr=""
+                    )
+
+                with (
+                    mock.patch.dict(os.environ, env_valid, clear=True),
+                    mock.patch.object(
+                        bridge_server, "_module_available", return_value=False
+                    ),
+                    mock.patch.object(
+                        bridge_server.shutil,
+                        "which",
+                        side_effect=lambda name, target=bin_name: (
+                            f"/usr/bin/{target}" if name == target else None
+                        ),
+                    ),
+                    mock.patch.object(
+                        bridge_server.subprocess, "run", side_effect=_fake_run
+                    ),
+                ):
+                    code, payload = bridge_server._transcribe_local_audio(
+                        _make_minimal_wav(),
+                        mime_type="audio/wav",
+                        model_size="small",
+                        language="fr",
+                    )
+                    self.assertEqual(code, 200)
+                    self.assertTrue(payload["success"])
+                    self.assertEqual(payload["text"], "hello from whisper cpp")
+                    self.assertEqual(payload["engine"], bin_name)
+                    self.assertEqual(len(recorded_cmds), 1)
+                    cmd = recorded_cmds[0]
+                    self.assertEqual(cmd[0], bin_name)
+                    self.assertEqual(cmd[1:3], ["-m", str(model_file)])
+                    self.assertEqual(cmd[3], "-f")
+                    self.assertTrue(cmd[4].endswith(".wav"))
+                    self.assertEqual(cmd[5], "--no-timestamps")
+                    self.assertEqual(cmd[6:8], ["-l", "fr"])
+
+                    # Without language, -l must not be passed.
+                    recorded_cmds.clear()
+                    code2, _ = bridge_server._transcribe_local_audio(
+                        _make_minimal_wav(),
+                        mime_type="audio/wav",
+                        model_size="base",
+                        language="",
+                    )
+                    self.assertEqual(code2, 200)
+                    self.assertNotIn("-l", recorded_cmds[0])
+
+    def test_transcribe_openai_whisper_cli_flags_and_temp_dir_cleanup(self) -> None:
+        env_no_cpp = os.environ.copy()
+        env_no_cpp.pop("HUGUR_WHISPER_CPP_MODEL", None)
+
+        # Positive path: verify OpenAI whisper flags, read generated .txt, and clean up tmp_dir.
+        observed_dirs: list[Path] = []
+        observed_cmds: list[list[str]] = []
+
+        def _fake_whisper_success(cmd, **kwargs):
+            observed_cmds.append(list(cmd))
+            audio_input = Path(cmd[1])
+            out_dir = Path(cmd[cmd.index("--output_dir") + 1])
+            observed_dirs.append(out_dir)
+            self.assertTrue(out_dir.is_dir())
+            (out_dir / f"{audio_input.stem}.txt").write_text(
+                "Transcribed by OpenAI whisper\n", encoding="utf-8"
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.dict(os.environ, env_no_cpp, clear=True),
+            mock.patch.object(bridge_server, "_module_available", return_value=False),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: (
+                    "/usr/bin/whisper" if name == "whisper" else None
+                ),
+            ),
+            mock.patch.object(
+                bridge_server.subprocess, "run", side_effect=_fake_whisper_success
+            ),
+        ):
+            code, payload = bridge_server._transcribe_local_audio(
+                _make_minimal_wav(),
+                mime_type="audio/wav",
+                model_size="medium",
+                language="es",
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(payload["success"])
+            self.assertEqual(payload["text"], "Transcribed by OpenAI whisper")
+            self.assertEqual(payload["engine"], "whisper")
+            cmd = observed_cmds[0]
+            self.assertEqual(cmd[0], "whisper")
+            self.assertTrue(cmd[1].endswith(".wav"))
+            self.assertNotIn("-f", cmd)
+            self.assertNotIn("--no-timestamps", cmd)
+            self.assertEqual(cmd[2:6], ["--model", "medium", "--output_format", "txt"])
+            self.assertIn("--output_dir", cmd)
+            self.assertIn("--language", cmd)
+            self.assertEqual(cmd[cmd.index("--language") + 1], "es")
+            self.assertFalse(observed_dirs[0].exists())
+
+        # Negative control 1: non-zero exit cleans up temp output dir.
+        err_dirs: list[Path] = []
+
+        def _fake_whisper_fail(cmd, **kwargs):
+            err_dirs.append(Path(cmd[cmd.index("--output_dir") + 1]))
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="boom")
+
+        with (
+            mock.patch.dict(os.environ, env_no_cpp, clear=True),
+            mock.patch.object(bridge_server, "_module_available", return_value=False),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: (
+                    "/usr/bin/whisper" if name == "whisper" else None
+                ),
+            ),
+            mock.patch.object(
+                bridge_server.subprocess, "run", side_effect=_fake_whisper_fail
+            ),
+        ):
+            code, payload = bridge_server._transcribe_local_audio(
+                _make_minimal_wav(), mime_type="audio/wav"
+            )
+            self.assertEqual(code, 500)
+            self.assertFalse(payload["success"])
+            self.assertEqual(len(err_dirs), 1)
+            self.assertFalse(err_dirs[0].exists())
+
+        # Negative control 2: timeout cleans up temp output dir.
+        timeout_dirs: list[Path] = []
+
+        def _fake_whisper_timeout(cmd, **kwargs):
+            timeout_dirs.append(Path(cmd[cmd.index("--output_dir") + 1]))
+            raise subprocess.TimeoutExpired(cmd, timeout=60)
+
+        with (
+            mock.patch.dict(os.environ, env_no_cpp, clear=True),
+            mock.patch.object(bridge_server, "_module_available", return_value=False),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: (
+                    "/usr/bin/whisper" if name == "whisper" else None
+                ),
+            ),
+            mock.patch.object(
+                bridge_server.subprocess, "run", side_effect=_fake_whisper_timeout
+            ),
+        ):
+            code, payload = bridge_server._transcribe_local_audio(
+                _make_minimal_wav(), mime_type="audio/wav"
+            )
+            self.assertEqual(code, 504)
+            self.assertFalse(payload["success"])
+            self.assertEqual(len(timeout_dirs), 1)
+            self.assertFalse(timeout_dirs[0].exists())
+
+    def test_windows_powershell_tts_sets_utf8_console_input_encoding(self) -> None:
+        env_no_piper = os.environ.copy()
+        env_no_piper.pop("HUGUR_PIPER_MODEL", None)
+        captured: dict[str, object] = {}
+        wav_bytes = _make_minimal_wav()
+
+        def _fake_ps_run(cmd, **kwargs):
+            captured["cmd"] = list(cmd)
+            captured["input"] = kwargs.get("input")
+            out_wav = kwargs["env"]["HUGUR_TTS_OUT_WAV"]
+            Path(out_wav).write_bytes(wav_bytes)
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+        non_ascii_text = "Café résumé — 日本語"
+        with (
+            mock.patch.dict(os.environ, env_no_piper, clear=True),
+            mock.patch.object(bridge_server, "_module_available", return_value=False),
+            mock.patch.object(bridge_server.platform, "system", return_value="Windows"),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: (
+                    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+                    if name in ("powershell", "powershell.exe")
+                    else None
+                ),
+            ),
+            mock.patch.object(
+                bridge_server.subprocess, "run", side_effect=_fake_ps_run
+            ),
+        ):
+            code, audio, meta = bridge_server._synthesize_local_speech(
+                non_ascii_text, voice="system:default", speed=1.0
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(audio, wav_bytes)
+            self.assertEqual(meta["engine"], "windows-sapi")
+            cmd = captured["cmd"]
+            self.assertIsInstance(cmd, list)
+            ps_script = cmd[cmd.index("-Command") + 1]
+            encoding_stmt = "[Console]::InputEncoding = [System.Text.Encoding]::UTF8"
+            read_stmt = "[Console]::In.ReadToEnd()"
+            self.assertIn(encoding_stmt, ps_script)
+            self.assertIn(read_stmt, ps_script)
+            self.assertLess(ps_script.index(encoding_stmt), ps_script.index(read_stmt))
+            self.assertEqual(captured["input"], non_ascii_text.encode("utf-8"))
 
 
 if __name__ == "__main__":
