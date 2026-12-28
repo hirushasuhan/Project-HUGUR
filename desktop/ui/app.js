@@ -46820,12 +46820,94 @@ function _renderCompareMarkdownInto(el, rawText) {
   }
 }
 
+function _getCompareColumnDom(cardEl, colIdx) {
+  if (!cardEl || !cardEl._compareState) return null;
+  const col = cardEl._compareState.columns[colIdx];
+  if (!col) return null;
+  if (col._dom && col._dom.colEl) {
+    return col._dom;
+  }
+  const colEl = cardEl.querySelector(`.compare-column[data-col-index="${colIdx}"]`);
+  if (!colEl) return null;
+  const dom = {
+    colEl,
+    telEl: colEl.querySelector(".compare-col-telemetry"),
+    actionsEl: colEl.querySelector(".compare-col-actions"),
+    bodyEl: colEl.querySelector(".compare-col-body"),
+  };
+  col._dom = dom;
+  return dom;
+}
+
+function _renderCompareLiveMarkdownInto(cardEl, colIdx, bodyEl, liveText) {
+  if (!bodyEl) return;
+  const txt = String(liveText || "");
+  if (typeof _renderIncrementalMarkdown !== "function") {
+    _renderCompareMarkdownInto(bodyEl, txt);
+    return;
+  }
+  const state = cardEl && cardEl._compareState ? cardEl._compareState : null;
+  const col = state && state.columns ? state.columns[colIdx] : null;
+  const expectedTaskId = col && col.taskId ? String(col.taskId) : "";
+  const expectedJob =
+    expectedTaskId && typeof activeChatJobs !== "undefined" ? activeChatJobs.get(expectedTaskId) : null;
+  const taskKey = expectedTaskId || `${(state && state.cardId) || "compare"}:col:${colIdx}`;
+  const workerClient = typeof _getStreamingMarkdownClient === "function" ? _getStreamingMarkdownClient() : null;
+  const isStillValid = () => {
+    if (!cardEl) return false;
+    if (typeof cardEl.isConnected === "boolean" && !cardEl.isConnected) return false;
+    if (!state || cardEl._compareState !== state) return false;
+    const currentCol = state.columns[colIdx];
+    if (!currentCol || currentCol !== col) return false;
+    if (currentCol.status !== "running") return false;
+    if (expectedTaskId) {
+      if (String(currentCol.taskId || "") !== expectedTaskId) return false;
+      if (typeof activeChatJobs !== "undefined") {
+        const activeJob = activeChatJobs.get(expectedTaskId);
+        if (!activeJob || (expectedJob && activeJob !== expectedJob)) return false;
+      }
+    }
+    return true;
+  };
+  _renderIncrementalMarkdown(bodyEl, txt, {
+    taskId: taskKey,
+    workerClient,
+    isStillValid,
+  });
+}
+
+function _renderCompareColumnStreamTick(cardEl, colIdx) {
+  if (!cardEl || !cardEl._compareState) return;
+  const state = cardEl._compareState;
+  const col = state.columns[colIdx];
+  const dom = _getCompareColumnDom(cardEl, colIdx);
+  if (!col || !dom) return;
+
+  if (dom.telEl) {
+    const sec = ((Date.now() - (col.startTime || Date.now())) / 1000).toFixed(1);
+    dom.telEl.textContent = `Streaming · ${sec}s`;
+  }
+
+  if (dom.bodyEl) {
+    const liveText = String(col.text || "");
+    if (liveText) {
+      _renderCompareLiveMarkdownInto(cardEl, colIdx, dom.bodyEl, liveText);
+    } else {
+      if (typeof resetStreamingContainerState === "function") {
+        resetStreamingContainerState(dom.bodyEl);
+      }
+      dom.bodyEl.innerHTML = `<div class="compare-col-status-line">${escapeHtml(col.phase || "Generating...")}</div>`;
+    }
+  }
+}
+
 function _updateCompareCardFooterState(cardEl) {
   if (!cardEl) return;
   const state = cardEl._compareState;
   if (!state) return;
-  const mergeBtn = cardEl.querySelector(".compare-merge-btn");
+  const mergeBtn = state._mergeBtn || cardEl.querySelector(".compare-merge-btn");
   if (!mergeBtn) return;
+  if (!state._mergeBtn) state._mergeBtn = mergeBtn;
   const completedCount = state.columns.filter(
     (c) => c.status === "completed" && String(c.text || "").trim().length > 0
   ).length;
@@ -46903,13 +46985,13 @@ function _applyCompareColumnUiState(cardEl, colIdx) {
   if (!cardEl || !cardEl._compareState) return;
   const state = cardEl._compareState;
   const col = state.columns[colIdx];
-  const colEl = cardEl.querySelector(`.compare-column[data-col-index="${colIdx}"]`);
-  if (!col || !colEl) return;
+  const dom = _getCompareColumnDom(cardEl, colIdx);
+  if (!col || !dom || !dom.colEl) return;
 
+  const { colEl, telEl, actionsEl, bodyEl } = dom;
   const isSelected = Boolean(col.turnId && state.selectedTurnId && col.turnId === state.selectedTurnId);
   colEl.classList.toggle("is-selected", isSelected);
 
-  const telEl = colEl.querySelector(".compare-col-telemetry");
   if (telEl) {
     if (col.status === "queued") {
       telEl.textContent = "Queued (VRAM)";
@@ -47017,18 +47099,26 @@ function _applyCompareColumnUiState(cardEl, colIdx) {
     }
   }
 
-  const bodyEl = colEl.querySelector(".compare-col-body");
   if (bodyEl) {
     if (col.status === "error") {
+      if (typeof resetStreamingContainerState === "function") {
+        resetStreamingContainerState(bodyEl);
+      }
       bodyEl.innerHTML = `<div class="compare-col-error">${escapeHtml(col.error || "Model execution failed.")}</div>`;
-    } else if (col.status === "running" || col.status === "queued") {
+    } else if (isActiveStatus) {
       const liveText = String(col.text || "");
       if (liveText) {
-        _renderCompareMarkdownInto(bodyEl, liveText);
+        _renderCompareLiveMarkdownInto(cardEl, colIdx, bodyEl, liveText);
       } else {
+        if (typeof resetStreamingContainerState === "function") {
+          resetStreamingContainerState(bodyEl);
+        }
         bodyEl.innerHTML = `<div class="compare-col-status-line">${escapeHtml(col.phase || (col.status === "queued" ? "Queued (VRAM safety)..." : "Generating..."))}</div>`;
       }
     } else if (col.status === "aborted") {
+      if (typeof resetStreamingContainerState === "function") {
+        resetStreamingContainerState(bodyEl);
+      }
       const partial = String(col.text || "").trim();
       if (partial) {
         _renderCompareMarkdownInto(bodyEl, partial + "\n\n*[Generation stopped]*");
@@ -47036,11 +47126,16 @@ function _applyCompareColumnUiState(cardEl, colIdx) {
         bodyEl.innerHTML = `<div class="compare-col-status-line">Generation stopped. Click Retry to run this model again.</div>`;
       }
     } else {
+      if (typeof resetStreamingContainerState === "function") {
+        resetStreamingContainerState(bodyEl);
+      }
       _renderCompareMarkdownInto(bodyEl, col.text || "");
     }
   }
 
-  _updateCompareCardFooterState(cardEl);
+  if (actionsChanged) {
+    _updateCompareCardFooterState(cardEl);
+  }
 }
 
 function createCompareTurnCardElement({
@@ -47160,6 +47255,12 @@ function createCompareTurnCardElement({
       </div>
       <div class="compare-col-body"></div>
     `;
+    col._dom = {
+      colEl,
+      telEl: colEl.querySelector(".compare-col-telemetry"),
+      actionsEl: colEl.querySelector(".compare-col-actions"),
+      bodyEl: colEl.querySelector(".compare-col-body"),
+    };
     grid.appendChild(colEl);
   });
 
@@ -47190,6 +47291,7 @@ function createCompareTurnCardElement({
     <button type="button" class="compare-merge-btn" disabled>Merge with Council</button>
   `;
   const mergeBtn = footer.querySelector(".compare-merge-btn");
+  state._mergeBtn = mergeBtn || null;
   if (mergeBtn) {
     mergeBtn.addEventListener("click", () => mergeCompareWithCouncil(wrapper));
   }
@@ -47430,6 +47532,86 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
   const col = cardEl._compareState.columns[colIdx];
   if (!col) return;
 
+  const nowMs = () =>
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+
+  let rafId = null;
+  let timerId = null;
+  let lastRenderAt = 0;
+  let dirty = false;
+  let finished = false;
+
+  const cancelScheduledRender = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    dirty = false;
+  };
+
+  const commitRender = () => {
+    rafId = null;
+    if (!dirty || finished) return;
+    if (activeChatJobs.get(taskId) !== jobInfo) return;
+    if (col.status !== "running") return;
+    dirty = false;
+    lastRenderAt = nowMs();
+    _renderCompareColumnStreamTick(cardEl, colIdx);
+  };
+
+  const scheduleRafCommit = () => {
+    if (rafId !== null || finished) return;
+    rafId = requestAnimationFrame(commitRender);
+  };
+
+  const scheduleRender = () => {
+    if (finished) return;
+    dirty = true;
+    if (rafId !== null || timerId !== null) return;
+    const now = nowMs();
+    const intervalMs =
+      typeof getAdaptiveStreamRenderIntervalMs === "function"
+        ? getAdaptiveStreamRenderIntervalMs((col.text || "").length)
+        : 50;
+    const elapsed = lastRenderAt > 0 ? now - lastRenderAt : intervalMs;
+    if (elapsed >= intervalMs) {
+      scheduleRafCommit();
+    } else {
+      const delay = Math.max(0, intervalMs - elapsed);
+      timerId = setTimeout(() => {
+        timerId = null;
+        scheduleRafCommit();
+      }, delay);
+    }
+  };
+
+  const cleanupStreamingState = () => {
+    finished = true;
+    cancelScheduledRender();
+    if (jobInfo._cancelScheduledRender === cancelScheduledRender) {
+      jobInfo._cancelScheduledRender = null;
+    }
+    if (col._cancelScheduledRender === cancelScheduledRender) {
+      col._cancelScheduledRender = null;
+    }
+    if (typeof _cancelStreamingMarkdownJob === "function") {
+      _cancelStreamingMarkdownJob(taskId);
+    }
+    const dom = _getCompareColumnDom(cardEl, colIdx);
+    if (dom && dom.bodyEl && typeof resetStreamingContainerState === "function") {
+      resetStreamingContainerState(dom.bodyEl);
+    }
+  };
+
+  jobInfo._cancelScheduledRender = cancelScheduledRender;
+  col._cancelScheduledRender = cancelScheduledRender;
+
   try {
     const res = await fetch(
       `${API_BASE}/api/chat/stream?task_id=${encodeURIComponent(taskId)}&offset=${Number(jobInfo.streamOffset || 0)}`,
@@ -47441,7 +47623,6 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let sseBuf = "";
-    let finished = false;
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
@@ -47457,13 +47638,30 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
           col.status = "running";
         }
         _applyCompareColumnUiState(cardEl, colIdx);
+      } else if (evName === "reset") {
+        if (typeof _invalidateStreamingMarkdownJob === "function") {
+          _invalidateStreamingMarkdownJob(taskId);
+        }
+        cancelScheduledRender();
+        col.text = "";
+        jobInfo.streamText = "";
+        const dom = _getCompareColumnDom(cardEl, colIdx);
+        if (dom && dom.bodyEl && typeof resetStreamingContainerState === "function") {
+          resetStreamingContainerState(dom.bodyEl);
+        }
+        _applyCompareColumnUiState(cardEl, colIdx);
       } else if (evName === "token" && payload.delta) {
+        const prevStatus = col.status;
         col.status = "running";
         col.text = (col.text || "") + payload.delta;
         jobInfo.streamText = col.text;
-        _applyCompareColumnUiState(cardEl, colIdx);
+        if (prevStatus !== "running") {
+          _applyCompareColumnUiState(cardEl, colIdx);
+        } else {
+          scheduleRender();
+        }
       } else if (evName === "done") {
-        finished = true;
+        cleanupStreamingState();
         activeChatJobs.delete(taskId);
         const r = payload.result || {};
         col.status = "completed";
@@ -47501,14 +47699,14 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
         _applyCompareColumnUiState(cardEl, colIdx);
         syncSendButtonForActiveSession();
       } else if (evName === "aborted") {
-        finished = true;
+        cleanupStreamingState();
         activeChatJobs.delete(taskId);
         col.status = "aborted";
         if (payload.partial_text) col.text = payload.partial_text;
         _applyCompareColumnUiState(cardEl, colIdx);
         syncSendButtonForActiveSession();
       } else if (evName === "error") {
-        finished = true;
+        cleanupStreamingState();
         activeChatJobs.delete(taskId);
         col.status = "error";
         col.error = payload.error || "Execution failed";
@@ -47561,21 +47759,41 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
       syncSendButtonForActiveSession();
     }
   } catch (err) {
+    const wasAlreadyAborted = col.status === "aborted";
+    cleanupStreamingState();
     activeChatJobs.delete(taskId);
     if (err && err.name === "AbortError") {
       col.status = "aborted";
+      if (!wasAlreadyAborted) {
+        _applyCompareColumnUiState(cardEl, colIdx);
+      }
     } else {
       col.status = "error";
       col.error = err.message || "Stream connection interrupted";
+      _applyCompareColumnUiState(cardEl, colIdx);
     }
-    _applyCompareColumnUiState(cardEl, colIdx);
     syncSendButtonForActiveSession();
+  } finally {
+    cancelScheduledRender();
+    if (jobInfo._cancelScheduledRender === cancelScheduledRender) {
+      jobInfo._cancelScheduledRender = null;
+    }
+    if (col._cancelScheduledRender === cancelScheduledRender) {
+      col._cancelScheduledRender = null;
+    }
   }
 }
 
 function stopCompareColumnJob(taskId, options = {}) {
   const jobInfo = activeChatJobs.get(taskId);
   if (!jobInfo) return;
+  if (typeof jobInfo._cancelScheduledRender === "function") {
+    try { jobInfo._cancelScheduledRender(); } catch (_) {}
+    jobInfo._cancelScheduledRender = null;
+  }
+  if (typeof _cancelStreamingMarkdownJob === "function") {
+    _cancelStreamingMarkdownJob(taskId);
+  }
   try { jobInfo.abortController?.abort(); } catch (_) {}
   fetch(`${API_BASE}/api/chat/stop`, {
     method: "POST",
@@ -47587,6 +47805,14 @@ function stopCompareColumnJob(taskId, options = {}) {
   if (cardEl && cardEl._compareState) {
     const col = cardEl._compareState.columns[jobInfo.compareColIndex];
     if (col) {
+      if (typeof col._cancelScheduledRender === "function") {
+        try { col._cancelScheduledRender(); } catch (_) {}
+        col._cancelScheduledRender = null;
+      }
+      const dom = _getCompareColumnDom(cardEl, jobInfo.compareColIndex);
+      if (dom && dom.bodyEl && typeof resetStreamingContainerState === "function") {
+        resetStreamingContainerState(dom.bodyEl);
+      }
       col.status = "aborted";
       _applyCompareColumnUiState(cardEl, jobInfo.compareColIndex);
     }
@@ -47603,6 +47829,31 @@ async function retryCompareColumn(cardEl, colIdx) {
   const col = state.columns[colIdx];
   if (!col) return;
 
+  if (typeof col._cancelScheduledRender === "function") {
+    try { col._cancelScheduledRender(); } catch (_) {}
+    col._cancelScheduledRender = null;
+  }
+  if (col.taskId) {
+    const prevTaskId = col.taskId;
+    const prevJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(prevTaskId) : null;
+    if (prevJob) {
+      if (typeof prevJob._cancelScheduledRender === "function") {
+        try { prevJob._cancelScheduledRender(); } catch (_) {}
+        prevJob._cancelScheduledRender = null;
+      }
+      try { prevJob.abortController?.abort(); } catch (_) {}
+      activeChatJobs.delete(prevTaskId);
+    }
+    if (typeof _cancelStreamingMarkdownJob === "function") {
+      _cancelStreamingMarkdownJob(prevTaskId);
+    }
+  }
+  const dom = _getCompareColumnDom(cardEl, colIdx);
+  if (dom && dom.bodyEl && typeof resetStreamingContainerState === "function") {
+    resetStreamingContainerState(dom.bodyEl);
+  }
+
+  col.taskId = "";
   col.status = "running";
   col.text = "";
   col.error = "";
