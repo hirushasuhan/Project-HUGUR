@@ -153,7 +153,7 @@ class TestDeveloperAccessibility(unittest.TestCase):
 
         self.assertEqual(
             [text for _, text in self.parser.logs_headers],
-            ["Time", "Method", "Endpoint", "Model", "Status", "Latency"],
+            ["Time", "Method", "Endpoint", "Model", "Status", "Tokens", "Latency"],
         )
         for attrs, _ in self.parser.logs_headers:
             self.assertEqual(attrs.get("scope"), "col")
