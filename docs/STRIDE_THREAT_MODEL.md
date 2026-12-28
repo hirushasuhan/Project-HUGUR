@@ -828,6 +828,16 @@ Residual: `StreamableHttpMCPTransport` does not enforce per-server outbound conc
 - **Elevation of privilege:** No new Tauri commands, capabilities, or runtime privileges are added; `resolve_active_version()` retains its existing install-slot lookup precedence with a compile-time crate version fallback.
 
 Residual: runtime version reporting in `resolve_active_version()` still prefers local install-slot metadata (`releases/current.json` or `VERSION`) when present on disk, and non-HTML documentation or marketing copy outside the five guarded release files is not validated by `tools/check_release_version.py`. Verified by `tools/test_release_gates.py`, `tools/test_release_packaging.py`, and `desktop/src-tauri` Cargo checks.
+### T145 — Runtime telemetry broadcaster producer-exit race stranding active SSE clients (B1 / B5)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `GET /api/system/runtime_stream` retains loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and `_MAX_RUNTIME_SSE_CLIENTS` caps on `B1`.
+- **Tampering:** Producer lifecycle transitions (`self._worker`, `self._worker_gen`, `self._subscribers`, `self._closed`) remain serialized under `self._lock`; `_should_stop_locked(gen)` clears `self._worker = None` only when `self._worker_gen == gen`, preventing a stale exiting worker's `finally:` block from clearing a newly spawned replacement worker.
+- **Repudiation:** No telemetry event schema or audit logging path is altered; active subscribers continue receiving ordered sequence-numbered frames from the active generation's producer.
+- **Information disclosure:** No new data fields, routes, or cross-client disclosures are introduced; single-producer O(1) snapshot sharing and bounded frame buffering remain unchanged.
+- **Denial of service:** Previously, `RuntimeTelemetryBroadcaster._producer_loop` broke out of `with self._lock:` before clearing `self._worker` in `finally:`, allowing a concurrent `subscribe()` to see the exiting thread as still alive, skip spawning a replacement producer, and strand active `/api/system/runtime_stream` clients with zero frames. `_should_stop_locked(gen)` now clears `self._worker = None` atomically under `self._lock` at all three loop exit checks before releasing the lock, while preserving `finally:` cleanup for unexpected exceptions.
+- **Elevation of privilege:** No new permissions, routes, or host capabilities are introduced.
+
+Residual: authenticated local callers holding `X-PAI-Token` remain bounded by `_MAX_RUNTIME_SSE_CLIENTS` on `/api/system/runtime_stream`, and `shutdown()` intentionally prevents subsequent `subscribe()` calls until reset. Verified by `tests/test_runtime_telemetry_broadcaster.py` and `research/tests/test_runtime_telemetry.py`.
 
 ## 4. Feature-Change Sync Protocol
 

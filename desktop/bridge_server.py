@@ -5563,6 +5563,18 @@ class RuntimeTelemetryBroadcaster:
                 self._latest_telemetry_frame = None
                 self._latest_sig = None
 
+    def _should_stop_locked(self, gen: int) -> bool:
+        """Returns True and atomically clears self._worker if this producer should exit.
+
+        Must be called while holding self._lock so a concurrent subscribe() cannot observe
+        an exiting worker as still alive between lock release on break and finally.
+        """
+        if self._closed or self._subscribers <= 0 or self._worker_gen != gen:
+            if self._worker_gen == gen:
+                self._worker = None
+            return True
+        return False
+
     def _producer_loop(self, gen: int) -> None:
         first_tick = True
         last_ver = 0
@@ -5570,11 +5582,7 @@ class RuntimeTelemetryBroadcaster:
         try:
             while True:
                 with self._lock:
-                    if (
-                        self._closed
-                        or self._subscribers <= 0
-                        or self._worker_gen != gen
-                    ):
+                    if self._should_stop_locked(gen):
                         break
 
                 active_transition = False
@@ -5593,11 +5601,7 @@ class RuntimeTelemetryBroadcaster:
                         last_ver, timeout=wait_s
                     )
                     with self._lock:
-                        if (
-                            self._closed
-                            or self._subscribers <= 0
-                            or self._worker_gen != gen
-                        ):
+                        if self._should_stop_locked(gen):
                             break
 
                 try:
@@ -5647,11 +5651,7 @@ class RuntimeTelemetryBroadcaster:
                 first_tick = False
 
                 with self._lock:
-                    if (
-                        self._closed
-                        or self._subscribers <= 0
-                        or self._worker_gen != gen
-                    ):
+                    if self._should_stop_locked(gen):
                         break
                     self._seq += 1
                     self._latest_snapshot = snap
