@@ -3057,8 +3057,34 @@ def discover_provider_models(
         inferred = _infer_provider_from_url(target_url)
         prov = inferred if inferred != "custom" else "custom"
 
-    k = (api_key or "").strip() or (
-        get_provider_key(prov) if prov in CLOUD_PROVIDERS else ""
+    is_canonical_endpoint = _endpoint_matches_canonical_provider(target_url, prov)
+    is_loopback_gateway = _is_vetted_loopback_candidate(target_url)
+    explicit_key = (api_key or "").strip()
+    can_use_stored_key = (
+        not explicit_key
+        and not is_loopback_gateway
+        and is_canonical_endpoint
+        and prov in CLOUD_PROVIDERS
+    )
+    if (
+        not explicit_key
+        and not is_loopback_gateway
+        and not is_canonical_endpoint
+        and prov in CLOUD_PROVIDERS
+        and prov != "custom"
+    ):
+        return {
+            "success": False,
+            "error": (
+                f"Refusing to send stored '{prov}' API key to non-canonical endpoint '{target_url}'. "
+                "Provide an explicit API key to discover models on a custom endpoint."
+            ),
+            "models": [],
+            "latency_sec": 0.0,
+        }
+
+    k = explicit_key or (
+        (get_provider_key(prov) or "").strip() if can_use_stored_key else ""
     )
     req_headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     is_gemini = _is_gemini_endpoint(target_url)
