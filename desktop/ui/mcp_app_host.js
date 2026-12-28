@@ -704,7 +704,7 @@
         style: "font-size:12px;padding:4px 8px;min-width:190px;",
         options: [
           ["auto_balanced", "Auto Balanced"],
-          ["max_context", "Max Context (q8_0 KV)"],
+          ["max_context", "Max Context (q4_0 KV)"],
           ["max_speed", "Max Decode Speed"],
           ["qlora_training_guard", "QLoRA Training Guard"],
         ],
