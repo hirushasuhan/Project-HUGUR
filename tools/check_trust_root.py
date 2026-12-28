@@ -50,7 +50,6 @@ class _CodeownersRule:
     def matches(self, repo_rel_path: str) -> bool:
         return bool(self.regex.match(repo_rel_path))
 
-
 def normalize_repo_path(path: str) -> str:
     """Normalizes a repository-relative path using forward slashes."""
     norm = path.strip().replace("\\", "/")
@@ -186,6 +185,13 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "tools/check_trust_root.py",
     "tools/check_threat_model_sync.py",
     "tools/check_codeowners_parity.py",
+    "tools/detect_desktop_ci_changes.py",
+    "tools/check_ruleset_drift.py",
+    "tools/check_subprocess_win32.py",
+    "tools/check_release_version.py",
+    "desktop/scripts/validate_tauri_config.py",
+    "pyproject.toml",
+    ".stylelintrc.json",
 )
 
 # Threat-model docs (docs/TRUST_BOUNDARY_DIAGRAM.md, docs/STRIDE_THREAT_MODEL.md,
@@ -215,6 +221,9 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/check_release_version.py",
     "tools/playwright_test_helper.py",
     "tools/windows_parity_run.py",
+    "desktop/scripts/validate_tauri_config.py",
+    "pyproject.toml",
+    ".stylelintrc.json",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
 VERIFY_SUBPROCESS_TIMEOUT_SECONDS = 60.0

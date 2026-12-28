@@ -131,6 +131,10 @@ python tools/test_check_codeowners_parity.py -v      # CODEOWNERS parity unit & 
 python tools/check_trust_root.py                     # Trust-root integrity & Constitution SHA-256 audit (matches CI trust-root-guard)
 python tools/test_ci_gate_workflow.py -v             # CI gate, ruleset, pre-commit & docs parity unit tests
 python tools/test_check_ruleset_drift.py -v          # Branch ruleset drift detector unit tests
+python tools/check_trust_root.py                              # Trust-root integrity & Constitution SHA-256 parity
+python tools/check_trust_root.py --pr-base-ref origin/master  # Trust-root & CI merge-gate PR diff guard
+python tools/check_codeowners_parity.py                       # CODEOWNERS security-boundary & workflow-gate parity gate
+python -m unittest tools/test_check_codeowners_parity.py -v   # CODEOWNERS & workflow-gate parity negative controls
 python tools/check_secrets.py                        # Tracked-file secret leak scanner
 python tools/check_release_version.py                # Release version alignment across VERSION, UI, Cargo, Tauri
 python tools/publish_release.py --version <ver> --dry-run  # Local pre-release gate (clean git, version alignment, secrets, trust root, pins)
