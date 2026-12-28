@@ -1088,6 +1088,16 @@ Residual: authenticated local callers holding `X-PAI-Token` can supply any valid
 - **Elevation of privilege:** No new backend permissions, routes, or workspace capabilities are introduced; `POST /api/sessions/import` retains its existing `_WORKSPACE_FREE_POLICY` and session-ID path-traversal validation.
 
 Residual: chat tags are stored in local plaintext inside the user's browser IndexedDB and `~/.pai/` session JSON files (`B1`/`B7`), and any local process holding `X-PAI-Token` can import sessions with up to 20 normalized tags. Verified by `tests/test_chat_tags.py`.
+### T145 — Sidebar multi-select bulk deletion, batch vault cleanup, and partial-failure exposure (B1 / B7)
+
+- **Spoofing:** No new identity or authentication surface is introduced; `POST /api/chat/attachments/delete` retains existing loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` enforcement on `B1`.
+- **Tampering:** Unconfirmed or malformed batch vault delete requests (`session_ids` omitted, empty, non-list, or lacking boolean `confirm: true`) are rejected fail-closed with HTTP `400` or `403` (`needs_confirmation: True`) before touching disk. Each element in `session_ids` is validated via `sanitize_session_id` and `AttachmentVault._safe_session_dir` (preserving symlink/reparse and containment checks); invalid or path-traversal IDs are isolated into `failed_session_ids` without touching paths outside `~/.pai/attachments/`. In the Desktop UI (`desktop/ui/app.js`), bulk delete requires explicit `showPaiConfirm` modal confirmation, persists bulk moves/pins/deletes via single IndexedDB `readwrite` transactions (`saveSessionsBatch`, `deleteSessions`), and escapes rendered titles/labels via `escapeHtml` and `textContent`.
+- **Repudiation:** Partial backend vault failures return `{ "success": False, "removed_sessions": N, "failed_session_ids": [...] }` instead of silently dropping errors, and the sidebar surfaces `#chat-bulk-retry-banner` (`role="alert"`) with failed session IDs and a Retry control alongside `HugurA11y.announceStatus` announcements.
+- **Information disclosure:** Bulk JSON export (`exportSelectedChatSessions`) explicitly excludes `ephemeral` temporary chats and exports only selected non-ephemeral sessions plus their referenced folder ancestors via `formatAllSessionsAsJson`; failed vault cleanup feedback displays only session IDs without exposing host filesystem paths.
+- **Denial of service:** Batch vault deletion caps `session_ids` at 500 entries per request (HTTP `400` above cap) and deduplicates repeated IDs before filesystem operations; client-side IndexedDB batch mutations execute in a single `readwrite` transaction to avoid per-item transaction storms.
+- **Elevation of privilege:** No new permissions or route expansions; `POST /api/chat/attachments/delete` stays scoped strictly to `AttachmentVault` session directories under `~/.pai/attachments/` with `B1` token enforcement.
+
+Residual: `confirm: true` on `POST /api/chat/attachments/delete` is a caller-supplied safety interlock rather than an out-of-band server-side HITL challenge, so any local caller already holding `X-PAI-Token` can still invoke batch vault deletion programmatically (`B1`/`B7`). Verified by `tests/test_sidebar_bulk_selection.py`.
 
 ## 4. Feature-Change Sync Protocol
 
