@@ -771,6 +771,10 @@ class _LazyModuleProxy:
         object.__setattr__(self, "_lock", threading.RLock())
         object.__setattr__(self, "_loader", loader or _import_research_module)
 
+    def _peek_resolved(self) -> Any:
+        mod = object.__getattribute__(self, "_resolved")
+        return None if mod is _UNRESOLVED else mod
+
     def _lazy_resolve(self) -> Any:
         mod = object.__getattribute__(self, "_resolved")
         if mod is _UNRESOLVED:
@@ -915,6 +919,10 @@ class _LazySingletonProxy:
         object.__setattr__(self, "_factory", factory)
         object.__setattr__(self, "_resolved", _UNRESOLVED)
         object.__setattr__(self, "_lock", threading.RLock())
+
+    def _peek_resolved(self) -> Any:
+        obj = object.__getattribute__(self, "_resolved")
+        return None if obj is _UNRESOLVED else obj
 
     def _lazy_resolve(self) -> Any:
         obj = object.__getattribute__(self, "_resolved")
@@ -4984,11 +4992,18 @@ _MODEL_SWITCH_SEQ = 0
 def _wake_runtime_lifecycle_waiters() -> None:
     """Wakes any threads blocked in _runtime_lifecycle_mgr.wait_for_change."""
     try:
-        wake_fn = getattr(_runtime_lifecycle_mgr, "wake_waiters", None)
+        mgr: Any
+        if isinstance(_runtime_lifecycle_mgr, _LazySingletonProxy):
+            mgr = _runtime_lifecycle_mgr._peek_resolved()
+        else:
+            mgr = _runtime_lifecycle_mgr
+        if mgr is None:
+            return
+        wake_fn = getattr(mgr, "wake_waiters", None)
         if callable(wake_fn):
             wake_fn()
             return
-        cond = getattr(_runtime_lifecycle_mgr, "_cond", None)
+        cond = getattr(mgr, "_cond", None)
         if cond is not None:
             with cond:
                 cond.notify_all()
@@ -5280,9 +5295,19 @@ def _shutdown_runtime_telemetry_resources() -> None:
             exc_info=True,
         )
     try:
-        shutdown_fn = getattr(memory_optimizer, "shutdown_default_probe_pool", None)
-        if callable(shutdown_fn):
-            shutdown_fn(wait=False)
+        mod: Any
+        if isinstance(memory_optimizer, _LazyModuleProxy):
+            mod = memory_optimizer._peek_resolved()
+            if mod is None:
+                mod = sys.modules.get("research.memory_optimizer") or sys.modules.get(
+                    "memory_optimizer"
+                )
+        else:
+            mod = memory_optimizer
+        if mod is not None:
+            shutdown_fn = getattr(mod, "shutdown_default_probe_pool", None)
+            if callable(shutdown_fn):
+                shutdown_fn(wait=False)
     except Exception:
         _log.debug(
             "_shutdown_runtime_telemetry_resources: failed to shut down probe pool",
