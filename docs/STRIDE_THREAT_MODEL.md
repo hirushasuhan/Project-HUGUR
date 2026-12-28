@@ -1028,6 +1028,16 @@ Residual: `tests/test_desktop_label_in_name_a11y.py` covers Chat, Temporary Chat
 - **Elevation of privilege:** No new backend endpoints or privilege expansions; read-only `/api/mcp/probe` and saved-server `/api/mcp/connect` remain scoped to authenticated `B1` sessions with server-side command/environment scrubbing and ToolFirewall enforcement.
 
 Residual: `confirm: true` on `/api/mcp/probe` and `/api/mcp/connect` remains a caller-supplied UI interlock for callers already holding `X-PAI-Token`, and server-supplied error strings are displayed verbatim (escaped) in the inspector. Verified by `tests/test_mcp_studio_guardrails.py`.
+### T145 — Chat archiving API traversal, unauthenticated bulk mutation, orphaned generation jobs & Archived Chats modal DOM injection (B1/B7)
+
+- **Spoofing:** `POST /api/sessions/<id>/archive`, `POST /api/sessions/archive-all`, `POST /api/sessions/unarchive-all`, and `GET /api/sessions?status=...` enforce existing `B1` loopback `Host`/`Origin` validation and per-launch `X-PAI-Token`/`X-HUGUR-Token` checks (`403` without valid token).
+- **Tampering:** `_parse_session_dag_path` and `ChatJobManager._validate_session_id` reject path-traversal sequences (`..`, `/`, `\`, `\x00`) with HTTP `400` and verify resolved `is_relative_to(base)` containment under `sessions_dir`; non-boolean `archived` fields and invalid `GET /api/sessions?status=` values are rejected with HTTP `400`; `set_session_archived` writes flat session JSON atomically via `_atomic_write_json` under `get_session_lock(clean_sid)` without modifying message content or calling attachment deletion; `#archived-chats-modal` and undo toasts render session titles/metadata exclusively via `textContent` and `escapeHtml`.
+- **Repudiation:** Archive and unarchive mutations stamp `archivedAt` (ISO-8601 UTC or `null`), surface an undoable toast in Studio UI, and gate permanent deletion from `#archived-chats-modal` behind `showPaiConfirm`.
+- **Information disclosure:** `GET /api/sessions` defaults to `status=active` so archived conversations stay hidden from default active listings unless `status=archived` or `status=all` is explicitly requested; ephemeral temporary chats remain non-persisted and non-archivable.
+- **Denial of service:** Archiving a session with an active generation job cancels matching server jobs via `ChatJobManager.cancel_session_jobs` and aborts client fetch/SSE streams via `stopChatGenerationForSession` so background workers do not continue writing to archived threads.
+- **Elevation of privilege:** Archive endpoints are registered under `_WORKSPACE_FREE_POLICY` in `BRIDGE_API_WORKSPACE_POLICIES` / `BRIDGE_API_WORKSPACE_PREFIX_POLICIES` and operate strictly on session metadata JSON inside `sessions_dir` without touching workspace files or tool capabilities.
+
+Residual: archived conversations remain plaintext JSON in WebView `IndexedDB` (`hugur_chat_db`) and `~/.pai/sessions` scoped to the active OS user profile, and any local process holding `X-PAI-Token` can archive or unarchive sessions (`B1`/`B7`). Verified by `tests/test_chat_archiving.py`.
 
 ## 4. Feature-Change Sync Protocol
 
