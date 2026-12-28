@@ -1381,6 +1381,9 @@ class TestRuntimeTelemetryVisibilityJS(unittest.TestCase):
             self.skipTest("node is not installed in this environment")
 
         app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        sse_stream_js = (REPO_ROOT / "desktop" / "ui" / "sse_stream.js").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("function bindRuntimeTelemetryVisibility()", app_js)
         self.assertIn("registerVisibilityListener(", app_js)
 
@@ -1461,6 +1464,8 @@ const fetch = (url, opts) => {{
     }});
   }});
 }};
+
+{sse_stream_js}
 
 {runtime_stream_src}
 

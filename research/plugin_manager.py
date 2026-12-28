@@ -810,11 +810,6 @@ class PluginBundleManager:
 
         return tuple(parts), tuple(tracked)
 
-    def _compute_bundle_dir_fingerprint(self, sub: Path) -> Optional[Tuple[Any, ...]]:
-        """Computes a lightweight lstat fingerprint across a bundle directory, manifest, SKILL.md, and Level-3 folders."""
-        res = self._compute_bundle_dir_fingerprint_and_stats(sub)
-        return res[0] if res is not None else None
-
     def _get_or_hydrate_bundle(
         self,
         sub: Path,

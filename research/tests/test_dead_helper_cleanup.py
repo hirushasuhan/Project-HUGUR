@@ -20,7 +20,11 @@ for _p in (str(RESEARCH_DIR), str(REPO_ROOT), str(TOOLS_DIR)):
         sys.path.insert(0, _p)
 
 import ci_gate_runner  # noqa: E402
+import local_rag  # noqa: E402
+import local_sidecars  # noqa: E402
 import mcp_apps_host  # noqa: E402
+import model_hub  # noqa: E402
+import plugin_manager  # noqa: E402
 import safe_code_runner  # noqa: E402
 import terminal_executor  # noqa: E402
 
@@ -36,6 +40,10 @@ REMOVED_PRIVATE_HELPERS: Tuple[str, ...] = (
     "updateActiveSlashItem",
     "updateActiveMentionItem",
     "saveTurnToActiveSession",
+    "_unpack_vector",
+    "_extract_max_nvidia_vram_mb",
+    "_get_default_target_dir",
+    "_compute_bundle_dir_fingerprint",
 )
 
 _SCANNED_SUFFIXES = frozenset(
@@ -205,6 +213,16 @@ class TestDeadHelperRemovalAndNegativeControls(unittest.TestCase):
         self.assertFalse(hasattr(bridge_server, "_resolve_registered_project_dir"))
         self.assertFalse(hasattr(ci_gate_runner, "_run_suite_in_research_dir"))
         self.assertFalse(hasattr(terminal_executor, "_normalize_exe_stem"))
+        self.assertFalse(hasattr(local_rag, "_unpack_vector"))
+        self.assertFalse(hasattr(local_sidecars, "_extract_max_nvidia_vram_mb"))
+        self.assertFalse(
+            hasattr(model_hub.HubDownloadManager, "_get_default_target_dir")
+        )
+        self.assertFalse(
+            hasattr(
+                plugin_manager.PluginBundleManager, "_compute_bundle_dir_fingerprint"
+            )
+        )
 
     def test_mcp_apps_host_has_single_allowed_loopback_hosts_definition(self) -> None:
         src = (RESEARCH_DIR / "mcp_apps_host.py").read_text(encoding="utf-8")

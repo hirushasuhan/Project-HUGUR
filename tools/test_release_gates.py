@@ -4,7 +4,7 @@ Unit and negative-control tests for release gating, version alignment,
 archive smoke tests, and local preflight checks.
 
 Covers:
-  - tools/check_release_version.py (4 canonical files + opt-in core/Cargo.toml)
+  - tools/check_release_version.py (5 canonical files + opt-in core/Cargo.toml)
   - tools/package_release.py (version mismatch rejection + post-packaging smoke test)
   - tools/publish_release.py (fail-closed dirty tree, version mismatch, secret scan)
   - .github/workflows/windows-ci.yml (workflow_call + preserved triggers/jobs)
@@ -14,11 +14,14 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from pathlib import Path
@@ -47,7 +50,8 @@ def _create_mock_repo(
     ui_dir.mkdir(parents=True, exist_ok=True)
     (ui_dir / "VERSION").write_text(f"{version}\n", encoding="utf-8")
     (ui_dir / "index.html").write_text(
-        "<html><body>HUGUR Studio</body></html>\n", encoding="utf-8"
+        f'<html><body><strong id="update-status-title">HUGUR Studio is Up to Date (v{version})</strong></body></html>\n',
+        encoding="utf-8",
     )
 
     tauri_dir = root / "desktop" / "src-tauri"
@@ -79,8 +83,6 @@ def _create_mock_repo(
     (core_bin_dir / "pai-core.exe").write_bytes(b"MZ-DUMMY-PAI-CORE-BIN")
 
     # Shared artifact manifest & fail-closed required desktop/research assets
-    import shutil
-
     (root / "packaging").mkdir(parents=True, exist_ok=True)
     shutil.copy2(
         REPO_ROOT / "packaging" / "release_artifacts.json",
@@ -95,7 +97,9 @@ def _create_mock_repo(
     (bin_dir / "pai_folder_picker.exe").write_bytes(b"MZ-folder-picker")
     (bin_dir / "pai_ui_agent.exe").write_bytes(b"MZ-ui-agent")
     for fname in (
+        "attachment_vault.py",
         "bridge_server.py",
+        "attachment_vault.py",
         "apply_pending_update.py",
         "desktop_launcher.py",
         "launch_desktop.bat",
@@ -113,6 +117,12 @@ def _create_mock_repo(
     (ui_dir / "assets" / "openui" / "openui-styles.css").write_text(
         ".openui{}", encoding="utf-8"
     )
+    vendor_dir = ui_dir / "assets" / "vendor"
+    vendor_dir.mkdir(parents=True, exist_ok=True)
+    (vendor_dir / "hljs.min.js").write_text("window.hljs={};", encoding="utf-8")
+    (vendor_dir / "katex.min.js").write_text("window.katex={};", encoding="utf-8")
+    (vendor_dir / "katex.min.css").write_text(".katex{}", encoding="utf-8")
+    (vendor_dir / "mermaid.min.js").write_text("window.mermaid={};", encoding="utf-8")
 
     research_dir = root / "research"
     research_dir.mkdir(parents=True, exist_ok=True)
@@ -122,7 +132,9 @@ def _create_mock_repo(
         (root / "packaging" / "release_artifacts.json").read_text(encoding="utf-8")
     )
     for fname in manifest["research_data_files"]:
-        (research_dir / fname).write_text(json.dumps({"file": fname}), encoding="utf-8")
+        target = research_dir / fname
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps({"file": fname}), encoding="utf-8")
     shutil.copy2(REPO_ROOT / "research" / "trust.json", research_dir / "trust.json")
     (root / "docs").mkdir(parents=True, exist_ok=True)
     shutil.copy2(
@@ -130,7 +142,50 @@ def _create_mock_repo(
     )
 
 
-def _init_clean_git_repo(root: Path) -> None:
+def _write_mock_pins(root: Path, core_tree: str, research_tree: str) -> None:
+    """Write consistent pin fixtures for tools/check_pins.py inside a mock repository."""
+    bin_path = root / "core" / "target" / "release" / "pai-core.exe"
+    if bin_path.is_file():
+        binary_sha256 = hashlib.sha256(bin_path.read_bytes()).hexdigest()
+    else:
+        binary_sha256 = hashlib.sha256(b"MZ-DUMMY-PAI-CORE-BIN").hexdigest()
+
+    (root / "packaging").mkdir(parents=True, exist_ok=True)
+    (root / "packaging" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "packaging" / "build_payload.py").write_text(
+        "import hashlib\n"
+        "from pathlib import Path\n\n"
+        f'EXPECTED_CORE_TREE = "{core_tree}"\n'
+        f'EXPECTED_RESEARCH_TREE = "{research_tree}"\n'
+        f'EXPECTED_BINARY_SHA256 = "{binary_sha256}"\n\n'
+        "def sha256_file(path: Path) -> str:\n"
+        "    return hashlib.sha256(Path(path).read_bytes()).hexdigest()\n",
+        encoding="utf-8",
+    )
+
+    (root / "tools").mkdir(parents=True, exist_ok=True)
+    (root / "tools" / "__init__.py").write_text("", encoding="utf-8")
+    (root / "tools" / "check_n_plus_1.py").write_text(
+        f'PINNED_CORE_TREE = "{core_tree}"\n'
+        f'PINNED_RESEARCH_TREE = "{research_tree}"\n'
+        f'PINNED_BINARY_SHA256 = "{binary_sha256}"\n',
+        encoding="utf-8",
+    )
+    shutil.copy2(
+        REPO_ROOT / "tools" / "check_pins.py", root / "tools" / "check_pins.py"
+    )
+
+    (root / "docs").mkdir(parents=True, exist_ok=True)
+    (root / "docs" / "FREEZE_CHECKLIST.md").write_text(
+        "# Mock Freeze Checklist\n\n"
+        f"- `core/` tree ID: `{core_tree}`\n"
+        f"- `research/` tree ID: `{research_tree}`\n"
+        f"- `pai-core.exe` SHA-256: `{binary_sha256}`\n",
+        encoding="utf-8",
+    )
+
+
+def _init_clean_git_repo(root: Path, *, with_pins: bool = True) -> None:
     subprocess.run(["git", "init"], cwd=str(root), check=True, capture_output=True)
     subprocess.run(
         ["git", "config", "user.email", "test@example.com"],
@@ -151,6 +206,31 @@ def _init_clean_git_repo(root: Path) -> None:
         check=True,
         capture_output=True,
     )
+    if with_pins:
+        core_tree = subprocess.run(
+            ["git", "rev-parse", "HEAD:core"],
+            cwd=str(root),
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        research_tree = subprocess.run(
+            ["git", "rev-parse", "HEAD:research"],
+            cwd=str(root),
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        _write_mock_pins(root, core_tree, research_tree)
+        subprocess.run(
+            ["git", "add", "."], cwd=str(root), check=True, capture_output=True
+        )
+        subprocess.run(
+            ["git", "commit", "-m", "add mock release pins"],
+            cwd=str(root),
+            check=True,
+            capture_output=True,
+        )
 
 
 class TestReleaseVersionCheck(unittest.TestCase):
@@ -162,6 +242,7 @@ class TestReleaseVersionCheck(unittest.TestCase):
             {
                 "VERSION",
                 "desktop/ui/VERSION",
+                "desktop/ui/index.html",
                 "desktop/src-tauri/Cargo.toml",
                 "desktop/src-tauri/tauri.conf.json",
             },
@@ -198,6 +279,91 @@ class TestReleaseVersionCheck(unittest.TestCase):
                 ["--version", "v1.5.4-beta.1", "--repo-root", str(root)]
             )
             self.assertEqual(rc, 1)
+
+    def test_negative_control_ui_html_stale_version_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.9")
+            (root / "desktop" / "ui" / "index.html").write_text(
+                '<html><body><strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.4-beta.8)</strong></body></html>\n',
+                encoding="utf-8",
+            )
+
+            passed, _, _, errors = verify_release_versions(
+                "1.5.4-beta.9", repo_root=root
+            )
+            self.assertFalse(passed)
+            self.assertTrue(any("desktop/ui/index.html" in e for e in errors))
+
+            rc = check_version_main(
+                ["--version", "1.5.4-beta.9", "--repo-root", str(root)]
+            )
+            self.assertEqual(rc, 1)
+
+    def test_negative_control_ui_html_missing_title_element_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.9")
+            (root / "desktop" / "ui" / "index.html").write_text(
+                "<html><body>HUGUR Studio</body></html>\n", encoding="utf-8"
+            )
+
+            passed, _, _, errors = verify_release_versions(
+                "1.5.4-beta.9", repo_root=root
+            )
+            self.assertFalse(passed)
+            self.assertTrue(any("desktop/ui/index.html" in e for e in errors))
+
+            rc = check_version_main(
+                ["--version", "1.5.4-beta.9", "--repo-root", str(root)]
+            )
+            self.assertEqual(rc, 1)
+
+    def test_negative_control_ui_html_missing_file_and_unparseable_text_fail(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.9")
+            index_html = root / "desktop" / "ui" / "index.html"
+
+            # Unparseable text inside #update-status-title
+            index_html.write_text(
+                '<html><body><strong id="update-status-title">HUGUR Studio is Up to Date</strong></body></html>\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_version_main(
+                    ["--version", "1.5.4-beta.9", "--repo-root", str(root)]
+                ),
+                1,
+            )
+
+            # Missing desktop/ui/index.html file
+            index_html.unlink()
+            self.assertEqual(
+                check_version_main(
+                    ["--version", "1.5.4-beta.9", "--repo-root", str(root)]
+                ),
+                1,
+            )
+
+    def test_ui_html_accepts_optional_v_prefix_and_prerelease(self) -> None:
+        for label in ("V1.5.4-beta.9", "1.5.4-beta.9"):
+            with self.subTest(label=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _create_mock_repo(root, version="1.5.4-beta.9")
+                    (root / "desktop" / "ui" / "index.html").write_text(
+                        f'<html><body><strong id="update-status-title">HUGUR Studio is Up to Date ({label})</strong></body></html>\n',
+                        encoding="utf-8",
+                    )
+
+                    passed, _, versions, errors = verify_release_versions(
+                        "1.5.4-beta.9", repo_root=root
+                    )
+                    self.assertTrue(passed, f"Unexpected errors: {errors}")
+                    self.assertEqual(versions["desktop/ui/index.html"], "1.5.4-beta.9")
 
 
 def _fake_build_launcher(out_path: Path, *args: object, **kwargs: object) -> Path:
@@ -359,8 +525,8 @@ class TestPackageReleaseGates(unittest.TestCase):
 
 
 class TestPublishReleasePreflight(unittest.TestCase):
-    def _run_publish_dry_run(
-        self, root: Path, version: str
+    def _run_publish(
+        self, root: Path, version: str, *extra_args: str
     ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [
@@ -368,19 +534,50 @@ class TestPublishReleasePreflight(unittest.TestCase):
                 str(TOOLS_DIR / "publish_release.py"),
                 "--version",
                 version,
-                "--dry-run",
                 "--repo-root",
                 str(root),
+                *extra_args,
             ],
             capture_output=True,
             check=False,
             text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+
+    def _run_publish_dry_run(
+        self, root: Path, version: str
+    ) -> subprocess.CompletedProcess[str]:
+        return self._run_publish(root, version, "--dry-run")
+
+    def _commit_all(self, root: Path, message: str) -> None:
+        subprocess.run(
+            ["git", "add", "-A"], cwd=str(root), check=True, capture_output=True
+        )
+        subprocess.run(
+            ["git", "commit", "-m", message],
+            cwd=str(root),
+            check=True,
+            capture_output=True,
         )
 
     def test_dry_run_passes_on_clean_aligned_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+            self.assertIn("trust root, pins", res.stdout)
+
+    def test_dry_run_passes_without_local_pai_core_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            (root / "core" / "target" / "release" / "pai-core.exe").unlink()
             _init_clean_git_repo(root)
 
             res = self._run_publish_dry_run(root, "1.5.4-beta.1")
@@ -424,6 +621,188 @@ class TestPublishReleasePreflight(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("secret scan", res.stderr.lower())
 
+    def test_negative_control_trust_root_mismatch_fails_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            (root / "docs" / "CONSTITUTION.md").write_text(
+                "# Tampered Constitution\n", encoding="utf-8"
+            )
+            self._commit_all(root, "tamper constitution")
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("trust-root check", res.stderr.lower())
+
+    def test_negative_control_pin_drift_fails_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            (root / "core" / "drift.rs").write_text("// drifted\n", encoding="utf-8")
+            self._commit_all(root, "drift core tree")
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("pin audit", res.stderr.lower())
+
+    def test_negative_control_missing_check_pins_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            (root / "tools" / "check_pins.py").unlink()
+            self._commit_all(root, "remove check_pins")
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("pin audit script not found", res.stderr.lower())
+
+    def test_tag_persists_multiline_markdown_notes_including_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            notes = "### Highlights\n\n- Hardened preflight\n- Preserved tag notes"
+
+            res = self._run_publish(
+                root,
+                "1.5.4-beta.1",
+                "--title",
+                "HUGUR Studio v1.5.4-beta.1 Custom",
+                "--notes",
+                notes,
+            )
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+
+            tag_body = subprocess.run(
+                ["git", "tag", "-l", "--format=%(contents)", "v1.5.4-beta.1"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout
+            self.assertIn("HUGUR Studio v1.5.4-beta.1 Custom", tag_body)
+            self.assertIn("### Highlights", tag_body)
+            self.assertIn("- Hardened preflight", tag_body)
+            self.assertIn("- Preserved tag notes", tag_body)
+
+    def test_tag_persists_notes_from_markdown_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "repo"
+            root.mkdir()
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+
+            notes_file = tmp_path / "release_notes.md"
+            notes_file.write_text(
+                "## File Release Notes\n\n- Loaded from markdown file\n",
+                encoding="utf-8",
+            )
+
+            res = self._run_publish(root, "1.5.4-beta.1", "--notes", str(notes_file))
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+
+            tag_body = subprocess.run(
+                ["git", "tag", "-l", "--format=%(contents)", "v1.5.4-beta.1"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout
+            self.assertIn("HUGUR Studio v1.5.4-beta.1 (Beta)", tag_body)
+            self.assertIn("## File Release Notes", tag_body)
+            self.assertIn("- Loaded from markdown file", tag_body)
+
+    def test_whitespace_only_notes_falls_back_to_default_notes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+
+            res = self._run_publish(root, "1.5.4-beta.1", "--notes", "   \n\t  ")
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+
+            tag_body = subprocess.run(
+                ["git", "tag", "-l", "--format=%(contents)", "v1.5.4-beta.1"],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+            ).stdout
+            self.assertIn("### HUGUR AI Beta Release v1.5.4-beta.1", tag_body)
+            self.assertIn(
+                "ADR-005 compliant cryptographic release manifests.", tag_body
+            )
+
+    def test_push_succeeds_against_local_bare_remote(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            remote = tmp_path / "origin.git"
+            subprocess.run(
+                ["git", "init", "--bare", str(remote)],
+                check=True,
+                capture_output=True,
+            )
+
+            root = tmp_path / "repo"
+            root.mkdir()
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            subprocess.run(
+                ["git", "remote", "add", "origin", str(remote)],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+            )
+
+            res = self._run_publish(root, "1.5.4-beta.1", "--push")
+            self.assertEqual(
+                res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+            )
+
+            remote_tags = subprocess.run(
+                ["git", "tag", "-l", "v1.5.4-beta.1"],
+                cwd=str(remote),
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+            self.assertIn("v1.5.4-beta.1", remote_tags)
+
+    def test_negative_control_failed_push_exits_nonzero_with_stderr_guidance(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "repo"
+            root.mkdir()
+            _create_mock_repo(root, version="1.5.4-beta.1")
+            _init_clean_git_repo(root)
+            missing_remote = tmp_path / "nonexistent-origin.git"
+            subprocess.run(
+                ["git", "remote", "add", "origin", str(missing_remote)],
+                cwd=str(root),
+                check=True,
+                capture_output=True,
+            )
+
+            res = self._run_publish(root, "1.5.4-beta.1", "--push")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("error pushing tag", res.stderr.lower())
+            self.assertIn("git push origin v1.5.4-beta.1", res.stderr)
+
 
 class TestWorkflowContracts(unittest.TestCase):
     def test_windows_ci_has_workflow_call_and_preserves_existing_jobs(self) -> None:
@@ -444,6 +823,12 @@ class TestWorkflowContracts(unittest.TestCase):
         )
         # Workflow-level permissions must be contents: read
         self.assertRegex(text, r"(?m)^permissions:\n  contents: read$")
+        # Workflow-level concurrency must serialize runs without cancelling in-flight publishes
+        header_block = text.split("\njobs:\n", 1)[0]
+        self.assertRegex(
+            header_block,
+            r"(?m)^concurrency:\n  group: .+\n  cancel-in-progress: false$",
+        )
         # Top-level jobs must be build-desktop, verify, build-and-release
         jobs_block = text.split("\njobs:\n", 1)[1]
         job_names = re.findall(r"(?m)^  ([a-z0-9-]+):$", jobs_block)
@@ -484,6 +869,103 @@ class TestWorkflowContracts(unittest.TestCase):
             'python -m unittest discover -s desktop/scripts -p "test_*.py" -v',
             verify_section,
         )
+        self.assertIn("VALID_CHANNELS = {'stable', 'beta'}", release_section)
+        self.assertIn("cannot be published on the 'stable' channel", release_section)
+
+    def test_release_workflow_determine_version_and_channel_behavior(self) -> None:
+        text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(
+            r"- name: Determine Version & Channel\n.*?run: \|\n(.*?)\n\n      - name: ",
+            text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(
+            match, "Could not locate Determine Version & Channel script in release.yml"
+        )
+        assert match is not None
+        script = textwrap.dedent(match.group(1))
+
+        def _run_step(env_overrides: dict[str, str]) -> tuple[int, str, dict[str, str]]:
+            with tempfile.TemporaryDirectory() as tmp:
+                gh_out = Path(tmp) / "github_output.txt"
+                env = {"GITHUB_OUTPUT": str(gh_out), **env_overrides}
+                proc = subprocess.run(
+                    [sys.executable, "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                outputs: dict[str, str] = {}
+                if gh_out.is_file():
+                    for line in gh_out.read_text(encoding="utf-8").splitlines():
+                        if "=" in line and "<<" not in line:
+                            k, v = line.split("=", 1)
+                            outputs[k] = v
+                return proc.returncode, proc.stdout + proc.stderr, outputs
+
+        # Negative control: manual dispatch of prerelease on stable channel must fail closed
+        rc, out, _ = _run_step(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "INPUT_VERSION": "1.5.4-beta.9",
+                "INPUT_CHANNEL": "stable",
+            }
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("stable", out.lower())
+
+        # Negative control: invalid channel must fail closed
+        rc, out, _ = _run_step(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "INPUT_VERSION": "1.5.2",
+                "INPUT_CHANNEL": "nightly",
+            }
+        )
+        self.assertNotEqual(rc, 0)
+        self.assertIn("invalid release channel", out.lower())
+
+        # Positive controls: valid beta prerelease, valid stable release, and tag pushes
+        rc, out, outputs = _run_step(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "INPUT_VERSION": "1.5.4-beta.9",
+                "INPUT_CHANNEL": "beta",
+            }
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(outputs.get("VERSION"), "1.5.4-beta.9")
+        self.assertEqual(outputs.get("CHANNEL"), "beta")
+        self.assertEqual(outputs.get("IS_PRERELEASE"), "true")
+
+        rc, out, outputs = _run_step(
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "INPUT_VERSION": "1.5.2",
+                "INPUT_CHANNEL": "stable",
+            }
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(outputs.get("VERSION"), "1.5.2")
+        self.assertEqual(outputs.get("CHANNEL"), "stable")
+        self.assertEqual(outputs.get("IS_PRERELEASE"), "false")
+
+        rc, out, outputs = _run_step(
+            {"EVENT_NAME": "push", "REF_NAME": "v1.5.4-beta.9"}
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(outputs.get("VERSION"), "1.5.4-beta.9")
+        self.assertEqual(outputs.get("CHANNEL"), "beta")
+        self.assertEqual(outputs.get("IS_PRERELEASE"), "true")
+
+        rc, out, outputs = _run_step({"EVENT_NAME": "push", "REF_NAME": "v1.5.2"})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(outputs.get("VERSION"), "1.5.2")
+        self.assertEqual(outputs.get("CHANNEL"), "stable")
+        self.assertEqual(outputs.get("IS_PRERELEASE"), "false")
 
 
 if __name__ == "__main__":

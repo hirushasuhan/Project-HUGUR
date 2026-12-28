@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ == "research":
-    from research import ingest, net_guard
+    from research import cloud_ai, ingest, net_guard
     from research.capabilities import (
         Grant,
         PermissionDenied,
@@ -35,6 +35,7 @@ if __package__ == "research":
     )
     from research.subprocess_win32 import no_window_kwargs
 else:
+    import cloud_ai
     import ingest
     import net_guard
     from capabilities import (
@@ -474,12 +475,71 @@ def _is_loopback_http_url(url: str) -> bool:
     try:
         parts = urllib.parse.urlsplit(url)
         host = (parts.hostname or "").strip().lower()
-        if host == "localhost":
+        if not host:
+            return False
+        if host.rstrip(".") == "localhost":
             return True
         ip = ipaddress.ip_address(host)
-        return ip.is_loopback
+        return net_guard._is_loopback_ip(ip)
     except Exception:
         return False
+
+
+def _extract_loopback_http_port(url: str) -> Optional[int]:
+    """Return canonical port for a loopback HTTP(S) URL, or None if non-loopback."""
+    clean = (url or "").strip()
+    if not clean or not _is_loopback_http_url(clean):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(clean)
+        port = parts.port
+    except ValueError as exc:
+        raise net_guard.UrlRejected(f"Invalid loopback port: {exc}") from exc
+    if port is not None:
+        return int(port)
+    scheme = (parts.scheme or "").lower()
+    if scheme == "https":
+        return 443
+    if scheme == "http":
+        return 80
+    return None
+
+
+def validate_mcp_loopback_port(url: str) -> None:
+    """Reject loopback MCP URLs targeting privileged (<1024), invalid, or HUGUR bridge ports."""
+    loopback_port = _extract_loopback_http_port(url)
+    if loopback_port is not None:
+        forbidden, reason = cloud_ai.is_forbidden_loopback_port(loopback_port)
+        if forbidden:
+            raise net_guard.UrlRejected(reason)
+
+
+def validate_mcp_http_url(
+    url: str,
+    *,
+    allow_private: bool = False,
+    allow_loopback: bool = False,
+    allowed_loopback_ports: Optional[Sequence[int]] = None,
+) -> Tuple[urllib.parse.SplitResult, List[str]]:
+    """Validate an MCP HTTP(S) endpoint URL and enforce forbidden loopback port policy."""
+    clean = (url or "").strip()
+    validate_mcp_loopback_port(clean)
+    parts, validated_ips = net_guard.validate_url(
+        clean,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        allowed_loopback_ports=allowed_loopback_ports,
+    )
+    if any(net_guard._is_loopback_ip(ipaddress.ip_address(ip)) for ip in validated_ips):
+        resolved_port = (
+            parts.port
+            if parts.port is not None
+            else (443 if parts.scheme.lower() == "https" else 80)
+        )
+        forbidden, reason = cloud_ai.is_forbidden_loopback_port(resolved_port)
+        if forbidden:
+            raise net_guard.UrlRejected(reason)
+    return parts, validated_ips
 
 
 class MCPTransport:
@@ -911,9 +971,13 @@ class StreamableHttpMCPTransport(MCPTransport):
             )
 
         try:
-            net_guard.validate_url(
+            validate_mcp_http_url(
                 clean_url, allow_private=bool(allow_loopback and is_loopback)
             )
+        except net_guard.UrlRejected as exc:
+            raise net_guard.UrlRejected(
+                f"Rejected MCP HTTP endpoint URL: {exc}"
+            ) from exc
         except Exception as exc:
             raise ValueError(f"Rejected MCP HTTP endpoint URL: {exc}") from exc
 
@@ -946,6 +1010,7 @@ class StreamableHttpMCPTransport(MCPTransport):
         self.offline_check_fn = offline_check_fn
         self._headers = {str(k): str(v) for k, v in (headers or {}).items()}
         self._session_id: Optional[str] = None
+        self._session_epoch = 0
         self._req_id = 0
         self._lock = threading.Lock()
 
@@ -983,73 +1048,78 @@ class StreamableHttpMCPTransport(MCPTransport):
                 "Offline air-gap active: blocking outbound MCP HTTP call."
             )
         allow_private = bool(self.allow_loopback and self.is_loopback)
-        net_guard.validate_url(self.url, allow_private=allow_private)
+        validate_mcp_http_url(self.url, allow_private=allow_private)
 
         with self._lock:
             self._req_id += 1
             cur_id = self._req_id
-            payload: Dict[str, Any] = {
-                "jsonrpc": "2.0",
-                "id": cur_id,
-                "method": method,
-            }
-            if params is not None:
-                payload["params"] = params
-            body_bytes = json.dumps(payload).encode("utf-8")
+            session_id = self._session_id
+            session_epoch = self._session_epoch
 
-            req_headers = {
-                "Content-Type": "application/json",
-                "Accept": "application/json, text/event-stream",
-                **self._headers,
-            }
-            if self._session_id:
-                req_headers["Mcp-Session-Id"] = self._session_id
+        payload: Dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": cur_id,
+            "method": method,
+        }
+        if params is not None:
+            payload["params"] = params
+        body_bytes = json.dumps(payload).encode("utf-8")
 
-            req = urllib.request.Request(
-                self.url, data=body_bytes, headers=req_headers, method="POST"
-            )
-            opener = net_guard.build_safe_opener(
-                allow_private=allow_private,
-                allow_cross_origin=not allow_private,
-            )
-            try:
-                with opener.open(req, timeout=self.timeout_sec) as resp:
-                    sid = resp.headers.get("Mcp-Session-Id")
-                    if sid:
-                        self._session_id = sid
-                    ctype = (resp.headers.get("Content-Type") or "").lower()
-                    raw_text = resp.read(2 * 1024 * 1024).decode(
-                        "utf-8", errors="replace"
-                    )
-            except net_guard.UrlRejected:
-                raise
-            except urllib.error.HTTPError as exc:
-                raise RuntimeError(f"MCP HTTP {exc.code} during '{method}'") from exc
-            except Exception as exc:
-                raise ConnectionError(
-                    f"MCP HTTP transport error during '{method}': {exc}"
-                ) from exc
+        req_headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **self._headers,
+        }
+        if session_id:
+            req_headers["Mcp-Session-Id"] = session_id
 
-            if (
-                "text/event-stream" in ctype
-                or raw_text.lstrip().startswith("event:")
-                or raw_text.lstrip().startswith("data:")
-            ):
-                resp_obj = self._parse_sse_jsonrpc(raw_text, cur_id)
-            else:
-                resp_obj = json.loads(raw_text.strip()) if raw_text.strip() else {}
+        req = urllib.request.Request(
+            self.url, data=body_bytes, headers=req_headers, method="POST"
+        )
+        opener = net_guard.build_safe_opener(
+            allow_private=allow_private,
+            allow_cross_origin=not allow_private,
+            validator=validate_mcp_http_url,
+        )
+        try:
+            with opener.open(req, timeout=self.timeout_sec) as resp:
+                sid = resp.headers.get("Mcp-Session-Id")
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                raw_text = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+        except net_guard.UrlRejected:
+            raise
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"MCP HTTP {exc.code} during '{method}'") from exc
+        except Exception as exc:
+            raise ConnectionError(
+                f"MCP HTTP transport error during '{method}': {exc}"
+            ) from exc
 
-            if "error" in resp_obj and resp_obj["error"] is not None:
-                err = resp_obj["error"]
-                if isinstance(err, dict):
-                    raise RuntimeError(
-                        f"MCP error {err.get('code')}: {err.get('message')}"
-                    )
-                raise RuntimeError(f"MCP error: {err}")
-            return resp_obj.get("result", {})
+        if sid:
+            with self._lock:
+                if self._session_epoch == session_epoch:
+                    self._session_id = sid
+
+        if (
+            "text/event-stream" in ctype
+            or raw_text.lstrip().startswith("event:")
+            or raw_text.lstrip().startswith("data:")
+        ):
+            resp_obj = self._parse_sse_jsonrpc(raw_text, cur_id)
+        else:
+            resp_obj = json.loads(raw_text.strip()) if raw_text.strip() else {}
+
+        if "error" in resp_obj and resp_obj["error"] is not None:
+            err = resp_obj["error"]
+            if isinstance(err, dict):
+                raise RuntimeError(f"MCP error {err.get('code')}: {err.get('message')}")
+            raise RuntimeError(f"MCP error: {err}")
+        return resp_obj.get("result", {})
 
     def close(self) -> None:
-        self._session_id = None
+        with self._lock:
+            self._session_id = None
+            self._session_epoch += 1
 
 
 class MCPClient:

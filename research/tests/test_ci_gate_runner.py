@@ -152,7 +152,7 @@ class TestCIGateRunnerValidation(unittest.TestCase):
 
     def test_win32_allows_linux_integration_platform_skips(self):
         res = _make_result(
-            tests_run=1096,
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["win32"] + 100,
             skipped=[
                 (
                     "test_sandbox_linux.TestLinuxSandboxUnit",
@@ -185,7 +185,7 @@ class TestCIGateRunnerValidation(unittest.TestCase):
     def test_full_suite_allows_optional_playwright_skips_on_linux_and_win32(self):
         for plat in ("linux", "win32"):
             res = _make_result(
-                tests_run=1096,
+                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"][plat] + 100,
                 skipped=[
                     (
                         "test_desktop_accessibility.TestDesktopAccessibility.test_browser_keyboard_model_select_sessions_and_file_tree",
@@ -288,7 +288,10 @@ class TestCIGateRunnerModes(unittest.TestCase):
         self.assertEqual(rc, 0)
 
     def test_sandbox_suite_rejects_skip_with_nonzero_exit(self):
-        fake_res = _make_result(tests_run=10, skipped=[("test_x", "skipped on host")])
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["win32"] + 5,
+            skipped=[("test_x", "skipped on host")],
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader,
@@ -304,7 +307,8 @@ class TestCIGateRunnerModes(unittest.TestCase):
 
     def test_full_suite_rejects_unauthorized_skip_with_nonzero_exit(self):
         fake_res = _make_result(
-            tests_run=950, skipped=[("test_x", "unexpected reason")]
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"] + 50,
+            skipped=[("test_x", "unexpected reason")],
         )
         with (
             mock.patch.object(
@@ -320,7 +324,7 @@ class TestCIGateRunnerModes(unittest.TestCase):
     def test_full_suite_allows_playwright_unavailable_skip(self):
         for platform in ("win32", "linux"):
             fake_res = _make_result(
-                tests_run=950,
+                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"][platform] + 50,
                 skipped=[
                     ("test_browser", "playwright is not installed in this environment"),
                     ("test_chromium", "Chromium unavailable for Playwright"),
@@ -373,7 +377,8 @@ class TestCIGateRunnerModes(unittest.TestCase):
         def fake_run(_self, _suite):
             seen_flags.append(os.environ.get("PAI_USE_RUST_CORE"))
             return _make_result(
-                tests_run=80,
+                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"]
+                + 10,
                 skipped=[("test_junction", "Directory junctions are Windows-specific")],
             )
 
@@ -400,7 +405,9 @@ class TestCIGateRunnerModes(unittest.TestCase):
 
         def mutating_run(_self, _suite):
             pai_core_bridge.PAI_USE_RUST_CORE = False
-            return _make_result(tests_run=950)
+            return _make_result(
+                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"] + 50
+            )
 
         stderr_buf = io.StringIO()
         with pai_core_bridge.scoped_bridge_flags(
@@ -431,7 +438,9 @@ class TestCIGateRunnerModes(unittest.TestCase):
         def mutating_run(_self, _suite):
             if os.environ.get("PAI_USE_RUST_CORE") == "1":
                 pai_core_bridge.PAI_USE_RUST_CORE = False
-            return _make_result(tests_run=80)
+            return _make_result(
+                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"] + 10
+            )
 
         stderr_buf = io.StringIO()
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
@@ -528,11 +537,14 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
             self.assertEqual(discovered, [pw_file, helper_file])
 
     def test_browser_suite_sets_require_env_and_enforces_zero_skips_and_floor(self):
+        browser_floor = ci_gate_runner.DEFAULT_MIN_TESTS["browser-suite"]["linux"]
+        passing_count = browser_floor + 5
+        sub_floor_count = browser_floor - 1
         seen_env: list[str | None] = []
 
         def fake_run(_self, _suite):
             seen_env.append(os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS"))
-            return _make_result(tests_run=32)
+            return _make_result(tests_run=passing_count)
 
         with (
             mock.patch.object(
@@ -553,7 +565,7 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(seen_env, ["1"])
 
-        # Sub-floor (< 27) fails closed.
+        # Sub-floor (< browser_floor) fails closed.
         with (
             mock.patch.object(
                 ci_gate_runner,
@@ -568,7 +580,7 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
             mock.patch.object(
                 unittest.TextTestRunner,
                 "run",
-                return_value=_make_result(tests_run=26),
+                return_value=_make_result(tests_run=sub_floor_count),
             ),
         ):
             rc_floor = ci_gate_runner.main(
@@ -592,7 +604,7 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
                 unittest.TextTestRunner,
                 "run",
                 return_value=_make_result(
-                    tests_run=32,
+                    tests_run=passing_count,
                     skipped=[
                         (
                             "test_browser",
@@ -688,6 +700,353 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
                     ),
                     f"Launch skip reason {launch_reason!r} not allowlisted on {plat}",
                 )
+
+
+class TestCIGateRunnerFloorDrift(unittest.TestCase):
+    def test_default_min_tests_tracks_discovered_suite_counts(self):
+        ci_gate_runner.ensure_research_paths()
+        orig_cwd = os.getcwd()
+        orig_modules = dict(sys.modules)
+        loader = unittest.TestLoader()
+        try:
+            os.chdir(str(ci_gate_runner.RESEARCH_DIR))
+            full_count = loader.discover("tests").countTestCases()
+            differential_count = unittest.TestSuite(
+                [
+                    loader.loadTestsFromName(mod)
+                    for mod in ci_gate_runner.DIFFERENTIAL_MODULES
+                ]
+            ).countTestCases()
+            sandbox_counts = {
+                "win32": loader.loadTestsFromName(
+                    "tests.test_sandbox_win32"
+                ).countTestCases(),
+                "linux": loader.loadTestsFromName(
+                    "tests.test_sandbox_linux"
+                ).countTestCases(),
+            }
+
+            os.chdir(str(ci_gate_runner.REPO_ROOT))
+            browser_files = ci_gate_runner.discover_browser_test_files()
+            research_browser_count = 0
+            root_browser_count = 0
+            for test_file in browser_files:
+                mod = ci_gate_runner._load_browser_test_module(test_file)
+                count = loader.loadTestsFromModule(mod).countTestCases()
+                if ci_gate_runner.TESTS_DIR in test_file.parents:
+                    research_browser_count += count
+                elif ci_gate_runner.ROOT_TESTS_DIR in test_file.parents:
+                    root_browser_count += count
+                else:
+                    self.fail(
+                        f"Unexpected browser test location outside research/tests/ and tests/: {test_file}"
+                    )
+            browser_total = research_browser_count + root_browser_count
+            root_unit_files = ci_gate_runner.discover_root_unit_test_files()
+            root_unit_count = 0
+            for test_file in root_unit_files:
+                mod = ci_gate_runner._load_root_unit_test_module(test_file)
+                root_unit_count += loader.loadTestsFromModule(mod).countTestCases()
+        finally:
+            os.chdir(orig_cwd)
+            for mod_name in list(sys.modules):
+                if mod_name not in orig_modules:
+                    sys.modules.pop(mod_name, None)
+            for mod_name, mod_obj in orig_modules.items():
+                if sys.modules.get(mod_name) is not mod_obj:
+                    sys.modules[mod_name] = mod_obj
+
+        discovered_by_mode: dict[str, dict[str, int]] = {
+            "sandbox-suite": sandbox_counts,
+            "full-suite": {
+                "win32": full_count,
+                "linux": full_count,
+            },
+            "differential": {
+                "win32": differential_count,
+                "linux": differential_count,
+            },
+            "browser-suite": {
+                "win32": browser_total,
+                "linux": browser_total,
+            },
+            "root-unit-suite": {
+                "win32": root_unit_count,
+                "linux": root_unit_count,
+            },
+        }
+
+        self.assertEqual(
+            set(ci_gate_runner.DEFAULT_MIN_TESTS.keys()),
+            set(discovered_by_mode.keys()),
+        )
+
+        for mode, platform_floors in ci_gate_runner.DEFAULT_MIN_TESTS.items():
+            for platform, floor in platform_floors.items():
+                discovered = discovered_by_mode[mode][platform]
+                self.assertGreater(
+                    discovered,
+                    0,
+                    f"{mode} ({platform}) discovered 0 tests",
+                )
+                ratio = floor / discovered
+                self.assertGreaterEqual(
+                    floor * 100,
+                    discovered * 75,
+                    f"DEFAULT_MIN_TESTS[{mode!r}][{platform!r}]={floor} drifted below 75% "
+                    f"of discovered count {discovered} ({ratio:.1%})",
+                )
+                self.assertLessEqual(
+                    floor,
+                    discovered,
+                    f"DEFAULT_MIN_TESTS[{mode!r}][{platform!r}]={floor} exceeds "
+                    f"discovered count {discovered} ({ratio:.1%})",
+                )
+
+        self.assertGreater(
+            research_browser_count,
+            0,
+            "Expected Playwright browser tests under research/tests/",
+        )
+        self.assertGreater(
+            root_browser_count,
+            0,
+            "Expected Playwright browser tests under tests/",
+        )
+        for platform, floor in ci_gate_runner.DEFAULT_MIN_TESTS[
+            "browser-suite"
+        ].items():
+            self.assertGreater(
+                floor,
+                research_browser_count,
+                f"browser-suite ({platform}) floor {floor} must exceed research/tests/ count "
+                f"({research_browser_count}) so losing tests/ fails CI",
+            )
+            self.assertGreater(
+                floor,
+                root_browser_count,
+                f"browser-suite ({platform}) floor {floor} must exceed tests/ count "
+                f"({root_browser_count}) so losing research/tests/ fails CI",
+            )
+
+
+class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
+    @staticmethod
+    def _uncovered_top_level_root_tests(
+        repo_root: Path,
+        *,
+        browser_files: list[Path],
+        root_unit_files: list[Path],
+        root_js_files: list[Path],
+    ) -> list[str]:
+        root_tests_dir = repo_root / "tests"
+        covered = {
+            p.resolve() for p in (*browser_files, *root_unit_files, *root_js_files)
+        }
+        top_level_candidates = sorted(
+            [
+                *root_tests_dir.glob("test_*.py"),
+                *root_tests_dir.glob("test_*.mjs"),
+            ]
+        )
+        return [
+            p.relative_to(repo_root).as_posix()
+            for p in top_level_candidates
+            if p.resolve() not in covered
+        ]
+
+    def test_discover_root_unit_and_js_test_files_finds_expected_suites(self):
+        root_py = ci_gate_runner.discover_root_unit_test_files()
+        root_py_rel = {
+            p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in root_py
+        }
+        expected_py = {
+            "tests/test_bridge_team_handlers.py",
+            "tests/test_desktop_launcher.py",
+            "tests/test_hub_queue_sse_cap.py",
+            "tests/test_local_audio_voice.py",
+            "tests/test_ollama_vision_probe_cache.py",
+            "tests/test_prompt_templates_bridge.py",
+        }
+        self.assertTrue(
+            expected_py.issubset(root_py_rel),
+            f"Missing expected root unit Python suites: {expected_py - root_py_rel}",
+        )
+        # e2e_security and Playwright suites must be excluded from root unit discovery.
+        self.assertNotIn("tests/e2e_security/test_harness_smoke.py", root_py_rel)
+        self.assertNotIn("tests/test_desktop_modal_a11y.py", root_py_rel)
+
+        root_js = ci_gate_runner.discover_root_js_test_files()
+        root_js_rel = {
+            p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in root_js
+        }
+        self.assertIn("tests/test_desktop_ui_poller.mjs", root_js_rel)
+
+    def test_root_tests_completeness_parity_guard(self):
+        browser_files = ci_gate_runner.discover_browser_test_files()
+        root_unit_files = ci_gate_runner.discover_root_unit_test_files()
+        root_js_files = ci_gate_runner.discover_root_js_test_files()
+
+        # Browser discovery and root unit discovery must not overlap.
+        overlap = {p.resolve() for p in browser_files} & {
+            p.resolve() for p in root_unit_files
+        }
+        self.assertEqual(
+            overlap,
+            set(),
+            f"Overlap between browser and root unit discovery: {overlap}",
+        )
+
+        # Every top-level tests/test_*.py and tests/test_*.mjs must be discovered.
+        uncovered = self._uncovered_top_level_root_tests(
+            ci_gate_runner.REPO_ROOT,
+            browser_files=browser_files,
+            root_unit_files=root_unit_files,
+            root_js_files=root_js_files,
+        )
+        self.assertEqual(
+            uncovered,
+            [],
+            f"Root test file(s) omitted from CI discovery: {uncovered}",
+        )
+
+    def test_root_tests_auto_discovery_and_parity_negative_control(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests" / "e2e_security").mkdir(parents=True)
+            (root / "research" / "tests").mkdir(parents=True)
+
+            orphan_py = root / "tests" / "test_orphan.py"
+            orphan_py.write_text("import unittest\n", encoding="utf-8")
+            orphan_mjs = root / "tests" / "test_orphan.mjs"
+            orphan_mjs.write_text("import test from 'node:test';\n", encoding="utf-8")
+            e2e_smoke = root / "tests" / "e2e_security" / "test_harness_smoke.py"
+            e2e_smoke.write_text("import unittest\n", encoding="utf-8")
+
+            browser_files = ci_gate_runner.discover_browser_test_files(repo_root=root)
+            root_unit_files = ci_gate_runner.discover_root_unit_test_files(
+                repo_root=root
+            )
+            root_js_files = ci_gate_runner.discover_root_js_test_files(repo_root=root)
+
+            self.assertEqual(root_unit_files, [orphan_py])
+            self.assertEqual(root_js_files, [orphan_mjs])
+            self.assertEqual(
+                self._uncovered_top_level_root_tests(
+                    root,
+                    browser_files=browser_files,
+                    root_unit_files=root_unit_files,
+                    root_js_files=root_js_files,
+                ),
+                [],
+            )
+
+            # Negative controls: omitting either file from discovery fails parity check.
+            self.assertEqual(
+                self._uncovered_top_level_root_tests(
+                    root,
+                    browser_files=browser_files,
+                    root_unit_files=[],
+                    root_js_files=root_js_files,
+                ),
+                ["tests/test_orphan.py"],
+            )
+            self.assertEqual(
+                self._uncovered_top_level_root_tests(
+                    root,
+                    browser_files=browser_files,
+                    root_unit_files=root_unit_files,
+                    root_js_files=[],
+                ),
+                ["tests/test_orphan.mjs"],
+            )
+
+    def test_root_unit_suite_enforces_zero_skips_and_floor(self):
+        root_floor = ci_gate_runner.DEFAULT_MIN_TESTS["root-unit-suite"]["linux"]
+        sub_floor = root_floor - 1
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_root_unit_test_module",
+                return_value=types.ModuleType("dummy_root_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(tests_run=root_floor),
+            ),
+        ):
+            rc = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertEqual(rc, 0)
+
+        # Sub-floor (< root_floor) fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_root_unit_test_module",
+                return_value=types.ModuleType("dummy_root_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(tests_run=sub_floor),
+            ),
+        ):
+            rc_floor = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_floor, 0)
+
+        # Any skip fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_root_unit_test_module",
+                return_value=types.ModuleType("dummy_root_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(
+                    tests_run=root_floor,
+                    skipped=[("test_root_unit", "skipped unexpectedly")],
+                ),
+            ),
+        ):
+            rc_skip = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_skip, 0)
+
+        # Zero discovered files fails closed.
+        with mock.patch.object(
+            ci_gate_runner,
+            "discover_root_unit_test_files",
+            return_value=[],
+        ):
+            rc_empty = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_empty, 0)
 
 
 if __name__ == "__main__":

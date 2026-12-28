@@ -5,6 +5,7 @@ on:
     branches: [ master, main, build-stage ]
   pull_request:
     branches: [ master, main, build-stage ]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_call:
     inputs:
       release_version:
@@ -82,7 +83,6 @@ jobs:
           python tools/check_subprocess_win32.py
 
   release-preflight:
-    if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -97,6 +97,7 @@ jobs:
           python-version: '3.12'
 
       - name: Run Secret Leak Scanner
+        if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
         run: python tools/check_secrets.py
 
       - name: Verify Release Version Alignment
@@ -108,6 +109,9 @@ jobs:
           else
             python tools/check_release_version.py
           fi
+
+      - name: Verify Freeze Pin Consistency
+        run: python tools/check_pins.py
 
   trust-root-guard:
     runs-on: ubuntu-latest
@@ -145,7 +149,9 @@ jobs:
           # single PR or push cannot weaken the guard script to bypass checks. Residual
           # boundary: GitHub Actions still loads this workflow YAML from the PR merge
           # commit on `on: pull_request`; `.github/rulesets/master-ci-gate.json`
-          # CODEOWNERS review is the secondary defense against workflow YAML tampering.
+          # enables `require_code_owner_review` to protect workflow YAML against
+          # non-admin pull requests while a narrow `RepositoryRole` admin (`actor_id: 5`)
+          # `pull_request` bypass supports solo maintenance.
           run_base_guard() {
             BASE_REF="$1"
             BASE_GUARD="$(mktemp "${RUNNER_TEMP:-/tmp}/check_trust_root_base.XXXXXX.py")"
@@ -323,6 +329,7 @@ jobs:
           token = os.environ.get("GH_TOKEN", "").strip()
           bodies: list[str] = []
           labels: set[str] = set()
+          authors: set[str] = set()
           if repo and sha and ref_name and token:
               url = f"https://api.github.com/repos/{repo}/commits/{sha}/pulls"
               req = urllib.request.Request(
@@ -351,13 +358,24 @@ jobs:
                                       name = (item.get("name") or "").strip() if isinstance(item, dict) else ""
                                       if name:
                                           labels.add(name)
+                                  user = pr.get("user")
+                                  login = (
+                                      (user.get("login") or "").strip()
+                                      if isinstance(user, dict)
+                                      else ""
+                                  )
+                                  if login:
+                                      authors.add(login)
               except Exception:
                   bodies = []
                   labels = set()
+                  authors = set()
           if bodies:
               print(f"export PR_BODY={shlex.quote(chr(10).join(bodies))}")
           if labels:
               print(f"export PR_LABELS={shlex.quote(','.join(sorted(labels)))}")
+          if len(authors) == 1:
+              print(f"export PR_AUTHOR={shlex.quote(next(iter(authors)))}")
           PY
           )"
             fi
@@ -471,6 +489,23 @@ jobs:
           PAI_REQUIRE_RUST_CORE: "1"
         run: |
           python tools/ci_gate_runner.py full-suite
+
+      - name: Run Root Unit Test Suite (Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py root-unit-suite
+
+      - name: Run Root JavaScript Test Suites (Zero Skips)
+        run: |
+          python -c "
+          import shutil, subprocess, sys
+          from tools.ci_gate_runner import discover_root_js_test_files
+          files = [str(p) for p in discover_root_js_test_files()]
+          if not files:
+              sys.exit('FATAL: 0 root JS test files discovered under tests/')
+          print(f'Discovered {len(files)} root JS test file(s):', files)
+          node_bin = shutil.which('node') or 'node'
+          sys.exit(subprocess.call([node_bin, '--test', *files]))
+          "
 
       - name: Run Terminal & Desktop Security Regression Suite (Zero Skips)
         working-directory: research
@@ -707,6 +742,23 @@ jobs:
           PAI_REQUIRE_RUST_CORE: "1"
         run: |
           python tools/ci_gate_runner.py full-suite
+
+      - name: Run Root Unit Test Suite on Linux (Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py root-unit-suite
+
+      - name: Run Root JavaScript Test Suites on Linux (Zero Skips)
+        run: |
+          python -c "
+          import shutil, subprocess, sys
+          from tools.ci_gate_runner import discover_root_js_test_files
+          files = [str(p) for p in discover_root_js_test_files()]
+          if not files:
+              sys.exit('FATAL: 0 root JS test files discovered under tests/')
+          print(f'Discovered {len(files)} root JS test file(s):', files)
+          node_bin = shutil.which('node') or 'node'
+          sys.exit(subprocess.call([node_bin, '--test', *files]))
+          "
 
       - name: Run Terminal & Desktop Security Regression Suite on Linux (Zero Skips)
         working-directory: research
@@ -984,14 +1036,11 @@ jobs:
               "| --- | --- | --- |",
           ]
 
-          ALWAYS_CONDITIONAL_JOBS = {"release-preflight"}
           WORKFLOW_CALL_CONDITIONAL_JOBS = {"threat-model-sync"}
           for job_name in sorted(needs):
               info = needs[job_name]
               result = info.get("result") if isinstance(info, dict) else None
-              if job_name in ALWAYS_CONDITIONAL_JOBS:
-                  passed = result in ("success", "skipped")
-              elif job_name in WORKFLOW_CALL_CONDITIONAL_JOBS:
+              if job_name in WORKFLOW_CALL_CONDITIONAL_JOBS:
                   if event_name == "workflow_call":
                       passed = result in ("success", "skipped")
                   else:

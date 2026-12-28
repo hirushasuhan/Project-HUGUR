@@ -17,11 +17,8 @@ Verifies against a live, running Ollama daemon on Windows:
 
 from __future__ import annotations
 
-import datetime
 import hashlib
 import json
-import platform
-import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -38,46 +35,17 @@ from pai_setup import (  # noqa: E402
     pull_model_stream,
 )
 
+from tools.provenance_header import build_machine_header  # noqa: E402
+
 
 def get_machine_header() -> str:
-    lines = [
-        "=" * 80,
+    return build_machine_header(
         "REAL OLLAMA DAEMON CRYPTOGRAPHIC DIGEST PROOF (Findings CT, CU, CW, CX, CY, DA)",
-        "=" * 80,
-        f"Timestamp (UTC): {datetime.datetime.now(datetime.UTC).isoformat()}",
-        f"Platform:        {platform.platform()}",
-        f"Python Version:  {sys.version.splitlines()[0]}",
-        f"Processor:       {platform.processor()}",
-    ]
-    setup_file = REPO_ROOT / "research" / "pai_setup.py"
-    if setup_file.is_file():
-        setup_sha256 = hashlib.sha256(setup_file.read_bytes()).hexdigest()
-        lines.append(f"pai_setup SHA256:{setup_sha256}")
-    try:
-        head = (
-            subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT)
-            .decode()
-            .strip()
-        )
-        lines.append(f"Git HEAD:        {head}")
-        res_tree = (
-            subprocess.check_output(
-                ["git", "rev-parse", "HEAD:research"], cwd=REPO_ROOT
-            )
-            .decode()
-            .strip()
-        )
-        lines.append(f"Research Tree:   {res_tree}")
-        core_tree = (
-            subprocess.check_output(["git", "rev-parse", "HEAD:core"], cwd=REPO_ROOT)
-            .decode()
-            .strip()
-        )
-        lines.append(f"Core Tree:       {core_tree}")
-    except Exception as e:
-        lines.append(f"Git Info:        Failed ({e})")
-    lines.append("=" * 80)
-    return "\n".join(lines)
+        extra_file_hashes=(
+            ("pai_setup SHA256", REPO_ROOT / "research" / "pai_setup.py"),
+        ),
+        repo_root=REPO_ROOT,
+    )
 
 
 def run_proof() -> str:

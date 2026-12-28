@@ -72,10 +72,7 @@ ALLOWED_HUB_HOST_SUFFIXES = (
     "registry.ollama.ai",
 )
 
-SHARD_RE = re.compile(
-    r"^(?P<base>.+?)-(?P<part>\d{5})-of-(?P<total>\d{5})\.gguf$",
-    re.IGNORECASE,
-)
+SHARD_RE = local_sidecars.GGUF_SHARD_RE
 
 PARAM_SIZE_RE = re.compile(r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*[bB](?![A-Za-z0-9])")
 
@@ -620,11 +617,10 @@ class _GuardedHubRedirectHandler(urllib.request.HTTPRedirectHandler):
         super().__init__()
         self._allow_private = allow_private
         self._max_redirects = max_redirects
-        self._count = 0
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self._count += 1
-        if self._count > self._max_redirects:
+        count = int(getattr(req, "_hub_redirect_count", 0)) + 1
+        if count > self._max_redirects:
             raise net_guard.UrlRejected("Too many redirects")
         resolved = urllib.parse.urljoin(req.full_url, newurl)
         # Validate every hop via net_guard (HF CDN redirects can point to signed S3/CloudFront/XetHub HTTPS hosts)
@@ -632,8 +628,11 @@ class _GuardedHubRedirectHandler(urllib.request.HTTPRedirectHandler):
         if not self._allow_private and parts.scheme.lower() != "https":
             raise net_guard.UrlRejected("Redirect to non-HTTPS URL blocked")
         new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
-        if new_req is not None and "Range" in req.headers:
-            new_req.add_header("Range", req.headers["Range"])
+        setattr(req, "_hub_redirect_count", count)
+        if new_req is not None:
+            setattr(new_req, "_hub_redirect_count", count)
+            if "Range" in req.headers:
+                new_req.add_header("Range", req.headers["Range"])
         return new_req
 
 
@@ -1436,6 +1435,7 @@ class LocalGGUFIndexer:
         self.max_depth = max(1, int(max_depth))
         self.max_files = max(1, int(max_files))
         self._lock = threading.RLock()
+        self._reindex_lock = threading.Lock()
 
     def _get_index_path(self) -> Path:
         return self.index_path if self.index_path is not None else get_gguf_index_path()
@@ -1662,18 +1662,32 @@ class LocalGGUFIndexer:
         hw_snapshot: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Incrementally scans watch folders by (mtime_ns, size), parses new/changed GGUF headers, and computes fit."""
-        t0 = time.time()
-        with self._lock:
-            state = self._load_state()
-            watch_list = [
-                str(w.get("path") or "")
-                for w in state.get("watch_folders", [])
-                if w.get("path")
-            ]
-            target_folders = list(folders) if folders is not None else watch_list
-            existing_models: Dict[str, Dict[str, Any]] = state.get("models", {})
-            runtime_prefs: Dict[str, str] = state.get("runtime_prefs", {})
 
+        def _norm_folder_key(folder_str: str) -> str:
+            try:
+                return os.path.normcase(str(Path(folder_str).resolve()))
+            except OSError:
+                return os.path.normcase(folder_str)
+
+        t0 = time.time()
+        with self._reindex_lock:
+            # Phase 1: Brief locked snapshot of current watch folders and indexed models.
+            with self._lock:
+                state = self._load_state()
+                watch_list = [
+                    str(w.get("path") or "")
+                    for w in state.get("watch_folders", [])
+                    if w.get("path")
+                ]
+                pre_scan_watch_norm = {_norm_folder_key(wf) for wf in watch_list}
+                target_folders = list(folders) if folders is not None else watch_list
+                snapshot_models: Dict[str, Dict[str, Any]] = {
+                    k: dict(v)
+                    for k, v in state.get("models", {}).items()
+                    if isinstance(v, dict)
+                }
+
+            # Phase 2: Unlocked disk traversal, stat calls, and GGUF header parsing.
             parsed_count = 0
             skipped_unchanged = 0
             skipped_symlinks = 0
@@ -1681,6 +1695,7 @@ class LocalGGUFIndexer:
             capped_any = False
 
             seen_paths_in_targets: set[str] = set()
+            updated_models: Dict[str, Dict[str, Any]] = {}
 
             for wf_str in target_folders:
                 ok, _err, wf_res = _validate_watch_folder_path(wf_str)
@@ -1692,142 +1707,109 @@ class LocalGGUFIndexer:
                 capped_any = capped_any or was_capped
 
                 # Group by parent directory to associate mmproj files & split shards cleanly
-                by_dir: Dict[Path, List[Path]] = {}
-                for gf in gguf_files:
-                    by_dir.setdefault(gf.parent, []).append(gf)
+                for bundle in local_sidecars.group_gguf_bundles(gguf_files):
+                    gf = bundle.primary_path
+                    shard_count = bundle.shard_count
+                    shard_paths = [str(sp) for sp in bundle.shard_paths]
+                    total_bytes = bundle.total_bytes
+                    mmproj_path = bundle.mmproj_path
+                    norm_p = str(gf)
+                    seen_paths_in_targets.add(norm_p)
+                    try:
+                        st = gf.stat()
+                    except OSError:
+                        continue
+                    mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                    prev = snapshot_models.get(norm_p)
 
-                for parent_dir, dir_files in by_dir.items():
-                    mmproj_candidates = [
-                        f for f in dir_files if "mmproj" in f.name.lower()
-                    ]
-                    mmproj_path = str(mmproj_candidates[0]) if mmproj_candidates else ""
+                    if (
+                        not force
+                        and isinstance(prev, dict)
+                        and prev.get("mtime_ns") == mtime_ns
+                        and prev.get("size_bytes") == total_bytes
+                        and prev.get("shard_count", 1) == shard_count
+                        and prev.get("mmproj_path", "") == mmproj_path
+                    ):
+                        skipped_unchanged += 1
+                        continue
 
-                    # Separate split shards from standalone GGUFs
-                    shard_map: Dict[str, List[Tuple[int, int, Path]]] = {}
-                    primary_files: List[
-                        Tuple[Path, int, List[str], int]
-                    ] = []  # (path, shard_count, shard_paths, total_bytes)
+                    meta = model_resource_manager.inspect_gguf_metadata(gf)
+                    if not meta.get("valid"):
+                        invalid_count += 1
+                        continue
 
-                    for gf in dir_files:
-                        if "mmproj" in gf.name.lower():
-                            continue
-                        m_shard = SHARD_RE.match(gf.name)
-                        if m_shard:
-                            bkey = m_shard.group("base").lower()
-                            shard_map.setdefault(bkey, []).append(
-                                (
-                                    int(m_shard.group("part")),
-                                    int(m_shard.group("total")),
-                                    gf,
-                                )
-                            )
-                        else:
-                            try:
-                                st = gf.stat()
-                                primary_files.append((gf, 1, [str(gf)], st.st_size))
-                            except OSError:
-                                continue
+                    parsed_count += 1
+                    display_name = bundle.base_name
+                    quant = _extract_quant_from_filename(gf.name)
+                    size_gb = round(total_bytes / (1024**3), 3)
 
-                    for _bkey, sparts in shard_map.items():
-                        sparts.sort(key=lambda t: t[0])
-                        first_path = sparts[0][2]
-                        total_expected = max(len(sparts), sparts[0][1])
-                        total_bytes = 0
-                        s_paths: List[str] = []
-                        for _p, _t, sp in sparts:
-                            try:
-                                total_bytes += sp.stat().st_size
-                                s_paths.append(str(sp))
-                            except OSError:
-                                pass
-                        primary_files.append(
-                            (first_path, total_expected, s_paths, total_bytes)
-                        )
+                    updated_models[norm_p] = {
+                        "id": display_name.lower(),
+                        "name": display_name,
+                        "gguf_name": str(meta.get("name") or display_name),
+                        "path": norm_p,
+                        "watch_folder": wf_norm,
+                        "mtime_ns": mtime_ns,
+                        "size_bytes": total_bytes,
+                        "size_gb": size_gb,
+                        "quantization": quant,
+                        "arch": str(meta.get("arch") or "llama"),
+                        "num_layers": int(meta.get("num_layers") or 32),
+                        "native_ctx": int(meta.get("native_ctx") or 8192),
+                        "num_heads": int(meta.get("num_heads") or 32),
+                        "num_kv_heads": int(meta.get("num_kv_heads") or 8),
+                        "shard_count": shard_count,
+                        "shard_paths": shard_paths,
+                        "mmproj_path": mmproj_path,
+                        "has_vision": bool(mmproj_path)
+                        or ("vision" in _infer_capabilities(display_name)),
+                        "preferred_runtime": "llama.cpp",
+                        "indexed_at": time.time(),
+                    }
 
-                    for gf, shard_count, shard_paths, total_bytes in primary_files:
-                        norm_p = str(gf)
-                        seen_paths_in_targets.add(norm_p)
-                        try:
-                            st = gf.stat()
-                        except OSError:
-                            continue
-                        mtime_ns = int(
-                            getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))
-                        )
-                        prev = existing_models.get(norm_p)
+            # Phase 3: Re-acquire self._lock to merge scan results onto the latest state.
+            target_set = {_norm_folder_key(wf_str) for wf_str in target_folders}
+            with self._lock:
+                latest_state = self._load_state()
+                latest_watch_norm = {
+                    _norm_folder_key(str(w.get("path") or ""))
+                    for w in latest_state.get("watch_folders", [])
+                    if w.get("path")
+                }
+                removed_during_scan = pre_scan_watch_norm - latest_watch_norm
+                latest_models: Dict[str, Dict[str, Any]] = latest_state.get(
+                    "models", {}
+                )
+                latest_runtime_prefs: Dict[str, str] = latest_state.get(
+                    "runtime_prefs", {}
+                )
 
-                        if (
-                            not force
-                            and isinstance(prev, dict)
-                            and prev.get("mtime_ns") == mtime_ns
-                            and prev.get("size_bytes") == total_bytes
-                            and prev.get("shard_count", 1) == shard_count
-                            and prev.get("mmproj_path", "") == mmproj_path
-                        ):
-                            skipped_unchanged += 1
-                            continue
+                for norm_p, rec in updated_models.items():
+                    wf_key = _norm_folder_key(str(rec.get("watch_folder") or ""))
+                    if wf_key in removed_during_scan:
+                        continue
+                    name_key = str(rec.get("name") or "").lower()
+                    path_key = str(rec.get("path") or norm_p).lower()
+                    rec["preferred_runtime"] = (
+                        latest_runtime_prefs.get(name_key)
+                        or latest_runtime_prefs.get(path_key)
+                        or "llama.cpp"
+                    )
+                    latest_models[norm_p] = rec
 
-                        meta = model_resource_manager.inspect_gguf_metadata(gf)
-                        if not meta.get("valid"):
-                            invalid_count += 1
-                            continue
+                # Prune deleted files belonging to scanned target folders
+                pruned = 0
+                for k in list(latest_models.keys()):
+                    wf_key = _norm_folder_key(
+                        str(latest_models[k].get("watch_folder") or "")
+                    )
+                    if wf_key in target_set and k not in seen_paths_in_targets:
+                        latest_models.pop(k, None)
+                        pruned += 1
 
-                        parsed_count += 1
-                        display_name = gf.stem
-                        m_sh = SHARD_RE.match(gf.name)
-                        if m_sh:
-                            display_name = m_sh.group("base")
-                        quant = _extract_quant_from_filename(gf.name)
-                        size_gb = round(total_bytes / (1024**3), 3)
-                        pref_rt = (
-                            runtime_prefs.get(display_name.lower())
-                            or runtime_prefs.get(norm_p.lower())
-                            or "llama.cpp"
-                        )
-
-                        existing_models[norm_p] = {
-                            "id": display_name.lower(),
-                            "name": display_name,
-                            "gguf_name": str(meta.get("name") or display_name),
-                            "path": norm_p,
-                            "watch_folder": wf_norm,
-                            "mtime_ns": mtime_ns,
-                            "size_bytes": total_bytes,
-                            "size_gb": size_gb,
-                            "quantization": quant,
-                            "arch": str(meta.get("arch") or "llama"),
-                            "num_layers": int(meta.get("num_layers") or 32),
-                            "native_ctx": int(meta.get("native_ctx") or 8192),
-                            "num_heads": int(meta.get("num_heads") or 32),
-                            "num_kv_heads": int(meta.get("num_kv_heads") or 8),
-                            "shard_count": shard_count,
-                            "shard_paths": shard_paths,
-                            "mmproj_path": mmproj_path,
-                            "has_vision": bool(mmproj_path)
-                            or ("vision" in _infer_capabilities(display_name)),
-                            "preferred_runtime": pref_rt,
-                            "indexed_at": time.time(),
-                        }
-
-            # Prune deleted files belonging to scanned target folders
-            target_set = set()
-            for wf_str in target_folders:
-                try:
-                    target_set.add(str(Path(wf_str).resolve()))
-                except OSError:
-                    target_set.add(wf_str)
-            pruned = 0
-            for k in list(existing_models.keys()):
-                if (
-                    existing_models[k].get("watch_folder") in target_set
-                    and k not in seen_paths_in_targets
-                ):
-                    existing_models.pop(k, None)
-                    pruned += 1
-
-            state["models"] = existing_models
-            state["last_scan_ts"] = time.time()
-            self._save_state(state)
+                latest_state["models"] = latest_models
+                latest_state["last_scan_ts"] = time.time()
+                self._save_state(latest_state)
 
         models_with_fit = self.list_indexed_models(hw_snapshot=hw_snapshot)
         return {
@@ -2019,11 +2001,6 @@ class HubDownloadManager:
 
     def _get_default_target_dir_path(self) -> Path:
         return self._get_storage_root() / "gguf"
-
-    def _get_default_target_dir(self) -> Path:
-        target = self._get_default_target_dir_path()
-        target.mkdir(parents=True, exist_ok=True)
-        return target
 
     def _get_allowed_target_roots(self) -> List[Tuple[Path, Path]]:
         """Return deduplicated (raw_root, resolved_root) pairs for approved model roots."""
@@ -2565,8 +2542,6 @@ class HubDownloadManager:
         self._save_queue()
         self._emit_event("started", job)
 
-        opener = _build_hub_opener(allow_private=self._allow_private)
-
         try:
             for f in job["files"]:
                 if f.get("status") == "completed" and Path(f["final_path"]).is_file():
@@ -2603,6 +2578,7 @@ class HubDownloadManager:
                 speed_t0 = time.time()
                 speed_bytes = 0
 
+                opener = _build_hub_opener(allow_private=self._allow_private)
                 with opener.open(req, timeout=30.0) as resp:
                     status_code = getattr(resp, "status", 200)
                     resp_headers = getattr(resp, "headers", {}) or {}

@@ -119,7 +119,7 @@ class ReplayToolProvider:
         cls,
         spans: List[Dict[str, Any]],
         tool_defs: Optional[List[Dict[str, Any]]] = None,
-    ) -> "ReplayToolProvider":
+    ) -> ReplayToolProvider:
         recorded: List[Dict[str, Any]] = []
         for sp in spans:
             if not isinstance(sp, dict):

@@ -23,9 +23,7 @@ import difflib
 import json
 import os
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -38,8 +36,10 @@ if str(TOOLS_DIR) not in sys.path:
 import check_ruleset_drift as drift  # noqa: E402
 
 DEFAULT_SPEC_PATH = REPO_ROOT / ".github" / "rulesets" / "master-ci-gate.json"
-DEFAULT_API_BASE = "https://api.github.com"
-ALLOWED_API_HOSTS = frozenset({"api.github.com"})
+DEFAULT_API_BASE = drift.DEFAULT_API_BASE
+ALLOWED_API_HOSTS = drift.ALLOWED_API_HOSTS
+_validate_api_base = drift._validate_api_base
+_parse_repo = drift._parse_repo
 SPEC_PAYLOAD_KEYS: tuple[str, ...] = (
     "name",
     "target",
@@ -61,27 +61,6 @@ class ApplyPlan:
     applied: bool
 
 
-def _validate_api_base(api_base: str) -> str:
-    """Require an HTTPS GitHub API base URL (fail-closed on non-HTTPS or untrusted host)."""
-    parsed = urllib.parse.urlparse(api_base.strip())
-    if parsed.scheme != "https":
-        raise ValueError(f"API base URL must use https:// (got {api_base!r})")
-    if parsed.hostname not in ALLOWED_API_HOSTS:
-        raise ValueError(
-            f"API base host {parsed.hostname!r} is not in allowed hosts {sorted(ALLOWED_API_HOSTS)}"
-        )
-    if parsed.username or parsed.password:
-        raise ValueError("API base URL must not embed credentials")
-    return api_base.rstrip("/")
-
-
-def _parse_repo(repo: str) -> tuple[str, str]:
-    parts = [p for p in repo.strip().split("/") if p]
-    if len(parts) != 2:
-        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
-    return parts[0], parts[1]
-
-
 def _github_request_json(
     method: str,
     url: str,
@@ -91,50 +70,16 @@ def _github_request_json(
     allow_404: bool = False,
 ) -> tuple[int, Any]:
     """Perform an HTTPS GitHub REST API request with strict host/scheme validation."""
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_API_HOSTS:
-        raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
-
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "Project-HUGUR-Ruleset-Apply",
-    }
-    data: bytes | None = None
-    if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-            status = getattr(resp, "status", 200)
-            raw = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        if allow_404 and exc.code == 404:
-            return 404, None
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            detail = ""
-        raise RuntimeError(
-            f"GitHub API {method} {parsed.path} failed with HTTP {exc.code}: {detail}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"GitHub API {method} {parsed.path} network error: {exc.reason}"
-        ) from exc
-
-    if not raw.strip():
-        return status, None
-    try:
-        return status, json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"GitHub API {method} {parsed.path} returned malformed JSON: {exc}"
-        ) from exc
+    return drift._github_request_json(
+        method,
+        url,
+        token=token,
+        payload=payload,
+        timeout=timeout,
+        allow_404=allow_404,
+        allow_empty_body=True,
+        user_agent="Project-HUGUR-Ruleset-Apply",
+    )
 
 
 def build_ruleset_payload(spec: dict[str, Any]) -> dict[str, Any]:

@@ -21,6 +21,7 @@ import os
 import sys
 import tempfile
 import threading
+import tracemalloc
 import unittest
 import urllib.error
 import urllib.request
@@ -45,15 +46,21 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
+import desktop.attachment_vault as attachment_vault  # noqa: E402
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import (  # noqa: E402
+    _MAX_PDF_CMAP_DEST_BYTES,
     _MAX_PDF_CMAP_RANGE_SPAN,
     MAX_PDF_TOTAL_DECOMP_BYTES,
     SAFE_THUMBNAIL_MIME_TYPES,
     AttachmentVault,
     VaultSecurityError,
+    _decompress_pdf_stream_bounded,
+    _extract_pdf_text_structured,
+    _map_bytes_with_cmap,
     _parse_pdf_structured,
     _parse_tounicode_cmap,
+    _tokenize_pdf_content_stream,
     parse_document_full,
     verify_mime_and_magic,
 )
@@ -551,9 +558,138 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
                 _parse_pdf_structured(b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000)
 
             with self.assertRaises(VaultSecurityError):
-                bridge_server._extract_pdf_text_structured(
-                    b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000
+                _extract_pdf_text_structured(b"%PDF-1.4\n%%EOF", max_decomp_bytes=1000)
+
+    def test_pdf_multi_library_fallback_and_caps_in_attachment_vault(self):
+        """_extract_pdf_text_structured tries pypdf, PyPDF2, fitz, and pdfplumber and enforces caps on each."""
+        import types
+
+        class _FitzPage:
+            def __init__(self, text: str):
+                self._text = text
+
+            def get_text(self, mode: str = "text") -> str:
+                return self._text
+
+        class _FitzDoc:
+            def __init__(self, pages):
+                self._pages = pages
+                self.closed = False
+
+            def __iter__(self):
+                return iter(self._pages)
+
+            def close(self):
+                self.closed = True
+
+        fitz_doc = _FitzDoc([_FitzPage("Fitz Page One"), _FitzPage("Fitz Page Two")])
+        fake_fitz = types.ModuleType("fitz")
+        fake_fitz.open = lambda stream=None, filetype=None: fitz_doc  # type: ignore[attr-defined]
+
+        with patch.dict(
+            sys.modules,
+            {"pypdf": None, "PyPDF2": None, "fitz": fake_fitz, "pdfplumber": None},
+        ):
+            text, sections, pages = _parse_pdf_structured(b"%PDF-1.4\n%%EOF")
+            self.assertEqual(pages, 2)
+            self.assertEqual(len(sections), 2)
+            self.assertIn("Fitz Page One", text)
+            self.assertIn("Fitz Page Two", text)
+            self.assertTrue(fitz_doc.closed)
+
+            # Page cap negative control on fitz path
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(b"%PDF-1.4\n%%EOF", max_streams=1)
+
+        class _PlumberPage:
+            def __init__(self, text: str):
+                self._text = text
+
+            def extract_text(self) -> str:
+                return self._text
+
+        class _PlumberPdf:
+            def __init__(self, pages):
+                self.pages = pages
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        fake_plumber = types.ModuleType("pdfplumber")
+        fake_plumber.open = lambda _stream: _PlumberPdf(  # type: ignore[attr-defined]
+            [_PlumberPage("Plumber Extracted")]
+        )
+
+        with patch.dict(
+            sys.modules,
+            {"pypdf": None, "PyPDF2": None, "fitz": None, "pdfplumber": fake_plumber},
+        ):
+            res = bridge_server.parse_uploaded_file_content(
+                "doc.pdf", b"%PDF-1.4\n%%EOF"
+            )
+            self.assertTrue(res["success"])
+            self.assertIn("Plumber Extracted", res["content"])
+            self.assertEqual(res["page_count"], 1)
+
+    def test_xlsx_numeric_sorting_inlinestr_and_doc_xls_parity(self):
+        """Both parse_document_full and parse_uploaded_file_content sort sheets numerically, read inlineStr, and handle .doc/.xls."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            # Add sheet10 before sheet2 to verify numeric sorting
+            for idx in (1, 10, 2, 3, 4):
+                xml = (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    "<sheetData>"
+                    f'<row r="1"><c r="A1" t="inlineStr"><is><t>INLINE_SHEET_{idx}</t></is></c></row>'
+                    "</sheetData>"
+                    "</worksheet>"
                 )
+                z.writestr(f"xl/worksheets/sheet{idx}.xml", xml.encode("utf-8"))
+        xlsx_bytes = buf.getvalue()
+
+        # Full vault parse reads all 5 sheets in numeric order
+        full = parse_document_full("workbook.xlsx", xlsx_bytes)
+        self.assertEqual(full["total_sheets"], 5)
+        self.assertEqual(full["parsed_sheets"], 5)
+        self.assertEqual(full["sheet_count"], 5)
+        self.assertIn("INLINE_SHEET_10", full["text"])
+        self.assertLess(
+            full["text"].index("INLINE_SHEET_2"),
+            full["text"].index("INLINE_SHEET_10"),
+        )
+
+        # Bridge parse caps at 3 sheets in numeric order (sheets 1, 2, 3 — NOT sheet 10)
+        bridge_res = bridge_server.parse_uploaded_file_content(
+            "workbook.xlsx", xlsx_bytes
+        )
+        self.assertTrue(bridge_res["success"])
+        self.assertTrue(bridge_res["truncated"])
+        self.assertEqual(bridge_res["total_sheets"], 5)
+        self.assertEqual(bridge_res["parsed_sheets"], 3)
+        self.assertEqual(bridge_res["sheet_count"], 5)
+        self.assertIn(
+            "Parsed 3 of 5 sheets (limit: 3)", bridge_res["truncation_reason"]
+        )
+        self.assertIn("INLINE_SHEET_1", bridge_res["content"])
+        self.assertIn("INLINE_SHEET_2", bridge_res["content"])
+        self.assertIn("INLINE_SHEET_3", bridge_res["content"])
+        self.assertNotIn("INLINE_SHEET_10", bridge_res["content"])
+
+        # .doc and .xls fallback paths extract printable ASCII safely on non-ZIP legacy blobs
+        doc_parsed = parse_document_full(
+            "legacy.doc", b"\xd0\xcf\x11\xe0Legacy Doc Body Text\x00\x00"
+        )
+        self.assertIn("Legacy Doc Body Text", doc_parsed["text"])
+        xls_parsed = parse_document_full(
+            "legacy.xls", b"\xd0\xcf\x11\xe0Legacy Xls Cell Value\x00\x00"
+        )
+        self.assertIn("Legacy Xls Cell Value", xls_parsed["text"])
+        self.assertIsNone(xls_parsed["total_sheets"])
+        self.assertIsNone(xls_parsed["parsed_sheets"])
 
     def test_pdf_tounicode_cmap_identity_h_octal_and_bfrange(self):
         """Pure-Python PDF parser decodes Canva-style Identity-H octal/hex CID streams via /ToUnicode CMaps."""
@@ -627,7 +763,7 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
 
             # bridge_server fallback must produce the exact same decoded text
             with patch.object(
-                bridge_server, "_extract_pdf_text_structured", return_value=None
+                attachment_vault, "_extract_pdf_text_structured", return_value=None
             ):
                 res = bridge_server.parse_uploaded_file_content("canva.pdf", pdf_bytes)
             self.assertTrue(res["success"])
@@ -688,6 +824,194 @@ class TestAttachmentVaultUnitAndSecurity(unittest.TestCase):
         mapping, widths = _parse_tounicode_cmap(huge_cmap)
         self.assertEqual(len(mapping), _MAX_PDF_CMAP_RANGE_SPAN)
         self.assertEqual(widths, (2,))
+
+    def test_negative_control_pdf_cmap_destination_length_capped(self):
+        """Oversized /ToUnicode CMap destinations are rejected in bfchar and bfrange while valid ligatures succeed."""
+        # Valid ligatures up to _MAX_PDF_CMAP_DEST_BYTES (64 bytes / 32 UTF-16 code units) succeed
+        max_valid_hex = b"0041" * (_MAX_PDF_CMAP_DEST_BYTES // 2)
+        valid_cmap = (
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"2 beginbfchar\n"
+            b"<0001> <006600660069>\n"  # 'ffi' ligature
+            b"<0002> <" + max_valid_hex + b">\n"
+            b"endbfchar\n"
+        )
+        mapping, widths = _parse_tounicode_cmap(valid_cmap)
+        self.assertEqual(mapping[b"\x00\x01"], "ffi")
+        self.assertEqual(mapping[b"\x00\x02"], "A" * (_MAX_PDF_CMAP_DEST_BYTES // 2))
+        self.assertEqual(widths, (2,))
+
+        # Oversized destination (+2 bytes over cap) must raise VaultSecurityError in all 3 forms
+        oversized_hex = b"0041" * (_MAX_PDF_CMAP_DEST_BYTES // 2 + 1)
+        bfchar_over = b"1 beginbfchar\n<0001> <" + oversized_hex + b">\nendbfchar\n"
+        bfrange_arr_over = (
+            b"1 beginbfrange\n<0001> <0001> [<" + oversized_hex + b">]\nendbfrange\n"
+        )
+        bfrange_scalar_over = (
+            b"1 beginbfrange\n<0001> <0002> <" + oversized_hex + b">\nendbfrange\n"
+        )
+        for bad_cmap in (bfchar_over, bfrange_arr_over, bfrange_scalar_over):
+            with self.assertRaises(VaultSecurityError):
+                _parse_tounicode_cmap(bad_cmap)
+
+    def test_negative_control_pdf_cmap_amplification_peak_memory_and_streaming_abort(
+        self,
+    ):
+        """Crafted CMap amplification PDFs and repeated /Contents refs abort early within heap budget."""
+        # 1. Inert crafted PDF: 4,000-char 'A' CMap destination, 4,000 CIDs, two /Contents references
+        huge_dest_hex = b"0041" * 4000
+        cmap_stream = zlib.compress(
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"1 beginbfchar\n<0001> <" + huge_dest_hex + b">\nendbfchar\n",
+            level=9,
+        )
+        content_stream = zlib.compress(
+            b"BT /f0 12 Tf <" + (b"0001" * 4000) + b"> Tj ET\n",
+            level=9,
+        )
+        inert_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n"
+            b"2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n"
+            b"3 0 obj\n<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents[7 0 R 7 0 R]>>\nendobj\n"
+            b"4 0 obj\n<</Font<</f0 5 0 R>>>>\nendobj\n"
+            b"5 0 obj\n<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 6 0 R>>\nendobj\n"
+            b"6 0 obj\n<</Length "
+            + str(len(cmap_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + cmap_stream
+            + b"\nendstream\nendobj\n"
+            b"7 0 obj\n<</Length "
+            + str(len(content_stream)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + content_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+
+        with patch.dict(sys.modules, {"pypdf": None}):
+            tracemalloc.start()
+            try:
+                with self.assertRaises(VaultSecurityError):
+                    self.vault.save_attachment("verify-session", "inert.pdf", inert_pdf)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertLessEqual(peak, 2 * MAX_PDF_TOTAL_DECOMP_BYTES)
+
+            with patch.object(
+                attachment_vault, "_extract_pdf_text_structured", return_value=None
+            ):
+                tracemalloc.start()
+                try:
+                    res = bridge_server.parse_uploaded_file_content(
+                        "inert.pdf", inert_pdf, max_chars=None
+                    )
+                    _, bridge_peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+            self.assertFalse(res["success"])
+            self.assertLessEqual(bridge_peak, 2 * MAX_PDF_TOTAL_DECOMP_BYTES)
+
+        # 2. Valid 32-char CMap destination (within 64-byte cap) amplified via repeated /Contents
+        # must abort mid-tokenization when cumulative extracted chars exceed max_decomp_bytes.
+        valid_32_cmap = zlib.compress(
+            b"1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+            b"1 beginbfchar\n<0001> <" + (b"0041" * 32) + b">\nendbfchar\n",
+            level=9,
+        )
+        # 200 CIDs -> 6,400 chars per /Contents reference; two refs -> 12,800 chars > 8,192 cap
+        amp_content = zlib.compress(
+            b"BT /f0 12 Tf <" + (b"0001" * 200) + b"> Tj ET\n",
+            level=9,
+        )
+        amp_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Page/Resources<</Font<</f0 2 0 R>>>>/Contents[4 0 R 4 0 R]>>\nendobj\n"
+            b"2 0 obj\n<</Type/Font/Subtype/Type0/ToUnicode 3 0 R>>\nendobj\n"
+            b"3 0 obj\n<</Length "
+            + str(len(valid_32_cmap)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + valid_32_cmap
+            + b"\nendstream\nendobj\n"
+            b"4 0 obj\n<</Length "
+            + str(len(amp_content)).encode()
+            + b"/Filter/FlateDecode>>\nstream\n"
+            + amp_content
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(amp_pdf, max_decomp_bytes=8192)
+
+        # Direct unit checks on streaming abort in _map_bytes_with_cmap and _tokenize_pdf_content_stream
+        cmap_32 = {b"\x00\x01": "A" * 32}
+        with self.assertRaises(VaultSecurityError):
+            _map_bytes_with_cmap(b"\x00\x01" * 10, cmap_32, (2,), max_chars=100)
+        with self.assertRaises(VaultSecurityError):
+            _tokenize_pdf_content_stream(
+                b"BT /f0 12 Tf <" + (b"0001" * 10) + b"> Tj ET",
+                {b"/f0": (cmap_32, (2,))},
+                max_chars=100,
+            )
+
+    def test_negative_control_pdf_uncompressed_stream_budget_and_fallback_preservation(
+        self,
+    ):
+        """Uncompressed streams decrement remaining_budget, zero budget fails fast, and fallback step 3 preserves budget."""
+        # 1. Direct uncompressed stream budget decrement
+        payload = b"BT (hello) Tj ET" * 256  # 4,096 bytes
+        data, after_budget, was_flate = _decompress_pdf_stream_bounded(
+            payload, 8192, 8192
+        )
+        self.assertFalse(was_flate)
+        self.assertEqual(len(data), 4096)
+        self.assertEqual(after_budget, 8192 - 4096)
+
+        # 2. Uncompressed stream exceeding remaining_budget raises VaultSecurityError
+        with self.assertRaises(VaultSecurityError):
+            _decompress_pdf_stream_bounded(payload, 4095, 8192)
+
+        # 3. Zero remaining_budget fails fast for both compressed and uncompressed streams
+        with self.assertRaises(VaultSecurityError):
+            _decompress_pdf_stream_bounded(b"BT (hi) Tj ET", 0, 8192)
+        with self.assertRaises(VaultSecurityError):
+            _decompress_pdf_stream_bounded(zlib.compress(b"BT (hi) Tj ET"), 0, 8192)
+
+        # 4. Repeated uncompressed /Contents object references exhaust cumulative stream budget
+        uncomp_stream = b"BT (hello world!) Tj ET" * 64  # 1,472 bytes
+        repeated_uncomp_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Page/Contents[2 0 R 2 0 R 2 0 R 2 0 R]>>\nendobj\n"
+            b"2 0 obj\n<</Length "
+            + str(len(uncomp_stream)).encode()
+            + b">>\nstream\n"
+            + uncomp_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(repeated_uncomp_pdf, max_decomp_bytes=4096)
+
+        # 5. Fallback step 3 must not reset remaining_budget consumed during step 2
+        # Step 2 consumes 3,000 bytes via an empty-text stream on Page 1, then falls through to step 3
+        # which re-encounters the 3,000-byte stream and would exceed the 4,096-byte cumulative cap.
+        non_text_stream = b"q 1 0 0 1 0 0 cm Q\n" + (b" " * 2981)  # 3,000 bytes
+        fallback_pdf = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<</Type/Page/Contents 2 0 R>>\nendobj\n"
+            b"2 0 obj\n<</Length "
+            + str(len(non_text_stream)).encode()
+            + b">>\nstream\n"
+            + non_text_stream
+            + b"\nendstream\nendobj\n"
+            b"%%EOF\n"
+        )
+        with patch.dict(sys.modules, {"pypdf": None}):
+            with self.assertRaises(VaultSecurityError):
+                _parse_pdf_structured(fallback_pdf, max_decomp_bytes=4096)
 
     def test_session_deletion_and_clear_all_removes_vault_files(self):
         png_bytes = _make_valid_png_bytes()

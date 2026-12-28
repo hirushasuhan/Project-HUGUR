@@ -981,6 +981,8 @@ class WorkspaceGraphBridge:
 
         # In-memory search indexes for O(candidates) query_context
         self._exact_label: Dict[str, Set[str]] = {}
+        self._symbol_index: Dict[str, Set[str]] = {}
+        self._node_symbol_key: Dict[str, str] = {}
         self._label_bigrams: Dict[str, Set[str]] = {}
         self._label_trigrams: Dict[str, Set[str]] = {}
         self._path_bigrams: Dict[str, Set[str]] = {}
@@ -1041,6 +1043,8 @@ class WorkspaceGraphBridge:
 
     def _clear_search_indexes(self) -> None:
         self._exact_label.clear()
+        self._symbol_index.clear()
+        self._node_symbol_key.clear()
         self._label_bigrams.clear()
         self._label_trigrams.clear()
         self._path_bigrams.clear()
@@ -1048,16 +1052,28 @@ class WorkspaceGraphBridge:
         self._node_search_meta.clear()
 
     def _index_node_search(self, nid: str, nd: Dict[str, Any]) -> None:
-        lbl_low = str(nd.get("label") or "").lower()
+        raw_lbl = str(nd.get("label") or "")
+        lbl_low = raw_lbl.lower()
         sf_low = str(nd.get("source_file") or "").lower()
         is_doc = nd.get("kind") == "doc_section"
+        lbl_stripped = raw_lbl.strip()
+        sym_key = (
+            lbl_stripped.lower() if (not is_doc and len(lbl_stripped) >= 3) else ""
+        )
         meta = (lbl_low, sf_low, is_doc)
         prev = self._node_search_meta.get(nid)
-        if prev == meta:
+        if prev == meta and self._node_symbol_key.get(nid, "") == sym_key:
             return
         if prev is not None:
             self._unindex_node_search(nid)
         self._node_search_meta[nid] = meta
+        if sym_key:
+            self._node_symbol_key[nid] = sym_key
+            sym_bucket = self._symbol_index.get(sym_key)
+            if sym_bucket is None:
+                self._symbol_index[sym_key] = {nid}
+            else:
+                sym_bucket.add(nid)
         if lbl_low:
             bucket = self._exact_label.get(lbl_low)
             if bucket is None:
@@ -1092,6 +1108,13 @@ class WorkspaceGraphBridge:
 
     def _unindex_node_search(self, nid: str) -> None:
         prev = self._node_search_meta.pop(nid, None)
+        sym_key = self._node_symbol_key.pop(nid, "")
+        if sym_key:
+            sym_bucket = self._symbol_index.get(sym_key)
+            if sym_bucket is not None:
+                sym_bucket.discard(nid)
+                if not sym_bucket:
+                    self._symbol_index.pop(sym_key, None)
         if prev is None:
             return
         lbl_low, sf_low, _is_doc = prev
@@ -2497,6 +2520,23 @@ class WorkspaceGraphBridge:
                 for nd in self.nodes.values()
                 if nd.get("kind") != "doc_section" and nd.get("label")
             ]
+
+    def has_any_symbol(self, tokens: Iterable[str]) -> bool:
+        with self._lock:
+            if len(self._node_search_meta) != len(self.nodes):
+                self._rebuild_search_indexes()
+            sym_idx = self._symbol_index
+            if not sym_idx:
+                return False
+            for tok in tokens:
+                if not tok:
+                    continue
+                if tok in sym_idx:
+                    return True
+                norm = str(tok).strip().lower()
+                if norm != tok and norm in sym_idx:
+                    return True
+            return False
 
     def god_nodes(self, limit: int = 8) -> List[Dict[str, Any]]:
         with self._lock:

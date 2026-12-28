@@ -46,6 +46,7 @@ if str(REPO_ROOT) not in sys.path:
 if str(RESEARCH_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_DIR))
 
+import desktop.attachment_vault as attachment_vault  # noqa: E402
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import (  # noqa: E402
     PAI_BRIDGE_TOKEN,
@@ -4413,7 +4414,9 @@ class TestZipStreamingByteCaps(unittest.TestCase):
         valid_zip = _build_spoofed_zip([("word/document.xml", b"hello world", None)])
         with zipfile.ZipFile(io.BytesIO(valid_zip), "r") as zf:
             self.assertEqual(
-                bridge_server._read_zip_member_bounded(zf, "word/document.xml", 1024),
+                attachment_vault._read_zip_member_bounded(
+                    zf, "word/document.xml", 1024
+                ),
                 b"hello world",
             )
 
@@ -4423,7 +4426,7 @@ class TestZipStreamingByteCaps(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(spoofed_zip), "r") as zf:
             self.assertEqual(zf.getinfo("word/document.xml").file_size, 100)
             with self.assertRaises((ValueError, zipfile.BadZipFile)):
-                bridge_server._read_zip_member_bounded(
+                attachment_vault._read_zip_member_bounded(
                     zf, "word/document.xml", 128 * 1024
                 )
 
@@ -4438,7 +4441,7 @@ class TestZipStreamingByteCaps(unittest.TestCase):
                 return io.BytesIO(b"A" * (256 * 1024))
 
         with self.assertRaises(ValueError):
-            bridge_server._read_zip_member_bounded(
+            attachment_vault._read_zip_member_bounded(
                 _FakeZip(), "word/document.xml", 128 * 1024
             )
 

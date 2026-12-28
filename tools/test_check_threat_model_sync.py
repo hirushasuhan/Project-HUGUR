@@ -366,6 +366,68 @@ class TestExemptions(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("no non-empty reason", out)
 
+    def test_push_event_dependabot_lockfile_exemption_uses_pr_author_env(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "push_event.json"
+            event_file.write_text(
+                json.dumps({"ref": "refs/heads/master"}), encoding="utf-8"
+            )
+            stdout_buf = io.StringIO()
+            saved = {k: os.environ.pop(k) for k in _CI_ENV_VARS if k in os.environ}
+            try:
+                os.environ["GITHUB_EVENT_PATH"] = str(event_file)
+                os.environ["PR_LABELS"] = "threat-model-exempt"
+                os.environ["PR_AUTHOR"] = "dependabot[bot]"
+                with redirect_stdout(stdout_buf):
+                    code = ctms.main(
+                        ["--changed-files", "desktop/openui_bundle/package-lock.json"]
+                    )
+            finally:
+                for k in _CI_ENV_VARS:
+                    os.environ.pop(k, None)
+                os.environ.update(saved)
+            self.assertEqual(code, 0, stdout_buf.getvalue())
+            self.assertIn("Dependabot lockfile/manifest bump", stdout_buf.getvalue())
+
+    def test_negative_control_push_event_lockfile_requires_dependabot_pr_author(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "push_event.json"
+            event_file.write_text(
+                json.dumps({"ref": "refs/heads/master"}), encoding="utf-8"
+            )
+            for label, author_val in (
+                ("missing_author", None),
+                ("empty_author", ""),
+                ("non_dependabot_author", "alice"),
+            ):
+                with self.subTest(case=label):
+                    stdout_buf = io.StringIO()
+                    saved = {
+                        k: os.environ.pop(k) for k in _CI_ENV_VARS if k in os.environ
+                    }
+                    try:
+                        os.environ["GITHUB_EVENT_PATH"] = str(event_file)
+                        os.environ["PR_LABELS"] = "threat-model-exempt"
+                        if author_val is not None:
+                            os.environ["PR_AUTHOR"] = author_val
+                        with redirect_stdout(stdout_buf):
+                            code = ctms.main(
+                                [
+                                    "--changed-files",
+                                    "desktop/openui_bundle/package-lock.json",
+                                ]
+                            )
+                    finally:
+                        for k in _CI_ENV_VARS:
+                            os.environ.pop(k, None)
+                        os.environ.update(saved)
+                    self.assertEqual(code, 1, stdout_buf.getvalue())
+                    self.assertIn("no non-empty reason", stdout_buf.getvalue())
+
     def test_negative_control_placeholder_exemption_fails_closed(self) -> None:
         code, out, _ = _run_cli(
             [

@@ -16,15 +16,20 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
+const SANITIZER_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "csp_sanitizer.js");
+const SANITIZER_JS_SRC = fs.readFileSync(SANITIZER_JS_PATH, "utf8");
 const HOST_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "mcp_app_host.js");
 const HOST_JS_SRC = fs.readFileSync(HOST_JS_PATH, "utf8");
+const PREVIEW_HOST_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "assets", "artifact_preview_host.js");
+const PREVIEW_HOST_JS_SRC = fs.readFileSync(PREVIEW_HOST_JS_PATH, "utf8");
 
-function loadHost(extraGlobals) {
+function makeBaseSandbox(extraGlobals) {
   const sandbox = Object.assign(
     {
       console,
       URL,
       Set,
+      Map,
       Array,
       Object,
       String,
@@ -46,9 +51,25 @@ function loadHost(extraGlobals) {
   );
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  return sandbox;
+}
+
+function loadHost(extraGlobals) {
+  const sandbox = makeBaseSandbox(extraGlobals);
+  vm.runInNewContext(SANITIZER_JS_SRC, sandbox, { filename: SANITIZER_JS_PATH });
+  assert.ok(sandbox.HugurCspSanitizer, "HugurCspSanitizer must be attached to global");
   vm.runInNewContext(HOST_JS_SRC, sandbox, { filename: HOST_JS_PATH });
   assert.ok(sandbox.HugurMcpAppHost, "HugurMcpAppHost must be attached to global");
   return sandbox.HugurMcpAppHost;
+}
+
+function loadPreviewHost(extraGlobals) {
+  const sandbox = makeBaseSandbox(extraGlobals);
+  vm.runInNewContext(SANITIZER_JS_SRC, sandbox, { filename: SANITIZER_JS_PATH });
+  assert.ok(sandbox.HugurCspSanitizer, "HugurCspSanitizer must be attached to global");
+  vm.runInNewContext(PREVIEW_HOST_JS_SRC, sandbox, { filename: PREVIEW_HOST_JS_PATH });
+  assert.ok(sandbox.HugurArtifactPreviewHost, "HugurArtifactPreviewHost must be attached to global");
+  return sandbox.HugurArtifactPreviewHost;
 }
 
 /**
@@ -429,6 +450,76 @@ runTest("DOMParser primary path falls back to strict default policy on CRLF cspH
   const cspMetas = parsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
   assert.equal(cspMetas.length, 1);
   assert.equal(cspMetas[0].content, hostWithDom._DEFAULT_CSP_POLICY);
+});
+
+runTest("DOMParser exception falls back to tokenizer and still strips attacker CSP meta", () => {
+  class ThrowingDomParser {
+    parseFromString() {
+      throw new Error("Simulated DOMParser failure");
+    }
+  }
+  const hostWithThrowingDom = loadHost({ DOMParser: ThrowingDomParser });
+  const rendered = hostWithThrowingDom._injectCspMeta(
+    '<!-- <head> --><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"><meta http-equiv="Content-Security-Policy-Report-Only" content="connect-src *"></head><body>hi</body></html>',
+    HOST_POLICY
+  );
+  const parsed = parseActiveMetaTags(rendered);
+  const cspMetas = parsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
+  assert.equal(cspMetas.length, 1);
+  assert.equal(cspMetas[0].inHead, true);
+  assert.equal(cspMetas[0].content, HOST_POLICY);
+  assert.ok(!rendered.includes("default-src *"));
+  assert.ok(!rendered.includes("connect-src *"));
+});
+
+runTest("HugurArtifactPreviewHost._injectCspMeta strips adversarial attacker CSP metas and enforces STRICT_PREVIEW_CSP", () => {
+  const previewHost = loadPreviewHost();
+  const adversarialCases = [
+    '<!-- <head> --><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body>hi</body></html>',
+    '<!DOCTYPE html><html><head><script>var s="<head>";</script><meta http-equiv="&#x43;ontent-Security-Policy" content="default-src *"></head><body>hi</body></html>',
+    '<html><head><meta http-equiv="Content-Security-Policy-Report-Only" content="connect-src *"><style>/* <head> */</style></head><body>hi</body></html>',
+    '<template><head></head></template><html><head><meta http-equiv="content-security-policy" content="script-src *"></head><body>hi</body></html>',
+  ];
+  for (const html of adversarialCases) {
+    const rendered = previewHost._injectCspMeta(html);
+    const parsed = parseActiveMetaTags(rendered);
+    const cspMetas = parsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
+    assert.equal(cspMetas.length, 1);
+    assert.equal(cspMetas[0].inHead, true);
+    assert.equal(cspMetas[0].content, previewHost._DEFAULT_CSP_POLICY);
+    assert.ok(!rendered.includes("default-src *"));
+    assert.ok(!rendered.includes("connect-src *"));
+    assert.ok(!rendered.includes("script-src *"));
+  }
+  assert.equal(previewHost._normalizeCspHeader("default-src 'none'\r\n"), previewHost._DEFAULT_CSP_POLICY);
+});
+
+runTest("HugurArtifactPreviewHost._injectCspMetaTokenizer and DOMParser throw fallback work via CommonJS", () => {
+  const cjsPreviewHost = require(PREVIEW_HOST_JS_PATH);
+  const tokRendered = cjsPreviewHost._injectCspMetaTokenizer(
+    '<!-- <head> --><html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body>ok</body></html>',
+    cjsPreviewHost._DEFAULT_CSP_POLICY
+  );
+  const tokParsed = parseActiveMetaTags(tokRendered);
+  const tokMetas = tokParsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
+  assert.equal(tokMetas.length, 1);
+  assert.equal(tokMetas[0].inHead, true);
+  assert.equal(tokMetas[0].content, cjsPreviewHost._DEFAULT_CSP_POLICY);
+
+  class ThrowingDomParser {
+    parseFromString() {
+      throw new Error("Simulated preview DOMParser failure");
+    }
+  }
+  const previewWithThrowingDom = loadPreviewHost({ DOMParser: ThrowingDomParser });
+  const fallbackRendered = previewWithThrowingDom._injectCspMeta(
+    '<html><head><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body>ok</body></html>'
+  );
+  const fbParsed = parseActiveMetaTags(fallbackRendered);
+  const fbMetas = fbParsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
+  assert.equal(fbMetas.length, 1);
+  assert.equal(fbMetas[0].inHead, true);
+  assert.equal(fbMetas[0].content, previewWithThrowingDom._DEFAULT_CSP_POLICY);
 });
 
 (async () => {
@@ -878,6 +969,91 @@ runTest("DOMParser primary path falls back to strict default policy on CRLF cspH
   assert.ok(erDetails && !erDetails.open, "Eval replay matrix raw JSON disclosure must start collapsed");
   passed += 1;
   console.log("ok - ui://hugur/eval-replay-matrix renders trajectories, paired eval rows, and collapsed raw JSON");
+
+  // 5. Accessible raw JSON disclosure helper reuse & keyboard scroll region attributes (T145)
+  function assertAccessibleRawJsonPre(preNode, expectedLabel, contextName) {
+    assert.ok(preNode && preNode.tagName === "PRE", `${contextName}: expected <pre> element`);
+    const classes = String(preNode.className || "").split(/\s+/).filter(Boolean);
+    assert.ok(
+      classes.includes("hw-fit-meta") && classes.includes("a11y-scroll-region"),
+      `${contextName}: <pre> must include hw-fit-meta and a11y-scroll-region (got "${preNode.className}")`
+    );
+    assert.equal(preNode._attrs.tabindex, "0", `${contextName}: <pre> must set tabindex="0"`);
+    assert.equal(preNode._attrs.role, "region", `${contextName}: <pre> must set role="region"`);
+    const ariaLabel = String(preNode._attrs["aria-label"] || "").trim();
+    assert.ok(ariaLabel.length > 0, `${contextName}: <pre> must have non-empty aria-label`);
+    if (expectedLabel !== undefined) {
+      assert.equal(ariaLabel, expectedLabel, `${contextName}: unexpected aria-label`);
+    }
+  }
+
+  // 5a. _createRawJsonSection defaults and optional ariaLabel / initialText
+  const defaultRaw = strictHost._createRawJsonSection();
+  assertAccessibleRawJsonPre(defaultRaw.pre, "Raw Payload JSON", "_createRawJsonSection default");
+  assert.equal(defaultRaw.pre.textContent, "{}", "_createRawJsonSection default initial text must be {}");
+
+  const blankRaw = strictHost._createRawJsonSection("   ", "   ", "");
+  assertAccessibleRawJsonPre(blankRaw.pre, "Raw Payload JSON", "_createRawJsonSection blank fallback");
+  assert.equal(blankRaw.pre.textContent, "", "_createRawJsonSection explicit empty initialText must be preserved");
+
+  const customRaw = strictHost._createRawJsonSection("View raw JSON", "Custom Region JSON", "{\"ok\":true}");
+  assertAccessibleRawJsonPre(customRaw.pre, "Custom Region JSON", "_createRawJsonSection custom");
+  assert.equal(customRaw.pre.textContent, "{\"ok\":true}");
+
+  // 5b. _ensureHardwareInspectorView active runtime slots <pre>
+  assertAccessibleRawJsonPre(
+    slotPre,
+    "Active model runtime slots raw JSON",
+    "_ensureHardwareInspectorView slotsPre"
+  );
+
+  // 5c. _buildRawJsonDisclosure delegates to _createRawJsonSection
+  const builtDisclosure = strictHost._buildRawJsonDisclosure(
+    { servers: [{ name: "fs", status: "ok" }] },
+    "View raw JSON"
+  );
+  let builtPre = null;
+  walkTree(builtDisclosure, (node) => {
+    if (node.tagName === "PRE") builtPre = node;
+  });
+  assertAccessibleRawJsonPre(builtPre, "View raw JSON", "_buildRawJsonDisclosure");
+  assert.ok(
+    builtPre.textContent.includes('"name": "fs"'),
+    "_buildRawJsonDisclosure must populate formatted JSON textContent"
+  );
+
+  const builtUndefined = strictHost._buildRawJsonDisclosure(undefined);
+  let builtUndefPre = null;
+  walkTree(builtUndefined, (node) => {
+    if (node.tagName === "PRE") builtUndefPre = node;
+  });
+  assertAccessibleRawJsonPre(builtUndefPre, "View raw JSON", "_buildRawJsonDisclosure undefined data");
+  assert.equal(builtUndefPre.textContent, "", "_buildRawJsonDisclosure undefined data must produce empty string");
+
+  // 5d. _renderBuiltinJsonPane for known URI (ui://hugur/mcp-status) and hostile URI
+  const mcpStatusContainer = makeStrictFakeEl("div");
+  strictHost._viewCache = null;
+  strictHost._renderBuiltinJsonPane(mcpStatusContainer, "ui://hugur/mcp-status", {
+    connected: 2,
+    servers: ["filesystem", "github"],
+  });
+  let mcpStatusPre = null;
+  walkTree(mcpStatusContainer, (node) => {
+    if (node.tagName === "PRE") mcpStatusPre = node;
+  });
+  assertAccessibleRawJsonPre(
+    mcpStatusPre,
+    "Connected Tool Server Status raw JSON",
+    "_renderBuiltinJsonPane ui://hugur/mcp-status"
+  );
+  assertAccessibleRawJsonPre(
+    preEl,
+    undefined,
+    "_renderBuiltinJsonPane hostile URI"
+  );
+
+  passed += 1;
+  console.log("ok - T145: all MCP raw JSON disclosure paths emit accessible scroll-region attributes");
 
   console.log(`\nSUCCESS: ${passed} JavaScript MCP App Host CSP tests passed.`);
 })().catch((err) => {

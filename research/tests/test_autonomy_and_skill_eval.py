@@ -327,6 +327,188 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         route_guard(bad_route)
         self.assertEqual(aborted_calls, ["blockedbyclient"])
 
+        # Cross-port 302 redirect inside Playwright _route_guard is blocked
+        cross_port_aborts: list[str] = []
+        cross_route = MagicMock()
+        cross_route.request.url = "http://127.0.0.1:8080/start"
+        cross_route.request.method = "GET"
+        cross_route.request.is_navigation_request.return_value = True
+        cross_route.fetch.return_value = MagicMock(
+            status=302, headers={"location": "http://127.0.0.1:9090/other"}
+        )
+        cross_route.abort.side_effect = lambda code: cross_port_aborts.append(code)
+        route_guard(cross_route)
+        self.assertEqual(cross_port_aborts, ["blockedbyclient"])
+        cross_route.fulfill.assert_not_called()
+
+    def test_webapp_verifier_blocks_forbidden_ports_and_cross_port_redirects(
+        self,
+    ) -> None:
+        import json
+        import os
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest.mock import patch
+
+        from desktop import bridge_server
+        from research import cloud_ai, net_guard
+
+        # Shared helper parity between net_guard and cloud_ai
+        self.assertTrue(
+            cloud_ai.is_forbidden_loopback_port.__module__.endswith("net_guard")
+        )
+        self.assertEqual(
+            cloud_ai.is_forbidden_loopback_port(80),
+            net_guard.is_forbidden_loopback_port(80),
+        )
+        self.assertEqual(
+            cloud_ai.is_forbidden_loopback_port(8765),
+            net_guard.is_forbidden_loopback_port(8765),
+        )
+
+        # Privileged ports (explicit and implicit 80/443) are rejected
+        for priv_url in (
+            "http://127.0.0.1:80/",
+            "http://127.0.0.1/",
+            "https://127.0.0.1/",
+            "http://127.0.0.1:443/",
+            "http://localhost:22/",
+        ):
+            ok, reason = webapp_verifier.is_safe_loopback_target(priv_url)
+            self.assertFalse(ok, f"Expected {priv_url} to be blocked")
+            self.assertIn("privileged", reason.lower())
+
+        class _TestHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = os.name != "nt"
+
+        other_hits: list[str] = []
+        bridge_get_hits: list[str] = []
+
+        class _OtherPortHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                other_hits.append(self.path)
+                body = b"<!doctype html><html><head><title>OtherLocalService</title></head><body>secret</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        other_srv = _TestHTTPServer(("127.0.0.1", 0), _OtherPortHandler)
+        other_port = other_srv.server_address[1]
+        threading.Thread(target=other_srv.serve_forever, daemon=True).start()
+
+        class _DevHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/to-other-port":
+                    self.send_response(302)
+                    self.send_header(
+                        "Location", f"http://127.0.0.1:{other_port}/secret"
+                    )
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    body = b"<!doctype html><html><head><title>DevAppOK</title></head><body><button>Run</button></body></html>"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        dev_srv = _TestHTTPServer(("127.0.0.1", 0), _DevHandler)
+        dev_port = dev_srv.server_address[1]
+        threading.Thread(target=dev_srv.serve_forever, daemon=True).start()
+
+        class _CountingBridgeHandler(bridge_server.PAIBridgeHandler):
+            def do_GET(self) -> None:
+                bridge_get_hits.append(self.path)
+                super().do_GET()
+
+        bridge_srv = _TestHTTPServer(("127.0.0.1", 0), _CountingBridgeHandler)
+        bridge_port = bridge_srv.server_address[1]
+        threading.Thread(target=bridge_srv.serve_forever, daemon=True).start()
+
+        no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def _post_verify(url: str) -> tuple[int, dict]:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{bridge_port}/api/desktop/verify_webapp",
+                data=json.dumps({"url": url, "timeout_sec": 5.0}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                },
+                method="POST",
+            )
+            try:
+                with no_proxy_opener.open(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        try:
+            # 1. With HUGUR_BRIDGE_PORT / PAI_BRIDGE_PORT set, direct validator and endpoint block bridge port
+            with patch.dict(
+                os.environ,
+                {
+                    "HUGUR_BRIDGE_PORT": str(bridge_port),
+                    "PAI_BRIDGE_PORT": str(bridge_port),
+                },
+            ):
+                forbid_bridge, _ = cloud_ai.is_forbidden_loopback_port(bridge_port)
+                self.assertTrue(forbid_bridge)
+                ok_b, _ = webapp_verifier.is_safe_loopback_target(
+                    f"http://127.0.0.1:{bridge_port}/"
+                )
+                self.assertFalse(ok_b)
+
+                code, payload = _post_verify(f"http://127.0.0.1:{bridge_port}/")
+                self.assertEqual(code, 400)
+                self.assertFalse(payload["success"])
+                self.assertEqual(payload["report"]["engine"], "blocked")
+
+            # 2. Even without HUGUR_BRIDGE_PORT env var, live bound server port is blocked
+            with patch.dict(
+                os.environ, {"HUGUR_BRIDGE_PORT": "", "PAI_BRIDGE_PORT": ""}
+            ):
+                code_unbound, payload_unbound = _post_verify(
+                    f"http://127.0.0.1:{bridge_port}/"
+                )
+                self.assertEqual(code_unbound, 400)
+                self.assertFalse(payload_unbound["success"])
+                self.assertEqual(payload_unbound["report"]["engine"], "blocked")
+
+            self.assertEqual(bridge_get_hits, [])
+
+            # 3. Cross-port 302 redirect on loopback is blocked with zero hits on the second server
+            rep_cross = webapp_verifier.verify_live_webapp(
+                f"http://127.0.0.1:{dev_port}/to-other-port", timeout_sec=5.0
+            )
+            self.assertFalse(rep_cross.ok)
+            self.assertEqual(rep_cross.engine, "blocked")
+            self.assertEqual(other_hits, [])
+
+            # 4. Legitimate unprivileged dev-server port still succeeds
+            code_ok, payload_ok = _post_verify(f"http://127.0.0.1:{dev_port}/")
+            self.assertEqual(code_ok, 200)
+            self.assertTrue(payload_ok["success"])
+            self.assertEqual(payload_ok["report"]["title"], "DevAppOK")
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            dev_srv.shutdown()
+            dev_srv.server_close()
+            other_srv.shutdown()
+            other_srv.server_close()
+
     def test_orchestrator_aborts_on_repeated_zero_delta_clicks(self) -> None:
         ctrl = MagicMock()
         ctrl.is_available.return_value = True

@@ -20,7 +20,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -52,45 +52,150 @@ def _validate_api_base(api_base: str) -> str:
     return api_base.rstrip("/")
 
 
-def _github_get_json(url: str, token: str, timeout: int = 20) -> Any:
-    """Perform a strictly read-only HTTPS GET request to the GitHub REST API."""
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_API_HOSTS:
-        raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
+def _parse_repo(repo: str) -> tuple[str, str]:
+    """Validate and split a GitHub repository identifier in 'owner/repo' format."""
+    parts = [p for p in repo.strip().split("/") if p]
+    if len(parts) != 2:
+        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
+    return parts[0], parts[1]
 
-    req = urllib.request.Request(
-        url,
-        method="GET",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Project-HUGUR-Ruleset-Drift-Audit",
-        },
-    )
+
+def _validate_request_url(url: str) -> urllib.parse.ParseResult:
+    """Require an HTTPS GitHub API URL on an allowed host without embedded credentials."""
+    parsed = urllib.parse.urlparse(url.strip())
+    if parsed.scheme != "https":
+        raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
+    if parsed.hostname not in ALLOWED_API_HOSTS:
+        raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
+    if parsed.username or parsed.password:
+        raise ValueError(f"Refusing request URL with embedded credentials: {url!r}")
+    return parsed
+
+
+def _parse_next_link(link_header: str | None) -> str | None:
+    """Extract the `rel=\"next\"` URL from a GitHub HTTP Link header, if present."""
+    if not link_header or not isinstance(link_header, str):
+        return None
+    for part in link_header.split(","):
+        segments = [seg.strip() for seg in part.split(";")]
+        if not segments:
+            continue
+        url_part = segments[0]
+        if not (url_part.startswith("<") and url_part.endswith(">")):
+            continue
+        for param in segments[1:]:
+            key, sep, val = param.partition("=")
+            if sep and key.strip().lower() == "rel":
+                rel_value = val.strip().strip('"').strip("'").lower()
+                if rel_value == "next":
+                    return url_part[1:-1].strip()
+    return None
+
+
+def _github_request_json_with_headers(
+    method: str,
+    url: str,
+    token: str,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 20,
+    allow_404: bool = False,
+    allow_empty_body: bool = False,
+    user_agent: str = "Project-HUGUR-Ruleset-Drift-Audit",
+) -> tuple[int, Any, str | None]:
+    """Perform an HTTPS GitHub REST API request and return (status, json_data, link_header)."""
+    parsed = _validate_request_url(url)
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": user_agent,
+    }
+    data: bytes | None = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            status = getattr(resp, "status", 200)
             raw = resp.read().decode("utf-8")
+            resp_headers = getattr(resp, "headers", None)
+            raw_link = (
+                resp_headers.get("Link")
+                if resp_headers is not None and hasattr(resp_headers, "get")
+                else None
+            )
+            link_header = raw_link if isinstance(raw_link, str) else None
     except urllib.error.HTTPError as exc:
+        if allow_404 and exc.code == 404:
+            return 404, None, None
         detail = ""
         try:
             detail = exc.read().decode("utf-8", errors="replace")[:300]
         except Exception:
             detail = ""
         raise RuntimeError(
-            f"GitHub API GET {parsed.path} failed with HTTP {exc.code}: {detail}"
+            f"GitHub API {method} {parsed.path} failed with HTTP {exc.code}: {detail}"
         ) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(
-            f"GitHub API GET {parsed.path} network error: {exc.reason}"
+            f"GitHub API {method} {parsed.path} network error: {exc.reason}"
         ) from exc
 
+    if allow_empty_body and not raw.strip():
+        return status, None, link_header
     try:
-        return json.loads(raw)
+        return status, json.loads(raw), link_header
     except json.JSONDecodeError as exc:
         raise RuntimeError(
-            f"GitHub API GET {parsed.path} returned malformed JSON: {exc}"
+            f"GitHub API {method} {parsed.path} returned malformed JSON: {exc}"
         ) from exc
+
+
+def _github_request_json(
+    method: str,
+    url: str,
+    token: str,
+    payload: dict[str, Any] | None = None,
+    timeout: int = 20,
+    allow_404: bool = False,
+    allow_empty_body: bool = False,
+    user_agent: str = "Project-HUGUR-Ruleset-Drift-Audit",
+) -> tuple[int, Any]:
+    """Perform an HTTPS GitHub REST API request with strict host/scheme validation."""
+    status, data, _ = _github_request_json_with_headers(
+        method,
+        url,
+        token=token,
+        payload=payload,
+        timeout=timeout,
+        allow_404=allow_404,
+        allow_empty_body=allow_empty_body,
+        user_agent=user_agent,
+    )
+    return status, data
+
+
+def _github_get_json_with_headers(
+    url: str, token: str, timeout: int = 20
+) -> tuple[Any, str | None]:
+    """Perform a strictly read-only HTTPS GET request and return (json_data, link_header)."""
+    _, data, link_header = _github_request_json_with_headers(
+        "GET",
+        url,
+        token=token,
+        timeout=timeout,
+        allow_empty_body=False,
+    )
+    return data, link_header
+
+
+def _github_get_json(url: str, token: str, timeout: int = 20) -> Any:
+    """Perform a strictly read-only HTTPS GET request to the GitHub REST API."""
+    data, _ = _github_get_json_with_headers(url, token=token, timeout=timeout)
+    return data
 
 
 def fetch_live_rulesets(
@@ -99,22 +204,32 @@ def fetch_live_rulesets(
     api_base: str = DEFAULT_API_BASE,
     timeout: int = 20,
 ) -> list[dict[str, Any]]:
-    """Fetch full branch ruleset definitions from GitHub (read-only)."""
-    parts = [p for p in repo.strip().split("/") if p]
-    if len(parts) != 2:
-        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
-    owner, name = parts
+    """Fetch full branch ruleset definitions from GitHub (read-only, paginated)."""
+    owner, name = _parse_repo(repo)
     base = _validate_api_base(api_base)
 
-    list_url = (
+    next_url: str | None = (
         f"{base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}"
-        "/rulesets?includes_parents=false"
+        "/rulesets?includes_parents=false&per_page=100"
     )
-    summaries = _github_get_json(list_url, token=token, timeout=timeout)
-    if not isinstance(summaries, list):
-        raise RuntimeError(
-            f"Expected list from /rulesets endpoint, got {type(summaries).__name__}"
+    summaries: list[Any] = []
+    seen_urls: set[str] = set()
+    while next_url is not None:
+        _validate_request_url(next_url)
+        if next_url in seen_urls:
+            raise RuntimeError(
+                f"GitHub API pagination loop detected for URL: {next_url!r}"
+            )
+        seen_urls.add(next_url)
+        page_summaries, link_header = _github_get_json_with_headers(
+            next_url, token=token, timeout=timeout
         )
+        if not isinstance(page_summaries, list):
+            raise RuntimeError(
+                f"Expected list from /rulesets endpoint, got {type(page_summaries).__name__}"
+            )
+        summaries.extend(page_summaries)
+        next_url = _parse_next_link(link_header)
 
     full_rulesets: list[dict[str, Any]] = []
     for item in summaries:
@@ -149,55 +264,24 @@ def fetch_legacy_branch_protection(
     returns the parsed JSON dict when legacy protection is active (HTTP 200),
     and raises ``RuntimeError`` on any other HTTP, network, or JSON error.
     """
-    parts = [p for p in repo.strip().split("/") if p]
-    if len(parts) != 2:
-        raise ValueError(f"Repository must be in 'owner/repo' format (got {repo!r})")
-    owner, name = parts
+    owner, name = _parse_repo(repo)
     base = _validate_api_base(api_base)
     url = (
         f"{base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}"
         f"/branches/{urllib.parse.quote(branch)}/protection"
     )
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme != "https" or parsed.hostname not in ALLOWED_API_HOSTS:
-        raise ValueError(f"Refusing non-HTTPS or untrusted request URL: {url!r}")
-
-    req = urllib.request.Request(
+    status, data = _github_request_json(
+        "GET",
         url,
-        method="GET",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Project-HUGUR-Ruleset-Drift-Audit",
-        },
+        token=token,
+        timeout=timeout,
+        allow_404=True,
+        allow_empty_body=False,
     )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-            raw = resp.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return None
-        detail = ""
-        try:
-            detail = exc.read().decode("utf-8", errors="replace")[:300]
-        except Exception:
-            detail = ""
-        raise RuntimeError(
-            f"GitHub API GET {parsed.path} failed with HTTP {exc.code}: {detail}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(
-            f"GitHub API GET {parsed.path} network error: {exc.reason}"
-        ) from exc
-
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"GitHub API GET {parsed.path} returned malformed JSON: {exc}"
-        ) from exc
+    if status == 404:
+        return None
     if not isinstance(data, dict):
+        parsed = urllib.parse.urlparse(url)
         raise RuntimeError(
             f"Expected object from {parsed.path}, got {type(data).__name__}"
         )
@@ -278,13 +362,8 @@ def compare_ruleset_against_spec(
     spec_rules = _extract_rules_by_type(spec)
     live_rules = _extract_rules_by_type(live)
 
-    for rule_type in (
-        "deletion",
-        "non_fast_forward",
-        "pull_request",
-        "required_status_checks",
-    ):
-        if rule_type in spec_rules and rule_type not in live_rules:
+    for rule_type in spec_rules:
+        if rule_type not in live_rules:
             drifts.append(f"missing required rule: {rule_type!r}")
 
     if "pull_request" in spec_rules and "pull_request" in live_rules:
@@ -365,8 +444,57 @@ def compare_ruleset_against_spec(
                     f"missing required status check context(s): {missing_contexts} "
                     f"(live contexts: {sorted(live_contexts)})"
                 )
+            stale_contexts = sorted(live_contexts - spec_contexts)
+            if stale_contexts:
+                drifts.append(
+                    f"unexpected/stale required status check context(s): {stale_contexts} "
+                    f"(spec contexts: {sorted(spec_contexts)})"
+                )
 
     return drifts
+
+
+def extract_spec_legacy_branches(spec: dict[str, Any]) -> list[str]:
+    """Derive explicit branch names from spec `conditions.ref_name.include`.
+
+    Ignores symbolic patterns (e.g. `~DEFAULT_BRANCH`) and glob wildcards
+    (`*`, `?`, `[`, `]`). Falls back to `["master"]` if no explicit branch
+    refs are declared.
+    """
+    conditions = spec.get("conditions")
+    ref_name = conditions.get("ref_name") if isinstance(conditions, dict) else None
+    includes = ref_name.get("include") if isinstance(ref_name, dict) else None
+
+    branches: list[str] = []
+    if isinstance(includes, list):
+        for entry in includes:
+            if not isinstance(entry, str) or not entry.startswith("refs/heads/"):
+                continue
+            branch = entry.removeprefix("refs/heads/").strip()
+            if not branch or branch.startswith("~"):
+                continue
+            if any(ch in branch for ch in "*?[]"):
+                continue
+            if branch not in branches:
+                branches.append(branch)
+    return branches or ["master"]
+
+
+def _resolve_legacy_branches(
+    cli_branches: Sequence[str] | None, spec: dict[str, Any]
+) -> list[str]:
+    """Resolve the list of branches to audit for legacy branch protection."""
+    if not cli_branches:
+        return extract_spec_legacy_branches(spec)
+    resolved: list[str] = []
+    for raw in cli_branches:
+        for part in raw.split(","):
+            branch = part.strip()
+            if branch and branch not in resolved:
+                resolved.append(branch)
+    if not resolved:
+        raise ValueError("--legacy-branch must specify at least one non-empty branch")
+    return resolved
 
 
 def audit_rulesets(
@@ -375,14 +503,25 @@ def audit_rulesets(
     *,
     legacy_branch_protection: dict[str, Any] | None = None,
     legacy_branch_name: str = "master",
+    legacy_branch_protections: Mapping[str, dict[str, Any] | None] | None = None,
 ) -> DriftAuditResult:
     """Audit a collection of live rulesets against the committed specification."""
     extra_drifts: list[str] = []
-    if legacy_branch_protection is not None:
-        extra_drifts.append(
-            f"Legacy branch protection is still active on branches/{legacy_branch_name}/protection "
-            f"(remove it so only the repository ruleset governs {legacy_branch_name})."
-        )
+    audited_legacy: dict[str, dict[str, Any] | None] = {}
+    if legacy_branch_protections is not None:
+        audited_legacy.update(legacy_branch_protections)
+    if legacy_branch_protection is not None and (
+        legacy_branch_name not in audited_legacy
+        or audited_legacy[legacy_branch_name] is None
+    ):
+        audited_legacy[legacy_branch_name] = legacy_branch_protection
+
+    for branch, protection in audited_legacy.items():
+        if protection is not None:
+            extra_drifts.append(
+                f"Legacy branch protection is still active on branches/{branch}/protection "
+                f"(remove it so only the repository ruleset governs {branch})."
+            )
 
     branch_rulesets = [
         r for r in live_rulesets if isinstance(r, dict) and r.get("target") == "branch"
@@ -499,8 +638,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--legacy-branch",
-        default="master",
-        help="Branch checked for absence of legacy branch protection (default: master).",
+        action="append",
+        default=None,
+        help=(
+            "Branch checked for absence of legacy branch protection. Repeatable "
+            "(default: all explicit refs/heads/* branches in --spec)."
+        ),
     )
     args = parser.parse_args(argv)
 
@@ -517,7 +660,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
 
+    try:
+        legacy_branches = _resolve_legacy_branches(args.legacy_branch, spec)
+    except ValueError as exc:
+        print(
+            f"::error title=ruleset-drift-audit argument error::{exc}", file=sys.stderr
+        )
+        return 1
+
     legacy_protection: dict[str, Any] | None = None
+    legacy_protections: dict[str, dict[str, Any] | None] | None = None
     if args.live_rulesets_file is not None:
         try:
             raw_live = json.loads(args.live_rulesets_file.read_text(encoding="utf-8"))
@@ -579,12 +731,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             live_rulesets = fetch_live_rulesets(
                 repo=args.repo, token=token, api_base=args.api_base
             )
-            legacy_protection = fetch_legacy_branch_protection(
-                repo=args.repo,
-                token=token,
-                branch=args.legacy_branch,
-                api_base=args.api_base,
-            )
+            legacy_protections = {
+                branch: fetch_legacy_branch_protection(
+                    repo=args.repo,
+                    token=token,
+                    branch=branch,
+                    api_base=args.api_base,
+                )
+                for branch in legacy_branches
+            }
         except (ValueError, RuntimeError) as exc:
             print(
                 f"::error title=ruleset-drift-audit API error::{exc}", file=sys.stderr
@@ -596,7 +751,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         live_rulesets,
         spec,
         legacy_branch_protection=legacy_protection,
-        legacy_branch_name=args.legacy_branch,
+        legacy_branch_name=legacy_branches[0],
+        legacy_branch_protections=legacy_protections,
     )
     _write_summary(result, args.spec, source_label)
     if not result.passed:

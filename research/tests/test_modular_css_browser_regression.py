@@ -194,7 +194,6 @@ class TestModularCSSBrowserRegression(unittest.TestCase):
                 "styles/reset.css",
                 "styles/layout.css",
                 "styles/components.css",
-                "assets/vendor/katex.min.css",
                 "styles/views.css",
                 "openui_theme.css",
             ]

@@ -500,6 +500,312 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
         finally:
             ctx.close()
 
+    def test_csp_diagnostics_banner_aggregation_controls_and_reset(self):
+        ctx, page, _ = self._open_page()
+        try:
+            # Preview HTML referencing external stylesheet, duplicate external stylesheet,
+            # external script, and outbound fetch() under STRICT_PREVIEW_CSP.
+            page.evaluate(
+                """() => {
+                  const md = [
+                    'Dashboard `dashboard.html`:',
+                    '```html',
+                    '<!DOCTYPE html><html><head>',
+                    '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss">',
+                    '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss">',
+                    '<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>',
+                    '</head><body><div id="app">Loaded</div><script>',
+                    'fetch("https://api.example.com/telemetry").catch(() => {});',
+                    '</script></body></html>',
+                    '```'
+                  ].join('\\n');
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(md, { messageId: 'csp-diag-1', autoOpen: true });
+                }"""
+            )
+            page.wait_for_selector("#artifact-preview-drawer:not(.collapsed)")
+            page.wait_for_selector("#artifact-preview-diagnostics:not(.hidden)")
+
+            # Wait until all 3 unique CSP violations (style-src, script-src, connect-src) arrive
+            page.wait_for_function(
+                """() => {
+                  const s = document.getElementById('artifact-preview-diagnostics-summary');
+                  return s && s.textContent && s.textContent.includes('3 external resources blocked');
+                }""",
+                timeout=3000,
+            )
+
+            # Collapsed by default, expands on toggle click
+            toggle = page.locator("#btn-preview-diagnostics-toggle")
+            self.assertEqual(toggle.get_attribute("aria-expanded"), "false")
+            self.assertTrue(
+                page.locator("#artifact-preview-diagnostics-list").is_hidden()
+            )
+            toggle.click()
+            self.assertEqual(toggle.get_attribute("aria-expanded"), "true")
+            self.assertFalse(
+                page.locator("#artifact-preview-diagnostics-list").is_hidden()
+            )
+
+            items = page.locator(
+                "#artifact-preview-diagnostics-list li"
+            ).all_text_contents()
+            joined = "\n".join(items)
+            self.assertEqual(len(items), 3)
+            self.assertIn("style-src", joined)
+            self.assertIn("cdn.jsdelivr.net/npm/tailwindcss", joined)
+            self.assertIn("script-src", joined)
+            self.assertIn("connect-src", joined)
+            self.assertIn("api.example.com/telemetry", joined)
+            # Duplicate stylesheet load should be aggregated with count suffix
+            self.assertTrue(
+                any("tailwindcss" in item and "\u00d72" in item for item in items),
+                f"Expected duplicate stylesheet aggregation in {items}",
+            )
+
+            # View Source switches to Source tab
+            page.click("#btn-preview-diagnostics-source")
+            self.assertFalse(page.locator("#artifact-preview-source").is_hidden())
+            page.click("#btn-preview-tab-live")
+
+            # Dismiss hides the banner
+            page.click("#btn-preview-diagnostics-dismiss")
+            self.assertTrue(page.locator("#artifact-preview-diagnostics").is_hidden())
+
+            # Reload clears dismissal and re-captures CSP diagnostics
+            page.click("#btn-preview-reload")
+            page.wait_for_selector("#artifact-preview-diagnostics:not(.hidden)")
+
+            # Switching to a clean v2 artifact clears diagnostics completely
+            page.evaluate(
+                """() => {
+                  const cleanMd = '```html\\n<div id="clean">No errors</div>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(cleanMd, { messageId: 'csp-diag-2', autoOpen: true });
+                }"""
+            )
+            frame = page.frame_locator("#artifact-preview-iframe")
+            frame.locator("#clean").wait_for(state="visible")
+            page.wait_for_timeout(150)
+            self.assertTrue(page.locator("#artifact-preview-diagnostics").is_hidden())
+        finally:
+            ctx.close()
+
+    def test_runtime_error_and_unhandled_rejection_diagnostics(self):
+        ctx, page, _ = self._open_page()
+        try:
+            page.evaluate(
+                """() => {
+                  const md = [
+                    '```html',
+                    '<!DOCTYPE html><html><body><div id="r">Test</div><script>',
+                    'Promise.reject(new Error("OfflineDataUnavailable"));',
+                    'setTimeout(() => { nonExistentChartInit(); }, 10);',
+                    '</script></body></html>',
+                    '```'
+                  ].join('\\n');
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(md, { messageId: 'err-diag-1', autoOpen: true });
+                }"""
+            )
+            page.wait_for_selector("#artifact-preview-diagnostics:not(.hidden)")
+            page.wait_for_function(
+                """() => {
+                  const s = document.getElementById('artifact-preview-diagnostics-summary');
+                  return s && s.textContent && s.textContent.includes('2 script errors');
+                }""",
+                timeout=3000,
+            )
+            page.click("#btn-preview-diagnostics-toggle")
+            items = page.locator(
+                "#artifact-preview-diagnostics-list li"
+            ).all_text_contents()
+            joined = "\n".join(items)
+            self.assertIn("OfflineDataUnavailable", joined)
+            self.assertIn("nonExistentChartInit", joined)
+            self.assertRegex(joined, r"\(line \d+\)")
+        finally:
+            ctx.close()
+
+    def test_diagnostic_bridge_security_token_and_xss_negative_controls(self):
+        ctx, page, _ = self._open_page()
+        try:
+            # Render a clean artifact with an inline script that tries to spoof a wrong token
+            # AND throws an error containing HTML injection markup.
+            page.evaluate(
+                """() => {
+                  const md = [
+                    '```html',
+                    '<!DOCTYPE html><html><body><div id="ok">Safe</div><script>',
+                    'window.parent.postMessage({ type: "hugur-preview-diagnostic", token: "wrong-token", kind: "error", message: "SPOOFED_WRONG_TOKEN", lineNumber: 1 }, "*");',
+                    'setTimeout(() => { throw new Error("<img src=x onerror=window.__xss=1>XSS_TEXT"); }, 15);',
+                    '</script></body></html>',
+                    '```'
+                  ].join('\\n');
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(md, { messageId: 'diag-sec-1', autoOpen: true });
+                }"""
+            )
+            page.wait_for_selector("#artifact-preview-diagnostics:not(.hidden)")
+            # Also send a spoofed message from the host window itself (wrong ev.source)
+            page.evaluate(
+                """() => {
+                  window.postMessage({
+                    type: 'hugur-preview-diagnostic',
+                    token: window.HugurArtifactPreviewHost._renderToken,
+                    kind: 'error',
+                    message: 'SPOOFED_WRONG_SOURCE',
+                    lineNumber: 99
+                  }, '*');
+                }"""
+            )
+            page.wait_for_timeout(150)
+            page.click("#btn-preview-diagnostics-toggle")
+            items = page.locator(
+                "#artifact-preview-diagnostics-list li"
+            ).all_text_contents()
+            joined = "\n".join(items)
+            self.assertNotIn("SPOOFED_WRONG_TOKEN", joined)
+            self.assertNotIn("SPOOFED_WRONG_SOURCE", joined)
+            self.assertIn("<img src=x onerror=window.__xss=1>XSS_TEXT", joined)
+            # Confirm zero injected <img> elements exist inside the diagnostics list
+            img_count = page.locator("#artifact-preview-diagnostics-list img").count()
+            self.assertEqual(img_count, 0)
+            self.assertFalse(page.evaluate("() => Boolean(window.__xss)"))
+        finally:
+            ctx.close()
+
+    def test_toolbar_copy_bundled_source_and_disabled_state(self):
+        ctx, page, _ = self._open_page()
+        try:
+            # Disabled when no artifact is loaded
+            self.assertTrue(page.locator("#btn-preview-copy").is_disabled())
+
+            # Stub navigator.clipboard.writeText to capture copied payload reliably in headless mode
+            page.evaluate(
+                """() => {
+                  window.__copiedPayloads = [];
+                  Object.defineProperty(navigator, 'clipboard', {
+                    configurable: true,
+                    value: {
+                      writeText: (text) => {
+                        window.__copiedPayloads.push(text);
+                        return Promise.resolve();
+                      }
+                    }
+                  });
+                  const md = [
+                    '```html',
+                    '<div id="hello">Copy Test</div>',
+                    '```',
+                    '```css',
+                    '#hello { font-weight: 700; }',
+                    '```',
+                    '```js',
+                    'window.__copyMarker = 42;',
+                    '```'
+                  ].join('\\n');
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(md, { messageId: 'copy-1', autoOpen: true });
+                }"""
+            )
+            page.wait_for_selector("#artifact-preview-drawer:not(.collapsed)")
+            copy_btn = page.locator("#btn-preview-copy")
+            self.assertFalse(copy_btn.is_disabled())
+
+            # Copy from Preview tab
+            copy_btn.click()
+            page.wait_for_function(
+                "() => document.getElementById('btn-preview-copy').textContent === 'Copied'"
+            )
+            payloads = page.evaluate("() => window.__copiedPayloads")
+            self.assertEqual(len(payloads), 1)
+            self.assertIn('<div id="hello">Copy Test</div>', payloads[0])
+            self.assertIn("#hello { font-weight: 700; }", payloads[0])
+            self.assertIn("window.__copyMarker = 42;", payloads[0])
+
+            # Copy from Source tab on an SVG artifact
+            page.evaluate(
+                """() => {
+                  const svgMd = '```svg\\n<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(svgMd, { messageId: 'copy-2', autoOpen: true });
+                }"""
+            )
+            page.click("#btn-preview-tab-source")
+            copy_btn.click()
+            page.wait_for_function("() => window.__copiedPayloads.length === 2")
+            payloads = page.evaluate("() => window.__copiedPayloads")
+            self.assertEqual(
+                payloads[1],
+                '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>',
+            )
+        finally:
+            ctx.close()
+
+    def test_live_theme_sync_html_fragment_and_svg_preserves_state(self):
+        ctx, page, _ = self._open_page()
+        try:
+            # Start in dark theme with an interactive HTML fragment
+            page.evaluate(
+                """() => {
+                  document.documentElement.setAttribute('data-theme', 'dark');
+                  const md = '```html\\n<div id="frag">Theme Frag</div><input id="inp" value="keep-me">\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(md, { messageId: 'theme-html', autoOpen: true });
+                }"""
+            )
+            frame = page.frame_locator("#artifact-preview-iframe")
+            frame.locator("#frag").wait_for(state="visible")
+            frame.locator("#inp").fill("user-typed-state")
+
+            dark_colors = frame.locator("body").evaluate(
+                "el => ({ bg: getComputedStyle(el).backgroundColor, fg: getComputedStyle(el).color })"
+            )
+            self.assertEqual(dark_colors["bg"], "rgb(5, 5, 5)")
+            self.assertEqual(dark_colors["fg"], "rgb(229, 229, 229)")
+
+            # Switch host to light theme -> iframe updates in place without losing input state
+            page.evaluate(
+                "() => document.documentElement.setAttribute('data-theme', 'light')"
+            )
+            page.wait_for_timeout(120)
+            light_colors = frame.locator("body").evaluate(
+                "el => ({ bg: getComputedStyle(el).backgroundColor, fg: getComputedStyle(el).color })"
+            )
+            self.assertEqual(light_colors["bg"], "rgb(255, 255, 255)")
+            self.assertEqual(light_colors["fg"], "rgb(17, 17, 17)")
+            self.assertEqual(frame.locator("#inp").input_value(), "user-typed-state")
+
+            # Now open an SVG preview in light mode, zoom in, then toggle back to dark mode
+            page.evaluate(
+                """() => {
+                  const svgMd = '```svg\\n<svg viewBox="0 0 80 80"><rect width="80" height="80" fill="none" stroke="#888"/></svg>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(svgMd, { messageId: 'theme-svg', autoOpen: true });
+                }"""
+            )
+            frame.locator("#svg-stage").wait_for(state="visible")
+            page.click("#btn-preview-svg-zoom-in")
+            page.wait_for_function(
+                "() => document.getElementById('preview-svg-zoom-label').textContent === '125%'"
+            )
+            svg_light_bg = frame.locator("body").evaluate(
+                "el => getComputedStyle(el).backgroundColor"
+            )
+            self.assertEqual(svg_light_bg, "rgb(247, 247, 247)")
+
+            # Toggle back to dark -> SVG background updates and zoom stays at 125%
+            page.evaluate(
+                "() => document.documentElement.setAttribute('data-theme', 'dark')"
+            )
+            page.wait_for_timeout(120)
+            svg_dark_bg = frame.locator("body").evaluate(
+                "el => getComputedStyle(el).backgroundColor"
+            )
+            self.assertEqual(svg_dark_bg, "rgb(10, 10, 10)")
+            self.assertEqual(
+                page.locator("#preview-svg-zoom-label").text_content(), "125%"
+            )
+            transform_val = frame.locator("#svg-viewport").evaluate(
+                "el => el.style.transform"
+            )
+            self.assertIn("scale(1.25)", transform_val)
+        finally:
+            ctx.close()
+
 
 if __name__ == "__main__":
     unittest.main()
