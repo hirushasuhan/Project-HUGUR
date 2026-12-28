@@ -683,6 +683,141 @@ class TestSessionDAGHttpEndpoints(unittest.TestCase):
         self.assertEqual(deleted["turn_count"], 3)
         self.assertIs(deleted["has_turns"], True)
 
+    def test_branch_switch_missing_topic_returns_404_without_persisting_or_invalidating_cache(
+        self,
+    ) -> None:
+        sid = "missing_branch_404_sess"
+        bridge_server._chat_job_manager.save_turn_to_session_disk(
+            sid,
+            {"role": "user", "text": "Hello"},
+            {"role": "assistant", "text": "World"},
+        )
+        with (
+            mock.patch.object(
+                bridge_server._chat_job_manager,
+                "persist_session_mutation",
+                wraps=bridge_server._chat_job_manager.persist_session_mutation,
+            ) as persist_mock,
+            mock.patch.object(
+                bridge_server._chat_job_manager,
+                "invalidate_session_cache",
+                wraps=bridge_server._chat_job_manager.invalidate_session_cache,
+            ) as invalidate_mock,
+        ):
+            status, payload = self._request(
+                "POST",
+                f"/api/sessions/{sid}/branches/switch",
+                body={"topic_id": "topic_does_not_exist"},
+            )
+        self.assertEqual(status, 404)
+        self.assertEqual(
+            payload,
+            {"success": False, "error": "Branch not found: topic_does_not_exist"},
+        )
+        persist_mock.assert_not_called()
+        invalidate_mock.assert_not_called()
+
+    def test_mutation_errors_map_keyerror_valueerror_and_exception_with_cache_invalidation(
+        self,
+    ) -> None:
+        sid = "mutation_error_mapping_sess"
+        meta = bridge_server._chat_job_manager.save_turn_to_session_disk(
+            sid,
+            {"role": "user", "text": "Prompt"},
+            {"role": "assistant", "text": "Answer"},
+        )
+
+        # 1. KeyError -> HTTP 404 + cache invalidation across all four mutation endpoints
+        for method, path, body in (
+            (
+                "POST",
+                f"/api/sessions/{sid}/branches/switch",
+                {"turn_id": "turn_missing"},
+            ),
+            (
+                "POST",
+                f"/api/sessions/{sid}/branches/fork",
+                {"turn_id": "turn_missing", "label": "Fork"},
+            ),
+            (
+                "PATCH",
+                f"/api/sessions/{sid}/turns/turn_missing",
+                {"content": "Edited"},
+            ),
+            ("DELETE", f"/api/sessions/{sid}/turns/turn_missing", None),
+        ):
+            with mock.patch.object(
+                bridge_server._chat_job_manager,
+                "invalidate_session_cache",
+                wraps=bridge_server._chat_job_manager.invalidate_session_cache,
+            ) as invalidate_mock:
+                status, payload = self._request(method, path, body=body)
+            self.assertEqual(status, 404, f"{method} {path} should map KeyError to 404")
+            self.assertFalse(payload.get("success", True))
+            invalidate_mock.assert_called_once_with(sid)
+
+        # 2. ValueError -> HTTP 400 + cache invalidation
+        with mock.patch.object(
+            bridge_server._chat_job_manager,
+            "invalidate_session_cache",
+            wraps=bridge_server._chat_job_manager.invalidate_session_cache,
+        ) as invalidate_mock:
+            status_val, payload_val = self._request(
+                "PATCH",
+                f"/api/sessions/{sid}/turns/{meta['assistant_turn_id']}",
+                body={"content": f"Leaked {_fake_secret_token()}"},
+            )
+        self.assertEqual(status_val, 400)
+        self.assertFalse(payload_val.get("success", True))
+        invalidate_mock.assert_called_once_with(sid)
+
+        # 3. Unexpected Exception -> HTTP 500 with exact per-handler prefix + cache invalidation
+        for method, path, body, expected_prefix in (
+            (
+                "POST",
+                f"/api/sessions/{sid}/branches/switch",
+                {"topic_id": meta["topic_id"]},
+                "Failed to switch branch",
+            ),
+            (
+                "POST",
+                f"/api/sessions/{sid}/branches/fork",
+                {"turn_id": meta["assistant_turn_id"], "label": "Fork"},
+                "Failed to fork branch",
+            ),
+            (
+                "PATCH",
+                f"/api/sessions/{sid}/turns/{meta['assistant_turn_id']}",
+                {"content": "Updated"},
+                "Failed to edit turn",
+            ),
+            (
+                "DELETE",
+                f"/api/sessions/{sid}/turns/{meta['assistant_turn_id']}",
+                None,
+                "Failed to delete turn",
+            ),
+        ):
+            with (
+                mock.patch.object(
+                    bridge_server._chat_job_manager,
+                    "persist_session_mutation",
+                    side_effect=RuntimeError("disk full"),
+                ),
+                mock.patch.object(
+                    bridge_server._chat_job_manager,
+                    "invalidate_session_cache",
+                    wraps=bridge_server._chat_job_manager.invalidate_session_cache,
+                ) as invalidate_mock,
+            ):
+                status_500, payload_500 = self._request(method, path, body=body)
+            self.assertEqual(status_500, 500)
+            self.assertEqual(
+                payload_500,
+                {"success": False, "error": f"{expected_prefix}: disk full"},
+            )
+            invalidate_mock.assert_called_once_with(sid)
+
 
 class TestConversationDAGScalingAndIncrementalScreening(unittest.TestCase):
     """Regression tests for O(1) indexing, linear append fast path, and incremental T48 secret screening."""
