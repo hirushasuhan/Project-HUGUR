@@ -620,11 +620,10 @@ class _GuardedHubRedirectHandler(urllib.request.HTTPRedirectHandler):
         super().__init__()
         self._allow_private = allow_private
         self._max_redirects = max_redirects
-        self._count = 0
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        self._count += 1
-        if self._count > self._max_redirects:
+        count = int(getattr(req, "_hub_redirect_count", 0)) + 1
+        if count > self._max_redirects:
             raise net_guard.UrlRejected("Too many redirects")
         resolved = urllib.parse.urljoin(req.full_url, newurl)
         # Validate every hop via net_guard (HF CDN redirects can point to signed S3/CloudFront/XetHub HTTPS hosts)
@@ -632,8 +631,11 @@ class _GuardedHubRedirectHandler(urllib.request.HTTPRedirectHandler):
         if not self._allow_private and parts.scheme.lower() != "https":
             raise net_guard.UrlRejected("Redirect to non-HTTPS URL blocked")
         new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
-        if new_req is not None and "Range" in req.headers:
-            new_req.add_header("Range", req.headers["Range"])
+        setattr(req, "_hub_redirect_count", count)
+        if new_req is not None:
+            setattr(new_req, "_hub_redirect_count", count)
+            if "Range" in req.headers:
+                new_req.add_header("Range", req.headers["Range"])
         return new_req
 
 
@@ -2565,8 +2567,6 @@ class HubDownloadManager:
         self._save_queue()
         self._emit_event("started", job)
 
-        opener = _build_hub_opener(allow_private=self._allow_private)
-
         try:
             for f in job["files"]:
                 if f.get("status") == "completed" and Path(f["final_path"]).is_file():
@@ -2603,6 +2603,7 @@ class HubDownloadManager:
                 speed_t0 = time.time()
                 speed_bytes = 0
 
+                opener = _build_hub_opener(allow_private=self._allow_private)
                 with opener.open(req, timeout=30.0) as resp:
                     status_code = getattr(resp, "status", 200)
                     resp_headers = getattr(resp, "headers", {}) or {}

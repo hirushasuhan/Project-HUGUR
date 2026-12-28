@@ -57,11 +57,17 @@ def _make_minimal_gguf_bytes(
 
 
 class _RangeHTTPServer:
-    """Local loopback HTTP server supporting Range (206) for resumable download tests."""
+    """Local loopback HTTP server supporting Range (206) and optional 302 redirects."""
 
-    def __init__(self, files: dict[str, bytes]) -> None:
+    def __init__(
+        self,
+        files: dict[str, bytes],
+        redirects: dict[str, str] | None = None,
+    ) -> None:
         self.files = files
+        self.redirects = dict(redirects or {})
         self.range_requests = 0
+        self.redirect_hits = 0
         outer = self
 
         class _Handler(http.server.BaseHTTPRequestHandler):
@@ -70,6 +76,13 @@ class _RangeHTTPServer:
 
             def do_GET(self):
                 key = self.path.lstrip("/")
+                target = outer.redirects.get(key)
+                if target is not None:
+                    outer.redirect_hits += 1
+                    self.send_response(302)
+                    self.send_header("Location", target)
+                    self.end_headers()
+                    return
                 data = outer.files.get(key)
                 if data is None:
                     self.send_response(404)
@@ -195,6 +208,37 @@ class TestModelHubSearchAndSecurity(unittest.TestCase):
             loop_handler.redirect_request(
                 base_req, None, 302, "Found", {}, "http://127.0.0.1:9000/hop3"
             )
+
+    def test_redirect_handler_isolates_budget_across_separate_requests(self) -> None:
+        import urllib.request
+
+        handler = model_hub._GuardedHubRedirectHandler(
+            allow_private=True, max_redirects=2
+        )
+        for idx in range(4):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:9000/shard-{idx}/start",
+                headers={"Range": f"bytes={idx * 100}-"},
+            )
+            hop1 = handler.redirect_request(
+                req, None, 302, "Found", {}, f"http://127.0.0.1:9000/shard-{idx}/hop1"
+            )
+            self.assertIsNotNone(hop1)
+            self.assertEqual(hop1.headers.get("Range"), f"bytes={idx * 100}-")
+            hop2 = handler.redirect_request(
+                hop1, None, 302, "Found", {}, f"http://127.0.0.1:9000/shard-{idx}/hop2"
+            )
+            self.assertIsNotNone(hop2)
+            self.assertEqual(hop2.headers.get("Range"), f"bytes={idx * 100}-")
+            with self.assertRaises(net_guard.UrlRejected):
+                handler.redirect_request(
+                    hop2,
+                    None,
+                    302,
+                    "Found",
+                    {},
+                    f"http://127.0.0.1:9000/shard-{idx}/hop3",
+                )
 
     def test_hf_group_split_shards_and_mmproj(self) -> None:
         tree = [
@@ -738,6 +782,135 @@ class TestResumableDownloadManager(unittest.TestCase):
                     external_user_file.is_file(),
                     "Cancel/remove download job MUST NOT delete pre-existing external user files",
                 )
+        finally:
+            srv.close()
+
+    def test_multishard_download_isolates_redirect_budgets_and_preserves_range(
+        self,
+    ) -> None:
+        shards: dict[str, bytes] = {}
+        redirects: dict[str, str] = {}
+        file_specs: list[dict[str, object]] = []
+        for idx in range(1, 5):
+            fname = f"split-Q4_K_M-{idx:05d}-of-00004.gguf"
+            payload = _make_minimal_gguf_bytes(name=f"Shard{idx}") + (
+                bytes([64 + idx]) * 1024
+            )
+            final_key = f"cdn/{fname}"
+            hop1_key = f"hop1/{fname}"
+            entry_key = f"resolve/{fname}"
+            shards[final_key] = payload
+            redirects[entry_key] = f"/{hop1_key}"
+            redirects[hop1_key] = f"/{final_key}"
+            file_specs.append(
+                {
+                    "filename": fname,
+                    "entry_key": entry_key,
+                    "payload": payload,
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            )
+
+        srv = _RangeHTTPServer(shards, redirects=redirects)
+        try:
+            with (
+                tempfile.TemporaryDirectory() as td,
+                patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            ):
+                dl_dir = Path(td) / "downloads"
+                dl_dir.mkdir()
+                # Pre-populate partial data for shard 1 to verify Range persists across redirects
+                first_spec = file_specs[0]
+                first_payload = first_spec["payload"]
+                assert isinstance(first_payload, bytes)
+                (dl_dir / f"{first_spec['filename']}.part").write_bytes(
+                    first_payload[:512]
+                )
+
+                mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: dl_dir,
+                    internet_enabled_fn=lambda: True,
+                    allow_private_for_tests=True,
+                )
+                res = mgr.enqueue(
+                    model_id="org/four-shard-redirect-model",
+                    quantization="Q4_K_M",
+                    target_dir=str(dl_dir),
+                    files=[
+                        {
+                            "filename": spec["filename"],
+                            "url": srv.url(str(spec["entry_key"])),
+                            "size_bytes": len(spec["payload"]),
+                            "sha256": spec["sha256"],
+                        }
+                        for spec in file_specs
+                    ],
+                )
+                self.assertTrue(res["success"])
+                job = mgr.wait_for_job(res["job"]["job_id"], timeout=15.0)
+                self.assertIsNotNone(job)
+                self.assertEqual(job["status"], "completed")
+                # 4 shards * 2 redirects each = 8 redirects (> MAX_REDIRECTS = 6)
+                self.assertEqual(srv.redirect_hits, 8)
+                self.assertGreaterEqual(
+                    srv.range_requests,
+                    1,
+                    "Expected Range header to be preserved across redirect hops",
+                )
+                for spec in file_specs:
+                    final_path = dl_dir / str(spec["filename"])
+                    self.assertTrue(final_path.is_file())
+                    self.assertEqual(final_path.read_bytes(), spec["payload"])
+                self.assertTrue(all(f["sha256_verified"] for f in job["files"]))
+        finally:
+            srv.close()
+
+    def test_single_shard_exceeding_max_redirects_fails_closed(self) -> None:
+        fname = "loop-Q4_K_M-00001-of-00001.gguf"
+        payload = _make_minimal_gguf_bytes(name="TooManyHops") + (b"Z" * 512)
+        redirects: dict[str, str] = {}
+        # Build MAX_REDIRECTS + 1 distinct redirect hops before the final payload
+        for hop in range(model_hub.MAX_REDIRECTS + 1):
+            src = f"hop{hop}/{fname}"
+            dst = (
+                f"/hop{hop + 1}/{fname}"
+                if hop < model_hub.MAX_REDIRECTS
+                else f"/cdn/{fname}"
+            )
+            redirects[src] = dst
+
+        srv = _RangeHTTPServer({f"cdn/{fname}": payload}, redirects=redirects)
+        try:
+            with (
+                tempfile.TemporaryDirectory() as td,
+                patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            ):
+                dl_dir = Path(td) / "downloads"
+                dl_dir.mkdir()
+                mgr = model_hub.HubDownloadManager(
+                    storage_root_fn=lambda: dl_dir,
+                    internet_enabled_fn=lambda: True,
+                    allow_private_for_tests=True,
+                )
+                res = mgr.enqueue(
+                    model_id="org/redirect-loop-model",
+                    quantization="Q4_K_M",
+                    target_dir=str(dl_dir),
+                    files=[
+                        {
+                            "filename": fname,
+                            "url": srv.url(f"hop0/{fname}"),
+                            "size_bytes": len(payload),
+                            "sha256": hashlib.sha256(payload).hexdigest(),
+                        }
+                    ],
+                )
+                self.assertTrue(res["success"])
+                job = mgr.wait_for_job(res["job"]["job_id"], timeout=15.0)
+                self.assertIsNotNone(job)
+                self.assertEqual(job["status"], "error")
+                self.assertIn("Too many redirects", job["error"])
+                self.assertFalse((dl_dir / fname).exists())
         finally:
             srv.close()
 
