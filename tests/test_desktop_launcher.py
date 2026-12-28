@@ -309,10 +309,23 @@ class TestBrowserAppExecutableDiscovery(unittest.TestCase):
             chrome_exe.parent.mkdir(parents=True)
             chrome_exe.write_bytes(b"MZ")
 
+            local_app_resolved = local_app.resolve()
+            real_isfile = os.path.isfile
+
+            def isolated_isfile(path: object) -> bool:
+                try:
+                    Path(str(path)).resolve().relative_to(local_app_resolved)
+                except (OSError, ValueError):
+                    return False
+                return real_isfile(path)
+
             with (
                 mock.patch.object(desktop_launcher.sys, "platform", "win32"),
                 mock.patch.dict(
                     os.environ, {"LOCALAPPDATA": str(local_app)}, clear=False
+                ),
+                mock.patch.object(
+                    desktop_launcher.os.path, "isfile", side_effect=isolated_isfile
                 ),
                 mock.patch.object(desktop_launcher.shutil, "which", return_value=None),
             ):
@@ -322,11 +335,17 @@ class TestBrowserAppExecutableDiscovery(unittest.TestCase):
 
             env_without_local = os.environ.copy()
             env_without_local.pop("LOCALAPPDATA", None)
+            checked_paths: list[str] = []
+
+            def record_and_reject(path: object) -> bool:
+                checked_paths.append(str(path))
+                return False
+
             with (
                 mock.patch.object(desktop_launcher.sys, "platform", "win32"),
                 mock.patch.dict(os.environ, env_without_local, clear=True),
                 mock.patch.object(
-                    desktop_launcher.os.path, "isfile", return_value=False
+                    desktop_launcher.os.path, "isfile", side_effect=record_and_reject
                 ),
                 mock.patch.object(
                     desktop_launcher.shutil,
@@ -340,6 +359,11 @@ class TestBrowserAppExecutableDiscovery(unittest.TestCase):
                     desktop_launcher.find_browser_app_executable(),
                     r"C:\bin\msedge.exe",
                 )
+            self.assertTrue(checked_paths)
+            self.assertTrue(
+                all(path.startswith(r"C:\Program Files") for path in checked_paths),
+                f"Unexpected candidate probed without LOCALAPPDATA: {checked_paths}",
+            )
 
     def test_macos_discovers_app_bundles_and_skips_non_executable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

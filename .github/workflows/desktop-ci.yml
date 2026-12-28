@@ -66,10 +66,14 @@ jobs:
           BASE_FILTER_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/desktop-ci-filter.XXXXXX")"
           trap 'rm -rf "$BASE_FILTER_DIR"' EXIT
 
+          mkdir -p "${BASE_FILTER_DIR}/tools"
+          : > "${BASE_FILTER_DIR}/tools/__init__.py"
           if ! git show "${BASE_REF}:tools/detect_desktop_ci_changes.py" > "${BASE_FILTER_DIR}/detect_desktop_ci_changes.py" \
             || [ ! -s "${BASE_FILTER_DIR}/detect_desktop_ci_changes.py" ] \
             || ! git show "${BASE_REF}:tools/ci_gate_runner.py" > "${BASE_FILTER_DIR}/ci_gate_runner.py" \
-            || [ ! -s "${BASE_FILTER_DIR}/ci_gate_runner.py" ]; then
+            || [ ! -s "${BASE_FILTER_DIR}/ci_gate_runner.py" ] \
+            || ! git show "${BASE_REF}:tools/release_manifest.py" > "${BASE_FILTER_DIR}/tools/release_manifest.py" \
+            || [ ! -s "${BASE_FILTER_DIR}/tools/release_manifest.py" ]; then
             fail_open "failed to extract base-ref desktop CI filter scripts from ${BASE_REF}"
           fi
 
@@ -171,6 +175,19 @@ jobs:
         run: |
           python desktop/scripts/validate_tauri_config.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+
+      - name: Run Root JavaScript Test Suites (Zero Skips)
+        run: |
+          python -c "
+          import shutil, subprocess, sys
+          from tools.ci_gate_runner import discover_root_js_test_files
+          files = [str(p) for p in discover_root_js_test_files()]
+          if not files:
+              sys.exit('FATAL: 0 root JS test files discovered under tests/')
+          print(f'Discovered {len(files)} root JS test file(s):', files)
+          node_bin = shutil.which('node') or 'node'
+          sys.exit(subprocess.call([node_bin, '--test', *files]))
+          "
 
       - name: Install Playwright Chromium for Desktop UI Browser Tests
         run: |
