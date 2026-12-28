@@ -1082,6 +1082,163 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             target_srv.shutdown()
             target_srv.server_close()
 
+    def test_preview_and_open_preview_block_forbidden_loopback_ports(self):
+        import json
+        import os
+        import threading
+        import urllib.error
+        import urllib.request
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from desktop import bridge_server
+        from research import terminal_executor
+
+        # Privileged ports (explicit and implicit 80) raise _LoopbackRedirectBlocked
+        for priv_url in (
+            "http://127.0.0.1:80/",
+            "http://127.0.0.1/",
+            "http://localhost:443/",
+            "http://127.0.0.1:22/",
+        ):
+            with self.assertRaises(terminal_executor._LoopbackRedirectBlocked):
+                terminal_executor._validate_loopback_preview_url(priv_url)
+
+        class _TestHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = os.name != "nt"
+
+        bridge_get_hits = []
+
+        class _CountingBridgeHandler(bridge_server.PAIBridgeHandler):
+            def do_GET(self):
+                bridge_get_hits.append(self.path)
+                super().do_GET()
+
+        class _DevHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b"<!doctype html><html><head><title>PreviewDevOK</title></head><body>ok</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        bridge_srv = _TestHTTPServer(("127.0.0.1", 0), _CountingBridgeHandler)
+        bridge_port = bridge_srv.server_address[1]
+        threading.Thread(target=bridge_srv.serve_forever, daemon=True).start()
+
+        dev_srv = _TestHTTPServer(("127.0.0.1", 0), _DevHandler)
+        dev_port = dev_srv.server_address[1]
+        threading.Thread(target=dev_srv.serve_forever, daemon=True).start()
+
+        no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def _post_open_preview(payload: dict) -> tuple[int, dict]:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{bridge_port}/api/desktop/open_preview",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                },
+                method="POST",
+            )
+            try:
+                with no_proxy_opener.open(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        try:
+            with (
+                mock.patch.object(
+                    bridge_server.webbrowser, "open", return_value=True
+                ) as mock_browser_open,
+                mock.patch.object(
+                    bridge_server.os, "startfile", create=True
+                ) as mock_startfile,
+            ):
+                # 1. With HUGUR_BRIDGE_PORT set: direct validator + endpoint (inspect=True & inspect=False) return 403
+                with mock.patch.dict(
+                    os.environ,
+                    {
+                        "HUGUR_BRIDGE_PORT": str(bridge_port),
+                        "PAI_BRIDGE_PORT": str(bridge_port),
+                    },
+                ):
+                    with self.assertRaises(terminal_executor._LoopbackRedirectBlocked):
+                        terminal_executor._validate_loopback_preview_url(
+                            f"http://127.0.0.1:{bridge_port}/"
+                        )
+                    code1, data1 = _post_open_preview(
+                        {
+                            "url": f"http://127.0.0.1:{bridge_port}/",
+                            "open_browser": False,
+                            "inspect": True,
+                        }
+                    )
+                    self.assertEqual(code1, 403)
+                    self.assertFalse(data1["success"])
+
+                    code2, data2 = _post_open_preview(
+                        {
+                            "url": f"http://127.0.0.1:{bridge_port}/",
+                            "open_browser": True,
+                            "inspect": False,
+                        }
+                    )
+                    self.assertEqual(code2, 403)
+                    self.assertFalse(data2["success"])
+
+                # 2. Even without HUGUR_BRIDGE_PORT env var, live bound server port is rejected with 403
+                with mock.patch.dict(
+                    os.environ, {"HUGUR_BRIDGE_PORT": "", "PAI_BRIDGE_PORT": ""}
+                ):
+                    code3, data3 = _post_open_preview(
+                        {
+                            "url": f"http://127.0.0.1:{bridge_port}/",
+                            "open_browser": True,
+                            "inspect": False,
+                        }
+                    )
+                    self.assertEqual(code3, 403)
+                    self.assertFalse(data3["success"])
+
+                # 3. Privileged port 80 is rejected with 403 even when inspect=False
+                code4, data4 = _post_open_preview(
+                    {
+                        "url": "http://127.0.0.1:80/",
+                        "open_browser": True,
+                        "inspect": False,
+                    }
+                )
+                self.assertEqual(code4, 403)
+                self.assertFalse(data4["success"])
+
+                mock_browser_open.assert_not_called()
+                mock_startfile.assert_not_called()
+                self.assertEqual(bridge_get_hits, [])
+
+                # 4. Legitimate unprivileged dev-server port continues to work
+                code_ok, data_ok = _post_open_preview(
+                    {
+                        "url": f"http://127.0.0.1:{dev_port}/",
+                        "open_browser": False,
+                        "inspect": True,
+                    }
+                )
+                self.assertEqual(code_ok, 200)
+                self.assertTrue(data_ok["success"])
+                self.assertTrue(data_ok["preview"]["ok"])
+                self.assertEqual(data_ok["preview"]["title"], "PreviewDevOK")
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            dev_srv.shutdown()
+            dev_srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

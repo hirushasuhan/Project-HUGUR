@@ -58,7 +58,9 @@ try:
         GuardedRedirect,
         OfflineModeRejected,
         UrlRejected,
+        _get_blocked_bridge_port,  # noqa: F401
         guarded_urlopen,
+        is_forbidden_loopback_port,
         is_loopback_url,
         validate_url,
     )
@@ -82,7 +84,9 @@ except ImportError:
         GuardedRedirect,
         OfflineModeRejected,
         UrlRejected,
+        _get_blocked_bridge_port,  # noqa: F401
         guarded_urlopen,
+        is_forbidden_loopback_port,
         is_loopback_url,
         validate_url,
     )
@@ -182,42 +186,6 @@ DEFAULT_VETTED_LOOPBACK_PORTS: Tuple[int, ...] = (
 )
 _DISCOVER_MODELS_MAX_BYTES = 1024 * 1024  # 1 MiB cap for /models responses
 _DISCOVER_MODELS_TIMEOUT_SEC = 12.0
-
-
-def _get_blocked_bridge_port() -> int:
-    """Return HUGUR's own bridge server port (default 8765), which must never be targeted."""
-    raw = (
-        os.environ.get("HUGUR_BRIDGE_PORT")
-        or os.environ.get("PAI_BRIDGE_PORT")
-        or "8765"
-    )
-    try:
-        port = int(str(raw).strip())
-        if 1 <= port <= 65535:
-            return port
-    except (TypeError, ValueError):
-        pass
-    return 8765
-
-
-def is_forbidden_loopback_port(port: int) -> Tuple[bool, str]:
-    """Return (True, reason) if a loopback port is privileged (<1024) or HUGUR's own bridge port."""
-    try:
-        p = int(port)
-    except (TypeError, ValueError):
-        return True, "Invalid loopback port."
-    if p < 1024 or p > 65535:
-        return (
-            True,
-            f"Loopback port {p} is privileged or out of range (< 1024) and is blocked by outbound policy.",
-        )
-    bridge_port = _get_blocked_bridge_port()
-    if p == bridge_port:
-        return (
-            True,
-            f"Loopback port {p} is HUGUR's own bridge server port and is blocked by outbound SSRF policy.",
-        )
-    return False, ""
 
 
 def _extract_loopback_port(url: str) -> Optional[int]:
