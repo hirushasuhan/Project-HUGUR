@@ -1154,10 +1154,27 @@ def servers_list_to_mcp_json(servers: Sequence[Dict[str, Any]]) -> Dict[str, Any
                 for hk, hv in srv["headers"].items():
                     if isinstance(hk, str) and isinstance(hv, str):
                         headers[hk] = hv
+            raw_hdr_refs = srv.get("secret_header_refs")
+            if isinstance(raw_hdr_refs, dict):
+                existing_hdr_lower = {k.lower() for k in headers}
+                for hk, ref_id in raw_hdr_refs.items():
+                    if not isinstance(hk, str) or not isinstance(ref_id, str):
+                        continue
+                    clean_hk = hk.strip()
+                    clean_ref = ref_id.strip()
+                    if (
+                        not clean_hk
+                        or not clean_ref
+                        or clean_hk.lower() in existing_hdr_lower
+                    ):
+                        continue
+                    headers[clean_hk] = f"${{VAULT:{clean_ref}}}"
+                    existing_hdr_lower.add(clean_hk.lower())
             cred_ref = str(srv.get("credential_ref") or "").strip()
+            has_auth_header = any(k.lower() == "authorization" for k in headers)
             if (
                 cred_ref
-                and "Authorization" not in headers
+                and not has_auth_header
                 and not any(
                     VAULT_PLACEHOLDER_SEARCH_RE.search(hv) for hv in headers.values()
                 )
@@ -1190,6 +1207,16 @@ def servers_list_to_mcp_json(servers: Sequence[Dict[str, Any]]) -> Dict[str, Any
                 for ek, ev in srv["env"].items():
                     if isinstance(ek, str) and isinstance(ev, str):
                         env_map[ek] = ev
+            raw_env_refs = srv.get("secret_env_refs")
+            if isinstance(raw_env_refs, dict):
+                for ek, ref_id in raw_env_refs.items():
+                    if not isinstance(ek, str) or not isinstance(ref_id, str):
+                        continue
+                    clean_ek = ek.strip()
+                    clean_ref = ref_id.strip()
+                    if not clean_ek or not clean_ref or clean_ek in env_map:
+                        continue
+                    env_map[clean_ek] = f"${{VAULT:{clean_ref}}}"
             cred_ref = str(srv.get("credential_ref") or "").strip()
             if cred_ref and not any(
                 VAULT_PLACEHOLDER_SEARCH_RE.search(ev) for ev in env_map.values()
@@ -2095,9 +2122,20 @@ class MCPHubManager:
             )
             for hk, hv in secret_header_map.items():
                 headers[hk] = hv
+            raw_hdr_refs = cfg.get("secret_header_refs")
+            has_secret_header_refs = isinstance(raw_hdr_refs, dict) and any(
+                isinstance(hk, str)
+                and isinstance(ref_id, str)
+                and hk.strip()
+                and ref_id.strip()
+                for hk, ref_id in raw_hdr_refs.items()
+            )
+            has_auth_header = any(k.lower() == "authorization" for k in headers)
             if (
                 secret_val
-                and "Authorization" not in headers
+                and not secret_header_map
+                and not has_secret_header_refs
+                and not has_auth_header
                 and not any(
                     VAULT_PLACEHOLDER_SEARCH_RE.search(str(v))
                     for v in raw_headers.values()
