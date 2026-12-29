@@ -657,7 +657,7 @@ class LocalRAGStore:
                         VALUES ('delete', old.id, old.text, old.heading);
                     END;
 
-                    CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunks BEGIN
+                    CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE OF text, heading ON chunks BEGIN
                         INSERT INTO chunks_fts(chunks_fts, rowid, text, heading)
                         VALUES ('delete', old.id, old.text, old.heading);
                         INSERT INTO chunks_fts(rowid, text, heading)
@@ -673,6 +673,30 @@ class LocalRAGStore:
                     conn.execute(
                         "ALTER TABLE chunks ADD COLUMN embedding_norm REAL NOT NULL DEFAULT 0.0"
                     )
+                au_row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_au'"
+                ).fetchone()
+                au_sql = (
+                    " ".join(str(au_row["sql"] or "").split()).lower() if au_row else ""
+                )
+                if "after update of text, heading on chunks" not in au_sql:
+                    if not conn.in_transaction:
+                        conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        conn.execute("DROP TRIGGER IF EXISTS chunks_au")
+                        conn.execute(
+                            """
+                            CREATE TRIGGER chunks_au AFTER UPDATE OF text, heading ON chunks BEGIN
+                                INSERT INTO chunks_fts(chunks_fts, rowid, text, heading)
+                                VALUES ('delete', old.id, old.text, old.heading);
+                                INSERT INTO chunks_fts(rowid, text, heading)
+                                VALUES (new.id, new.text, new.heading);
+                            END
+                            """
+                        )
+                    except Exception:
+                        conn.rollback()
+                        raise
                 conn.commit()
             finally:
                 conn.close()
