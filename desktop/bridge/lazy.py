@@ -53,14 +53,6 @@ RESEARCH_DIR = (
 )
 REPO_ROOT = CURR_DIR.parent
 
-# The active release slot must win over legacy flat-install and research shims.
-for p in reversed(
-    [str(CURR_DIR), str(RESEARCH_DIR), str(REPO_ROOT), str(CURR_DIR / "research")]
-):
-    if p in sys.path:
-        sys.path.remove(p)
-    sys.path.insert(0, p)
-
 # Guard against None stdio when running under pythonw.exe on Windows
 if sys.stdout is None:
     try:

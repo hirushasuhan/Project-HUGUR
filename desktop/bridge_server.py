@@ -27,10 +27,6 @@ sys.dont_write_bytecode = True
 
 # Support loading both as ``desktop.bridge_server`` (repo layout) and as a
 # top-level script ``bridge_server.py`` inside an Ed25519-signed release slot.
-_THIS_DIR = str(Path(__file__).resolve().parent)
-if _THIS_DIR not in sys.path:
-    sys.path.insert(0, _THIS_DIR)
-
 try:
     from desktop import bridge as _bridge_pkg
 except ImportError:
