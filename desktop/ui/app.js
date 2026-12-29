@@ -3192,6 +3192,9 @@ function switchTab(tab) {
   if (tab === "settings") {
     loadSystemCapabilities();
     loadDoctorTelemetry();
+    if (typeof refreshMemorySummaryCount === "function") {
+      refreshMemorySummaryCount();
+    }
     if (typeof initRuntimeDiagnosticsConsole === "function") {
       initRuntimeDiagnosticsConsole();
       refreshRuntimeDiagnostics({ includeCounts: true });
@@ -11299,6 +11302,9 @@ function initChatHistory() {
   if (typeof initArchivedChatsModal === "function") {
     initArchivedChatsModal();
   }
+  if (typeof initMemoryManagerModal === "function") {
+    initMemoryManagerModal();
+  }
   const _selectBtn = typeof document !== "undefined" ? document.getElementById("btn-select-chat-history") : null;
   const _bulkBar = typeof document !== "undefined" ? document.getElementById("chat-bulk-action-bar") : null;
   const _bulkCancelBtn = typeof document !== "undefined" ? document.getElementById("btn-bulk-cancel") : null;
@@ -14076,6 +14082,698 @@ function initArchivedChatsModal() {
   });
   unarchiveAllBtn?.addEventListener("click", async () => {
     await unarchiveAllChatSessions();
+  });
+}
+
+
+// =========================================================================
+// Personalization Memory Manager Modal & Global Memory Toggle
+// =========================================================================
+
+const MEMORY_MANAGER_CATEGORIES = ["user", "feedback", "project", "reference"];
+let memoryEnabledState = true;
+let memoryManagerModalBound = false;
+const memoryManagerState = {
+  entries: [],
+  searchQuery: "",
+  category: "",
+  addingNew: false,
+  editingCat: null,
+  editingKey: null,
+  draftKey: "",
+  draftCat: "user",
+  draftContent: "",
+  formError: "",
+  busy: false,
+};
+
+function formatMemoryEntryCount(count) {
+  const n = Number(count) || 0;
+  return `${n} ${n === 1 ? "entry" : "entries"}`;
+}
+
+function syncMemoryCountBadges(count) {
+  const label = formatMemoryEntryCount(count);
+  ["settings-memory-count", "memory-manager-count", "cowork-memory-count"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = label;
+  });
+}
+
+function syncMemoryToggleUI(enabled) {
+  const isOn = Boolean(enabled);
+  memoryEnabledState = isOn;
+  ["btn-settings-memory-toggle", "btn-modal-memory-toggle"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.setAttribute("aria-checked", isOn ? "true" : "false");
+    }
+  });
+  const chkChat = document.getElementById("chk-chat-memory-enabled");
+  if (chkChat && chkChat.checked !== isOn) {
+    chkChat.checked = isOn;
+  }
+  const pausedBanner = document.getElementById("memory-manager-paused-banner");
+  if (pausedBanner) {
+    pausedBanner.classList.toggle("hidden", isOn);
+  }
+}
+
+async function applyMemoryEnabledState(nextVal) {
+  const desired = Boolean(nextVal);
+  const prev = memoryEnabledState;
+  syncMemoryToggleUI(desired);
+  const res = await fetchBridgeJson("/api/settings/toggle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ feature: "memory", value: desired }),
+  });
+  if (!res.ok || !res.data || res.data.success === false) {
+    syncMemoryToggleUI(prev);
+    showToast(
+      (res.data && res.data.error) || res.message || "Failed to update Memory preference.",
+      "error",
+      "Memory Toggle Failed"
+    );
+    return false;
+  }
+  const persisted =
+    res.data.memory_enabled !== undefined ? Boolean(res.data.memory_enabled) : desired;
+  syncMemoryToggleUI(persisted);
+  showToast(
+    persisted
+      ? "Persistent memory enabled for chat prompts and learning."
+      : "Persistent memory paused. Saved entries remain intact on disk.",
+    "info",
+    persisted ? "Memory Enabled" : "Memory Paused"
+  );
+  return true;
+}
+
+function flattenMemoryResponse(memoryMap) {
+  const flat = [];
+  if (!memoryMap || typeof memoryMap !== "object") return flat;
+  for (const [cat, items] of Object.entries(memoryMap)) {
+    if (!Array.isArray(items)) continue;
+    items.forEach((item) => {
+      if (item && typeof item === "object") {
+        flat.push({
+          cat: String(item.mem_type || cat || "user").toLowerCase(),
+          key: String(item.key || ""),
+          content: String(item.content || ""),
+          source: String(item.source || "user"),
+          updated_at: Number(item.updated_at || item.created_at || 0),
+        });
+      }
+    });
+  }
+  flat.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0) || a.key.localeCompare(b.key));
+  return flat;
+}
+
+async function refreshMemorySummaryCount() {
+  const res = await fetchBridgeJson("/api/cowork/memory");
+  if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
+    return;
+  }
+  const entries = flattenMemoryResponse(res.data.memory);
+  memoryManagerState.entries = entries;
+  syncMemoryCountBadges(entries.length);
+  if (res.data.memory_enabled !== undefined) {
+    syncMemoryToggleUI(res.data.memory_enabled);
+  }
+}
+
+async function fetchMemoryManagerEntries() {
+  const listEl = document.getElementById("memory-manager-list");
+  const res = await fetchBridgeJson("/api/cowork/memory");
+  if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
+    if (listEl) {
+      renderPanelErrorState(listEl, {
+        message: formatPanelErrorMessage("saved memories", res),
+        onRetry: fetchMemoryManagerEntries,
+        panelKey: "memory-manager",
+      });
+    }
+    return false;
+  }
+  BridgeConnectionStore.clearFailedPanel("memory-manager");
+  memoryManagerState.entries = flattenMemoryResponse(res.data.memory);
+  syncMemoryCountBadges(memoryManagerState.entries.length);
+  if (res.data.memory_enabled !== undefined) {
+    syncMemoryToggleUI(res.data.memory_enabled);
+  }
+  renderMemoryManagerList();
+  return true;
+}
+
+function buildMemoryInlineFormElement({ mode, oldCat = "", oldKey = "" }) {
+  const form = document.createElement("form");
+  form.className = "memory-manager-inline-form";
+  form.dataset.formMode = mode;
+
+  const grid = document.createElement("div");
+  grid.className = "memory-manager-form-grid";
+
+  const keyField = document.createElement("div");
+  keyField.className = "memory-manager-field";
+  const keyId = `memory-form-key-${mode}`;
+  const keyLabel = document.createElement("label");
+  keyLabel.className = "memory-manager-field-label";
+  keyLabel.htmlFor = keyId;
+  keyLabel.textContent = "Key";
+  const keyInput = document.createElement("input");
+  keyInput.type = "text";
+  keyInput.id = keyId;
+  keyInput.className = "memory-manager-input";
+  keyInput.placeholder = "e.g. preferred_language";
+  keyInput.value = memoryManagerState.draftKey;
+  keyInput.autocomplete = "off";
+  keyInput.spellcheck = false;
+  keyInput.addEventListener("input", () => {
+    memoryManagerState.draftKey = keyInput.value;
+    if (memoryManagerState.formError) {
+      memoryManagerState.formError = "";
+      const errNode = form.querySelector(".memory-manager-form-error");
+      if (errNode) errNode.remove();
+    }
+  });
+  keyField.appendChild(keyLabel);
+  keyField.appendChild(keyInput);
+
+  const catField = document.createElement("div");
+  catField.className = "memory-manager-field";
+  const catId = `memory-form-cat-${mode}`;
+  const catLabel = document.createElement("label");
+  catLabel.className = "memory-manager-field-label";
+  catLabel.htmlFor = catId;
+  catLabel.textContent = "Category";
+  const catSelect = document.createElement("select");
+  catSelect.id = catId;
+  catSelect.className = "memory-manager-select";
+  MEMORY_MANAGER_CATEGORIES.forEach((catVal) => {
+    const opt = document.createElement("option");
+    opt.value = catVal;
+    opt.textContent = catVal.toUpperCase();
+    if (catVal === (memoryManagerState.draftCat || "user")) {
+      opt.selected = true;
+    }
+    catSelect.appendChild(opt);
+  });
+  catSelect.addEventListener("change", () => {
+    memoryManagerState.draftCat = catSelect.value || "user";
+  });
+  catField.appendChild(catLabel);
+  catField.appendChild(catSelect);
+
+  grid.appendChild(keyField);
+  grid.appendChild(catField);
+  form.appendChild(grid);
+
+  const contentField = document.createElement("div");
+  contentField.className = "memory-manager-field";
+  const contentId = `memory-form-content-${mode}`;
+  const contentLabel = document.createElement("label");
+  contentLabel.className = "memory-manager-field-label";
+  contentLabel.htmlFor = contentId;
+  contentLabel.textContent = "Content";
+  const contentArea = document.createElement("textarea");
+  contentArea.id = contentId;
+  contentArea.className = "memory-manager-textarea";
+  contentArea.rows = 2;
+  contentArea.placeholder = "Describe the preference, fact, or convention to remember...";
+  contentArea.value = memoryManagerState.draftContent;
+  contentArea.addEventListener("input", () => {
+    memoryManagerState.draftContent = contentArea.value;
+    if (memoryManagerState.formError) {
+      memoryManagerState.formError = "";
+      const errNode = form.querySelector(".memory-manager-form-error");
+      if (errNode) errNode.remove();
+    }
+  });
+  contentField.appendChild(contentLabel);
+  contentField.appendChild(contentArea);
+  form.appendChild(contentField);
+
+  if (memoryManagerState.formError) {
+    const errEl = document.createElement("div");
+    errEl.className = "memory-manager-form-error";
+    errEl.setAttribute("role", "alert");
+    errEl.textContent = memoryManagerState.formError;
+    form.appendChild(errEl);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "memory-manager-form-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-secondary btn-sm";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.disabled = memoryManagerState.busy;
+  cancelBtn.addEventListener("click", () => {
+    memoryManagerState.addingNew = false;
+    memoryManagerState.editingCat = null;
+    memoryManagerState.editingKey = null;
+    memoryManagerState.formError = "";
+    renderMemoryManagerList();
+  });
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "submit";
+  saveBtn.className = "btn btn-primary btn-sm";
+  saveBtn.textContent = memoryManagerState.busy ? "Saving..." : "Save";
+  saveBtn.disabled = memoryManagerState.busy;
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(saveBtn);
+  form.appendChild(actions);
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    await submitMemoryManagerForm({
+      isEdit: mode === "edit",
+      oldCat,
+      oldKey,
+      newCat: catSelect.value || "user",
+      newKey: keyInput.value,
+      newContent: contentArea.value,
+    });
+  });
+
+  return form;
+}
+
+async function submitMemoryManagerForm({ isEdit, oldCat, oldKey, newCat, newKey, newContent }) {
+  if (memoryManagerState.busy) return;
+  const trimmedKey = String(newKey || "").trim();
+  const trimmedContent = String(newContent || "").trim();
+  const targetCat = MEMORY_MANAGER_CATEGORIES.includes(String(newCat || "").toLowerCase())
+    ? String(newCat).toLowerCase()
+    : "user";
+
+  if (!trimmedKey) {
+    memoryManagerState.formError = "Memory key cannot be empty.";
+    renderMemoryManagerList();
+    return;
+  }
+  if (!trimmedContent) {
+    memoryManagerState.formError = "Memory content cannot be empty.";
+    renderMemoryManagerList();
+    return;
+  }
+
+  memoryManagerState.busy = true;
+  memoryManagerState.formError = "";
+  renderMemoryManagerList();
+
+  try {
+    const saveRes = await fetchBridgeJson("/api/cowork/memory/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mem_type: targetCat,
+        key: trimmedKey,
+        content: trimmedContent,
+        source: "user",
+      }),
+    });
+    if (!saveRes.ok || !saveRes.data || saveRes.data.success === false) {
+      memoryManagerState.formError =
+        (saveRes.data && saveRes.data.error) ||
+        saveRes.message ||
+        "Could not save memory entry.";
+      memoryManagerState.busy = false;
+      renderMemoryManagerList();
+      return;
+    }
+
+    const savedEntry = saveRes.data.entry || {};
+    const savedKey = String(savedEntry.key || trimmedKey);
+    const savedCat = String(savedEntry.mem_type || targetCat).toLowerCase();
+
+    if (isEdit && oldKey && oldCat && (savedKey !== oldKey || savedCat !== oldCat)) {
+      const delRes = await fetchBridgeJson("/api/cowork/memory/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mem_type: oldCat, key: oldKey }),
+      });
+      if (!delRes.ok || (delRes.data && delRes.data.success === false)) {
+        showToast(
+          (delRes.data && delRes.data.error) || "Saved updated entry, but failed to remove old entry.",
+          "warning",
+          "Partial Rename"
+        );
+      }
+    }
+
+    memoryManagerState.addingNew = false;
+    memoryManagerState.editingCat = null;
+    memoryManagerState.editingKey = null;
+    memoryManagerState.draftKey = "";
+    memoryManagerState.draftCat = "user";
+    memoryManagerState.draftContent = "";
+    memoryManagerState.formError = "";
+    memoryManagerState.busy = false;
+
+    showToast(
+      isEdit ? `Updated memory '${savedKey}'.` : `Saved memory '${savedKey}'.`,
+      "success",
+      isEdit ? "Memory Updated" : "Memory Saved"
+    );
+    await fetchMemoryManagerEntries();
+    if (typeof loadCoworkMemory === "function") {
+      await loadCoworkMemory();
+    }
+  } catch (err) {
+    memoryManagerState.formError = err?.message || "Unexpected error while saving memory.";
+    memoryManagerState.busy = false;
+    renderMemoryManagerList();
+  }
+}
+
+async function deleteMemoryManagerEntry(cat, key) {
+  const ok = await showPaiConfirm({
+    title: "Delete Memory Entry",
+    badge: "Memory",
+    message: `Delete memory entry '${key}' from ${String(cat).toUpperCase()}? This action cannot be undone.`,
+    confirmText: "Delete",
+    cancelText: "Cancel",
+    danger: true,
+  });
+  if (!ok) return;
+
+  const res = await fetchBridgeJson("/api/cowork/memory/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mem_type: cat, key }),
+  });
+  if (!res.ok || !res.data || res.data.success === false) {
+    showToast(
+      (res.data && res.data.error) || res.message || "Could not delete memory entry.",
+      "error",
+      "Delete Failed"
+    );
+    return;
+  }
+  if (memoryManagerState.editingCat === cat && memoryManagerState.editingKey === key) {
+    memoryManagerState.editingCat = null;
+    memoryManagerState.editingKey = null;
+    memoryManagerState.formError = "";
+  }
+  showToast(`Deleted memory entry '${key}'.`, "success", "Memory Deleted");
+  await fetchMemoryManagerEntries();
+  if (typeof loadCoworkMemory === "function") {
+    await loadCoworkMemory();
+  }
+}
+
+async function clearAllMemoryManagerEntries() {
+  const total = memoryManagerState.entries.length;
+  if (total === 0) return;
+  const ok = await showPaiConfirm({
+    title: "Clear All Memories",
+    badge: "Destructive",
+    badgeTone: "danger",
+    message: `Permanently delete all ${formatMemoryEntryCount(total)} across all categories? This cannot be undone.`,
+    confirmText: "Clear All",
+    cancelText: "Cancel",
+    danger: true,
+  });
+  if (!ok) return;
+
+  const res = await fetchBridgeJson("/api/cowork/memory/clear", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok || !res.data || res.data.success === false) {
+    showToast(
+      (res.data && res.data.error) || res.message || "Could not clear saved memories.",
+      "error",
+      "Clear Failed"
+    );
+    return;
+  }
+  memoryManagerState.addingNew = false;
+  memoryManagerState.editingCat = null;
+  memoryManagerState.editingKey = null;
+  memoryManagerState.formError = "";
+  showToast("Cleared all saved memories.", "success", "Memories Cleared");
+  await fetchMemoryManagerEntries();
+  if (typeof loadCoworkMemory === "function") {
+    await loadCoworkMemory();
+  }
+}
+
+function renderMemoryManagerList() {
+  const listEl = document.getElementById("memory-manager-list");
+  const clearBtn = document.getElementById("btn-memory-manager-clear-all");
+  if (!listEl) return;
+
+  if (clearBtn) {
+    clearBtn.disabled = memoryManagerState.entries.length === 0;
+  }
+
+  const query = String(memoryManagerState.searchQuery || "").trim().toLowerCase();
+  const activeCat = String(memoryManagerState.category || "").trim().toLowerCase();
+
+  const filtered = memoryManagerState.entries.filter((entry) => {
+    if (activeCat && entry.cat !== activeCat) return false;
+    if (!query) return true;
+    return (
+      entry.key.toLowerCase().includes(query) ||
+      entry.content.toLowerCase().includes(query) ||
+      entry.cat.toLowerCase().includes(query)
+    );
+  });
+
+  listEl.textContent = "";
+
+  if (memoryManagerState.addingNew) {
+    listEl.appendChild(buildMemoryInlineFormElement({ mode: "add" }));
+  }
+
+  if (filtered.length === 0 && !memoryManagerState.addingNew) {
+    const empty = document.createElement("div");
+    empty.className = "memory-manager-empty";
+    empty.textContent =
+      memoryManagerState.entries.length === 0
+        ? "No saved memories yet. Click '+ Add Memory' or tell HUGUR \"Remember that...\" in chat."
+        : "No memories match the current search or category filter.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  filtered.forEach((entry) => {
+    if (
+      memoryManagerState.editingCat === entry.cat &&
+      memoryManagerState.editingKey === entry.key
+    ) {
+      listEl.appendChild(
+        buildMemoryInlineFormElement({
+          mode: "edit",
+          oldCat: entry.cat,
+          oldKey: entry.key,
+        })
+      );
+      return;
+    }
+
+    const row = document.createElement("div");
+    row.className = "memory-manager-row";
+    row.setAttribute("role", "listitem");
+    row.dataset.cat = entry.cat;
+    row.dataset.key = entry.key;
+
+    const copy = document.createElement("div");
+    copy.className = "memory-manager-row-copy";
+
+    const meta = document.createElement("div");
+    meta.className = "memory-manager-row-meta";
+
+    const badge = document.createElement("span");
+    badge.className = "memory-manager-cat-badge";
+    badge.textContent = entry.cat.toUpperCase();
+
+    const keyEl = document.createElement("span");
+    keyEl.className = "memory-manager-key";
+    keyEl.textContent = entry.key;
+
+    meta.appendChild(badge);
+    meta.appendChild(keyEl);
+
+    const contentEl = document.createElement("p");
+    contentEl.className = "memory-manager-content";
+    contentEl.textContent = entry.content;
+
+    copy.appendChild(meta);
+    copy.appendChild(contentEl);
+
+    const actions = document.createElement("div");
+    actions.className = "memory-manager-row-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn-memory-icon btn-memory-edit";
+    editBtn.title = "Edit memory";
+    editBtn.setAttribute("aria-label", `Edit memory ${entry.key}`);
+    editBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`;
+    editBtn.addEventListener("click", () => {
+      memoryManagerState.addingNew = false;
+      memoryManagerState.editingCat = entry.cat;
+      memoryManagerState.editingKey = entry.key;
+      memoryManagerState.draftKey = entry.key;
+      memoryManagerState.draftCat = entry.cat;
+      memoryManagerState.draftContent = entry.content;
+      memoryManagerState.formError = "";
+      renderMemoryManagerList();
+      setTimeout(() => document.getElementById("memory-form-key-edit")?.focus(), 10);
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-memory-icon btn-memory-delete";
+    delBtn.title = "Delete memory";
+    delBtn.setAttribute("aria-label", `Delete memory ${entry.key}`);
+    delBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
+    delBtn.addEventListener("click", async () => {
+      await deleteMemoryManagerEntry(entry.cat, entry.key);
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+
+    row.appendChild(copy);
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  });
+}
+
+async function openMemoryManagerModal() {
+  const modal = document.getElementById("memory-manager-modal");
+  if (!modal) return;
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-options-popover")) {
+    DisclosureOverlayController.close("chat-options-popover", { restoreFocus: false });
+  }
+  if (typeof closeCommandPalette === "function") {
+    closeCommandPalette({ skipRestoreFocus: true });
+  }
+  const searchInput = document.getElementById("memory-manager-search");
+  memoryManagerState.searchQuery = "";
+  memoryManagerState.category = "";
+  memoryManagerState.addingNew = false;
+  memoryManagerState.editingCat = null;
+  memoryManagerState.editingKey = null;
+  memoryManagerState.formError = "";
+  if (searchInput) searchInput.value = "";
+  document.querySelectorAll("#memory-manager-category-filters .memory-cat-filter-btn").forEach((btn) => {
+    const isAll = (btn.getAttribute("data-memory-cat") || "") === "";
+    btn.classList.toggle("is-active", isAll);
+    btn.setAttribute("aria-pressed", isAll ? "true" : "false");
+  });
+  syncMemoryToggleUI(memoryEnabledState);
+  modal.classList.remove("hidden");
+  await fetchMemoryManagerEntries();
+  setTimeout(() => {
+    searchInput?.focus();
+  }, 15);
+}
+
+function closeMemoryManagerModal(options = {}) {
+  const modal = document.getElementById("memory-manager-modal");
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
+  modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
+}
+
+function initMemoryManagerModal() {
+  if (memoryManagerModalBound) return;
+  memoryManagerModalBound = true;
+
+  const modal = document.getElementById("memory-manager-modal");
+  const closeBtn = document.getElementById("btn-close-memory-manager-modal");
+  const searchInput = document.getElementById("memory-manager-search");
+  const addBtn = document.getElementById("btn-memory-manager-add");
+  const clearAllBtn = document.getElementById("btn-memory-manager-clear-all");
+  const filterWrap = document.getElementById("memory-manager-category-filters");
+
+  [
+    "btn-settings-manage-memories",
+    "btn-chat-manage-memories",
+    "btn-cowork-manage-memories",
+  ].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", () => {
+      openMemoryManagerModal();
+    });
+  });
+
+  ["btn-settings-memory-toggle", "btn-modal-memory-toggle"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", async () => {
+      await applyMemoryEnabledState(!memoryEnabledState);
+    });
+  });
+
+  document.getElementById("chk-chat-memory-enabled")?.addEventListener("change", async (e) => {
+    const nextVal = Boolean(e.target && e.target.checked);
+    await applyMemoryEnabledState(nextVal);
+  });
+
+  closeBtn?.addEventListener("click", () => {
+    closeMemoryManagerModal();
+  });
+
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      closeMemoryManagerModal();
+    }
+  });
+
+  searchInput?.addEventListener("input", () => {
+    memoryManagerState.searchQuery = searchInput.value || "";
+    renderMemoryManagerList();
+  });
+
+  filterWrap?.querySelectorAll(".memory-cat-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cat = btn.getAttribute("data-memory-cat") || "";
+      memoryManagerState.category = cat;
+      filterWrap.querySelectorAll(".memory-cat-filter-btn").forEach((b) => {
+        const active = (b.getAttribute("data-memory-cat") || "") === cat;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      renderMemoryManagerList();
+    });
+  });
+
+  addBtn?.addEventListener("click", () => {
+    memoryManagerState.editingCat = null;
+    memoryManagerState.editingKey = null;
+    memoryManagerState.addingNew = true;
+    memoryManagerState.draftKey = "";
+    memoryManagerState.draftCat = memoryManagerState.category || "user";
+    memoryManagerState.draftContent = "";
+    memoryManagerState.formError = "";
+    renderMemoryManagerList();
+    setTimeout(() => document.getElementById("memory-form-key-add")?.focus(), 10);
+  });
+
+  clearAllBtn?.addEventListener("click", async () => {
+    await clearAllMemoryManagerEntries();
+  });
+
+  document.addEventListener("click", (e) => {
+    const pill = e.target && typeof e.target.closest === "function"
+      ? e.target.closest(".auto-memory-pill")
+      : null;
+    if (pill) {
+      openMemoryManagerModal();
+    }
   });
 }
 
@@ -24728,9 +25426,9 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   if (extra && extra.auto_saved_memory) {
     html = `
-      <div class="auto-memory-pill mb-2">
+      <button type="button" class="auto-memory-pill mb-2" title="Click to manage memories">
         <span>Memory saved: <strong>${escapeHtml(extra.auto_saved_memory.key)}</strong> (${escapeHtml(extra.auto_saved_memory.content)})</span>
-      </div>
+      </button>
     ` + html;
   }
 
@@ -42057,6 +42755,9 @@ function applyHealthStatusPayload(data) {
       updateComposerPrivacyBar(isOnline, isFactcheck);
     }
   }
+  if (data.memory_enabled !== undefined && typeof syncMemoryToggleUI === "function") {
+    syncMemoryToggleUI(Boolean(data.memory_enabled));
+  }
   return bridgeOk;
 }
 
@@ -45413,7 +46114,13 @@ async function loadCoworkMemory() {
       items.forEach((item) => allEntries.push({ cat, ...item }));
     }
   }
-  if (memoryCount) memoryCount.textContent = `${allEntries.length} entries`;
+  if (memoryCount) memoryCount.textContent = formatMemoryEntryCount(allEntries.length);
+  if (typeof syncMemoryCountBadges === "function") {
+    syncMemoryCountBadges(allEntries.length);
+  }
+  if (data.memory_enabled !== undefined && typeof syncMemoryToggleUI === "function") {
+    syncMemoryToggleUI(Boolean(data.memory_enabled));
+  }
 
   if (allEntries.length > 0) {
     memoryList.innerHTML = allEntries.map((entry) => `
