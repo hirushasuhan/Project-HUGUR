@@ -14857,8 +14857,21 @@ function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options =
       if (assistantRecord.turn_id) {
         existing.turn_id = assistantRecord.turn_id;
       }
-      delete existing.stopped;
-      delete existing.aborted;
+      if (assistantRecord.task_id) {
+        existing.task_id = assistantRecord.task_id;
+      }
+      if (assistantRecord.thinking) {
+        existing.thinking = assistantRecord.thinking;
+      }
+      if (assistantRecord.stopped) {
+        existing.stopped = true;
+        if (assistantRecord.aborted) {
+          existing.aborted = true;
+        }
+      } else {
+        delete existing.stopped;
+        delete existing.aborted;
+      }
       delete existing.status;
       delete existing.errorText;
       if (Array.isArray(existing.versions) && existing.versions.length > 0) {
@@ -15075,8 +15088,12 @@ async function reconcileBackendChatJobs() {
         reattachedTaskIds.push(taskId);
       } else if (job.status === "completed" && job.result) {
         const resObj = job.result || {};
+        const continueTurnId = String(job.continue_turn_id || resObj.continued_turn_id || "").trim();
         const assistantText = resObj.response || (resObj.is_image ? `[Generated Image: ${resObj.prompt}]` : `[Action Completed]`);
         if (!_sessionHasTurnForJob(session, taskId, promptText, assistantText)) {
+          const existingMsg = continueTurnId
+            ? ((session.messages || []).find((m) => m && m.role === "assistant" && m.turn_id === continueTurnId) || null)
+            : null;
           const assistantMsgRecord = {
             role: "assistant",
             text: assistantText,
@@ -15088,7 +15105,7 @@ async function reconcileBackendChatJobs() {
             filename: resObj.filename,
             is_team: !!resObj.is_team,
             teamData: resObj.is_team ? resObj : null,
-            userPrompt: promptText,
+            userPrompt: (existingMsg && existingMsg.userPrompt) || promptText,
             thinking: resObj.thinking || "",
             visual_data: resObj.visual_data || null,
             applied_skills: resObj.applied_skills || [],
@@ -15097,16 +15114,57 @@ async function reconcileBackendChatJobs() {
             workflow_worthy: !!resObj.workflow_worthy,
             openui_profile: resObj.openui_profile || "off",
             openui_state: null,
+            turn_id: continueTurnId || resObj.assistant_turn_id || undefined,
             task_id: taskId,
             timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           };
-          saveTurnToSessionById(sessionId, userRecord, assistantMsgRecord);
+          if (continueTurnId) {
+            saveTurnToSessionById(sessionId, null, assistantMsgRecord, {
+              isContinue: true,
+              targetMsgRef: existingMsg,
+              targetMsgId: (existingMsg && existingMsg.id) || "",
+            });
+          } else {
+            saveTurnToSessionById(sessionId, userRecord, assistantMsgRecord);
+          }
           sessionsChanged = true;
         }
       } else if (job.status === "aborted") {
+        const continueTurnId = String(job.continue_turn_id || "").trim();
+        const continuePrefix = typeof job.continue_prefix === "string" ? job.continue_prefix : "";
         const partialText = String(job.partial_text || "");
         const partialThink = String(job.partial_thinking || "");
-        if ((partialText.trim() || partialThink.trim()) && !_sessionHasTurnForJob(session, taskId, promptText, partialText)) {
+        if (continueTurnId) {
+          if (partialText.trim()) {
+            const existingMsg = (session.messages || []).find(
+              (m) => m && m.role === "assistant" && m.turn_id === continueTurnId
+            ) || null;
+            const basePrefix = continuePrefix || (existingMsg ? String(existingMsg.text || "") : "");
+            const combinedText = basePrefix && partialText.startsWith(basePrefix)
+              ? partialText
+              : (basePrefix + partialText);
+            if (!_sessionHasTurnForJob(session, taskId, promptText, combinedText)) {
+              const partialRecord = {
+                role: "assistant",
+                text: combinedText,
+                thinking: partialThink,
+                stopped: true,
+                aborted: true,
+                turn_id: continueTurnId,
+                task_id: taskId,
+                userPrompt: (existingMsg && existingMsg.userPrompt) || promptText,
+                model: job.model || (existingMsg && existingMsg.model) || activeModel,
+                timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+              };
+              saveTurnToSessionById(sessionId, null, partialRecord, {
+                isContinue: true,
+                targetMsgRef: existingMsg,
+                targetMsgId: (existingMsg && existingMsg.id) || "",
+              });
+              sessionsChanged = true;
+            }
+          }
+        } else if ((partialText.trim() || partialThink.trim()) && !_sessionHasTurnForJob(session, taskId, promptText, partialText)) {
           const partialRecord = {
             role: "assistant",
             text: partialText,
@@ -21557,12 +21615,62 @@ function finalizeAbortedChatJob(jobInfo, payload = {}) {
     activeChatJobs.delete(jobInfo.pendingKey);
   }
 
+  const isContinue = Boolean(jobInfo.isContinue);
+  const continuePrefix = isContinue ? String(jobInfo.continuePrefix || "") : "";
   const payloadText = typeof payload.partial_text === "string" ? payload.partial_text : "";
   const payloadThink = typeof payload.partial_thinking === "string" ? payload.partial_thinking : "";
-  const partialText = payloadText.length > (jobInfo.streamText || "").length ? payloadText : (jobInfo.streamText || "");
+
+  let partialText = "";
+  let hasContinuationDelta = false;
+  if (isContinue) {
+    const rawStream = String(jobInfo.streamText || "");
+    const clientDelta = !rawStream
+      ? ""
+      : (continuePrefix && rawStream.startsWith(continuePrefix)
+          ? rawStream.slice(continuePrefix.length)
+          : rawStream);
+    let serverDelta = "";
+    if (typeof payload.continuation_delta === "string") {
+      serverDelta = payload.continuation_delta;
+    } else if (continuePrefix && payloadText.startsWith(continuePrefix)) {
+      serverDelta = payloadText.slice(continuePrefix.length);
+    } else {
+      serverDelta = payloadText;
+    }
+    const bestDelta = serverDelta.length > clientDelta.length ? serverDelta : clientDelta;
+    hasContinuationDelta = Boolean(bestDelta.trim());
+    partialText = continuePrefix + bestDelta;
+  } else {
+    partialText = payloadText.length > (jobInfo.streamText || "").length ? payloadText : (jobInfo.streamText || "");
+  }
   const partialThink = payloadThink.length > (jobInfo.streamThink || "").length ? payloadThink : (jobInfo.streamThink || "");
 
-  if (partialText.trim() || partialThink.trim()) {
+  let storedRecord = jobInfo.targetMsgRef || null;
+  if (isContinue) {
+    if (hasContinuationDelta) {
+      const partialRecord = {
+        role: "assistant",
+        text: partialText,
+        thinking: partialThink,
+        stopped: true,
+        aborted: true,
+        turn_id: jobInfo.continueTurnId || undefined,
+        task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
+        userPrompt: jobInfo.promptToSend || "",
+        model: activeModel,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, null, partialRecord, {
+        isContinue: true,
+        targetMsgRef: jobInfo.targetMsgRef || null,
+        targetMsgId: jobInfo.targetMsgId || "",
+      });
+    }
+    if (activeSessionId === jobInfo.targetSessionId) {
+      const curSes = chatSessions.find((s) => s.id === activeSessionId);
+      if (curSes) rebuildChatHistoryFromSession(curSes);
+    }
+  } else if (partialText.trim() || partialThink.trim()) {
     const partialRecord = {
       role: "assistant",
       text: partialText,
@@ -21574,7 +21682,7 @@ function finalizeAbortedChatJob(jobInfo, payload = {}) {
       model: activeModel,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
-    saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
+    storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
 
     if (activeSessionId === jobInfo.targetSessionId) {
       if (jobInfo.promptToSend) {
@@ -21588,7 +21696,8 @@ function finalizeAbortedChatJob(jobInfo, payload = {}) {
     renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, {
       partialText,
       partialThinking: partialThink,
-      sessionMsgRef: jobInfo.targetMsgRef || null,
+      sessionMsgRef: storedRecord || jobInfo.targetMsgRef || null,
+      sessionMsgId: jobInfo.targetMsgId || "",
     });
   }
 
@@ -21773,6 +21882,9 @@ function renderGenerationStopped(id, userPrompt = "", opts = {}) {
   }
 
   if (hasPartialText) {
+    if (typeof msg.setAttribute === "function") {
+      msg.setAttribute("data-raw-content", partialText);
+    }
     const contentDiv = document.createElement("div");
     contentDiv.className = "stopped-partial-content";
     renderHybridContentIntoContainer(contentDiv, partialText, { isStreaming: false });
@@ -23938,6 +24050,8 @@ function pollChatJobUntilComplete(taskId) {
                 finalizeAbortedChatJob(jobInfo, {
                   partial_text: task.partial_text,
                   partial_thinking: task.partial_thinking,
+                  continue_turn_id: task.continue_turn_id,
+                  continue_prefix: task.continue_prefix,
                 });
                 finish();
                 return;
@@ -23977,8 +24091,13 @@ function pollChatJobUntilComplete(taskId) {
 
               if (status === "running" || status === "queued" || status === "pending") {
                 jobInfo.lastPhase = nextPhase;
-                if (task.partial_text && task.partial_text.length > (jobInfo.streamText || "").length) {
-                  jobInfo.streamText = task.partial_text;
+                if (task.partial_text) {
+                  const candidateText = jobInfo.isContinue
+                    ? ((jobInfo.continuePrefix || "") + task.partial_text)
+                    : task.partial_text;
+                  if (candidateText.length > (jobInfo.streamText || "").length) {
+                    jobInfo.streamText = candidateText;
+                  }
                 }
                 if (task.partial_thinking && task.partial_thinking.length > (jobInfo.streamThink || "").length) {
                   jobInfo.streamThink = task.partial_thinking;
