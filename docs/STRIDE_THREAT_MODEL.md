@@ -1239,3 +1239,7 @@ Whenever a feature is added or changed:
 1. Identify which Trust Boundaries (`B1`–`B9`) are crossed or added and update [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md).
 2. Evaluate all 6 STRIDE letters (`S`, `T`, `R`, `I`, `D`, `E`) for the new feature and add/update rows in Section 2 above plus [THREAT_MODEL.md](THREAT_MODEL.md).
 3. Add at least one negative-control test per new guard/boundary (`docs/DEFINITION_OF_DONE.md`) and run `python -m unittest discover -s tests -p "test_claims.py" -v` inside `research/`.
+
+## Stitch Batch 3A Addendum (2026-12-29)
+
+Consolidated 38 CI-green Stitch PRs into `codex/stitch-batch-3a` (including queued threat-doc updates from #538, #540, #547, #551, #564, #569, #574, #575, #580, #585, #592, #593, #595, #600, #602, #605, #606, #609, #616); added 19 unique Threat Register row(s) (`T186`–`T204` where applicable) covering UI focus/keyboard safety, MCP secret-setup modal, Memory Manager controls, archive/delete lifecycle, and unified bridge route contracts. All new controls remain scoped honestly to their tested modules (`desktop/ui/`, `desktop/bridge_server.py`, `desktop/src-tauri/`).
