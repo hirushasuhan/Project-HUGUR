@@ -33,9 +33,10 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 try:
     from research import (
@@ -59,7 +60,7 @@ _log = logging.getLogger(__name__)
 LLAMA_SIDECAR_ENDPOINT = "http://127.0.0.1:11435"
 SD_SIDECAR_DEFAULT_PORT = 7860
 
-BONSAI_MODEL_CATALOG: List[Dict[str, Any]] = [
+BONSAI_MODEL_CATALOG: list[dict[str, Any]] = [
     {
         "name": "ternary-bonsai-2.5-27b-q2_0",
         "tag": "ternary-bonsai-2.5-27b-q2_0",
@@ -106,7 +107,7 @@ BONSAI_MODEL_CATALOG: List[Dict[str, Any]] = [
     },
 ]
 
-LOCAL_IMAGE_MODEL_CATALOG: List[Dict[str, Any]] = [
+LOCAL_IMAGE_MODEL_CATALOG: list[dict[str, Any]] = [
     {
         "name": "flux-1-schnell-q4",
         "tag": "flux-1-schnell-q4",
@@ -196,7 +197,7 @@ LOCAL_IMAGE_MODEL_CATALOG: List[Dict[str, Any]] = [
     },
 ]
 
-FREE_CLOUD_IMAGE_CATALOG: List[Dict[str, Any]] = [
+FREE_CLOUD_IMAGE_CATALOG: list[dict[str, Any]] = [
     {
         "name": "pollinations-flux",
         "tag": "pollinations-flux",
@@ -237,7 +238,7 @@ def _get_pai_home() -> Path:
     return base
 
 
-def resolve_storage_root(custom_path: Optional[str | Path] = None) -> Path:
+def resolve_storage_root(custom_path: str | Path | None = None) -> Path:
     """Resolves active model storage root honoring UI custom destination path."""
     if custom_path:
         p = Path(str(custom_path)).expanduser()
@@ -258,21 +259,21 @@ def resolve_storage_root(custom_path: Optional[str | Path] = None) -> Path:
     return d
 
 
-def get_gguf_models_dir(storage_root: Optional[str | Path] = None) -> Path:
+def get_gguf_models_dir(storage_root: str | Path | None = None) -> Path:
     root = resolve_storage_root(storage_root)
     d = root / ("pai_gguf" if root != (_get_pai_home() / "models") else "gguf")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def get_image_models_dir(storage_root: Optional[str | Path] = None) -> Path:
+def get_image_models_dir(storage_root: str | Path | None = None) -> Path:
     root = resolve_storage_root(storage_root)
     d = root / ("pai_image" if root != (_get_pai_home() / "models") else "image")
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def get_model_spec(model_tag: str) -> Optional[Dict[str, Any]]:
+def get_model_spec(model_tag: str) -> dict[str, Any] | None:
     low = (model_tag or "").strip().lower()
     for item in (
         BONSAI_MODEL_CATALOG + LOCAL_IMAGE_MODEL_CATALOG + FREE_CLOUD_IMAGE_CATALOG
@@ -282,7 +283,7 @@ def get_model_spec(model_tag: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def detect_gpu_backend() -> Dict[str, Any]:
+def detect_gpu_backend() -> dict[str, Any]:
     """Detects best GPU acceleration backend (cuda -> vulkan -> cpu)."""
     vram_mb = _detect_nvidia_vram_mb()
     if vram_mb and vram_mb > 0:
@@ -298,7 +299,7 @@ def detect_gpu_backend() -> Dict[str, Any]:
     return {"backend": "cpu", "vram_mb": None, "label": "CPU (AVX2)"}
 
 
-def get_disk_free_gb(target_path: Optional[str | Path] = None) -> float:
+def get_disk_free_gb(target_path: str | Path | None = None) -> float:
     try:
         p = Path(str(target_path)) if target_path else resolve_storage_root()
         p = p.expanduser().resolve()
@@ -312,8 +313,8 @@ def get_disk_free_gb(target_path: Optional[str | Path] = None) -> float:
 
 def assess_install_and_run_readiness(
     model_tag: str,
-    target_path: Optional[str] = None,
-) -> Dict[str, Any]:
+    target_path: str | None = None,
+) -> dict[str, Any]:
     """Gate 1 & Gate 3 combined pre-flight resource check (Disk, GPU backend, VRAM/RAM)."""
     spec = get_model_spec(model_tag)
     size_gb = float(spec.get("size_gb", 0.0)) if spec else 4.0
@@ -349,7 +350,7 @@ def assess_install_and_run_readiness(
     hw_fit = assess_model_hardware_fit(model_tag, size_gb, vram_mb=gpu_info["vram_mb"])
     ram_ok = (hw_fit.fit_mode != "LOW_HEADROOM_WARN") or (hw_fit.avail_ram_mb >= 2048.0)
 
-    advisories: List[str] = [hw_fit.advisory]
+    advisories: list[str] = [hw_fit.advisory]
     if not disk_ok:
         advisories.insert(
             0,
@@ -426,10 +427,10 @@ def check_runtime_admission(
     model_name: str,
     size_gb: float = 0.0,
     streaming_image: bool = False,
-    gguf_path: Optional[Path] = None,
-    profile: Optional[str] = None,
-    load_overrides: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    gguf_path: Path | None = None,
+    profile: str | None = None,
+    load_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Gate 3: Live pre-load RAM/VRAM admission check using Overmind KV-cache & Commit physics."""
     est_gb = _estimate_model_size_gb(
         model_name, size_gb, streaming_image=streaming_image
@@ -659,10 +660,10 @@ def _has_missing_cuda_runtime_dlls(bin_dir: Path) -> bool:
 
 
 def _find_pinned_binary(
-    names: Tuple[str, ...], runtime_subdir: str, check_cuda_dlls: bool = True
-) -> Optional[Path]:
+    names: tuple[str, ...], runtime_subdir: str, check_cuda_dlls: bool = True
+) -> Path | None:
     """Resolves binary exclusively from pinned user/app directories (never PATH)."""
-    roots: List[Path] = [
+    roots: list[Path] = [
         _get_pai_home() / "bin" / runtime_subdir,
         _get_pai_home() / "bin",
     ]
@@ -690,7 +691,7 @@ def _find_pinned_binary(
     return None
 
 
-def find_llama_server_binary(ternary_fork: bool = False) -> Optional[Path]:
+def find_llama_server_binary(ternary_fork: bool = False) -> Path | None:
     names = (
         ("llama-server.exe", "server.exe")
         if sys.platform == "win32"
@@ -706,7 +707,7 @@ def find_llama_server_binary(ternary_fork: bool = False) -> Optional[Path]:
     )
 
 
-def find_sd_cpp_binary() -> Optional[Path]:
+def find_sd_cpp_binary() -> Path | None:
     names = (
         ("sd-cli.exe", "sd.exe", "sd-server.exe")
         if sys.platform == "win32"
@@ -721,12 +722,12 @@ _VRAM_PROBE_POSITIVE_TTL_SEC = float(
     getattr(hardware_deep_probe, "_SMI_CACHE_TTL_SEC", 1.5)
 )
 _VRAM_PROBE_NEGATIVE_TTL_SEC = 5.0
-_VRAM_PROBE_CACHE_ENTRY: Optional[
-    Tuple[Tuple[Any, ...], float, bool, Optional[Dict[str, Optional[int]]]]
-] = None
-_VRAM_PROBE_INFLIGHT: Dict[
-    Tuple[Any, ...],
-    Tuple[threading.Event, List[Optional[Dict[str, Optional[int]]]]],
+_VRAM_PROBE_CACHE_ENTRY: (
+    tuple[tuple[Any, ...], float, bool, dict[str, int | None] | None] | None
+) = None
+_VRAM_PROBE_INFLIGHT: dict[
+    tuple[Any, ...],
+    tuple[threading.Event, list[dict[str, int | None] | None]],
 ] = {}
 
 
@@ -737,7 +738,7 @@ def reset_nvidia_vram_probe_cache() -> None:
         _VRAM_PROBE_CACHE_ENTRY = None
 
 
-def _vram_probe_cache_key() -> Tuple[Any, ...]:
+def _vram_probe_cache_key() -> tuple[Any, ...]:
     """Returns a key identifying the active platform and probe callables.
 
     Constant in production so all callers share one cache slot; automatically
@@ -757,8 +758,8 @@ def _vram_probe_cache_key() -> Tuple[Any, ...]:
 
 
 def _extract_max_nvidia_vram_stats(
-    probe_res: Optional[Dict[str, Any]],
-) -> Optional[Dict[str, Optional[int]]]:
+    probe_res: dict[str, Any] | None,
+) -> dict[str, int | None] | None:
     """Extracts live used/free/total VRAM (MB) for the largest NVIDIA GPU from hardware_deep_probe output."""
     metrics = hardware_deep_probe._extract_max_nvidia_vram_metrics(probe_res)
     if metrics is None:
@@ -770,7 +771,7 @@ def _extract_max_nvidia_vram_stats(
     }
 
 
-def _find_nvidia_smi_binary() -> Optional[Path]:
+def _find_nvidia_smi_binary() -> Path | None:
     """Locates nvidia-smi strictly via pinned OS paths (never PATH lookup)."""
     if sys.platform == "win32":
         smi_candidates = [
@@ -808,10 +809,10 @@ def _find_nvidia_smi_binary() -> Optional[Path]:
     return None
 
 
-def _parse_nvidia_smi_vram_csv(stdout: str) -> Optional[Dict[str, Optional[int]]]:
+def _parse_nvidia_smi_vram_csv(stdout: str) -> dict[str, int | None] | None:
     """Parses nvidia-smi CSV VRAM output and returns stats for the GPU with largest total VRAM."""
 
-    def _parse_float(raw: str) -> Optional[float]:
+    def _parse_float(raw: str) -> float | None:
         s = raw.strip()
         if not s or s.lower() in ("n/a", "[n/a]", "[not supported]", "unknown"):
             return None
@@ -821,7 +822,7 @@ def _parse_nvidia_smi_vram_csv(stdout: str) -> Optional[Dict[str, Optional[int]]
         except ValueError:
             return None
 
-    best: Optional[Dict[str, Optional[int]]] = None
+    best: dict[str, int | None] | None = None
     for line in stdout.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 3:
@@ -857,7 +858,7 @@ def _parse_nvidia_smi_vram_csv(stdout: str) -> Optional[Dict[str, Optional[int]]
             free_mb = max(0, total_mb - used_mb)
         elif free_mb is not None and used_mb is None:
             used_mb = max(0, total_mb - free_mb)
-        cand: Dict[str, Optional[int]] = {
+        cand: dict[str, int | None] = {
             "vram_used_mb": used_mb,
             "vram_free_mb": free_mb,
             "vram_total_mb": total_mb,
@@ -873,7 +874,7 @@ _ORIG_FIND_NVIDIA_SMI_BINARY = _find_nvidia_smi_binary
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
 
-def _probe_nvidia_vram_uncached() -> Optional[Dict[str, Optional[int]]]:
+def _probe_nvidia_vram_uncached() -> dict[str, int | None] | None:
     """Executes one NVML-first (memory-only) or pinned nvidia-smi VRAM probe (never shell=True)."""
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
         return None
@@ -895,7 +896,7 @@ def _probe_nvidia_vram_uncached() -> Optional[Dict[str, Optional[int]]]:
             "vram_total_mb": metrics.get("vram_total_mb"),
         }
 
-    nvml_res: Optional[Dict[str, Any]] = None
+    nvml_res: dict[str, Any] | None = None
     try:
         if hardware_deep_probe._query_gpus_via_nvml is not _ORIG_QUERY_GPUS_VIA_NVML:
             nvml_res = hardware_deep_probe._query_gpus_via_nvml()
@@ -943,7 +944,7 @@ def _probe_nvidia_vram_uncached() -> Optional[Dict[str, Optional[int]]]:
     return None
 
 
-def _probe_nvidia_vram_cached() -> Optional[Dict[str, Optional[int]]]:
+def _probe_nvidia_vram_cached() -> dict[str, int | None] | None:
     """Thread-safe, single-flight cached NVIDIA VRAM probe with positive TTL and negative backoff."""
     global _VRAM_PROBE_CACHE_ENTRY
     if sys.platform != "win32" and not sys.platform.startswith("linux"):
@@ -980,7 +981,7 @@ def _probe_nvidia_vram_cached() -> Optional[Dict[str, Optional[int]]]:
             return dict(res) if res is not None else None
         return None
 
-    result: Optional[Dict[str, Optional[int]]] = None
+    result: dict[str, int | None] | None = None
     try:
         result = _probe_nvidia_vram_uncached()
     finally:
@@ -1001,7 +1002,7 @@ def _probe_nvidia_vram_cached() -> Optional[Dict[str, Optional[int]]]:
     return dict(result) if result is not None else None
 
 
-def detect_nvidia_vram_metrics() -> Dict[str, Any]:
+def detect_nvidia_vram_metrics() -> dict[str, Any]:
     """Returns cached live NVIDIA total, used, free VRAM (MB) and usage percentage."""
     stats = _probe_nvidia_vram_cached()
     if stats is None or stats.get("vram_total_mb") is None:
@@ -1027,12 +1028,12 @@ def detect_nvidia_vram_metrics() -> Dict[str, Any]:
     }
 
 
-def _detect_nvidia_vram_stats() -> Optional[Dict[str, Optional[int]]]:
+def _detect_nvidia_vram_stats() -> dict[str, int | None] | None:
     """Returns cached live used, free, and total NVIDIA VRAM in MB (or None)."""
     return _probe_nvidia_vram_cached()
 
 
-def _detect_nvidia_vram_mb() -> Optional[int]:
+def _detect_nvidia_vram_mb() -> int | None:
     """Returns cached max NVIDIA total VRAM (MB) without recursive fallback."""
     stats = _probe_nvidia_vram_cached()
     if stats is not None and stats.get("vram_total_mb") is not None:
@@ -1045,21 +1046,21 @@ class HardwareFitAssessment:
     model_name: str
     size_gb: float
     avail_ram_mb: float
-    vram_mb: Optional[int]
+    vram_mb: int | None
     fit_mode: (
         str  # GPU_FULL | HYBRID_GPU_RAM_OFFLOAD | CPU_RAM_ONLY | LOW_HEADROOM_WARN
     )
     recommended_gpu_layers: int
     advisory: str
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 _UNSET: Any = object()
 
 
-def probe_hardware_fit_inputs() -> Tuple[float, Optional[int]]:
+def probe_hardware_fit_inputs() -> tuple[float, int | None]:
     """Probes host available RAM (MB) and NVIDIA VRAM (MB) once without CPU sleep."""
     snap = hardware_telemetry.HardwareTelemetry(cpu_sample_ms=0).get_system_snapshot()
     avail_ram_mb = float(snap.get("avail_ram_mb") or 0.0)
@@ -1170,18 +1171,18 @@ def _walk_safe_gguf_files(
     root_dir: Path,
     *,
     max_depth: int = 0,
-    max_files: Optional[int] = None,
+    max_files: int | None = None,
     check_ads_and_reserved: bool = True,
     check_root_containment: bool = True,
-    rejected_symlinks: Optional[List[Path]] = None,
-    is_symlink_fn: Optional[Callable[[str], bool]] = None,
-) -> Tuple[List[Path], int, bool]:
+    rejected_symlinks: list[Path] | None = None,
+    is_symlink_fn: Callable[[str], bool] | None = None,
+) -> tuple[list[Path], int, bool]:
     """Bounded, symlink-safe recursive directory walker returning (.gguf paths, skipped_symlinks, capped).
 
     ``max_depth`` is 0-based: ``0`` scans only ``root_dir``, ``1`` scans ``root_dir`` plus
     one level of subdirectories, etc.
     """
-    found: List[Path] = []
+    found: list[Path] = []
     skipped_symlinks = 0
     capped = False
     sym_check = is_symlink_fn or ingest._is_symlink_or_reparse
@@ -1247,9 +1248,9 @@ def _iter_safe_gguf_files(
     root_dir: Path,
     max_depth: int = 1,
     *,
-    max_files: Optional[int] = None,
-    rejected_symlinks: Optional[List[Path]] = None,
-) -> List[Path]:
+    max_files: int | None = None,
+    rejected_symlinks: list[Path] | None = None,
+) -> list[Path]:
     """Iterates non-symlink .gguf files under root_dir up to 1-based max_depth without traversing symlinks."""
     found, _skipped, _capped = _walk_safe_gguf_files(
         root_dir,
@@ -1277,12 +1278,12 @@ class GGUFBundle:
 
     base_name: str
     primary_path: Path
-    shard_paths: List[Path]
+    shard_paths: list[Path]
     shard_count: int
     total_bytes: int
     mmproj_path: str = ""
     is_complete: bool = True
-    missing_parts: Tuple[int, ...] = ()
+    missing_parts: tuple[int, ...] = ()
 
 
 def _normalize_gguf_base_name(name: str) -> str:
@@ -1316,8 +1317,8 @@ def group_gguf_bundles(
     gguf_files: Sequence[Path],
     *,
     include_incomplete: bool = False,
-    is_symlink_fn: Optional[Callable[[str], bool]] = None,
-) -> List[GGUFBundle]:
+    is_symlink_fn: Callable[[str], bool] | None = None,
+) -> list[GGUFBundle]:
     """Groups GGUF files by parent directory and shard base name, pairing companion mmproj files.
 
     Excludes ``mmproj`` files from standalone model entries, rejects symlinks/reparse points
@@ -1325,20 +1326,20 @@ def group_gguf_bundles(
     incomplete split bundles unless ``include_incomplete=True``.
     """
     sym_check = is_symlink_fn or ingest._is_symlink_or_reparse
-    by_dir: Dict[Path, List[Path]] = {}
+    by_dir: dict[Path, list[Path]] = {}
     for gf in gguf_files:
         p = Path(gf)
         if p.is_symlink() or sym_check(str(p)):
             continue
         by_dir.setdefault(p.parent, []).append(p)
 
-    bundles: List[GGUFBundle] = []
+    bundles: list[GGUFBundle] = []
     for _parent_dir, raw_files in by_dir.items():
         dir_files = sorted(raw_files, key=lambda f: f.name.lower())
         mmproj_candidates = [f for f in dir_files if "mmproj" in f.name.lower()]
 
-        shard_map: Dict[str, List[Tuple[int, int, str, Path]]] = {}
-        standalone_files: List[Path] = []
+        shard_map: dict[str, list[tuple[int, int, str, Path]]] = {}
+        standalone_files: list[Path] = []
 
         for gf in dir_files:
             if "mmproj" in gf.name.lower():
@@ -1381,7 +1382,7 @@ def group_gguf_bundles(
             sparts.sort(key=lambda t: (t[0], t[3].name.lower()))
             expected_total = max(1, max(t[1] for t in sparts))
             present_parts: set[int] = set()
-            valid_shards: List[Tuple[int, str, Path, int]] = []
+            valid_shards: list[tuple[int, str, Path, int]] = []
             for part_idx, _total_idx, base_raw, sp in sparts:
                 if part_idx < 1 or part_idx > expected_total:
                     continue
@@ -1425,10 +1426,10 @@ def group_gguf_bundles(
 
 def resolve_gguf_bundle_for_load(
     model_path: Path,
-    mmproj_path: Optional[Path] = None,
+    mmproj_path: Path | None = None,
     *,
-    is_symlink_fn: Optional[Callable[[str], bool]] = None,
-) -> Tuple[bool, str, int, List[Path]]:
+    is_symlink_fn: Callable[[str], bool] | None = None,
+) -> tuple[bool, str, int, list[Path]]:
     """Validates a GGUF model (plus sibling shards and optional mmproj) and computes total load bytes.
 
     Rejects symlinks/reparse points on the target model, every sibling shard, and any active
@@ -1486,7 +1487,7 @@ def resolve_gguf_bundle_for_load(
     if not parent_dir.is_dir() or parent_dir.is_symlink() or sym_check(str(parent_dir)):
         return False, "Invalid or symlinked GGUF parent directory rejected.", 0, []
 
-    matched_parts: Dict[int, Tuple[Path, int]] = {}
+    matched_parts: dict[int, tuple[Path, int]] = {}
     try:
         with os.scandir(parent_dir) as it:
             entries = sorted(it, key=lambda e: e.name.lower())
@@ -1550,27 +1551,29 @@ class SidecarRuntimeManager:
     def __init__(
         self,
         llama_endpoint: str = LLAMA_SIDECAR_ENDPOINT,
-        storage_root: Optional[str | Path] = None,
-        extra_roots: Optional[List[str | Path]] = None,
-        external_gguf_roots: Optional[List[str | Path]] = None,
+        storage_root: str | Path | None = None,
+        extra_roots: list[str | Path] | None = None,
+        external_gguf_roots: list[str | Path] | None = None,
     ) -> None:
         self.llama_endpoint = _validate_loopback_url(llama_endpoint)
         self.storage_root = Path(str(storage_root)) if storage_root else None
-        self.extra_roots: List[Path] = [
+        self.extra_roots: list[Path] = [
             Path(str(r)) for r in (extra_roots or []) if str(r or "").strip()
         ]
-        self.external_gguf_roots: List[Path] = [
+        self.external_gguf_roots: list[Path] = [
             Path(str(r)) for r in (external_gguf_roots or []) if str(r or "").strip()
         ]
         self._llama_lock = threading.RLock()
-        self._llama_proc: Optional[subprocess.Popen] = None
-        self._loaded_model_path: Optional[Path] = None
-        self._loaded_mmproj_path: Optional[Path] = None
+        self._llama_startup_lock = threading.Lock()
+        self._stop_generation: int = 0
+        self._llama_proc: subprocess.Popen | None = None
+        self._loaded_model_path: Path | None = None
+        self._loaded_mmproj_path: Path | None = None
         self._active_requests: int = 0
         self._starting_count: int = 0
         self._last_llama_used_ts: float = 0.0
         self._idle_reaper_started: bool = False
-        self._loaded_model_name: Optional[str] = None
+        self._loaded_model_name: str | None = None
 
     @staticmethod
     def _canonical_model_path(path: Path | str) -> Path:
@@ -1592,9 +1595,7 @@ class SidecarRuntimeManager:
                 self._active_requests = max(0, self._active_requests - 1)
                 self._last_llama_used_ts = time.time()
 
-    def _resolve_idle_timeout_sec(
-        self, idle_timeout_sec: Optional[float] = None
-    ) -> float:
+    def _resolve_idle_timeout_sec(self, idle_timeout_sec: float | None = None) -> float:
         if idle_timeout_sec is not None:
             return float(idle_timeout_sec)
         model_name = self._loaded_model_name
@@ -1609,7 +1610,8 @@ class SidecarRuntimeManager:
         except Exception:
             return 300.0
 
-    def _reap_idle_llama_once(self, idle_timeout_sec: Optional[float] = None) -> bool:
+    def _reap_idle_llama_once(self, idle_timeout_sec: float | None = None) -> bool:
+        proc_to_stop: subprocess.Popen | None = None
         with self._llama_lock:
             effective_timeout = self._resolve_idle_timeout_sec(idle_timeout_sec)
             if effective_timeout <= 0.0:
@@ -1623,11 +1625,18 @@ class SidecarRuntimeManager:
                 and self._last_llama_used_ts > 0.0
                 and (time.time() - self._last_llama_used_ts) > effective_timeout
             ):
-                self.stop_llama_server()
-                return True
-            return False
+                self._stop_generation += 1
+                proc_to_stop = proc
+                self._llama_proc = None
+                self._loaded_model_path = None
+                self._loaded_model_name = None
+                self._loaded_mmproj_path = None
+            else:
+                return False
+        self._terminate_llama_proc(proc_to_stop)
+        return True
 
-    def _start_idle_reaper(self, idle_timeout_sec: Optional[float] = None) -> None:
+    def _start_idle_reaper(self, idle_timeout_sec: float | None = None) -> None:
         with self._llama_lock:
             if self._idle_reaper_started:
                 return
@@ -1648,7 +1657,7 @@ class SidecarRuntimeManager:
     @staticmethod
     def _loopback_http_get(
         base: str, path: str, timeout: float, max_bytes: int = 512 * 1024
-    ) -> Tuple[int, bytes]:
+    ) -> tuple[int, bytes]:
         parsed = urllib.parse.urlparse(base)
         host = parsed.hostname or "127.0.0.1"
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -1690,7 +1699,7 @@ class SidecarRuntimeManager:
         except Exception:
             return False
 
-    def _fetch_llama_slots(self, base: str, timeout: float) -> List[Any]:
+    def _fetch_llama_slots(self, base: str, timeout: float) -> list[Any]:
         try:
             status, body = self._loopback_http_get(
                 base, "/slots", timeout, max_bytes=512 * 1024
@@ -1704,7 +1713,7 @@ class SidecarRuntimeManager:
             return []
         return []
 
-    def _fetch_llama_metrics(self, base: str, timeout: float) -> Dict[str, float]:
+    def _fetch_llama_metrics(self, base: str, timeout: float) -> dict[str, float]:
         try:
             status, body = self._loopback_http_get(
                 base, "/metrics", timeout, max_bytes=256 * 1024
@@ -1712,7 +1721,7 @@ class SidecarRuntimeManager:
             if status != 200:
                 return {}
             txt = body.decode("utf-8", errors="replace")
-            excerpt: Dict[str, float] = {}
+            excerpt: dict[str, float] = {}
             for line in txt.splitlines():
                 if not line or line.startswith("#"):
                     continue
@@ -1732,9 +1741,9 @@ class SidecarRuntimeManager:
         except Exception:
             return {}
 
-    def get_llama_runtime_telemetry(self, timeout: float = 0.8) -> Dict[str, Any]:
+    def get_llama_runtime_telemetry(self, timeout: float = 0.8) -> dict[str, Any]:
         """Polls loopback llama-server `/slots` and `/metrics` in parallel within a shared timeout."""
-        out: Dict[str, Any] = {"running": False, "slots": [], "metrics_excerpt": {}}
+        out: dict[str, Any] = {"running": False, "slots": [], "metrics_excerpt": {}}
         budget = max(0.05, float(timeout))
         deadline = time.monotonic() + budget
         base = _validate_loopback_url(self.llama_endpoint)
@@ -1816,23 +1825,29 @@ class SidecarRuntimeManager:
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
+    @staticmethod
+    def _terminate_llama_proc(proc: subprocess.Popen | None) -> None:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
     def stop_llama_server(self) -> None:
         with self._llama_lock:
+            self._stop_generation += 1
             proc = self._llama_proc
             self._llama_proc = None
             self._loaded_model_path = None
+            self._loaded_model_name = None
             self._loaded_mmproj_path = None
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+        self._terminate_llama_proc(proc)
 
-    def _gguf_search_dirs(self) -> List[Path]:
+    def _gguf_search_dirs(self) -> list[Path]:
         dirs = [get_gguf_models_dir(self.storage_root)]
         for extra in self.extra_roots:
             cand = get_gguf_models_dir(extra)
@@ -1848,7 +1863,7 @@ class SidecarRuntimeManager:
                 dirs.append(ext_root)
         return dirs
 
-    def _image_search_dirs(self) -> List[Path]:
+    def _image_search_dirs(self) -> list[Path]:
         dirs = [get_image_models_dir(self.storage_root)]
         for extra in self.extra_roots:
             cand = get_image_models_dir(extra)
@@ -1859,9 +1874,9 @@ class SidecarRuntimeManager:
             dirs.append(fallback)
         return dirs
 
-    def list_installed_gguf_models(self) -> List[Dict[str, Any]]:
+    def list_installed_gguf_models(self) -> list[dict[str, Any]]:
         """Scans configured model storage, ~/.pai/models/gguf, and external GGUF roots for GGUF weights."""
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         seen_names: set[str] = set()
         seen_paths: set[str] = set()
         meta_by_file = {m["filename"].lower(): m for m in BONSAI_MODEL_CATALOG}
@@ -1873,8 +1888,8 @@ class SidecarRuntimeManager:
             except OSError:
                 continue
 
-        managed_dirs: List[Path] = []
-        external_dirs: List[Path] = []
+        managed_dirs: list[Path] = []
+        external_dirs: list[Path] = []
         for gdir in self._gguf_search_dirs():
             if not gdir.is_dir() or ingest._is_symlink_or_reparse(str(gdir)):
                 continue
@@ -1890,7 +1905,7 @@ class SidecarRuntimeManager:
         def _canonical_path_key(path_val: Path | str) -> str:
             return os.path.normcase(str(self._canonical_model_path(path_val)))
 
-        def _scan_dir_list(dir_list: List[Path], *, is_external: bool) -> None:
+        def _scan_dir_list(dir_list: list[Path], *, is_external: bool) -> None:
             max_depth = 3 if is_external else 1
             for gdir in dir_list:
                 gguf_files = _iter_safe_gguf_files(gdir, max_depth=max_depth)
@@ -1927,7 +1942,7 @@ class SidecarRuntimeManager:
                         if (bundle.shard_count == 1 and gguf_meta.get("valid"))
                         else round(raw_bytes / (1024**3), 3)
                     )
-                    entry: Dict[str, Any] = {
+                    entry: dict[str, Any] = {
                         "name": name,
                         "path": str(f),
                         "size_bytes": raw_bytes,
@@ -2031,9 +2046,9 @@ class SidecarRuntimeManager:
         _scan_dir_list(external_dirs, is_external=True)
         return out
 
-    def list_installed_local_image_models(self) -> List[Dict[str, Any]]:
+    def list_installed_local_image_models(self) -> list[dict[str, Any]]:
         """Scans configured storage & ~/.pai/models/image for diffusion checkpoints."""
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         seen: set[str] = set()
         meta_by_file = {m["filename"].lower(): m for m in LOCAL_IMAGE_MODEL_CATALOG}
         aux_files = {
@@ -2077,11 +2092,11 @@ class SidecarRuntimeManager:
 
     def ensure_llama_server(
         self,
-        model_path: Optional[Path] = None,
+        model_path: Path | None = None,
         timeout: float = 45.0,
-        mmproj_path: Optional[Path] = None,
+        mmproj_path: Path | None = None,
         force_restart: bool = False,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         """Ensures local llama-server is running on loopback after Gate 3 admission check."""
         parsed = urllib.parse.urlsplit(self.llama_endpoint)
         port = str(parsed.port or 11435)
@@ -2092,13 +2107,17 @@ class SidecarRuntimeManager:
             self._canonical_model_path(mmproj_path) if mmproj_path is not None else None
         )
 
+        need_force_stop = False
         with self._llama_lock:
             self._starting_count += 1
             if force_restart and self._llama_proc is not None:
-                self.stop_llama_server()
+                need_force_stop = True
         try:
+            if need_force_stop:
+                self.stop_llama_server()
             # 1. Check if server is already running & healthy
             if not force_restart and self.is_llama_server_running(timeout=0.8):
+                need_switch_stop = False
                 with self._llama_lock:
                     if (
                         self._llama_proc is not None
@@ -2106,6 +2125,7 @@ class SidecarRuntimeManager:
                     ):
                         self._llama_proc = None
                         self._loaded_model_path = None
+                        self._loaded_model_name = None
                         self._loaded_mmproj_path = None
                     if canonical_target is None:
                         self._last_llama_used_ts = time.time()
@@ -2128,14 +2148,17 @@ class SidecarRuntimeManager:
                             return (
                                 False,
                                 f"External llama-server already running on 127.0.0.1:{port} "
-                                f"with an unknown loaded model; stop it before loading '{Path(model_path).name}'.",
+                                f"with an unknown loaded model; stop it before loading '{Path(model_path).name if model_path is not None else 'model'}'.",
                             )
                     else:
                         # Managed server has a different (or unknown) loaded model -> stop before switching
-                        self.stop_llama_server()
+                        need_switch_stop = True
+                if need_switch_stop:
+                    self.stop_llama_server()
 
             # 2. If a previously spawned server is still warming up, wait for it instead of double-spawning
-            warming_proc: Optional[subprocess.Popen] = None
+            warming_proc: subprocess.Popen | None = None
+            need_warming_stop = False
             with self._llama_lock:
                 proc = self._llama_proc
                 if proc is not None and proc.poll() is None:
@@ -2147,13 +2170,16 @@ class SidecarRuntimeManager:
                             or self._loaded_mmproj_path != canonical_mmproj
                         )
                     ):
-                        self.stop_llama_server()
+                        need_warming_stop = True
                     else:
                         warming_proc = proc
                 elif proc is not None:
                     self._llama_proc = None
                     self._loaded_model_path = None
+                    self._loaded_model_name = None
                     self._loaded_mmproj_path = None
+            if need_warming_stop:
+                self.stop_llama_server()
 
             if warming_proc is not None:
                 deadline = time.time() + max(5.0, timeout)
@@ -2170,31 +2196,48 @@ class SidecarRuntimeManager:
                         if warming_proc.poll() is not None:
                             self._llama_proc = None
                             self._loaded_model_path = None
+                            self._loaded_model_name = None
                             self._loaded_mmproj_path = None
                             break
                     time.sleep(0.5)
                 else:
+                    timed_out_warming = False
                     with self._llama_lock:
                         if self._llama_proc is warming_proc:
-                            self.stop_llama_server()
+                            timed_out_warming = True
                         else:
                             return False, "llama-server was stopped during startup."
-
-            # 3. Serialize admission check and process launch under _llama_lock
-            with self._llama_lock:
-                existing_proc: Optional[subprocess.Popen] = None
-                if self._llama_proc is not None and self._llama_proc.poll() is None:
-                    if canonical_target is None or (
-                        self._loaded_model_path == canonical_target
-                        and self._loaded_mmproj_path == canonical_mmproj
-                    ):
-                        existing_proc = self._llama_proc
-                    else:
+                    if timed_out_warming:
                         self.stop_llama_server()
-                elif self._llama_proc is not None:
-                    self._llama_proc = None
-                    self._loaded_model_path = None
-                    self._loaded_mmproj_path = None
+
+            # 3. Serialize startup under _llama_startup_lock while keeping _llama_lock
+            # strictly for short in-memory state reads/writes (lock order: _llama_startup_lock -> _llama_lock).
+            with self._llama_startup_lock:
+                existing_proc: subprocess.Popen | None = None
+                mismatch_proc: subprocess.Popen | None = None
+                with self._llama_lock:
+                    if self._llama_proc is not None and self._llama_proc.poll() is None:
+                        if canonical_target is None or (
+                            self._loaded_model_path == canonical_target
+                            and self._loaded_mmproj_path == canonical_mmproj
+                        ):
+                            existing_proc = self._llama_proc
+                        else:
+                            self._stop_generation += 1
+                            mismatch_proc = self._llama_proc
+                            self._llama_proc = None
+                            self._loaded_model_path = None
+                            self._loaded_model_name = None
+                            self._loaded_mmproj_path = None
+                    elif self._llama_proc is not None:
+                        self._llama_proc = None
+                        self._loaded_model_path = None
+                        self._loaded_model_name = None
+                        self._loaded_mmproj_path = None
+                    start_gen = self._stop_generation
+
+                if mismatch_proc is not None:
+                    self._terminate_llama_proc(mismatch_proc)
 
                 if existing_proc is None:
                     target_gguf = Path(model_path) if model_path is not None else None
@@ -2248,6 +2291,25 @@ class SidecarRuntimeManager:
                     if not adm["allowed"]:
                         return False, adm["reason"]
 
+                    with self._llama_lock:
+                        if self._stop_generation != start_gen:
+                            return False, "llama-server was stopped during startup."
+                        if (
+                            self._llama_proc is not None
+                            and self._llama_proc.poll() is None
+                        ):
+                            if (
+                                self._loaded_model_path == canonical_target
+                                and self._loaded_mmproj_path == canonical_mmproj
+                            ):
+                                existing_proc = self._llama_proc
+                        elif self._llama_proc is not None:
+                            self._llama_proc = None
+                            self._loaded_model_path = None
+                            self._loaded_model_name = None
+                            self._loaded_mmproj_path = None
+
+                if existing_proc is None:
                     kv_dtype = str(adm.get("kv_dtype") or "q8_0")
                     kv_cache_k = str(adm.get("kv_cache_k") or kv_dtype)
                     kv_cache_v = str(adm.get("kv_cache_v") or kv_dtype)
@@ -2302,18 +2364,29 @@ class SidecarRuntimeManager:
                                 }
                             ),
                         )
-                        self._llama_proc = proc
-                        self._loaded_model_path = canonical_target
-                        self._loaded_model_name = target_gguf.name
-                        self._loaded_mmproj_path = canonical_mmproj
-                        self._last_llama_used_ts = time.time()
-                        self._start_idle_reaper()
                     except Exception as exc:
-                        self._llama_proc = None
-                        self._loaded_model_path = None
-                        self._loaded_model_name = None
-                        self._loaded_mmproj_path = None
+                        with self._llama_lock:
+                            if self._stop_generation == start_gen:
+                                self._llama_proc = None
+                                self._loaded_model_path = None
+                                self._loaded_model_name = None
+                                self._loaded_mmproj_path = None
                         return False, f"Failed to launch llama-server: {exc}"
+
+                    stopped_during_popen = False
+                    with self._llama_lock:
+                        if self._stop_generation != start_gen:
+                            stopped_during_popen = True
+                        else:
+                            self._llama_proc = proc
+                            self._loaded_model_path = canonical_target
+                            self._loaded_model_name = target_gguf.name
+                            self._loaded_mmproj_path = canonical_mmproj
+                            self._last_llama_used_ts = time.time()
+                    if stopped_during_popen:
+                        self._terminate_llama_proc(proc)
+                        return False, "llama-server was stopped during startup."
+                    self._start_idle_reaper()
                     ready_msg = (
                         f"Started llama-server on 127.0.0.1:{port} "
                         f"({adm['fit_mode']}, ngl={adm['recommended_gpu_layers']}, ctx={adm['recommended_ctx_size']})."
@@ -2337,22 +2410,26 @@ class SidecarRuntimeManager:
                     if proc.poll() is not None:
                         self._llama_proc = None
                         self._loaded_model_path = None
+                        self._loaded_model_name = None
                         self._loaded_mmproj_path = None
                         return (
                             False,
                             "llama-server exited during startup (check model compatibility / RAM).",
                         )
                 time.sleep(0.5)
+            timed_out_proc = False
             with self._llama_lock:
                 if self._llama_proc is proc:
-                    self.stop_llama_server()
+                    timed_out_proc = True
+            if timed_out_proc:
+                self.stop_llama_server()
             return False, "Timed out waiting for llama-server loopback readiness."
         finally:
             with self._llama_lock:
                 self._starting_count = max(0, self._starting_count - 1)
 
     @staticmethod
-    def _extract_first_choice(payload: Any) -> Dict[str, Any]:
+    def _extract_first_choice(payload: Any) -> dict[str, Any]:
         """Safely extracts the first choice dict from an OpenAI-compatible payload."""
         if not isinstance(payload, dict):
             return {}
@@ -2372,7 +2449,7 @@ class SidecarRuntimeManager:
         return text[:head] + "\n...[context truncated for KV fit]...\n" + text[-tail:]
 
     @staticmethod
-    def _normalize_reasoning_effort(raw: Any) -> Optional[str]:
+    def _normalize_reasoning_effort(raw: Any) -> str | None:
         if not isinstance(raw, str):
             return None
         val = raw.strip().lower()
@@ -2411,21 +2488,21 @@ class SidecarRuntimeManager:
         model_name: str = "ternary-bonsai-2.5-27b-q2_0",
         temperature: float = 0.3,
         max_tokens: int = 2400,
-        min_p: Optional[float] = None,
+        min_p: float | None = None,
         timeout: float = 45.0,
-        on_token: Optional[Any] = None,
-        on_reasoning: Optional[Any] = None,
-        abort_fn: Optional[Any] = None,
-        metrics_out: Optional[Dict[str, Any]] = None,
-        model_path: Optional[Path] = None,
-        mmproj_path: Optional[Path] = None,
-        top_p: Optional[float] = None,
-        repeat_penalty: Optional[float] = None,
-        top_k: Optional[int] = None,
-        seed: Optional[int] = None,
-        stop: Optional[List[str]] = None,
-        reasoning_effort: Optional[str] = None,
-    ) -> Tuple[bool, str]:
+        on_token: Any | None = None,
+        on_reasoning: Any | None = None,
+        abort_fn: Any | None = None,
+        metrics_out: dict[str, Any] | None = None,
+        model_path: Path | None = None,
+        mmproj_path: Path | None = None,
+        top_p: float | None = None,
+        repeat_penalty: float | None = None,
+        top_k: int | None = None,
+        seed: int | None = None,
+        stop: list[str] | None = None,
+        reasoning_effort: str | None = None,
+    ) -> tuple[bool, str]:
         """Queries loopback llama.cpp via SSE streaming with per-token stall tolerance & 503/500 resilience."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/chat/completions"
         ok_up, msg_up = self._ensure_llama_server_for_model(
@@ -2460,7 +2537,7 @@ class SidecarRuntimeManager:
             except (TypeError, ValueError, OverflowError):
                 safe_temp = 0.3
 
-        safe_top_p: Optional[float] = None
+        safe_top_p: float | None = None
         if top_p is not None and not isinstance(top_p, bool):
             try:
                 p_val = float(top_p)
@@ -2469,7 +2546,7 @@ class SidecarRuntimeManager:
             except (TypeError, ValueError, OverflowError):
                 safe_top_p = None
 
-        safe_min_p: Optional[float] = None
+        safe_min_p: float | None = None
         if min_p is not None and not isinstance(min_p, bool):
             try:
                 mp_val = float(min_p)
@@ -2478,7 +2555,7 @@ class SidecarRuntimeManager:
             except (TypeError, ValueError, OverflowError):
                 safe_min_p = None
 
-        safe_repeat_penalty: Optional[float] = None
+        safe_repeat_penalty: float | None = None
         if repeat_penalty is not None and not isinstance(repeat_penalty, bool):
             try:
                 rp_val = float(repeat_penalty)
@@ -2487,7 +2564,7 @@ class SidecarRuntimeManager:
             except (TypeError, ValueError, OverflowError):
                 safe_repeat_penalty = None
 
-        safe_top_k: Optional[int] = None
+        safe_top_k: int | None = None
         if (
             top_k is not None
             and not isinstance(top_k, bool)
@@ -2500,7 +2577,7 @@ class SidecarRuntimeManager:
             except (TypeError, ValueError, OverflowError):
                 safe_top_k = None
 
-        safe_seed: Optional[int] = None
+        safe_seed: int | None = None
         if (
             seed is not None
             and not isinstance(seed, bool)
@@ -2513,9 +2590,9 @@ class SidecarRuntimeManager:
             except (TypeError, ValueError, OverflowError):
                 safe_seed = None
 
-        safe_stop: Optional[List[str]] = None
+        safe_stop: list[str] | None = None
         if isinstance(stop, (list, tuple)):
-            cleaned_stops: List[str] = []
+            cleaned_stops: list[str] = []
             for item in stop:
                 if isinstance(item, str):
                     seq = item.strip()[:64]
@@ -2543,7 +2620,7 @@ class SidecarRuntimeManager:
             for attempt in range(4):
                 if isinstance(metrics_out, dict):
                     metrics_out.clear()
-                payload: Dict[str, Any] = {
+                payload: dict[str, Any] = {
                     "model": model_name,
                     "messages": [{"role": "user", "content": cur_prompt}],
                     "temperature": safe_temp,
@@ -2574,12 +2651,12 @@ class SidecarRuntimeManager:
                     },
                     method="POST",
                 )
-                pieces: List[str] = []
-                reasoning_pieces: List[str] = []
-                captured_timings: Optional[Dict[str, Any]] = None
-                captured_usage: Optional[Dict[str, Any]] = None
+                pieces: list[str] = []
+                reasoning_pieces: list[str] = []
+                captured_timings: dict[str, Any] | None = None
+                captured_usage: dict[str, Any] | None = None
                 t_start = time.monotonic()
-                first_token_ts: Optional[float] = None
+                first_token_ts: float | None = None
                 try:
                     with opener.open(req, timeout=per_token_timeout) as resp:
                         hdrs = getattr(resp, "headers", None) or {}
@@ -2826,9 +2903,9 @@ class SidecarRuntimeManager:
         self,
         model_name: str,
         timeout: float = 50.0,
-        model_path: Optional[Path] = None,
-        mmproj_path: Optional[Path] = None,
-    ) -> Tuple[bool, str]:
+        model_path: Path | None = None,
+        mmproj_path: Path | None = None,
+    ) -> tuple[bool, str]:
         """Ensure loopback llama-server is running for the requested GGUF model."""
         resolved_model_path = Path(model_path) if model_path is not None else None
         resolved_mmproj_path = Path(mmproj_path) if mmproj_path is not None else None
@@ -2855,12 +2932,12 @@ class SidecarRuntimeManager:
 
     def query_llama_cpp_openai_chat(
         self,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         model_name: str,
         timeout: float = 150.0,
-        on_delta: Optional[Callable[[Dict[str, Any]], None]] = None,
-        abort_fn: Optional[Callable[[], bool]] = None,
-    ) -> Tuple[bool, Dict[str, Any]]:
+        on_delta: Callable[[dict[str, Any]], None] | None = None,
+        abort_fn: Callable[[], bool] | None = None,
+    ) -> tuple[bool, dict[str, Any]]:
         """Send a structured OpenAI /v1/chat/completions payload directly to loopback llama-server.
 
         Preserves full messages, tools, tool_choice, response_format, images, sampling parameters,
@@ -2891,10 +2968,10 @@ class SidecarRuntimeManager:
                     },
                     method="POST",
                 )
-                content_pieces: List[str] = []
-                tool_calls_by_idx: Dict[int, Dict[str, Any]] = {}
-                finish_reason: Optional[str] = None
-                usage: Optional[Dict[str, int]] = None
+                content_pieces: list[str] = []
+                tool_calls_by_idx: dict[int, dict[str, Any]] = {}
+                finish_reason: str | None = None
+                usage: dict[str, int] | None = None
                 try:
                     with opener.open(req, timeout=req_timeout) as resp:
                         hdrs = getattr(resp, "headers", None) or {}
@@ -2998,7 +3075,7 @@ class SidecarRuntimeManager:
                                                         str(fn["arguments"])
                                                     )
                                     if callable(on_delta) and (tok or tc_deltas):
-                                        out_delta: Dict[str, Any] = {}
+                                        out_delta: dict[str, Any] = {}
                                         if isinstance(tok, str) and tok:
                                             out_delta["content"] = tok
                                         if isinstance(tc_deltas, list) and tc_deltas:
@@ -3089,7 +3166,7 @@ class SidecarRuntimeManager:
         }
 
     @staticmethod
-    def _extract_openai_chat_json(obj: Dict[str, Any]) -> Dict[str, Any]:
+    def _extract_openai_chat_json(obj: dict[str, Any]) -> dict[str, Any]:
         choices = obj.get("choices") if isinstance(obj, dict) else None
         ch0 = (
             choices[0]
@@ -3108,7 +3185,7 @@ class SidecarRuntimeManager:
         finish_reason = ch0.get("finish_reason")
         if not finish_reason:
             finish_reason = "tool_calls" if tool_calls else "stop"
-        usage: Optional[Dict[str, int]] = None
+        usage: dict[str, int] | None = None
         raw_usage = obj.get("usage") if isinstance(obj, dict) else None
         if isinstance(raw_usage, dict):
             pt = raw_usage.get("prompt_tokens")
@@ -3130,10 +3207,10 @@ class SidecarRuntimeManager:
     def query_llama_cpp_embeddings(
         self,
         model_name: str,
-        inputs: List[str],
-        dimensions: Optional[int] = None,
+        inputs: list[str],
+        dimensions: int | None = None,
         timeout: float = 120.0,
-    ) -> Tuple[bool, Dict[str, Any]]:
+    ) -> tuple[bool, dict[str, Any]]:
         """Send OpenAI /v1/embeddings request directly to loopback llama-server."""
         endpoint = _validate_loopback_url(self.llama_endpoint) + "/v1/embeddings"
         ok_up, msg_up = self._ensure_llama_server_for_model(model_name, timeout=50.0)
@@ -3143,7 +3220,7 @@ class SidecarRuntimeManager:
 
         self._last_llama_used_ts = time.time()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        req_payload: Dict[str, Any] = {
+        req_payload: dict[str, Any] = {
             "model": model_name,
             "input": inputs,
         }
@@ -3181,7 +3258,7 @@ class SidecarRuntimeManager:
                         (d for d in raw_data if isinstance(d, dict)),
                         key=lambda item: int(item.get("index", 0)),
                     )
-                    embeddings: List[List[float]] = []
+                    embeddings: list[list[float]] = []
                     for item in sorted_data:
                         vec = item.get("embedding")
                         if not isinstance(vec, list):
@@ -3246,7 +3323,7 @@ class SidecarRuntimeManager:
         prompt: str,
         model_tag: str = "flux-1-schnell-q4",
         timeout: float = 300.0,
-    ) -> Tuple[bool, str, Optional[str], Optional[str]]:
+    ) -> tuple[bool, str, str | None, str | None]:
         """Runs low-VRAM sequential offline image synthesis via stable-diffusion.cpp `sd-cli`."""
         clean_prompt = re.sub(r"[\x00-\x1f\x7f]", " ", (prompt or "").strip())
         if not clean_prompt:
@@ -3455,7 +3532,7 @@ class SidecarRuntimeManager:
                 None,
             )
 
-    def sidecar_status_summary(self) -> Dict[str, Any]:
+    def sidecar_status_summary(self) -> dict[str, Any]:
         """Returns clean hardware fit + installed binary + model summary for UI & Router."""
         llama_bin = find_llama_server_binary()
         sd_bin = find_sd_cpp_binary()

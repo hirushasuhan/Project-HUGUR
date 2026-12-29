@@ -20,7 +20,11 @@ import json
 import os
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from typing import Dict, List
+
+try:
+    from research.safe_xml import UnsafeXMLError, safe_fromstring
+except ImportError:
+    from safe_xml import UnsafeXMLError, safe_fromstring  # type: ignore[no-redef]
 
 MAX_WSB_BYTES = 64 * 1024
 MAX_MEMORY_MB = 2048  # RSI spec Tier 2: at most 2 GB
@@ -102,16 +106,15 @@ def _is_drive_or_profile_root(path: str) -> bool:
     ) or (len(parts) == 3 and parts[1] == "users")  # C:\Users\<name> itself
 
 
-def validate_wsb(xml_text: str) -> List[str]:
+def validate_wsb(xml_text: str) -> list[str]:
     """Returns a list of violations; an empty list means the configuration meets the checklist."""
-    v: List[str] = []
-    if len(xml_text.encode("utf-8")) > MAX_WSB_BYTES:
-        return ["configuration too large"]
-    low = xml_text.lower()
-    if "<!doctype" in low or "<!entity" in low:
-        return ["DOCTYPE/ENTITY declarations are not allowed"]
+    v: list[str] = []
     try:
-        root = ET.fromstring(xml_text)
+        root = safe_fromstring(xml_text, max_bytes=MAX_WSB_BYTES)
+    except UnsafeXMLError as e:
+        if e.reason == "size_limit":
+            return ["configuration too large"]
+        return ["DOCTYPE/ENTITY declarations are not allowed"]
     except ET.ParseError as e:
         return [f"not valid XML: {e}"]
     if root.tag != "Configuration":
@@ -174,7 +177,7 @@ _RESULT_SCHEMA = {
 }
 
 
-def read_sandbox_results(output_dir: str) -> Dict:
+def read_sandbox_results(output_dir: str) -> dict:
     """The output folder is attacker-controlled: accept ONE small, schema-valid results.json and nothing else."""
     if os.path.islink(output_dir) or not os.path.isdir(output_dir):
         raise ValueError("output directory missing or is a link")

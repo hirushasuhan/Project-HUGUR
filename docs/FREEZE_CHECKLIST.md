@@ -4,11 +4,11 @@
 
 These pins track the current development tree after the published beta.7 tag. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; published tags must not be moved.
 
-- `core/` tree ID: `ff0827a89c455fcf7bfd396b1482b25986535c6f`
-- `research/` tree ID: `8a2633480653bd6c8e1bd552f7bacd32776dffee`
-- `pai-core.exe` SHA-256: `96871fa3af4b13dd42c2ba5d959b705d76fa7f77e3acf99121d5e0e0a69b9644`
+- `core/` tree ID: `76744725d67a4dfde55beea1f587d1cc61f46d2e`
+- `research/` tree ID: `59a1bbe8e8feea02c41d1ff1baa9e6beeac0d30b`
+- `pai-core.exe` SHA-256: `2b6e7d82f7ac0fef9663bb5e53ed73e794718ce545365cac564125633b52b0ad`
 
-The development binary hash comes from the MSVC release artifact (`rust-core-release-91c563c46c9fed8b996e0a247b620308a8032536`) of [PR #445 post-merge master Windows CI run 52297034707](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/52297034707); its `core/` source tree ID matches this branch. Recheck the binary hash on the combined integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
+The development binary hash comes from the MSVC release artifact (`rust-core-release-e653688476af940c20d52bc21f0bf40074eec0cf`) of [Batch 3B PR #624 Windows CI run 52532192834](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/52532192834); its `core/` source tree ID matches this branch. Recheck the binary hash on the combined integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
 
 **Document ID:** `docs/FREEZE_CHECKLIST.md`  
 **Purpose:** Defines the exact sequence, verification commands, and operational procedures required to freeze Release Candidate `v1.1.0-rc4` and execute the 14-day N+1 Evaluation Window.  

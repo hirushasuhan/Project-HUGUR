@@ -26,7 +26,7 @@ import os
 import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 
 class ForecastError(Exception):
@@ -57,7 +57,7 @@ class ForecastPoint:
     lower_95: float
     upper_95: float
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -67,15 +67,15 @@ class BacktestResult:
     method_name: str
     mae: float
     rmse: float
-    mape: Optional[float]
+    mape: float | None
     naive_mae: float
     naive_rmse: float
     beated_naive: bool
     validation_origins: int = 3
     residual_sample_size: int = 0
-    uncertainty_notes: Optional[str] = None
+    uncertainty_notes: str | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -86,15 +86,15 @@ class ForecastReport:
     series_name: str
     total_points: int
     frequency: str
-    date_range: Tuple[str, str]
-    data_warnings: List[str]
+    date_range: tuple[str, str]
+    data_warnings: list[str]
     method_used: str
     backtest: BacktestResult
-    forecasts: List[ForecastPoint]
+    forecasts: list[ForecastPoint]
     summary_narration: str
     disclaimer: str
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "success": self.success,
             "status": self.status,
@@ -124,7 +124,7 @@ DATE_PATTERNS = [
 ]
 
 
-def _match_and_validate_date(val: str) -> Tuple[bool, bool, Optional[datetime]]:
+def _match_and_validate_date(val: str) -> tuple[bool, bool, datetime | None]:
     """
     Checks if a string looks like a date, and strictly validates calendar validity.
     Returns (looks_like_date, is_valid_calendar_date, parsed_datetime).
@@ -151,9 +151,9 @@ def _match_and_validate_date(val: str) -> Tuple[bool, bool, Optional[datetime]]:
 
 def parse_csv_series(
     csv_path: str,
-    date_col: Optional[str] = None,
-    value_col: Optional[str] = None,
-) -> Tuple[List[str], List[float], List[str], bool, List[Optional[datetime]]]:
+    date_col: str | None = None,
+    value_col: str | None = None,
+) -> tuple[list[str], list[float], list[str], bool, list[datetime | None]]:
     """
     Parses a CSV file into dates, numeric series, warnings, and datetime indicators.
     Returns (dates, values, warnings, is_datetime_series, parsed_dts).
@@ -238,10 +238,10 @@ def parse_csv_series(
             "Could not identify a distinct numeric target column in CSV"
         )
 
-    warnings: List[str] = []
-    dates: List[str] = []
-    values: List[float] = []
-    parsed_dts: List[Optional[datetime]] = []
+    warnings: list[str] = []
+    dates: list[str] = []
+    values: list[float] = []
+    parsed_dts: list[datetime | None] = []
 
     for row_num, r in enumerate(data_rows, start=2):
         if len(r) <= max(d_idx, v_idx):
@@ -285,7 +285,7 @@ def parse_csv_series(
         )
 
     # Check for duplicate timestamps (Finding 3)
-    seen_dates: Dict[str, int] = {}
+    seen_dates: dict[str, int] = {}
     for d in dates:
         seen_dates[d] = seen_dates.get(d, 0) + 1
         if seen_dates[d] > 1:
@@ -295,21 +295,23 @@ def parse_csv_series(
             )
 
     # Check date sorting (Finding 2)
-    is_datetime_series = all(dt is not None for dt in parsed_dts)
+    non_null_dts: list[datetime] = [dt for dt in parsed_dts if dt is not None]
+    is_datetime_series = len(non_null_dts) == len(parsed_dts)
     if is_datetime_series:
         is_sorted = all(
-            parsed_dts[i] <= parsed_dts[i + 1] for i in range(len(parsed_dts) - 1)
+            non_null_dts[i] <= non_null_dts[i + 1] for i in range(len(non_null_dts) - 1)
         )
         if not is_sorted:
             warnings.append(
                 "Timestamps were unsorted; series has been chronologically sorted."
             )
-            paired = sorted(zip(parsed_dts, dates, values), key=lambda x: x[0])
-            parsed_dts = [p[0] for p in paired]
+            paired = sorted(zip(non_null_dts, dates, values), key=lambda x: x[0])
+            non_null_dts = [p[0] for p in paired]
+            parsed_dts = list(non_null_dts)
             dates = [p[1] for p in paired]
             values = [p[2] for p in paired]
 
-        valid_dts = [dt for dt in parsed_dts if dt is not None]
+        valid_dts = non_null_dts
         if len(valid_dts) >= 2:
             all_deltas = [
                 (valid_dts[i + 1] - valid_dts[i]).days
@@ -349,7 +351,7 @@ def parse_csv_series(
 
 
 def detect_frequency(
-    dates: List[str], parsed_dts: Optional[List[Optional[datetime]]] = None
+    dates: list[str], parsed_dts: list[datetime | None] | None = None
 ) -> str:
     """Infers time series frequency from parsed datetimes."""
     if not parsed_dts or any(dt is None for dt in parsed_dts):
@@ -383,15 +385,15 @@ def detect_frequency(
 # -----------------------------------------------------------------------------
 # Forecasting Algorithms
 # -----------------------------------------------------------------------------
-def forecast_naive(history: List[float], horizon: int) -> List[float]:
+def forecast_naive(history: list[float], horizon: int) -> list[float]:
     """Baseline naive forecast: repeats last known observation."""
     last_val = history[-1]
     return [last_val] * horizon
 
 
 def forecast_ses(
-    history: List[float], horizon: int, alpha: Optional[float] = None
-) -> Tuple[List[float], float]:
+    history: list[float], horizon: int, alpha: float | None = None
+) -> tuple[list[float], float]:
     """
     Simple Exponential Smoothing (SES).
     Optimizes alpha in [0.1, 0.9] via grid search if not provided.
@@ -418,8 +420,8 @@ def forecast_ses(
 
 
 def forecast_holt(
-    history: List[float], horizon: int
-) -> Tuple[List[float], float, float]:
+    history: list[float], horizon: int
+) -> tuple[list[float], float, float]:
     """
     Holt's Linear Trend method.
     Models level and additive linear slope.
@@ -455,8 +457,8 @@ def forecast_holt(
 
 
 def forecast_seasonal_naive(
-    history: List[float], horizon: int, season_len: int
-) -> List[float]:
+    history: list[float], horizon: int, season_len: int
+) -> list[float]:
     """Seasonal naive forecast: projects values from the last season cycle."""
     preds = []
     for h in range(horizon):
@@ -469,8 +471,8 @@ def forecast_seasonal_naive(
 # Backtesting & Prediction Intervals
 # -----------------------------------------------------------------------------
 def evaluate_metrics(
-    actuals: List[float], preds: List[float]
-) -> Tuple[float, float, Optional[float]]:
+    actuals: list[float], preds: list[float]
+) -> tuple[float, float, float | None]:
     """Calculates MAE, RMSE, and MAPE."""
     k = len(actuals)
     if k == 0:
@@ -492,8 +494,8 @@ def evaluate_metrics(
 def run_forecast_pipeline(
     csv_path: str,
     horizon: int = 5,
-    date_col: Optional[str] = None,
-    value_col: Optional[str] = None,
+    date_col: str | None = None,
+    value_col: str | None = None,
 ) -> ForecastReport:
     """
     Executes the full forecasting pipeline:
@@ -533,7 +535,7 @@ def run_forecast_pipeline(
     if season_cand and len(train_history) >= 2 * season_cand:
         candidate_types.append("snaive")
 
-    candidate_sse: Dict[str, float] = {c: 0.0 for c in candidate_types}
+    candidate_sse: dict[str, float] = {c: 0.0 for c in candidate_types}
 
     for orig_idx in range(num_origins):
         cutoff = len(train_history) - (num_origins - orig_idx) * h_val
@@ -571,6 +573,7 @@ def run_forecast_pipeline(
     naive_test_preds = forecast_naive(train_history, h_test)
     naive_mae, naive_rmse, _ = evaluate_metrics(test_actuals, naive_test_preds)
 
+    best_meta: tuple[Any, ...]
     if selected_type == "holt":
         best_preds, h_alpha, h_beta = forecast_holt(train_history, h_test)
         best_name = f"Holt Linear Trend (alpha={h_alpha:.2f}, beta={h_beta:.2f})"
@@ -598,24 +601,25 @@ def run_forecast_pipeline(
         best_mae, best_rmse = naive_mae, naive_rmse
 
     # 6. Residual Variance Across Rolling Origins & Holdout (Finding 5)
-    residuals: List[float] = []
+    residuals: list[float] = []
     # Holdout residuals
-    for a, p in zip(test_actuals, best_preds):
-        residuals.append(a - p)
+    for a, pred in zip(test_actuals, best_preds):
+        residuals.append(a - pred)
     # Rolling origin residuals for selected method
     for orig_idx in range(num_origins):
         cutoff = len(train_history) - (num_origins - orig_idx) * h_val
         v_train = train_history[:cutoff]
         v_val = train_history[cutoff : cutoff + h_val]
+        val_preds: list[float]
         if best_meta[0] == "holt":
-            p = forecast_holt(v_train, h_val)[0]
+            val_preds = forecast_holt(v_train, h_val)[0]
         elif best_meta[0] == "ses":
-            p = forecast_ses(v_train, h_val)[0]
+            val_preds = forecast_ses(v_train, h_val)[0]
         elif best_meta[0] == "snaive" and season_cand:
-            p = forecast_seasonal_naive(v_train, h_val, season_cand)
+            val_preds = forecast_seasonal_naive(v_train, h_val, season_cand)
         else:
-            p = forecast_naive(v_train, h_val)
-        for a, pred_val in zip(v_val, p):
+            val_preds = forecast_naive(v_train, h_val)
+        for a, pred_val in zip(v_val, val_preds):
             residuals.append(a - pred_val)
 
     res_sample_size = len(residuals)
@@ -662,7 +666,7 @@ def run_forecast_pipeline(
         full_preds = forecast_naive(values, horizon)
 
     # 8. Generate Future Step Labels / Dates
-    future_dates: List[str] = []
+    future_dates: list[str] = []
     if is_dt_series and parsed_dts[-1] is not None:
         last_dt = parsed_dts[-1]
         for step in range(1, horizon + 1):
@@ -686,7 +690,7 @@ def run_forecast_pipeline(
             future_dates.append(f"t+{step}")
 
     # 9. Compute Prediction Intervals
-    forecast_points: List[ForecastPoint] = []
+    forecast_points: list[ForecastPoint] = []
     for step, (f_date, pt) in enumerate(zip(future_dates, full_preds), start=1):
         step_sigma = res_std * math.sqrt(step)
         pt_round = round(pt, 2)

@@ -26,9 +26,9 @@ import sys
 import tempfile
 import time
 import uuid
+from collections.abc import Mapping
 from ctypes import wintypes
 from dataclasses import dataclass
-from typing import Dict, List, Mapping, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
@@ -176,7 +176,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: Dict[str, str] = None
+    output_files: dict[str, str] = None
 
 
 def _get_last_error() -> int:
@@ -185,10 +185,10 @@ def _get_last_error() -> int:
 
 
 def _build_scrubbed_win32_base_env(
-    scratch_dir: Optional[str] = None,
-    runtime_py: Optional[str] = None,
-    host_env: Optional[Mapping[str, str]] = None,
-) -> Dict[str, str]:
+    scratch_dir: str | None = None,
+    runtime_py: str | None = None,
+    host_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
     """Build a minimal allowlisted Windows base environment for Win32Sandbox children.
 
     Copies only safe Windows system variables required by Python (DLL loading, ctypes,
@@ -214,7 +214,7 @@ def _build_scrubbed_win32_base_env(
 
     system32_dir = ntpath.join(system_root, "System32")
     runtime_dir = ntpath.dirname(runtime_py) if runtime_py else ""
-    path_parts: List[str] = []
+    path_parts: list[str] = []
     seen_paths = set()
     for candidate in (runtime_dir, system32_dir):
         if candidate and candidate.upper() not in seen_paths:
@@ -222,7 +222,7 @@ def _build_scrubbed_win32_base_env(
             path_parts.append(candidate)
 
     temp_dir = scratch_dir or ntpath.join(system_root, "Temp")
-    env: Dict[str, str] = {
+    env: dict[str, str] = {
         "SYSTEMROOT": system_root,
         "SYSTEMDRIVE": system_drive,
         "WINDIR": windir,
@@ -240,8 +240,8 @@ def _build_scrubbed_win32_base_env(
 
 
 def _build_win32_unicode_env_block(
-    extra_env: Optional[Mapping[str, str]] = None,
-    base_env: Optional[Mapping[str, str]] = None,
+    extra_env: Mapping[str, str] | None = None,
+    base_env: Mapping[str, str] | None = None,
 ) -> ctypes.Array:
     """Build a Win32 CreateProcessW UTF-16LE environment block without mutating os.environ.
 
@@ -251,7 +251,7 @@ def _build_win32_unicode_env_block(
     double-NUL-terminated UTF-16LE ``ctypes`` byte buffer.
     """
     source_env = _build_scrubbed_win32_base_env() if base_env is None else base_env
-    merged: Dict[str, Tuple[str, str]] = {}
+    merged: dict[str, tuple[str, str]] = {}
 
     for raw_k, raw_v in source_env.items():
         k = str(raw_k)
@@ -442,7 +442,7 @@ def _get_adv():
     return adv
 
 
-def _read_regular_scratch_file(path: str, max_bytes: int) -> Optional[str]:
+def _read_regular_scratch_file(path: str, max_bytes: int) -> str | None:
     """
     Verifies that path is a regular, non-symlink file (and not a Windows reparse point)
     before reading at most max_bytes bytes. Returns None if missing, non-regular, or unreadable.
@@ -604,9 +604,9 @@ class Win32Sandbox:
         self,
         memory_mb: float = 512.0,
         timeout_sec: float = 10.0,
-        scratch_dir: Optional[str] = None,
+        scratch_dir: str | None = None,
         max_output_bytes: int = 65536,
-        extra_writable_dirs: Optional[List[str]] = None,
+        extra_writable_dirs: list[str] | None = None,
         max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
@@ -738,8 +738,8 @@ class Win32Sandbox:
     def execute(
         self,
         script_path: str,
-        args: Optional[List[str]] = None,
-        extra_env: Optional[Dict[str, str]] = None,
+        args: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the configured AppContainer + Job Object sandbox.
@@ -1101,7 +1101,16 @@ class Win32Sandbox:
         self.cleanup()
 
 
-def probe_win32_boundary() -> Tuple[bool, str]:
+_WIN32_PROBE_CANARIES = (
+    "network",
+    "read_outside",
+    "write_outside",
+    "delete_outside",
+    "subprocess",
+)
+
+
+def probe_win32_boundary() -> tuple[bool, str]:
     """
     Behavioural Capability Probe (Fail-Closed, ADR-011 v2.1).
     Conducts live canary tests with positive control and parent-side verification:
@@ -1254,7 +1263,13 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
                 "Parent verification failed: outside canary file content was modified",
             )
 
-        # Step D: Verify child execution report (regular non-symlink file only)
+        # Step D: Verify child execution status and report (regular non-symlink file only)
+        if res.status != "ok" or res.exit_code != 0:
+            return (
+                False,
+                f"Sandbox probe did not exit cleanly (status={res.status}, exit_code={res.exit_code}): {res.stderr}",
+            )
+
         report_text = _read_regular_scratch_file(report_file, sandbox.max_output_bytes)
         if report_text is None:
             return (
@@ -1266,7 +1281,27 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
         for line in report_text.splitlines():
             if ":" in line:
                 k, v = line.strip().split(":", 1)
+                if k in findings:
+                    return (
+                        False,
+                        f"Sandbox probe report contained duplicate canary key '{k}'",
+                    )
                 findings[k] = v
+
+        missing_canaries = [k for k in _WIN32_PROBE_CANARIES if k not in findings]
+        if missing_canaries:
+            return (
+                False,
+                f"Sandbox probe report missing required canary keys: {', '.join(missing_canaries)}",
+            )
+
+        for canary in _WIN32_PROBE_CANARIES:
+            state = findings[canary]
+            if state != "CONTAINED":
+                return (
+                    False,
+                    f"Boundary compromise: canary '{canary}' was not contained (state: {state})",
+                )
 
         for canary, state in findings.items():
             if state != "CONTAINED":

@@ -21,8 +21,9 @@ import os
 import random
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
+import ed25519_ref
 from hardware_telemetry import HardwareTelemetry
 from ingest import (
     defang_envelope_markers,
@@ -56,7 +57,7 @@ from verify_loop import (
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "conformance")
 
-URL_CASES: List[Tuple[str, str]] = [
+URL_CASES: list[tuple[str, str]] = [
     # --- Original 28 golden vectors ---
     ("http://8.8.8.8/", "accept"),
     ("https://1.1.1.1/dns-query", "accept"),
@@ -170,7 +171,7 @@ def decode_tier_float(val: Any) -> Any:
     return val
 
 
-def _encode_tier_battery(battery: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+def _encode_tier_battery(battery: dict[str, Any] | None) -> dict[str, Any] | None:
     if battery is None:
         return None
     return {
@@ -179,9 +180,9 @@ def _encode_tier_battery(battery: Optional[Dict[str, Any]]) -> Optional[Dict[str
     }
 
 
-def tier_policy_vectors() -> List[Dict[str, Any]]:
+def tier_policy_vectors() -> list[dict[str, Any]]:
     t = HardwareTelemetry(cpu_sample_ms=0)
-    cases: List[Dict[str, Any]] = []
+    cases: list[dict[str, Any]] = []
 
     def add(avail, load, cpu, battery, cores):
         t.cpu_count = cores
@@ -238,7 +239,7 @@ def tier_policy_vectors() -> List[Dict[str, Any]]:
     return cases
 
 
-def url_policy_vectors() -> List[Dict[str, str]]:
+def url_policy_vectors() -> list[dict[str, str]]:
     out = []
     for url, expected in URL_CASES:
         out.append({"url": url, "expected": expected})
@@ -253,7 +254,7 @@ def evaluate_url(url: str) -> str:
         return "reject"
 
 
-def ingest_vectors() -> Dict[str, Any]:
+def ingest_vectors() -> dict[str, Any]:
     """
     Generates Phase 2 safe-ingestion golden vectors from the Python reference implementation:
     - Canonical ingestion limits (`get_ingest_limits`)
@@ -348,7 +349,7 @@ def ingest_vectors() -> Dict[str, Any]:
 
     # Secret-shaped test inputs are stored as `text_parts` lists whose individual pieces
     # are non-matching prefixes/suffixes, joined at runtime via "".join(text_parts).
-    secret_content_inputs: List[Tuple[str, Optional[str], List[str]]] = [
+    secret_content_inputs: list[tuple[str, str | None, list[str]]] = [
         # Positive probes (split into inert pieces at rest)
         (
             "pos_01_pem_private_key",
@@ -648,14 +649,14 @@ def _build_nested_list_value(depth: int) -> Any:
     return val
 
 
-def _build_nested_list_envelope(depth: int) -> Dict[str, Any]:
-    env: Dict[str, Any] = {"t": "int", "v": 1}
+def _build_nested_list_envelope(depth: int) -> dict[str, Any]:
+    env: dict[str, Any] = {"t": "int", "v": 1}
     for _ in range(depth):
         env = {"t": "list", "v": [env]}
     return env
 
 
-def verify_loop_vectors() -> Dict[str, Any]:
+def verify_loop_vectors() -> dict[str, Any]:
     """
     Generates Phase 2 verify-loop golden vectors from the Python reference implementation:
     - Tagged RPC value codec (`encode_value` / `decode_value` across primitives, special floats,
@@ -670,7 +671,7 @@ def verify_loop_vectors() -> Dict[str, Any]:
     - AST canonical example extraction (`extract_example_assertions`) covering allowed literals
       vs rejected `open()`, `__import__`, attribute chains, comprehensions, lambdas, ellipsis, and inexact floats
     """
-    codec_samples: List[Tuple[str, Any]] = [
+    codec_samples: list[tuple[str, Any]] = [
         ("codec_01_bool_true", True),
         ("codec_02_bool_false", False),
         ("codec_03_int_zero", 0),
@@ -706,7 +707,7 @@ def verify_loop_vectors() -> Dict[str, Any]:
         for cid, val in codec_samples
     ]
 
-    codec_invalid_envelopes: List[Tuple[str, Any]] = [
+    codec_invalid_envelopes: list[tuple[str, Any]] = [
         ("inv_01_not_a_dict", [1, 2, 3]),
         ("inv_02_missing_v_key", {"t": "int"}),
         ("inv_03_unknown_tag", {"t": "custom_object", "v": 123}),
@@ -1299,6 +1300,291 @@ def verify_loop_vectors() -> Dict[str, Any]:
     }
 
 
+def ed25519_vectors() -> dict[str, Any]:
+    """
+    Deterministic, offline generator for Ed25519 verification conformance vectors
+    (RFC 8032 section 6 semantics via research/ed25519_ref.py).
+
+    Produces 176 test cases:
+      - 2 RFC 8032 official test vectors (empty and 1-byte message)
+      - 128 deterministic known-answer vectors across 26 message length boundaries (0..4096 B)
+      - 16 tampered-message and 16 malleated-scalar (s + L) negative controls
+      - 14 RFC 8032 canonical/small-order/scalar-boundary edge cases
+    """
+    cases: list[dict[str, Any]] = []
+
+    # 1. RFC 8032 test vectors 1 & 2 (derived offline via ed25519_ref)
+    rfc_specs = [
+        (
+            "rfc8032_vec_1",
+            bytes.fromhex(
+                "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+            ),
+            b"",
+            "RFC 8032 vector 1 (empty message)",
+        ),
+        (
+            "rfc8032_vec_2",
+            bytes.fromhex(
+                "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+            ),
+            b"\x72",
+            "RFC 8032 vector 2 (1-byte message)",
+        ),
+    ]
+    for cid, seed, msg, comment in rfc_specs:
+        pk = ed25519_ref.secret_to_public(seed)
+        sig = ed25519_ref.sign(seed, msg)
+        expected = ed25519_ref.verify(pk, msg, sig)
+        assert expected is True, f"{cid} must verify True"
+        cases.append(
+            {
+                "id": cid,
+                "public_key_hex": pk.hex(),
+                "message_hex": msg.hex(),
+                "signature_hex": sig.hex(),
+                "expected": expected,
+                "comment": comment,
+            }
+        )
+
+    # 2. 128 deterministic known-answer vectors across SHA-512 block boundaries
+    rng = random.Random(20260414)
+    msg_lengths = (
+        0,
+        1,
+        2,
+        3,
+        4,
+        8,
+        16,
+        31,
+        32,
+        33,
+        63,
+        64,
+        65,
+        127,
+        128,
+        129,
+        255,
+        256,
+        511,
+        512,
+        513,
+        1023,
+        1024,
+        1025,
+        2048,
+        4096,
+    )
+    known_answer_raw: list[tuple[bytes, bytes, bytes]] = []
+    for idx in range(1, 129):
+        mlen = msg_lengths[(idx - 1) % len(msg_lengths)]
+        seed = rng.randbytes(32)
+        msg = rng.randbytes(mlen)
+        pk = ed25519_ref.secret_to_public(seed)
+        sig = ed25519_ref.sign(seed, msg)
+        expected = ed25519_ref.verify(pk, msg, sig)
+        assert expected is True, f"known_answer_{idx:03d} must verify True"
+        known_answer_raw.append((pk, msg, sig))
+        cases.append(
+            {
+                "id": f"known_answer_{idx:03d}_len_{mlen}",
+                "public_key_hex": pk.hex(),
+                "message_hex": msg.hex(),
+                "signature_hex": sig.hex(),
+                "expected": expected,
+                "comment": f"Deterministic known-answer test {idx} with {mlen}-byte message",
+            }
+        )
+
+    # 3. 16 tampered-message + 16 malleated-scalar (s + L) negative controls
+    for idx in range(16):
+        pk, msg, sig = known_answer_raw[idx]
+        tampered_msg = b"tamper" if len(msg) == 0 else msg + b"!"
+        tampered_ok = ed25519_ref.verify(pk, tampered_msg, sig)
+        assert tampered_ok is False, f"tampered_msg_{idx + 1:02d} must verify False"
+        cases.append(
+            {
+                "id": f"tampered_msg_{idx + 1:02d}",
+                "public_key_hex": pk.hex(),
+                "message_hex": tampered_msg.hex(),
+                "signature_hex": sig.hex(),
+                "expected": tampered_ok,
+                "comment": "Tampered message",
+            }
+        )
+
+        s_val = int.from_bytes(sig[32:], "little")
+        s_malleated = (s_val + ed25519_ref.q) % (1 << 256)
+        malleated_sig = sig[:32] + s_malleated.to_bytes(32, "little")
+        malleated_ok = ed25519_ref.verify(pk, msg, malleated_sig)
+        assert malleated_ok is False, (
+            f"malleated_scalar_s_plus_L_{idx + 1:02d} must verify False"
+        )
+        cases.append(
+            {
+                "id": f"malleated_scalar_s_plus_L_{idx + 1:02d}",
+                "public_key_hex": pk.hex(),
+                "message_hex": msg.hex(),
+                "signature_hex": malleated_sig.hex(),
+                "expected": malleated_ok,
+                "comment": "Malleated signature with s + L",
+            }
+        )
+
+    # 4. 14 RFC 8032 canonical, small-order, and scalar-boundary edge cases
+    vec1_pk_hex = cases[0]["public_key_hex"]
+    edge_msg_hex = b"edge_test".hex()
+    zero_32 = "00" * 32
+    zero_64 = "00" * 64
+    identity_hex = "01" + "00" * 31
+    order2_hex = "ec" + "ff" * 30 + "7f"
+    l_minus_1_hex = (ed25519_ref.q - 1).to_bytes(32, "little").hex()
+    l_hex = ed25519_ref.q.to_bytes(32, "little").hex()
+    l_plus_1_hex = (ed25519_ref.q + 1).to_bytes(32, "little").hex()
+    max_u256_hex = "ff" * 32
+
+    edge_specs = [
+        (
+            "edge_01_identity_point_pk",
+            identity_hex,
+            edge_msg_hex,
+            zero_64,
+            False,
+            "Identity point public key with dummy signature",
+        ),
+        (
+            "edge_02_order2_point_pk",
+            order2_hex,
+            edge_msg_hex,
+            zero_64,
+            False,
+            "Order-2 point public key",
+        ),
+        (
+            "edge_03_non_canonical_y_equals_p",
+            "ed" + "ff" * 30 + "7f",
+            edge_msg_hex,
+            zero_64,
+            False,
+            "Non-canonical public key y = p (RFC 8032 requires rejection)",
+        ),
+        (
+            "edge_04_non_canonical_y_equals_p_plus_1",
+            "ee" + "ff" * 30 + "7f",
+            edge_msg_hex,
+            zero_64,
+            False,
+            "Non-canonical public key y = p + 1",
+        ),
+        (
+            "edge_05_non_canonical_y_max_u256",
+            max_u256_hex,
+            edge_msg_hex,
+            zero_64,
+            False,
+            "Non-canonical public key y = 2^256 - 1",
+        ),
+        (
+            "edge_06_non_canonical_x0_sign_bit",
+            "01" + "00" * 30 + "80",
+            edge_msg_hex,
+            zero_64,
+            False,
+            "Non-canonical x=0 encoding with sign bit set",
+        ),
+        (
+            "edge_07_scalar_s_zero",
+            vec1_pk_hex,
+            edge_msg_hex,
+            zero_64,
+            False,
+            "Scalar s = 0",
+        ),
+        (
+            "edge_08_scalar_s_L_minus_1",
+            vec1_pk_hex,
+            edge_msg_hex,
+            zero_32 + l_minus_1_hex,
+            False,
+            "Scalar s = L - 1",
+        ),
+        (
+            "edge_09_scalar_s_L_rejected",
+            vec1_pk_hex,
+            edge_msg_hex,
+            zero_32 + l_hex,
+            False,
+            "Scalar s = L (malleated, rejected)",
+        ),
+        (
+            "edge_10_scalar_s_L_plus_1_rejected",
+            vec1_pk_hex,
+            edge_msg_hex,
+            zero_32 + l_plus_1_hex,
+            False,
+            "Scalar s = L + 1 (rejected)",
+        ),
+        (
+            "edge_11_scalar_s_max_u256_rejected",
+            vec1_pk_hex,
+            edge_msg_hex,
+            zero_32 + max_u256_hex,
+            False,
+            "Scalar s = 2^256 - 1 (rejected)",
+        ),
+        (
+            "edge_12_identity_key_R_identity_s_zero",
+            identity_hex,
+            edge_msg_hex,
+            identity_hex + zero_32,
+            True,
+            "Raw signature verification returns true for identity public key with R=identity, s=0 across OpenSSL, Python, and Rust. Trust roots reject small-order keys at config load.",
+        ),
+        (
+            "edge_13_identity_key_tampered_sig_rejected",
+            identity_hex,
+            edge_msg_hex,
+            identity_hex + "01" + "00" * 31,
+            False,
+            "Identity public key with s=1 fails raw verification.",
+        ),
+        (
+            "edge_14_order2_key_R_order2_s_zero",
+            order2_hex,
+            b"hello".hex(),
+            order2_hex + zero_32,
+            True,
+            "Order-2 public key with R=order-2, s=0 verifies under raw arithmetic when h is even. Trust roots reject small-order keys at config load.",
+        ),
+    ]
+    for cid, pk_hex, msg_hex, sig_hex, expected_flag, comment in edge_specs:
+        got = ed25519_ref.verify(
+            bytes.fromhex(pk_hex),
+            bytes.fromhex(msg_hex),
+            bytes.fromhex(sig_hex),
+        )
+        assert got is expected_flag, f"{cid}: expected {expected_flag}, got {got}"
+        cases.append(
+            {
+                "id": cid,
+                "public_key_hex": pk_hex,
+                "message_hex": msg_hex,
+                "signature_hex": sig_hex,
+                "expected": got,
+                "comment": comment,
+            }
+        )
+
+    return {
+        "schema_version": 1,
+        "cases": cases,
+        "total_cases": len(cases),
+    }
+
+
 def write_vectors(directory: str = OUT_DIR) -> None:
     os.makedirs(directory, exist_ok=True)
     vector_sets = (
@@ -1306,6 +1592,7 @@ def write_vectors(directory: str = OUT_DIR) -> None:
         ("url_policy_vectors.json", url_policy_vectors()),
         ("ingest_vectors.json", ingest_vectors()),
         ("verify_loop_vectors.json", verify_loop_vectors()),
+        ("ed25519_vectors.json", ed25519_vectors()),
     )
     for name, data in vector_sets:
         with open(
@@ -1316,7 +1603,7 @@ def write_vectors(directory: str = OUT_DIR) -> None:
 
 
 # ---------------------------------------------------------------- Differential Fuzzing
-def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
+def generate_fuzz_dataset(num_cases: int, seed: int) -> dict[str, Any]:
     rng = random.Random(seed)
     t = HardwareTelemetry(cpu_sample_ms=0)
 
@@ -2026,7 +2313,7 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
                 if not (isinstance(elt, float) and elt != elt):
                     fs.add(elt)
             return frozenset(fs)
-        d: Dict[Any, Any] = {}
+        d: dict[Any, Any] = {}
         for _ in range(rng.randint(0, 3)):
             k = _gen_random_py_val(depth + 1, True)
             if not (isinstance(k, float) and k != k):
@@ -2206,7 +2493,7 @@ def generate_fuzz_dataset(num_cases: int, seed: int) -> Dict[str, Any]:
         exit_c = rng.choice([0, 0, 1])
         res_st = rng.choice(["ok", "ok", "ok", "timeout"])
 
-        base_payload: Dict[str, Any] = {
+        base_payload: dict[str, Any] = {
             "session_nonce": p_nonce if rng.random() < 0.85 else "00" * 16,
             "status": status_s,
             "discovered": disc,
@@ -2498,7 +2785,7 @@ def main() -> None:
     write_vectors()
     print(
         f"wrote {len(tier_policy_vectors())} tier vectors, {len(url_policy_vectors())} URL vectors, "
-        f"ingest_vectors.json, and verify_loop_vectors.json to {OUT_DIR}"
+        f"ingest_vectors.json, verify_loop_vectors.json, and ed25519_vectors.json to {OUT_DIR}"
     )
     sys.exit(0)
 

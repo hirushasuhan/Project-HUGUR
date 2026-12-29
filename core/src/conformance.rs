@@ -10,6 +10,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::ed25519;
 use crate::ingest::{
     defang_envelope_markers, get_ingest_limits, is_junk_dir, is_secret_file, sanitize_header,
     sanitize_terminal_output, sanitize_text_content, scan_secret_content, wrap_untrusted_envelope,
@@ -626,18 +627,151 @@ pub fn run_verify_loop_conformance(path: &Path) -> Result<usize, String> {
     }
 }
 
-pub fn run_all_conformance(dir: &Path) -> Result<(usize, usize, usize, usize), String> {
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ed25519VectorCase {
+    pub id: String,
+    pub public_key_hex: String,
+    pub message_hex: String,
+    pub signature_hex: String,
+    pub expected: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub comment: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ed25519VectorsFile {
+    pub schema_version: u32,
+    pub cases: Vec<Ed25519VectorCase>,
+    pub total_cases: usize,
+}
+
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_hex_bytes_strict(s: &str) -> Option<Vec<u8>> {
+    if !s.is_ascii() || !s.len().is_multiple_of(2) {
+        return None;
+    }
+    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(chunks.len());
+    for &[hi_b, lo_b] in chunks {
+        let hi = decode_hex_nibble(hi_b)?;
+        let lo = decode_hex_nibble(lo_b)?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
+fn decode_hex_fixed<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if !s.is_ascii() || s.len() != N * 2 {
+        return None;
+    }
+    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (slot, &[hi_b, lo_b]) in out.iter_mut().zip(chunks) {
+        let hi = decode_hex_nibble(hi_b)?;
+        let lo = decode_hex_nibble(lo_b)?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+pub fn run_ed25519_conformance(path: &Path) -> Result<usize, String> {
+    let file = File::open(path).map_err(|e| format!("Failed to open {}: {}", path.display(), e))?;
+    let reader = BufReader::new(file);
+    let vec_file: Ed25519VectorsFile = serde_json::from_reader(reader)
+        .map_err(|e| format!("Failed to parse {}: {}", path.display(), e))?;
+
+    if vec_file.schema_version != 1 {
+        return Err(format!(
+            "Unsupported ed25519 vectors schema_version: {}",
+            vec_file.schema_version
+        ));
+    }
+    if vec_file.total_cases != vec_file.cases.len() {
+        return Err(format!(
+            "ed25519 vectors total_cases ({}) does not match cases.len() ({})",
+            vec_file.total_cases,
+            vec_file.cases.len()
+        ));
+    }
+    if vec_file.cases.len() < 176 {
+        return Err(format!(
+            "ed25519 vectors must contain at least 176 cases, got {}",
+            vec_file.cases.len()
+        ));
+    }
+
+    let mut failed = 0usize;
+    for c in &vec_file.cases {
+        let got = match (
+            decode_hex_fixed::<32>(&c.public_key_hex),
+            decode_hex_fixed::<64>(&c.signature_hex),
+            decode_hex_bytes_strict(&c.message_hex),
+        ) {
+            (Some(pk), Some(sig), Some(msg)) => {
+                match std::panic::catch_unwind(|| ed25519::verify(&pk, &msg, &sig)) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        eprintln!("ED25519 PANIC for '{}'", c.id);
+                        failed += 1;
+                        continue;
+                    }
+                }
+            }
+            _ => false,
+        };
+        if got != c.expected {
+            eprintln!(
+                "ED25519 MISMATCH for '{}': expected {}, got {}",
+                c.id, c.expected, got
+            );
+            failed += 1;
+        }
+    }
+
+    if failed > 0 {
+        Err(format!("{} ed25519 vectors failed", failed))
+    } else {
+        Ok(vec_file.cases.len())
+    }
+}
+
+pub fn run_all_conformance(dir: &Path) -> Result<(usize, usize, usize, usize, usize), String> {
     let tier_path = dir.join("tier_policy_vectors.json");
     let url_path = dir.join("url_policy_vectors.json");
     let ingest_path = dir.join("ingest_vectors.json");
     let verify_loop_path = dir.join("verify_loop_vectors.json");
+    let ed25519_path = dir.join("ed25519_vectors.json");
 
     let tier_count = run_tier_conformance(&tier_path)?;
     let url_count = run_url_conformance(&url_path)?;
     let ingest_count = run_ingest_conformance(&ingest_path)?;
     let verify_loop_count = run_verify_loop_conformance(&verify_loop_path)?;
+    let ed25519_count = run_ed25519_conformance(&ed25519_path)?;
 
-    Ok((tier_count, url_count, ingest_count, verify_loop_count))
+    Ok((
+        tier_count,
+        url_count,
+        ingest_count,
+        verify_loop_count,
+        ed25519_count,
+    ))
 }
 
 pub fn run_differential_validation(path: &Path) -> Result<(usize, usize, usize, usize), String> {
@@ -796,6 +930,64 @@ mod tests {
             count >= 58,
             "Must run at least 58 verify-loop vector cases (got {})",
             count
+        );
+    }
+
+    #[test]
+    fn test_ed25519_vectors_conformance() {
+        let dir = find_conformance_dir();
+        let path = dir.join("ed25519_vectors.json");
+        assert!(
+            path.exists(),
+            "ed25519_vectors.json must exist at {}",
+            path.display()
+        );
+        let count =
+            run_ed25519_conformance(&path).expect("Ed25519 vectors must pass with 0 failures");
+        assert!(
+            count >= 176,
+            "Must run at least 176 ed25519 vector cases (got {})",
+            count
+        );
+    }
+
+    #[test]
+    fn test_ed25519_conformance_negative_controls_fail_closed() {
+        let tmp_dir = std::env::temp_dir();
+        let unknown_field_path = tmp_dir.join("pai_ed25519_unknown_field_test.json");
+        std::fs::write(
+            &unknown_field_path,
+            r#"{"schema_version":1,"cases":[],"total_cases":0,"unexpected_field":true}"#,
+        )
+        .expect("write unknown field json");
+        let err = run_ed25519_conformance(&unknown_field_path)
+            .expect_err("unknown JSON field must be rejected");
+        let _ = std::fs::remove_file(&unknown_field_path);
+        assert!(
+            err.contains("unknown field"),
+            "expected unknown field error, got: {}",
+            err
+        );
+
+        let dir = find_conformance_dir();
+        let src_path = dir.join("ed25519_vectors.json");
+        let mut parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&src_path).expect("read vectors"))
+                .expect("parse vectors");
+        parsed["cases"][0]["expected"] = serde_json::Value::Bool(false);
+        let tampered_path = tmp_dir.join("pai_ed25519_tampered_test.json");
+        std::fs::write(
+            &tampered_path,
+            serde_json::to_string(&parsed).expect("serialize tampered"),
+        )
+        .expect("write tampered json");
+        let tampered_err = run_ed25519_conformance(&tampered_path)
+            .expect_err("tampered expected verdict must fail conformance");
+        let _ = std::fs::remove_file(&tampered_path);
+        assert!(
+            tampered_err.contains("1 ed25519 vectors failed"),
+            "expected mismatch error, got: {}",
+            tampered_err
         );
     }
 }

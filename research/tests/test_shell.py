@@ -16,7 +16,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Optional
 from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
@@ -341,7 +340,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
             with patch("pai.main") as mock_pai_main:
                 exit_code = run_interactive_shell(
-                    input_fn=lambda _: next(inputs),
+                    input_fn=lambda _, _inputs=inputs: next(_inputs),
                     output_fn=outputs.append,
                 )
                 self.assertEqual(exit_code, 0)
@@ -409,7 +408,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             outputs: list[str] = []
             inputs = iter([exit_cmd])
             code = run_interactive_shell(
-                input_fn=lambda _: next(inputs),
+                input_fn=lambda _, _inputs=inputs: next(_inputs),
                 output_fn=outputs.append,
             )
             self.assertEqual(code, 0)
@@ -2099,7 +2098,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         _session_chat_turns.clear()
 
         executed_cmds: list[list[str]] = []
-        captured_history_envs: list[Optional[str]] = []
+        captured_history_envs: list[str | None] = []
         inputs = iter(["first question", "second follow-up", "/exit"])
         outputs: list[str] = []
 
