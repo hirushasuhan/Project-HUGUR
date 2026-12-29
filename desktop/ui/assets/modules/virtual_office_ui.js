@@ -516,8 +516,8 @@ function renderOfficeWires(handoff, opts = {}) {
   const label = handoff ? String(handoff.label || "").slice(0, 64) : "";
   const rolesKey = deskCards.map((c) => c.getAttribute("data-office-role") || "").join(",");
   const wireSig = `${fromRole}|${toRole}|${perf}|${label}|${Math.round(layerRect.width)}x${Math.round(layerRect.height)}|${rolesKey}`;
-  if (!opts.force && wireSig === _lastOfficeWireSig) return;
-  _lastOfficeWireSig = wireSig;
+  if (!opts.force && wireSig === h._lastOfficeWireSig) return;
+  h._lastOfficeWireSig = wireSig;
 
   const pmRect = pmCard.getBoundingClientRect();
   const pmX = pmRect.left + pmRect.width / 2 - layerRect.left;
@@ -564,7 +564,7 @@ function renderOfficeWires(handoff, opts = {}) {
     if (handoff && fromRole && toRole) {
       const fShort = (h.OFFICE_ROLE_UI[fromRole] || {}).badge || fromRole.toUpperCase();
       const tShort = toRole === "user" ? "YOU" : ((h.OFFICE_ROLE_UI[toRole] || {}).badge || toRole.toUpperCase());
-      const actionLabel = formatPerformativeLabel(perf);
+      const actionLabel = typeof h.formatPerformativeLabel === "function" ? h.formatPerformativeLabel(perf) : perf;
       chipEl.textContent = label
         ? `${fShort} -> ${tShort} · ${actionLabel}: ${label}`
         : `${fShort} -> ${tShort} · ${actionLabel}`;
@@ -1114,8 +1114,8 @@ function createAgencyDirectoryCard(ag) {
   });
   card.querySelector(".btn-clone-agency-preset").addEventListener("click", () => {
     const cur = card._agencyData || ag;
-    if (typeof cloneAgencyRoleIntoPresetDrawer === "function") {
-      cloneAgencyRoleIntoPresetDrawer(cur.id);
+    if (typeof h.cloneAgencyRoleIntoPresetDrawer === "function") {
+      h.cloneAgencyRoleIntoPresetDrawer(cur.id);
     }
   });
   card.querySelector(".btn-activate-agency-skill").addEventListener("click", async (e) => {

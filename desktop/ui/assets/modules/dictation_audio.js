@@ -31,6 +31,8 @@
     if (!h.requestAnimationFrame && typeof requestAnimationFrame !== "undefined") h.requestAnimationFrame = requestAnimationFrame;
     if (!h.cancelAnimationFrame && typeof cancelAnimationFrame !== "undefined") h.cancelAnimationFrame = cancelAnimationFrame;
 
+const AUDIO_SETTINGS_STORAGE_KEY = h.AUDIO_SETTINGS_STORAGE_KEY || "pai_audio_settings";
+
 const DEFAULT_AUDIO_SETTINGS = Object.freeze({
   sttModel: "base",
   ttsVoice: "system:default",
@@ -132,10 +134,12 @@ function clearPendingDictationRecovery() {
 }
 
 function openAudioSettings() {
-  if (typeof switchTab === "function") {
-    switchTab("settings");
+  if (typeof h.switchTab === "function") {
+    h.switchTab("settings");
   }
-  loadAudioRuntimeStatus();
+  if (typeof h.loadAudioRuntimeStatus === "function") {
+    h.loadAudioRuntimeStatus();
+  }
   const card = h.document.getElementById("audio-voice-settings-card");
   if (card && typeof card.scrollIntoView === "function") {
     card.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -440,6 +444,7 @@ function _resetDictationUi() {
   const meterEl = h.document.getElementById("recording-level-meter");
 
   if (form) form.classList.remove("is-recording");
+  if (typeof h.syncComposerFollowupGhost === "function") h.syncComposerFollowupGhost();
   if (recBar) recBar.classList.add("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "false");
   if (btnConfirm) {
@@ -561,7 +566,7 @@ function _showDictationPreflightNotice(reasonText) {
             btn.disabled = true;
             btn.textContent = "Checking...";
           }
-          const updated = await loadAudioRuntimeStatus();
+          const updated = typeof h.loadAudioRuntimeStatus === "function" ? await h.loadAudioRuntimeStatus() : null;
           if (updated && updated.stt && updated.stt.available) {
             showComposerAudioNotice(
               "Local speech-to-text is ready. Click the microphone button to start dictating.",
@@ -721,8 +726,8 @@ async function startLocalDictation() {
   }
 
   let caps = _audioCapabilitiesCache;
-  if (!caps) {
-    caps = await loadAudioRuntimeStatus();
+  if (!caps && typeof h.loadAudioRuntimeStatus === "function") {
+    caps = await h.loadAudioRuntimeStatus();
   }
   if (!caps || !caps.stt || !caps.stt.available) {
     _showDictationPreflightNotice(
@@ -879,6 +884,7 @@ async function startLocalDictation() {
   const btnConfirm = h.document.getElementById("btn-recording-confirm");
   const btnCancel = h.document.getElementById("btn-recording-cancel");
   if (form) form.classList.add("is-recording");
+  if (typeof h.syncComposerFollowupGhost === "function") h.syncComposerFollowupGhost();
   if (recBar) recBar.classList.remove("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
   if (btnSendEl) btnSendEl.disabled = true;

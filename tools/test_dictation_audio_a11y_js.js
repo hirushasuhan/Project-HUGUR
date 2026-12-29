@@ -370,6 +370,7 @@ function createMockAudioEnv(options = {}) {
     formatAudioSpeedLabel: (rate) => `${rate}x`,
     showToast: (msg, level, title) => toasts.push({ msg, level, title }),
     onComposerAudioNotice: (message, tone) => notices.push({ message, tone }),
+    syncComposerFollowupGhost: () => {},
     fetch: (...args) => fetchImpl(...args),
   };
 

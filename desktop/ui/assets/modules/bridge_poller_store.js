@@ -627,8 +627,8 @@ function mergeOfficeDeltaIntoState(delta) {
   }
 
   if (delta.revisions && typeof delta.revisions === "object") {
-    h._lastOfficeRevisions = { ..._lastOfficeRevisions, ...delta.revisions };
-    merged.revisions = { ..._lastOfficeRevisions };
+    h._lastOfficeRevisions = { ...(h._lastOfficeRevisions || {}), ...delta.revisions };
+    merged.revisions = { ...h._lastOfficeRevisions };
   }
 
   if (runId) h._lastOfficeRunId = runId;
@@ -667,7 +667,7 @@ function applyOfficeStatusSnapshot(snap, opts = {}) {
     if (snap.run_id) h._lastOfficeRunId = snap.run_id;
     if (typeof snap.seq === "number") h._lastOfficeSeq = snap.seq;
     if (snap.revisions && typeof snap.revisions === "object") {
-      h._lastOfficeRevisions = { ..._lastOfficeRevisions, ...snap.revisions };
+      h._lastOfficeRevisions = { ...(h._lastOfficeRevisions || {}), ...snap.revisions };
     }
     hasNewMessages = Array.isArray(snap.messages) && snap.messages.length > 0;
   }
@@ -700,7 +700,7 @@ function applyOfficeStatusSnapshot(snap, opts = {}) {
         updateCurrentDeliverablesFromSnap(finalSnap);
         if (st === "COMPLETED") {
           if (typeof h.renderDeliverableTab === "function") h.renderDeliverableTab("plan");
-          if (h.activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(h.activeProjectPath);
+          if (h.activeProjectPath && typeof h.loadProjectFiles === "function") h.loadProjectFiles(h.activeProjectPath);
         }
         if (typeof h.loadCoworkData === "function") h.loadCoworkData();
         if (sub && typeof sub.onComplete === "function") {

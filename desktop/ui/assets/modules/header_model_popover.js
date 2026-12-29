@@ -105,8 +105,8 @@ function activateCustomModelOption(optEl) {
       h.showToast("Select 2 to 4 concrete local or cloud models for side-by-side comparison.", "info", "Compare Mode");
       return;
     }
-    if (typeof toggleCompareModelSelection === "function") {
-      toggleCompareModelSelection(val);
+    if (typeof h.toggleCompareModelSelection === "function") {
+      h.toggleCompareModelSelection(val);
     }
     return;
   }
@@ -176,8 +176,8 @@ function setupCustomModelDropdown() {
     }
   });
 
-  if (typeof setupCompareModeToggle === "function") {
-    setupCompareModeToggle();
+  if (typeof h.setupCompareModeToggle === "function") {
+    h.setupCompareModeToggle();
   }
 
   if (!customModelMenuController) {
@@ -361,9 +361,9 @@ function openCustomModelMenu(options = {}) {
   }
 
   // Non-blocking background refresh if cached fit data is missing or stale
-  if (typeof hwFitCache !== "undefined" && typeof refreshHardwareFitCache === "function") {
-    if (!hwFitCache.lastFetchedAt || (Date.now() - hwFitCache.lastFetchedAt) > 15000) {
-      refreshHardwareFitCache({ force: false });
+  if (h.hwFitCache && typeof h.refreshHardwareFitCache === "function") {
+    if (!h.hwFitCache.lastFetchedAt || (Date.now() - h.hwFitCache.lastFetchedAt) > 15000) {
+      h.refreshHardwareFitCache({ force: false });
     }
   }
   // Refresh live memory status (with top external apps) and model fit matrix on open
@@ -534,8 +534,8 @@ function selectCustomModel(modelValue, options = {}) {
       return;
     }
   }
-  if (!options.keepPreset && typeof clearActivePreset === "function") {
-    clearActivePreset({ skipRepopulate: true });
+  if (!options.keepPreset && typeof h.clearActivePreset === "function") {
+    h.clearActivePreset({ skipRepopulate: true });
   }
   h.headerModelSelect.value = modelValue;
   h.activeModel = modelValue;
@@ -546,8 +546,8 @@ function selectCustomModel(modelValue, options = {}) {
 
 function populateModelSelectors(models) {
   h.window.__modelsHydratedOnce = true;
-  if (typeof populateFollowUpModelSelector === "function") {
-    populateFollowUpModelSelector(models);
+  if (typeof h.populateFollowUpModelSelector === "function") {
+    h.populateFollowUpModelSelector(models);
   }
   const isOffline = (h.toggleInternet && !h.toggleInternet.checked);
   let currentVal = h.activeModel || (h.headerModelSelect ? h.headerModelSelect.value : "auto");
@@ -563,8 +563,8 @@ function populateModelSelectors(models) {
     }
   }
 
-  if (typeof populateTitleGenerationModelSelectors === "function") {
-    populateTitleGenerationModelSelectors(models || []);
+  if (typeof h.populateTitleGenerationModelSelectors === "function") {
+    h.populateTitleGenerationModelSelectors(models || []);
   }
 
   if (!h.headerModelSelect) return;
@@ -786,13 +786,13 @@ function populateModelSelectors(models) {
     grpLocal.label = "Local Installed Models (Ollama)";
     localHtml += `<div class="cmd-group" role="group" aria-label="Local Installed Models (Ollama)"><div class="cmd-group-title" aria-hidden="true">Local Installed Models (Ollama)</div>`;
 
-    const _sameTag = (a, b) => (typeof isSameModelTag === "function" ? isSameModelTag(a, b) : a === b);
+    const _sameTag = (a, b) => (typeof h.isSameModelTag === "function" ? h.isSameModelTag(a, b) : a === b);
     const hasExactLocalMatch = models.some((m) => _sameTag(m.name, currentVal));
     models.forEach((m) => {
       const opt = h.document.createElement("option");
       opt.value = m.name;
       const badge = getModelCategoryBadge(m.name);
-      const fitInfo = _latestFitMatrixByModel[m.name] || (typeof lookupModelFit === "function" ? lookupModelFit(m.name) : null);
+      const fitInfo = _latestFitMatrixByModel[m.name] || (typeof h.lookupModelFit === "function" ? h.lookupModelFit(m.name) : null);
       const fitFmt = fitInfo ? formatFitModeInfo(fitInfo.fit_mode) : null;
       const ctxStr = fitInfo ? formatPopoverCtxTokens(fitInfo.recommended_ctx_size) : "";
       const kvStr = fitInfo ? `KV ${Number(fitInfo.kv_cache_gb ?? 0).toFixed(1)} GB` : "";
@@ -846,7 +846,7 @@ function populateModelSelectors(models) {
   const presetsList = (typeof h.assistantPresets !== "undefined" && Array.isArray(h.assistantPresets))
     ? h.assistantPresets
     : [];
-  const activePresetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+  const activePresetObj = typeof h.getActivePresetObject === "function" ? h.getActivePresetObject() : null;
   let presetsHtml = `<div class="cmd-group" role="group" aria-label="Custom Assistants"><div class="cmd-group-header-row"><div class="cmd-group-title" aria-hidden="true">Custom Assistants</div><button type="button" class="cmd-new-preset-btn" id="cmd-new-preset-btn" role="menuitem" tabindex="-1">+ New Preset</button></div>`;
   if (presetsList.length > 0) {
     presetsList.forEach((p) => {
@@ -895,11 +895,11 @@ function populateModelSelectors(models) {
     if (cloudHtml) {
       fullMenuHtml += `<div class="cmd-divider" role="separator"></div><div class="cmd-group" role="group" aria-label="Cloud AI Providers"><div class="cmd-group-title" aria-hidden="true">Cloud AI Providers (Hover / Click)</div>${cloudHtml}</div>`;
     }
-    const footerProfileLabel = typeof formatHwProfileLabel === "function"
-      ? formatHwProfileLabel((typeof hwFitCache !== "undefined" && hwFitCache.profile) || _activeHwProfile)
+    const footerProfileLabel = typeof h.formatHwProfileLabel === "function"
+      ? h.formatHwProfileLabel((h.hwFitCache && h.hwFitCache.profile) || _activeHwProfile)
       : _activeHwProfile;
-    const footerMemSummary = typeof formatLiveMemorySummary === "function"
-      ? formatLiveMemorySummary()
+    const footerMemSummary = typeof h.formatLiveMemorySummary === "function"
+      ? h.formatLiveMemorySummary()
       : "";
     fullMenuHtml += `
       <div class="cmd-hw-footer" id="cmd-hw-footer" role="group" aria-label="Hardware and Model Actions">
@@ -1080,20 +1080,20 @@ function populateModelSelectors(models) {
     activeDisplayLabel = h.headerModelSelect.options[0].textContent;
   }
 
-  const activePresetForLabel = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+  const activePresetForLabel = typeof h.getActivePresetObject === "function" ? h.getActivePresetObject() : null;
   if (activePresetForLabel) {
-    const resolvedModelLabel = typeof getResolvedModelForPreset === "function"
-      ? getResolvedModelForPreset(activePresetForLabel)
+    const resolvedModelLabel = typeof h.getResolvedModelForPreset === "function"
+      ? h.getResolvedModelForPreset(activePresetForLabel)
       : (activeDisplayLabel || currentVal || "auto");
     updateTriggerLabel(`${activePresetForLabel.name} · ${resolvedModelLabel}`);
   } else {
     updateTriggerLabel(activeDisplayLabel || currentVal || "Auto (Balanced Routing)");
   }
-  if (typeof updateActivePresetBadge === "function") {
-    updateActivePresetBadge();
+  if (typeof h.updateActivePresetBadge === "function") {
+    h.updateActivePresetBadge();
   }
-  if (typeof validateActivePresetResources === "function") {
-    validateActivePresetResources();
+  if (typeof h.validateActivePresetResources === "function") {
+    h.validateActivePresetResources();
   }
   h.updateChatPlaceholderForActiveModel();
   h.updateVirtualModelsBarActive(h.activeModel);
@@ -1104,15 +1104,15 @@ function syncActiveModelAcrossViews(modelName) {
   if (Array.isArray(h.availableModels)) {
     h.availableModels.forEach((m) => {
       if (m && typeof m === "object") {
-        m.is_active = isSameModelTag(m.name, modelName);
+        m.is_active = typeof h.isSameModelTag === "function" ? h.isSameModelTag(m.name, modelName) : m.name === modelName;
       }
     });
   }
   if (h.headerModelSelect) {
     h.headerModelSelect.value = modelName;
   }
-  if (typeof renderInstalledModels === "function" && installedModelsList && Array.isArray(h.availableModels)) {
-    renderInstalledModels(h.availableModels);
+  if (typeof h.renderInstalledModels === "function" && h.installedModelsList && Array.isArray(h.availableModels)) {
+    h.renderInstalledModels(h.availableModels);
   }
   if (typeof populateModelSelectors === "function") {
     populateModelSelectors(h.availableModels || []);
@@ -1126,6 +1126,7 @@ function syncActiveModelAcrossViews(modelName) {
 
 
 let _latestMemoryStatus = null;
+let _memOptTimer = null;
 let _latestFitMatrixList = [];
 let _latestFitMatrixByModel = {};
 let _activeHwProfile = "auto_balanced";
@@ -1656,8 +1657,8 @@ function applyMemoryStatusPayload(data) {
   if (!data || !data.success) return null;
   const prevSig = getResidencySignature(_latestMemoryStatus);
   _latestMemoryStatus = data;
-  if (typeof hwFitCache !== "undefined") {
-    hwFitCache.memoryStatus = data;
+  if (h.hwFitCache) {
+    h.hwFitCache.memoryStatus = data;
   }
 
   if (data.loading_model) {
@@ -1677,8 +1678,8 @@ function applyMemoryStatusPayload(data) {
   }
   updateUnifiedHeaderTrigger();
   renderUnifiedMemoryPane(data);
-  if (typeof renderRuntimeTelemetry === "function") {
-    renderRuntimeTelemetry(data);
+  if (typeof h.renderRuntimeTelemetry === "function") {
+    h.renderRuntimeTelemetry(data);
   }
 
   const ejectBtn = h.document.getElementById("btn-header-eject-model");
@@ -1701,11 +1702,11 @@ function applyMemoryStatusPayload(data) {
   const nextSig = getResidencySignature(data);
   if (
     prevSig !== nextSig &&
-    typeof renderInstalledModels === "function" &&
+    typeof h.renderInstalledModels === "function" &&
     Array.isArray(h.availableModels) &&
     h.availableModels.length > 0
   ) {
-    renderInstalledModels(h.availableModels);
+    h.renderInstalledModels(h.availableModels);
   }
   // Coexistence hook: if a legacy or workbench #header-memory-pill is mounted, keep it in sync
   const legacyPill = h.document.getElementById("header-memory-pill");
@@ -1727,8 +1728,8 @@ function applyMemoryStatusPayload(data) {
     } catch (_) {}
   }
   const footerStatus = h.document.querySelector("#cmd-hw-footer .cmd-hw-footer-status span:last-child");
-  if (footerStatus && typeof formatLiveMemorySummary === "function") {
-    footerStatus.textContent = formatLiveMemorySummary();
+  if (footerStatus && typeof h.formatLiveMemorySummary === "function") {
+    footerStatus.textContent = h.formatLiveMemorySummary();
   }
   return data;
 }
@@ -1747,7 +1748,7 @@ function scheduleNextMemoryPoll() {
   if (!isActiveTransition) return;
   _memOptTimer = setTimeout(async () => {
     if (_memFastPollsRemaining > 0) _memFastPollsRemaining -= 1;
-    if (typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
+    if (typeof h.isAppWindowHidden === "function" && h.isAppWindowHidden()) {
       scheduleNextMemoryPoll();
       return;
     }
@@ -1826,12 +1827,10 @@ async function refreshModelFitMatrix(profileOverride = null) {
 async function refreshMemoryOptimizerPill(includeApps = false) {
   if (
     !includeApps
-    && typeof _runtimeSseConnected !== "undefined"
-    && _runtimeSseConnected
-    && typeof _lastRuntimeSnapshot !== "undefined"
-    && _lastRuntimeSnapshot
+    && h._runtimeSseConnected
+    && h._lastRuntimeSnapshot
   ) {
-    return _lastRuntimeSnapshot;
+    return h._lastRuntimeSnapshot;
   }
   try {
     const res = await h.fetch(`${h.API_BASE}/api/system/memory_status${includeApps ? "?apps=1" : ""}`);
@@ -2101,21 +2100,21 @@ async function runSharedMemoryOptimization({
       throw new Error((data && data.error) || "Memory optimization failed");
     }
     _latestMemoryStatus = data;
-    if (typeof hwFitCache !== "undefined") {
-      hwFitCache.memoryStatus = data;
+    if (h.hwFitCache) {
+      h.hwFitCache.memoryStatus = data;
     }
     updateUnifiedHeaderTrigger();
     renderUnifiedMemoryPane(data);
-    if (data.snapshot && typeof renderRuntimeTelemetry === "function") {
-      renderRuntimeTelemetry(data.snapshot);
+    if (data.snapshot && typeof h.renderRuntimeTelemetry === "function") {
+      h.renderRuntimeTelemetry(data.snapshot);
     }
     await Promise.allSettled([
       refreshMemoryOptimizerPill(true),
       refreshModelFitMatrix(_activeHwProfile),
-      typeof refreshHardwareFitCache === "function" ? refreshHardwareFitCache({ force: true }) : Promise.resolve(),
+      typeof h.refreshHardwareFitCache === "function" ? h.refreshHardwareFitCache({ force: true }) : Promise.resolve(),
     ]);
-    if (refreshSettings && typeof loadDoctorTelemetry === "function") {
-      await loadDoctorTelemetry({ fresh: true });
+    if (refreshSettings && typeof h.loadDoctorTelemetry === "function") {
+      await h.loadDoctorTelemetry({ fresh: true });
     } else if (typeof h.window.__refreshSettingsInlineMatrix === "function") {
       await h.window.__refreshSettingsInlineMatrix(_activeHwProfile);
     }
@@ -2156,10 +2155,10 @@ async function executeMemoryOptimization({ stopAllEngines = true } = {}) {
   if (!res.ok || !data || !data.success) {
     throw new Error((data && data.error) || "Memory optimization failed");
   }
-  hwFitCache.memoryStatus = data;
-  renderMemoryOptimizerModalState(data);
+  if (h.hwFitCache) h.hwFitCache.memoryStatus = data;
+  if (typeof h.renderMemoryOptimizerModalState === "function") h.renderMemoryOptimizerModalState(data);
   await refreshMemoryOptimizerPill(false);
-  await refreshHardwareFitCache({ force: true });
+  if (typeof h.refreshHardwareFitCache === "function") await h.refreshHardwareFitCache({ force: true });
   h.showToast(
     data.freed_mb > 0
       ? `Freed ${data.freed_mb} MB RAM (${(Number(data.avail_ram_mb || 0) / 1024).toFixed(2)} GB available).`
@@ -2210,13 +2209,13 @@ function setupMemoryOptimizer() {
   if (btnClose && !btnClose._boundMemOpt) {
     btnClose._boundMemOpt = true;
     btnClose.addEventListener("click", () => {
-      if (typeof closeMemoryOptimizerModal === "function") closeMemoryOptimizerModal();
+      if (typeof h.closeMemoryOptimizerModal === "function") h.closeMemoryOptimizerModal();
     });
   }
   if (btnCancel && !btnCancel._boundMemOpt) {
     btnCancel._boundMemOpt = true;
     btnCancel.addEventListener("click", () => {
-      if (typeof closeMemoryOptimizerModal === "function") closeMemoryOptimizerModal();
+      if (typeof h.closeMemoryOptimizerModal === "function") h.closeMemoryOptimizerModal();
     });
   }
   if (btnRun && !btnRun._boundMemOpt) {
@@ -2268,8 +2267,8 @@ function setupMemoryOptimizer() {
   }
 
   const toggleDrawer = (e) => {
-    if (!drawer || typeof setVramInspectorDrawerOpen !== "function") return;
-    setVramInspectorDrawerOpen(drawer.classList.contains("hidden"), {
+    if (!drawer || typeof h.setVramInspectorDrawerOpen !== "function") return;
+    h.setVramInspectorDrawerOpen(drawer.classList.contains("hidden"), {
       trigger: e && e.currentTarget ? e.currentTarget : undefined,
     });
   };
@@ -2278,27 +2277,27 @@ function setupMemoryOptimizer() {
   if (btnVramGauge) btnVramGauge.addEventListener("click", toggleDrawer);
   if (btnVramClose) {
     btnVramClose.addEventListener("click", () => {
-      if (typeof setVramInspectorDrawerOpen === "function") {
-        setVramInspectorDrawerOpen(false, { restoreFocus: true });
+      if (typeof h.setVramInspectorDrawerOpen === "function") {
+        h.setVramInspectorDrawerOpen(false, { restoreFocus: true });
       }
     });
   }
 
   if (btnRtEject) {
     btnRtEject.addEventListener("click", () => {
-      const snap = (typeof _lastRuntimeSnapshot !== "undefined" && _lastRuntimeSnapshot) ? _lastRuntimeSnapshot : {};
+      const snap = h._lastRuntimeSnapshot || {};
       const eng = snap.active_engine || "all";
       const model = eng === "ollama" ? (snap.active_model || "") : "";
-      if (typeof ejectLocalEngine === "function") {
-        ejectLocalEngine(eng, model, btnRtEject);
+      if (typeof h.ejectLocalEngine === "function") {
+        h.ejectLocalEngine(eng, model, btnRtEject);
       }
     });
   }
 
   if (btnEvictAll) {
     btnEvictAll.addEventListener("click", () => {
-      if (typeof ejectLocalEngine === "function") {
-        ejectLocalEngine("all", "", btnEvictAll);
+      if (typeof h.ejectLocalEngine === "function") {
+        h.ejectLocalEngine("all", "", btnEvictAll);
       }
     });
   }
@@ -2307,36 +2306,36 @@ function setupMemoryOptimizer() {
     if (
       typeof localStorage !== "undefined"
       && localStorage.getItem("hugur_vram_drawer_open") === "1"
-      && typeof setVramInspectorDrawerOpen === "function"
+      && typeof h.setVramInspectorDrawerOpen === "function"
     ) {
-      setVramInspectorDrawerOpen(true, { focus: false });
+      h.setVramInspectorDrawerOpen(true, { focus: false });
     }
   } catch (_) {}
 
   if (typeof h.window !== "undefined" && typeof h.window.addEventListener === "function") {
     h.window.addEventListener("beforeunload", () => {
-      if (typeof disconnectRuntimeTelemetryStream === "function") {
-        disconnectRuntimeTelemetryStream({ paused: true });
+      if (typeof h.disconnectRuntimeTelemetryStream === "function") {
+        h.disconnectRuntimeTelemetryStream({ paused: true });
       } else {
-        if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
-          try { _runtimeSseController.abort(); } catch (_) {}
+        if (h._runtimeSseController) {
+          try { h._runtimeSseController.abort(); } catch (_) {}
         }
-        if (typeof stopRuntimePollingFallback === "function") {
-          stopRuntimePollingFallback();
+        if (typeof h.stopRuntimePollingFallback === "function") {
+          h.stopRuntimePollingFallback();
         }
       }
     });
   }
 
-  if (typeof bindRuntimeTelemetryVisibility === "function") {
-    bindRuntimeTelemetryVisibility();
+  if (typeof h.bindRuntimeTelemetryVisibility === "function") {
+    h.bindRuntimeTelemetryVisibility();
   }
 
   if (
-    typeof connectRuntimeTelemetryStream === "function"
-    && !(typeof _isRuntimeWindowHidden === "function" && _isRuntimeWindowHidden())
+    typeof h.connectRuntimeTelemetryStream === "function"
+    && !(typeof h._isRuntimeWindowHidden === "function" && h._isRuntimeWindowHidden())
   ) {
-    connectRuntimeTelemetryStream();
+    h.connectRuntimeTelemetryStream();
   }
 
   if (btnEjectAll && !btnEjectAll._boundEjectAll) {
