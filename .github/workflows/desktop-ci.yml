@@ -198,7 +198,7 @@ jobs:
       - name: Install Locked axe-core for Target-Size Browser Tests
         run: npm ci --prefix tools/axe
 
-      - name: Run Desktop UI Playwright Browser Test Suite (Zero Skips)
+      - name: Run Desktop UI Playwright Browser Test Suite (desktop/tests/browser & research/tests, Zero Skips)
         env:
           HUGUR_REQUIRE_BROWSER_TESTS: "1"
         run: |

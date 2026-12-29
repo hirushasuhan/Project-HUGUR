@@ -118,17 +118,31 @@ def create_sample_catalog(version: int = 2) -> dict:
     }
 
 
+def _release_binary_path() -> Path:
+    return (
+        REPO_ROOT
+        / "core"
+        / "target"
+        / "release"
+        / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
+    )
+
+
+def _require_packaging_tests() -> bool:
+    return os.environ.get("HUGUR_REQUIRE_PACKAGING_TESTS", "").strip() == "1"
+
+
+@unittest.skipUnless(
+    _release_binary_path().is_file() or _require_packaging_tests(),
+    "Release binary core/target/release/pai-core not built "
+    "(run `cargo build --release --manifest-path core/Cargo.toml` or set "
+    "HUGUR_REQUIRE_PACKAGING_TESTS=1 to fail closed)",
+)
 class TestBuildPayloadP1(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = tempfile.mkdtemp(prefix="pai_p1_test_")
         self.repo_root = REPO_ROOT
-        self.binary_path = (
-            self.repo_root
-            / "core"
-            / "target"
-            / "release"
-            / ("pai-core.exe" if sys.platform == "win32" else "pai-core")
-        )
+        self.binary_path = _release_binary_path()
         self.assertTrue(
             self.binary_path.is_file(),
             f"Release binary must exist at {self.binary_path}",
