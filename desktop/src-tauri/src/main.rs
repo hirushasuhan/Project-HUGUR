@@ -280,6 +280,62 @@ fn emit_window_shown<E: Emitter<tauri::Wry>>(target: &E, source: &str) {
     );
 }
 
+trait RevealableWindow {
+    fn reveal_show(&self) -> tauri::Result<()>;
+    fn reveal_unminimize(&self) -> tauri::Result<()>;
+    fn reveal_set_focus(&self) -> tauri::Result<()>;
+    fn emit_window_shown(&self, source: &str);
+}
+
+impl RevealableWindow for tauri::Window {
+    fn reveal_show(&self) -> tauri::Result<()> {
+        self.show()
+    }
+
+    fn reveal_unminimize(&self) -> tauri::Result<()> {
+        self.unminimize()
+    }
+
+    fn reveal_set_focus(&self) -> tauri::Result<()> {
+        self.set_focus()
+    }
+
+    fn emit_window_shown(&self, source: &str) {
+        emit_window_shown(self, source);
+    }
+}
+
+impl RevealableWindow for tauri::WebviewWindow {
+    fn reveal_show(&self) -> tauri::Result<()> {
+        self.show()
+    }
+
+    fn reveal_unminimize(&self) -> tauri::Result<()> {
+        self.unminimize()
+    }
+
+    fn reveal_set_focus(&self) -> tauri::Result<()> {
+        self.set_focus()
+    }
+
+    fn emit_window_shown(&self, source: &str) {
+        emit_window_shown(self, source);
+    }
+}
+
+fn reveal_window<W: RevealableWindow>(window: &W, source: &str) {
+    let _ = window.reveal_show();
+    let _ = window.reveal_unminimize();
+    let _ = window.reveal_set_focus();
+    window.emit_window_shown(source);
+}
+
+fn reveal_main_window(app: &tauri::AppHandle, source: &str) {
+    if let Some(window) = app.get_webview_window("main") {
+        reveal_window(&window, source);
+    }
+}
+
 fn generate_token_with_rng<F, E>(fill_bytes: F) -> Result<String, String>
 where
     F: FnOnce(&mut [u8]) -> Result<(), E>,
@@ -382,6 +438,22 @@ fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
     apply_native_titlebar_theme(&window, dark);
 }
 
+fn local_appdata_install_roots_from(local_app: Option<&str>) -> Vec<PathBuf> {
+    let Some(trimmed) = local_app.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let base = Path::new(trimmed);
+    ["HUGUR", "PAI"]
+        .into_iter()
+        .map(|prog| base.join("Programs").join(prog))
+        .collect()
+}
+
+fn local_appdata_install_roots() -> Vec<PathBuf> {
+    let local_app = std::env::var("LOCALAPPDATA").ok();
+    local_appdata_install_roots_from(local_app.as_deref())
+}
+
 fn resolve_install_dir() -> Option<PathBuf> {
     for env_key in ["HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"] {
         if let Ok(val) = std::env::var(env_key) {
@@ -391,14 +463,9 @@ fn resolve_install_dir() -> Option<PathBuf> {
             }
         }
     }
-    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        if !local_app.trim().is_empty() {
-            for prog in ["HUGUR", "PAI"] {
-                let cand = Path::new(&local_app).join(format!("Programs/{}", prog));
-                if cand.is_dir() {
-                    return Some(cand);
-                }
-            }
+    for cand in local_appdata_install_roots() {
+        if cand.is_dir() {
+            return Some(cand);
         }
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -454,12 +521,9 @@ fn resolve_active_version() -> String {
             return v;
         }
     }
-    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-        for prog in ["HUGUR", "PAI"] {
-            let root = Path::new(&local_app).join(format!("Programs/{}", prog));
-            if let Some(v) = release_slots::resolve_version_from_root(&root) {
-                return v;
-            }
+    for root in local_appdata_install_roots() {
+        if let Some(v) = release_slots::resolve_version_from_root(&root) {
+            return v;
         }
     }
     env!("CARGO_PKG_VERSION").to_string()
@@ -484,10 +548,7 @@ fn app_window_minimize(window: tauri::Window) {
 
 #[tauri::command]
 fn app_window_unminimize(window: tauri::Window) {
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
-    emit_window_shown(&window, "app_window_unminimize");
+    reveal_window(&window, "app_window_unminimize");
 }
 
 #[tauri::command]
@@ -506,6 +567,14 @@ fn terminate_bridge_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+fn shutdown_bridge_child(state: &AppState) {
+    if let Ok(mut lock) = state.bridge_child.lock() {
+        if let Some(mut child) = lock.take() {
+            terminate_bridge_child(&mut child);
+        }
+    }
+}
+
 #[tauri::command]
 fn app_window_close(window: tauri::Window, state: tauri::State<AppState>) {
     let to_tray = state.close_to_tray.lock().map(|l| *l).unwrap_or(true);
@@ -513,34 +582,21 @@ fn app_window_close(window: tauri::Window, state: tauri::State<AppState>) {
         let _ = window.hide();
         emit_window_hidden(&window, "app_window_close");
     } else {
-        if let Ok(mut lock) = state.bridge_child.lock() {
-            if let Some(mut child) = lock.take() {
-                terminate_bridge_child(&mut child);
-            }
-        }
+        shutdown_bridge_child(&state);
         std::process::exit(0);
     }
 }
 
 #[tauri::command]
 fn app_window_exit(state: tauri::State<AppState>) {
-    if let Ok(mut lock) = state.bridge_child.lock() {
-        if let Some(mut child) = lock.take() {
-            terminate_bridge_child(&mut child);
-        }
-    }
+    shutdown_bridge_child(&state);
     std::process::exit(0);
 }
 
 fn reveal_main_and_close_splash(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     state.main_revealed.store(true, Ordering::SeqCst);
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.show();
-        let _ = main_win.unminimize();
-        let _ = main_win.set_focus();
-        emit_window_shown(&main_win, "reveal_main_and_close_splash");
-    }
+    reveal_main_window(app, "reveal_main_and_close_splash");
     if let Some(splash_win) = app.get_webview_window("splash") {
         let _ = splash_win.close();
     }
@@ -563,13 +619,12 @@ fn app_window_ready(app: tauri::AppHandle) {
 }
 
 fn resolve_python_path() -> PathBuf {
-    let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    for prog in ["HUGUR", "PAI"] {
-        let pyw = Path::new(&local_app).join(format!("Programs/{}/python/pythonw.exe", prog));
+    for root in local_appdata_install_roots() {
+        let pyw = root.join("python/pythonw.exe");
         if pyw.is_file() {
             return pyw;
         }
-        let py = Path::new(&local_app).join(format!("Programs/{}/python/python.exe", prog));
+        let py = root.join("python/python.exe");
         if py.is_file() {
             return py;
         }
@@ -659,19 +714,14 @@ fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
             return Some((normalize_script_path(p), None));
         }
     }
-    let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    if !local_app.is_empty() {
-        for prog in ["HUGUR", "PAI"] {
-            let root = Path::new(&local_app).join(format!("Programs/{}", prog));
-            if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(&root)
-            {
-                let slot_dir = if from_slot {
-                    release_slots::resolve_active_release_dir(&root)
-                } else {
-                    None
-                };
-                return Some((script, slot_dir));
-            }
+    for root in local_appdata_install_roots() {
+        if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(&root) {
+            let slot_dir = if from_slot {
+                release_slots::resolve_active_release_dir(&root)
+            } else {
+                None
+            };
+            return Some((script, slot_dir));
         }
     }
     None
@@ -847,12 +897,7 @@ fn main() {
                     return;
                 }
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                emit_window_shown(&window, "single_instance");
-            }
+            reveal_main_window(app, "single_instance");
         }))
         .manage(AppState {
             bridge_child: Mutex::new(None),
@@ -926,20 +971,11 @@ fn main() {
                 .tooltip("HUGUR Studio - HUGUR AI (Running in Background)")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                            emit_window_shown(&window, "tray_menu_show");
-                        }
+                        reveal_main_window(app, "tray_menu_show");
                     }
                     "quit" => {
                         let state = app.state::<AppState>();
-                        if let Ok(mut lock) = state.bridge_child.lock() {
-                            if let Some(mut child) = lock.take() {
-                                terminate_bridge_child(&mut child);
-                            }
-                        }
+                        shutdown_bridge_child(&state);
                         app.exit(0);
                     }
                     _ => {}
@@ -951,13 +987,7 @@ fn main() {
                         ..
                     } = event
                     {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                            emit_window_shown(&window, "tray_left_click");
-                        }
+                        reveal_main_window(tray.app_handle(), "tray_left_click");
                     }
                 });
 
@@ -998,12 +1028,7 @@ fn main() {
                         let _ = window.hide();
                         emit_window_hidden(window, "close_requested");
                     } else {
-                        let lock_res = state.bridge_child.lock();
-                        if let Ok(mut lock) = lock_res {
-                            if let Some(mut child) = lock.take() {
-                                terminate_bridge_child(&mut child);
-                            }
-                        }
+                        shutdown_bridge_child(&state);
                     }
                 }
                 tauri::WindowEvent::Destroyed => {
@@ -1011,12 +1036,7 @@ fn main() {
                         return;
                     }
                     let state = window.state::<AppState>();
-                    let lock_res = state.bridge_child.lock();
-                    if let Ok(mut lock) = lock_res {
-                        if let Some(mut child) = lock.take() {
-                            terminate_bridge_child(&mut child);
-                        }
-                    }
+                    shutdown_bridge_child(&state);
                 }
                 _ => {}
             }
@@ -1453,5 +1473,166 @@ mod tests {
             "already-exited child pid {pid} must not remain in zombie state"
         );
         let _ = pid;
+    }
+
+    #[test]
+    fn local_appdata_install_roots_from_skips_none_empty_and_whitespace() {
+        assert!(local_appdata_install_roots_from(None).is_empty());
+        assert!(local_appdata_install_roots_from(Some("")).is_empty());
+        assert!(local_appdata_install_roots_from(Some("   ")).is_empty());
+        assert!(local_appdata_install_roots_from(Some("\t\r\n ")).is_empty());
+    }
+
+    #[test]
+    fn local_appdata_install_roots_from_returns_hugur_before_pai() {
+        let roots = local_appdata_install_roots_from(Some("/mock/localappdata"));
+        assert_eq!(
+            roots,
+            vec![
+                PathBuf::from("/mock/localappdata")
+                    .join("Programs")
+                    .join("HUGUR"),
+                PathBuf::from("/mock/localappdata")
+                    .join("Programs")
+                    .join("PAI"),
+            ]
+        );
+
+        let trimmed_roots = local_appdata_install_roots_from(Some("  /mock/localappdata\t "));
+        assert_eq!(trimmed_roots, roots);
+    }
+
+    fn make_test_app_state(bridge_child: Option<Child>) -> AppState {
+        AppState {
+            bridge_child: Mutex::new(bridge_child),
+            bridge_job: Mutex::new(None),
+            close_to_tray: Mutex::new(true),
+            bridge_port: Mutex::new(0),
+            bridge_token: Mutex::new(String::new()),
+            main_revealed: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn shutdown_bridge_child_kills_reaps_and_clears_stored_child() {
+        let child = spawn_long_running_test_child();
+        let pid = child.id();
+        let state = make_test_app_state(Some(child));
+
+        shutdown_bridge_child(&state);
+
+        assert!(
+            state
+                .bridge_child
+                .lock()
+                .expect("lock bridge_child after shutdown")
+                .is_none(),
+            "shutdown_bridge_child must take and clear the stored child process"
+        );
+        #[cfg(target_os = "linux")]
+        assert!(
+            !is_linux_zombie(pid),
+            "terminated child pid {pid} must not remain in zombie state"
+        );
+        let _ = pid;
+    }
+
+    #[test]
+    fn shutdown_bridge_child_handles_empty_mutex_cleanly() {
+        let state = make_test_app_state(None);
+
+        shutdown_bridge_child(&state);
+
+        assert!(
+            state
+                .bridge_child
+                .lock()
+                .expect("lock empty bridge_child after shutdown")
+                .is_none(),
+            "empty bridge_child mutex must remain None after shutdown_bridge_child"
+        );
+    }
+
+    struct MockRevealableWindow {
+        events: Mutex<Vec<String>>,
+        fail_ops: bool,
+    }
+
+    impl MockRevealableWindow {
+        fn new(fail_ops: bool) -> Self {
+            Self {
+                events: Mutex::new(Vec::new()),
+                fail_ops,
+            }
+        }
+
+        fn record(&self, event: &str) -> tauri::Result<()> {
+            self.events
+                .lock()
+                .expect("lock mock events")
+                .push(event.to_string());
+            if self.fail_ops {
+                Err(tauri::Error::Io(std::io::Error::other(
+                    "simulated window op failure",
+                )))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl RevealableWindow for MockRevealableWindow {
+        fn reveal_show(&self) -> tauri::Result<()> {
+            self.record("show")
+        }
+
+        fn reveal_unminimize(&self) -> tauri::Result<()> {
+            self.record("unminimize")
+        }
+
+        fn reveal_set_focus(&self) -> tauri::Result<()> {
+            self.record("set_focus")
+        }
+
+        fn emit_window_shown(&self, source: &str) {
+            self.events
+                .lock()
+                .expect("lock mock events")
+                .push(format!("emit_window_shown:{source}"));
+        }
+    }
+
+    #[test]
+    fn reveal_window_executes_show_unminimize_focus_and_emit_in_order() {
+        let mock = MockRevealableWindow::new(false);
+        reveal_window(&mock, "tray_menu_show");
+
+        let events = mock.events.lock().expect("lock mock events");
+        assert_eq!(
+            *events,
+            vec![
+                "show".to_string(),
+                "unminimize".to_string(),
+                "set_focus".to_string(),
+                "emit_window_shown:tray_menu_show".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn reveal_window_ignores_window_errors_and_still_emits_shown() {
+        let mock = MockRevealableWindow::new(true);
+        reveal_window(&mock, "single_instance");
+
+        let events = mock.events.lock().expect("lock mock events");
+        assert_eq!(
+            *events,
+            vec![
+                "show".to_string(),
+                "unminimize".to_string(),
+                "set_focus".to_string(),
+                "emit_window_shown:single_instance".to_string(),
+            ]
+        );
     }
 }
