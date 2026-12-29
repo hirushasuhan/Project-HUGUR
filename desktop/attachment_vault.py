@@ -807,12 +807,13 @@ def _parse_tounicode_cmap(
                 cmap[src_b] = _decode_pdf_utf16be_bytes(dst_b)
                 widths.add(len(src_b))
 
+    array_bfrange_re = re.compile(
+        rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*\[([\s\S]*?)\]"
+    )
     for block in re.finditer(rb"beginbfrange([\s\S]*?)endbfrange", cmap_bytes):
         text = block.group(1)
         # Array form: <start> <end> [<d1> <d2> ...]
-        for m in re.finditer(
-            rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*\[([\s\S]*?)\]", text
-        ):
+        for m in array_bfrange_re.finditer(text):
             if len(cmap) >= max_entries:
                 break
             start_b = _decode_pdf_hex_bytes(m.group(1))
@@ -833,9 +834,12 @@ def _parse_tounicode_cmap(
                 key = (start_i + offset).to_bytes(w, "big")
                 dst_b = _decode_pdf_cmap_dest_bytes(dst_list[offset], max_dest_bytes)
                 cmap[key] = _decode_pdf_utf16be_bytes(dst_b)
+        # Strip matched array-form bfrange spans before scanning scalar ranges
+        scalar_text = array_bfrange_re.sub(b" ", text)
         # Scalar range form: <start> <end> <dstStart>
         for m in re.finditer(
-            rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>", text
+            rb"<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>\s*<([0-9A-Fa-f\s]+)>",
+            scalar_text,
         ):
             if len(cmap) >= max_entries:
                 break
@@ -880,6 +884,9 @@ def _map_bytes_with_cmap(
     emitted = 0
     i = 0
     n = len(data)
+    min_width = min(widths) if widths else 1
+    if min_width < 1:
+        min_width = 1
     while i < n:
         matched = False
         for w in widths:
@@ -897,16 +904,21 @@ def _map_bytes_with_cmap(
                     matched = True
                     break
         if not matched:
-            b = data[i]
-            # Preserve printable ASCII only as a last resort; drop NUL/control bytes
-            if 0x20 <= b <= 0x7E:
-                emitted += 1
-                if max_chars is not None and emitted > max_chars:
-                    raise VaultSecurityError(
-                        "PDF extracted text exceeds cumulative character cap."
-                    )
-                out.append(chr(b))
-            i += 1
+            if min_width == 1:
+                b = data[i]
+                # Preserve printable ASCII only as a last resort; drop NUL/control bytes
+                if 0x20 <= b <= 0x7E:
+                    emitted += 1
+                    if max_chars is not None and emitted > max_chars:
+                        raise VaultSecurityError(
+                            "PDF extracted text exceeds cumulative character cap."
+                        )
+                    out.append(chr(b))
+                i += 1
+            else:
+                # Multi-byte CID stream: step by min_width (clamped to remaining bytes)
+                # without emitting raw ASCII bytes so subsequent CIDs stay aligned.
+                i += min(min_width, n - i)
     return "".join(out)
 
 
@@ -1191,11 +1203,24 @@ def _resolve_page_font_cmaps(
     """Resolve /Resources -> /Font -> /ToUnicode CMap mappings for a PDF page."""
     font_cmaps: Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]] = {}
     res_dict: Optional[bytes] = None
-    m_res_ref = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R\b", page_body)
-    if m_res_ref:
-        res_dict = objs.get(int(m_res_ref.group(1)))
-    else:
-        res_dict = _extract_pdf_dict_section(page_body, b"/Resources")
+    curr_body: Optional[bytes] = page_body
+    visited_parents: set[int] = set()
+    while curr_body is not None:
+        m_res_ref = re.search(rb"/Resources\s+(\d+)\s+\d+\s+R\b", curr_body)
+        if m_res_ref:
+            res_dict = objs.get(int(m_res_ref.group(1)))
+        else:
+            res_dict = _extract_pdf_dict_section(curr_body, b"/Resources")
+        if res_dict:
+            break
+        m_parent = re.search(rb"/Parent\s+(\d+)\s+\d+\s+R\b", curr_body)
+        if not m_parent:
+            break
+        parent_oid = int(m_parent.group(1))
+        if parent_oid in visited_parents:
+            break
+        visited_parents.add(parent_oid)
+        curr_body = objs.get(parent_oid)
     if not res_dict:
         return font_cmaps, remaining_budget
 
@@ -1424,7 +1449,24 @@ def _parse_pdf_structured(
                 else:
                     m_cref = re.search(rb"/Contents\s+(\d+)\s+\d+\s+R\b", page_body)
                     if m_cref:
-                        content_ids = [int(m_cref.group(1))]
+                        target_oid = int(m_cref.group(1))
+                        target_body = objs.get(target_oid)
+                        if (
+                            target_body is not None
+                            and _extract_stream_payload(target_body) is None
+                        ):
+                            m_ind_arr = re.search(rb"\[([^\]]+)\]", target_body)
+                            if m_ind_arr:
+                                content_ids = [
+                                    int(cid)
+                                    for cid in re.findall(
+                                        rb"(\d+)\s+\d+\s+R\b", m_ind_arr.group(1)
+                                    )
+                                ]
+                            else:
+                                content_ids = [target_oid]
+                        else:
+                            content_ids = [target_oid]
                 page_chunks: List[str] = []
                 for cid in content_ids:
                     streams_seen += 1
