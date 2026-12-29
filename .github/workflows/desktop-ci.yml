@@ -194,7 +194,7 @@ jobs:
           python desktop/scripts/validate_tauri_ipc.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
-      - name: Run JavaScript Test Suites (Zero Skips)
+      - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
           python tools/ci_gate_runner.py js-suite
 

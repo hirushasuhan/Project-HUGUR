@@ -18,14 +18,22 @@ import os
 import re
 import shutil
 import stat
+import sys
 import threading
 import time
 import uuid
-import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
 from typing import Any
+
+
+def _ensure_repo_root_on_path() -> None:
+    """Ensure repository root is on sys.path before lazily importing research.* helpers."""
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
 
 _log = logging.getLogger(__name__)
 
@@ -422,6 +430,9 @@ def _resolve_xlsx_sheet_names(
     z: zipfile.ZipFile, max_meta_bytes: int = 2 * 1024 * 1024
 ) -> dict[str, str]:
     """Map archive worksheet paths (e.g. 'xl/worksheets/sheet9.xml') to human-readable sheet names."""
+    _ensure_repo_root_on_path()
+    from research.safe_xml import UnsafeXMLError, safe_fromstring
+
     mapping: dict[str, str] = {}
     try:
         rels: dict[str, str] = {}
@@ -429,7 +440,7 @@ def _resolve_xlsx_sheet_names(
             rel_bytes = _read_zip_member_bounded(
                 z, "xl/_rels/workbook.xml.rels", max_meta_bytes
             )
-            rtree = ET.fromstring(rel_bytes)
+            rtree = safe_fromstring(rel_bytes, max_bytes=max_meta_bytes)
             for rel in rtree.iter():
                 if rel.tag.endswith("Relationship"):
                     rid = rel.attrib.get("Id", "")
@@ -441,7 +452,7 @@ def _resolve_xlsx_sheet_names(
                         rels[rid] = full_target
         if "xl/workbook.xml" in z.namelist():
             wb_bytes = _read_zip_member_bounded(z, "xl/workbook.xml", max_meta_bytes)
-            wtree = ET.fromstring(wb_bytes)
+            wtree = safe_fromstring(wb_bytes, max_bytes=max_meta_bytes)
             for sh in wtree.iter():
                 if sh.tag.endswith("sheet"):
                     name = sh.attrib.get("name", "").strip()
@@ -452,6 +463,8 @@ def _resolve_xlsx_sheet_names(
                             break
                     if name and rid and rid in rels:
                         mapping[rels[rid]] = name
+    except (UnsafeXMLError, VaultSecurityError):
+        raise
     except Exception:
         pass
     return mapping
@@ -468,6 +481,9 @@ def _parse_xlsx_structured(
     sheets (in numeric worksheet order) are parsed. Returns
     ``(full_text, sections, total_sheets, parsed_sheets)``.
     """
+    _ensure_repo_root_on_path()
+    from research.safe_xml import safe_fromstring
+
     sections: list[dict[str, Any]] = []
     full_parts: list[str] = []
     remaining_budget = max_decomp_bytes
@@ -479,7 +495,7 @@ def _parse_xlsx_structured(
                 z, "xl/sharedStrings.xml", remaining_budget
             )
             remaining_budget -= len(ss_bytes)
-            stree = ET.fromstring(ss_bytes)
+            stree = safe_fromstring(ss_bytes, max_bytes=max_decomp_bytes)
             for si in stree.iter():
                 if si.tag.endswith("si"):
                     item_text = "".join(
@@ -510,7 +526,7 @@ def _parse_xlsx_structured(
             sheet_bytes = _read_zip_member_bounded(z, sheet_path, remaining_budget)
             remaining_budget -= len(sheet_bytes)
             parsed_sheets += 1
-            stree = ET.fromstring(sheet_bytes)
+            stree = safe_fromstring(sheet_bytes, max_bytes=max_decomp_bytes)
             sheet_rows: list[str] = []
             for row in stree.iter():
                 if row.tag.endswith("row"):
@@ -666,19 +682,6 @@ def _decode_pdf_utf16be_bytes(raw_b: bytes) -> str:
     if len(raw_b) % 2 == 0:
         return raw_b.decode("utf-16-be", errors="replace")
     return raw_b.decode("latin-1", errors="replace")
-
-
-def _decode_pdf_str(raw_s: bytes) -> str:
-    """Decode a PDF literal string into readable text without emitting raw octal or NUL garbage."""
-    decoded = _decode_pdf_literal_bytes(raw_s)
-    if not decoded:
-        return ""
-    if decoded.startswith(b"\xfe\xff"):
-        return decoded[2:].decode("utf-16-be", errors="replace")
-    if _looks_like_binary_cid_bytes(decoded):
-        return ""
-    text = decoded.decode("utf-8", errors="replace")
-    return text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
 
 
 def _looks_like_binary_cid_bytes(data: bytes) -> bool:
@@ -1064,6 +1067,7 @@ def _tokenize_pdf_content_stream(
     lit_search = _PDF_LITERAL_SPECIAL_RE.search
     pos = 0
     n = len(content)
+    item: tuple[str, Any]
     while pos < n:
         restarted = False
         # Whitespace and unmatched delimiters (`)`, `{`, `}`, `>`) are not matched
@@ -1582,11 +1586,14 @@ def _parse_docx_structured(
     raw_bytes: bytes, max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES
 ) -> tuple[str, list[dict[str, Any]]]:
     """Parse .docx XML paragraphs with streaming zip-bomb decompression cap."""
+    _ensure_repo_root_on_path()
+    from research.safe_xml import safe_fromstring
+
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
         if "word/document.xml" not in z.namelist():
             return "", []
         xml_content = _read_zip_member_bounded(z, "word/document.xml", max_decomp_bytes)
-        tree = ET.fromstring(xml_content)
+        tree = safe_fromstring(xml_content, max_bytes=max_decomp_bytes)
         paragraphs: list[str] = []
         for elem in tree.iter():
             if elem.tag.endswith("p"):
@@ -1843,7 +1850,7 @@ def score_and_select_chunks(
                 + list(range(min(top_k, len(chunks))))
             )
         )
-        selected = []
+        selected: list[dict[str, Any]] = []
         used_tokens = 0
         for idx in indices:
             ch = chunks[idx]

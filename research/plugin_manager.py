@@ -147,7 +147,6 @@ _SKILL_QUERY_STOPWORDS = frozenset(
         "puluwan",
         "wenna",
         "oni",
-        "one",
     }
 )
 

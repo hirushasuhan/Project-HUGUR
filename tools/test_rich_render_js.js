@@ -68,9 +68,9 @@ function makeEl(tag, opts = {}) {
     get firstChild() {
       return children[0] || null;
     },
-    insertBefore(child, refChild) {
+    insertBefore(child, refNode) {
       child.parentNode = el;
-      const idx = refChild ? children.indexOf(refChild) : -1;
+      const idx = refNode ? children.indexOf(refNode) : -1;
       if (idx === -1) {
         children.push(child);
       } else {

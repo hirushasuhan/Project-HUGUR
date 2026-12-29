@@ -2412,6 +2412,15 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 "import test from 'node:test';\n",
                 encoding="utf-8",
             )
+            (root / "research" / "tests" / "test_synthetic_worker.mjs").write_text(
+                "import test from 'node:test';\n",
+                encoding="utf-8",
+            )
+            (root / "tools").mkdir(parents=True, exist_ok=True)
+            (root / "tools" / "test_synthetic_widget_js.js").write_text(
+                "console.log('ok');\n",
+                encoding="utf-8",
+            )
             (
                 root / "research" / "tests" / "test_synthetic_research_unit.py"
             ).write_text(
@@ -2449,20 +2458,21 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 ),
             )
 
-            root_js = self.helper.evaluate_changed_files(
-                ["tests/test_synthetic_poller.mjs"], repo_root=root
-            )
-            self.assertTrue(root_js.desktop)
-            self.assertFalse(root_js.fail_open)
-            self.assertEqual(
-                root_js.matches,
-                (
-                    (
-                        "tests/test_synthetic_poller.mjs",
-                        "root_js_suite:discover_root_js_test_files",
-                    ),
-                ),
-            )
+            for js_path in (
+                "tests/test_synthetic_poller.mjs",
+                "research/tests/test_synthetic_worker.mjs",
+                "tools/test_synthetic_widget_js.js",
+            ):
+                with self.subTest(js_path=js_path):
+                    js_res = self.helper.evaluate_changed_files(
+                        [js_path], repo_root=root
+                    )
+                    self.assertTrue(js_res.desktop)
+                    self.assertFalse(js_res.fail_open)
+                    self.assertEqual(
+                        js_res.matches,
+                        ((js_path, "js_suite:discover_js_test_files"),),
+                    )
 
             non_browser_research = self.helper.evaluate_changed_files(
                 ["research/tests/test_synthetic_research_unit.py"], repo_root=root
@@ -2504,6 +2514,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tests/nested/test_deleted_nested_suite.py",
             "tests/test_deleted_poller.mjs",
             "research/tests/test_deleted_research_suite.py",
+            "research/tests/test_deleted_worker.mjs",
+            "tools/test_deleted_suite_js.js",
         )
         for path in deleted_test_paths:
             with self.subTest(deleted_path=path):
@@ -2526,7 +2538,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tests/helper_removed.py",
             "tests/helper_removed.mjs",
             "research/tests/conftest_removed.py",
-            "research/tests/test_deleted_worker.mjs",
+            "tools/helper_removed.js",
+            "tools/node_modules/test_ignored_js.js",
             "research/tests/test_claims.py",
         )
         for path in non_matching_paths:
@@ -2679,6 +2692,7 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
                 self.assertIn("python tools/ci_gate_runner.py js-suite", block)
                 self.assertIn("python tools/ci_gate_runner.py tools-unit-suite", block)
                 self.assertNotIn("discover_root_js_test_files", block)
+                self.assertNotIn("node tools/test_mcp_app_host_js.js", block)
 
     def test_tools_and_js_test_discovery_coverage_audit(self) -> None:
         import ci_gate_runner
@@ -2713,6 +2727,7 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         for required_tool_suite in (
             "tools/test_check_subprocess_win32.py",
             "tools/test_ci_gate_runner_timeout.py",
+            "tools/test_mypy_ratchet.py",
             "tools/test_release_gates.py",
             "tools/test_release_packaging.py",
             "tools/test_ruff_typing_gate.py",
@@ -2730,7 +2745,7 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
 
         discovered_mjs = {
             p.relative_to(REPO_ROOT).as_posix()
-            for p in ci_gate_runner.discover_js_mjs_test_files(REPO_ROOT)
+            for p in ci_gate_runner.discover_mjs_test_files(REPO_ROOT)
         }
         self.assertIn("research/tests/test_markdown_worker.mjs", discovered_mjs)
         for root_mjs in ci_gate_runner.discover_root_js_test_files(REPO_ROOT):
@@ -2738,11 +2753,12 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
 
         discovered_standalone_js = {
             p.relative_to(REPO_ROOT).as_posix()
-            for p in ci_gate_runner.discover_standalone_js_test_files(REPO_ROOT)
+            for p in ci_gate_runner.discover_tools_js_test_files(REPO_ROOT)
         }
         for required_js_suite in (
             "tools/test_compare_stream_js.js",
             "tools/test_compare_streaming_js.js",
+            "tools/test_mcp_app_host_js.js",
             "tools/test_openui_host_js.js",
             "tools/test_rich_render_js.js",
             "tools/test_toast_timing_js.js",

@@ -38,7 +38,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(
             ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["tools-unit-suite"], 600
         )
-        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["js-suite"], 600)
+        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["js-suite"], 300)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["browser-suite"], 600)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["root-unit-suite"], 600)
 

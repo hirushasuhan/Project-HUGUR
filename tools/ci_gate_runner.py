@@ -24,11 +24,11 @@ structured pass (0) and fail (1) exit codes across eight gate modes:
   enforces zero skips, and enforces a minimum test floor (`>= 120`).
 - tools-unit-suite: Discovers `tools/test_*.py` suites (excluding dedicated-job
   packaging/OS-specific suites) plus `tests/e2e_security/test_harness_smoke.py`,
-  enforces zero skips, and enforces a minimum test floor (`>= 180`).
-- js-suite: Discovers Node.js `.mjs` suites under `tests/` and `research/tests/`
-  plus standalone `tools/test_*_js.js` scripts (excluding Python-wrapped and
-  dedicated-step scripts), enforces zero skips, and enforces a minimum suite
-  floor (`>= 10`).
+  enforces zero skips, and enforces a minimum test floor (`>= 200`).
+- js-suite: Discovers all Node.js `test_*.mjs` suites under `tests/` and
+  `research/tests/` and all standalone `tools/test_*_js.js` scripts, runs `.mjs`
+  suites via `node --test --test-reporter=tap` and standalone scripts via `node`,
+  enforcing a minimum suite floor (`>= 17`), timeout guard, and zero skips.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -73,16 +74,16 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 360,
     },
     "root-unit-suite": {
-        "win32": 150,
-        "linux": 150,
+        "win32": 180,
+        "linux": 180,
     },
     "tools-unit-suite": {
         "win32": 200,
         "linux": 200,
     },
     "js-suite": {
-        "win32": 10,
-        "linux": 10,
+        "win32": 17,
+        "linux": 17,
     },
 }
 
@@ -149,7 +150,7 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "browser-suite": 600,
     "root-unit-suite": 600,
     "tools-unit-suite": 600,
-    "js-suite": 600,
+    "js-suite": 300,
 }
 
 # Explicit exclusion registry for tools-unit-suite: packaging, OS-specific,
@@ -165,17 +166,9 @@ TOOLS_UNIT_EXCLUDED_FILES: dict[str, str] = {
     "tools/test_ui_stylelint_gate.py": "dedicated ui-stylelint job (requires tools/stylelint/node_modules)",
 }
 
-# Explicit exclusion registry for standalone tools/test_*_js.js scripts:
-# scripts already executed via Python unittest wrappers or dedicated CI steps.
-TOOLS_JS_EXCLUDED_FILES: dict[str, str] = {
-    "tools/test_a11y_live_js.js": "wrapped by research/tests/test_desktop_a11y_live.py",
-    "tools/test_bridge_poller_store_js.js": "wrapped by research/tests/test_desktop_security.py",
-    "tools/test_chat_find_bar_js.js": "wrapped by desktop/scripts/test_chat_find_bar.py",
-    "tools/test_dictation_audio_a11y_js.js": "wrapped by research/tests/test_desktop_a11y_live.py",
-    "tools/test_header_model_memory_popover_js.js": "wrapped by desktop/scripts/test_header_model_memory_popover.py",
-    "tools/test_mcp_app_host_js.js": "dedicated T50 MCP App Host CSP step in windows-ci.yml",
-    "tools/test_virtual_office_a11y_js.js": "wrapped by research/tests/test_desktop_a11y_live.py",
-}
+# Explicit exclusion registry for standalone tools/test_*_js.js scripts (empty by default;
+# all tools/test_*_js.js scripts are executed by js-suite).
+TOOLS_JS_EXCLUDED_FILES: dict[str, str] = {}
 
 # Explicit exclusion registry for **/test_*.mjs files (empty by default).
 JS_MJS_EXCLUDED_FILES: dict[str, str] = {}
@@ -188,6 +181,7 @@ DIFFERENTIAL_MODULES: tuple[str, ...] = (
     "test_bridge_differential",
     "test_ingest_differential",
     "test_updater_differential",
+    "test_native_core_ext",
 )
 
 BRIDGE_ENV_KEYS: tuple[str, ...] = (
@@ -378,31 +372,33 @@ def discover_tools_unit_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     return discovered
 
 
-def discover_js_mjs_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Discover Node.js .mjs test suites under root tests/ and research/tests/."""
+def discover_mjs_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all Node.js test_*.mjs modules under tests/ and research/tests/."""
     discovered: list[Path] = []
-    search_roots = (
-        (repo_root / "tests", True),
-        (repo_root / "research" / "tests", False),
+    search_dirs = (
+        repo_root / "tests",
+        repo_root / "research" / "tests",
     )
-    for base_dir, exclude_e2e_security in search_roots:
+    for base_dir in search_dirs:
         if not base_dir.is_dir():
             continue
         for candidate in sorted(base_dir.rglob("test_*.mjs")):
             rel_parts = candidate.relative_to(base_dir).parts
-            if "__pycache__" in rel_parts or "node_modules" in rel_parts:
-                continue
-            if exclude_e2e_security and "e2e_security" in rel_parts:
+            if (
+                "__pycache__" in rel_parts
+                or "node_modules" in rel_parts
+                or "e2e_security" in rel_parts
+            ):
                 continue
             rel_posix = candidate.relative_to(repo_root).as_posix()
             if rel_posix in JS_MJS_EXCLUDED_FILES:
                 continue
             discovered.append(candidate)
-    return discovered
+    return sorted(discovered)
 
 
-def discover_standalone_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Discover standalone tools/test_*_js.js scripts not already wrapped or in dedicated steps."""
+def discover_tools_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all standalone Node.js test_*_js.js scripts under tools/."""
     tools_dir = repo_root / "tools"
     if not tools_dir.is_dir():
         return []
@@ -416,6 +412,14 @@ def discover_standalone_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]
             continue
         discovered.append(candidate)
     return discovered
+
+
+def discover_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all Node.js test suites across tests/, research/tests/, and tools/."""
+    return [
+        *discover_mjs_test_files(repo_root=repo_root),
+        *discover_tools_js_test_files(repo_root=repo_root),
+    ]
 
 
 def audit_tools_and_js_test_coverage(
@@ -436,7 +440,7 @@ def audit_tools_and_js_test_coverage(
     tools_unit_rel = {p.relative_to(repo_root).as_posix() for p in tools_unit_paths}
 
     standalone_js_paths = (
-        discover_standalone_js_test_files(repo_root)
+        discover_tools_js_test_files(repo_root)
         if discovered_standalone_js is None
         else list(discovered_standalone_js)
     )
@@ -445,7 +449,7 @@ def audit_tools_and_js_test_coverage(
     }
 
     mjs_paths = (
-        discover_js_mjs_test_files(repo_root)
+        discover_mjs_test_files(repo_root)
         if discovered_mjs is None
         else list(discovered_mjs)
     )
@@ -1144,7 +1148,7 @@ def run_tools_unit_suite(
     floor = (
         min_tests
         if min_tests is not None
-        else DEFAULT_MIN_TESTS["tools-unit-suite"].get(plat, 180)
+        else DEFAULT_MIN_TESTS["tools-unit-suite"].get(plat, 200)
     )
     test_files = discover_tools_unit_test_files(repo_root=repo_root)
     if not test_files:
@@ -1199,23 +1203,35 @@ def run_tools_unit_suite(
     return 0 if passed else 1
 
 
-def _check_node_tap_zero_skips(output: str) -> str | None:
-    """Return an error reason if Node.js TAP output reports skipped, cancelled, or todo tests."""
-    for label in ("skipped", "cancelled", "todo"):
-        match = re.search(rf"^#\s*{label}\s+([1-9]\d*)\b", output, flags=re.MULTILINE)
-        if match:
-            return f"node --test recorded {match.group(1)} {label} test(s), but zero skips are allowed"
-    return None
+_NODE_TAP_COUNTER_RE = re.compile(
+    r"^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$",
+    re.MULTILINE,
+)
+
+
+def parse_node_tap_summary(output: str) -> dict[str, int]:
+    """Parse top-level TAP summary counters emitted by `node --test --test-reporter=tap`."""
+    counts: dict[str, int] = {}
+    for match in _NODE_TAP_COUNTER_RE.finditer(output):
+        counts[match.group(1)] = int(match.group(2))
+    return counts
+
+
+def _remaining_timeout(deadline: float | None) -> float | None:
+    if deadline is None:
+        return None
+    return max(0.001, deadline - time.monotonic())
 
 
 def run_js_suite(
     platform_name: str | None = None,
     *,
     min_tests: int | None = None,
+    verbosity: int = 2,
     timeout_seconds: int | None = None,
     repo_root: Path = REPO_ROOT,
 ) -> int:
-    """Discovers and runs all .mjs suites and standalone tools/test_*_js.js scripts with zero skips."""
+    """Discovers and runs all Node.js .mjs and tools/test_*_js.js suites with zero skips."""
     plat = normalize_platform(platform_name)
     effective_timeout = (
         DEFAULT_TIMEOUT_SECONDS["js-suite"]
@@ -1232,105 +1248,186 @@ def run_js_suite(
     floor = (
         min_tests
         if min_tests is not None
-        else DEFAULT_MIN_TESTS["js-suite"].get(plat, 10)
+        else DEFAULT_MIN_TESTS["js-suite"].get(
+            plat, min(DEFAULT_MIN_TESTS["js-suite"].values())
+        )
     )
-    mjs_files = discover_js_mjs_test_files(repo_root=repo_root)
-    standalone_files = discover_standalone_js_test_files(repo_root=repo_root)
-    total_suites = len(mjs_files) + len(standalone_files)
 
-    if total_suites == 0 or total_suites < max(1, floor):
+    mjs_files = discover_mjs_test_files(repo_root=repo_root)
+    tools_js_files = discover_tools_js_test_files(repo_root=repo_root)
+    total_suites = len(mjs_files) + len(tools_js_files)
+
+    if not mjs_files:
         print(
-            f"FATAL: js-suite discovered {total_suites} JavaScript test suite(s) "
-            f"({len(mjs_files)} .mjs, {len(standalone_files)} standalone), "
+            "FATAL: js-suite discovered 0 Node.js .mjs test suites under "
+            "tests/ and research/tests/",
+            file=sys.stderr,
+        )
+        return 1
+    if not tools_js_files:
+        print(
+            "FATAL: js-suite discovered 0 standalone tools/test_*_js.js scripts",
+            file=sys.stderr,
+        )
+        return 1
+    if total_suites < max(1, floor):
+        print(
+            f"FATAL: Node.js test suite ({plat}) discovered {total_suites} suite(s), "
             f"below required minimum floor of {max(1, floor)}",
             file=sys.stderr,
         )
         return 1
 
-    node_bin = shutil.which("node") or "node"
-    subproc_timeout: int | None = effective_timeout if effective_timeout > 0 else None
+    node_bin = shutil.which("node")
+    if not node_bin:
+        print("FATAL: node executable not found in PATH", file=sys.stderr)
+        return 1
+
+    def _rel_display(path: Path) -> str:
+        try:
+            return path.relative_to(repo_root).as_posix()
+        except ValueError:
+            return str(path)
 
     print(
-        f"=== DISCOVERED {len(mjs_files)} .mjs SUITE(S) AND "
-        f"{len(standalone_files)} STANDALONE JS SUITE(S) ==="
+        f"=== DISCOVERED {total_suites} NODE.JS TEST SUITE(S) "
+        f"({len(mjs_files)} .mjs, {len(tools_js_files)} tools/test_*_js.js) ==="
     )
-    for path in (*mjs_files, *standalone_files):
-        try:
-            rel_display = path.relative_to(repo_root).as_posix()
-        except ValueError:
-            rel_display = str(path)
-        print(f"  - {rel_display}")
+    for path in (*mjs_files, *tools_js_files):
+        print(f"  - {_rel_display(path)}")
 
-    if mjs_files:
-        cmd = [node_bin, "--test", *(str(p) for p in mjs_files)]
-        try:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(repo_root),
-                capture_output=True,
-                text=True,
-                timeout=subproc_timeout,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            print(
-                f"FATAL: Failed to execute node --test suites: {exc}", file=sys.stderr
-            )
-            return 1
+    deadline = time.monotonic() + effective_timeout if effective_timeout > 0 else None
 
-        if proc.stdout:
-            print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
-        if proc.stderr:
+    # 1. Execute all discovered .mjs suites via `node --test --test-reporter=tap`.
+    mjs_cmd = [node_bin, "--test", "--test-reporter=tap", *(str(p) for p in mjs_files)]
+    try:
+        mjs_proc = subprocess.run(
+            mjs_cmd,
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_remaining_timeout(deadline),
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"FATAL: Node.js .mjs test runner timed out after {effective_timeout}s",
+            file=sys.stderr,
+        )
+        return 1
+    except OSError as exc:
+        print(
+            f"FATAL: Failed to execute Node.js .mjs test runner: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+    if verbosity > 0 or mjs_proc.returncode != 0:
+        if mjs_proc.stdout:
+            print(mjs_proc.stdout, end="" if mjs_proc.stdout.endswith("\n") else "\n")
+        if mjs_proc.stderr:
             print(
-                proc.stderr,
-                end="" if proc.stderr.endswith("\n") else "\n",
+                mjs_proc.stderr,
+                end="" if mjs_proc.stderr.endswith("\n") else "\n",
                 file=sys.stderr,
             )
 
-        if proc.returncode != 0:
+    if mjs_proc.returncode != 0:
+        print(
+            f"FATAL: Node.js .mjs test suites failed with exit code {mjs_proc.returncode}",
+            file=sys.stderr,
+        )
+        return 1
+
+    tap_summary = parse_node_tap_summary(mjs_proc.stdout or "")
+    mjs_tests = tap_summary.get("tests", 0)
+    mjs_fail = tap_summary.get("fail", 0)
+    mjs_cancelled = tap_summary.get("cancelled", 0)
+    mjs_skipped = tap_summary.get("skipped", 0)
+    mjs_todo = tap_summary.get("todo", 0)
+
+    if mjs_tests <= 0:
+        print(
+            "FATAL: Node.js .mjs test runner reported 0 executed tests in TAP summary",
+            file=sys.stderr,
+        )
+        return 1
+    if mjs_fail > 0 or mjs_cancelled > 0:
+        print(
+            f"FATAL: Node.js .mjs test runner reported failures "
+            f"(fail={mjs_fail}, cancelled={mjs_cancelled})",
+            file=sys.stderr,
+        )
+        return 1
+    if mjs_skipped > 0 or mjs_todo > 0:
+        print(
+            f"FATAL: Node.js .mjs test runner recorded skipped/todo test(s), "
+            f"but zero skips are allowed (skipped={mjs_skipped}, todo={mjs_todo})",
+            file=sys.stderr,
+        )
+        return 1
+
+    # 2. Execute each standalone tools/test_*_js.js script via `node`.
+    for script in tools_js_files:
+        rel_script = _rel_display(script)
+        if deadline is not None and time.monotonic() >= deadline:
             print(
-                f"FATAL: JavaScript .mjs test suites failed (exit={proc.returncode})",
+                f"FATAL: Node.js test suite timed out after {effective_timeout}s "
+                f"before running {rel_script}",
                 file=sys.stderr,
             )
             return 1
-
-        skip_err = _check_node_tap_zero_skips(f"{proc.stdout}\n{proc.stderr}")
-        if skip_err:
-            print(
-                f"FATAL: JavaScript .mjs test suites failed: {skip_err}",
-                file=sys.stderr,
-            )
-            return 1
-
-    for script in standalone_files:
-        try:
-            rel_display = script.relative_to(repo_root).as_posix()
-        except ValueError:
-            rel_display = str(script)
-        print(f"=== RUNNING STANDALONE JS SUITE: {rel_display} ===")
+        if verbosity > 0:
+            print(f"--- Running {rel_script} ---")
         try:
             proc = subprocess.run(
                 [node_bin, str(script)],
                 cwd=str(repo_root),
-                timeout=subproc_timeout,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_remaining_timeout(deadline),
                 check=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired:
             print(
-                f"FATAL: Failed to execute standalone JS suite {rel_display}: {exc}",
+                f"FATAL: Standalone Node.js suite {rel_script} timed out "
+                f"(budget={effective_timeout}s)",
                 file=sys.stderr,
             )
             return 1
+        except OSError as exc:
+            print(
+                f"FATAL: Failed to execute standalone Node.js suite {rel_script}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+
+        if verbosity > 0 or proc.returncode != 0:
+            if proc.stdout:
+                print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
+            if proc.stderr:
+                print(
+                    proc.stderr,
+                    end="" if proc.stderr.endswith("\n") else "\n",
+                    file=sys.stderr,
+                )
+
         if proc.returncode != 0:
             print(
-                f"FATAL: Standalone JS suite {rel_display} failed (exit={proc.returncode})",
+                f"FATAL: Standalone Node.js suite {rel_script} failed with exit code "
+                f"{proc.returncode}",
                 file=sys.stderr,
             )
             return 1
 
     print(
-        f"SUCCESS: JavaScript test suite ({plat}) passed "
-        f"({len(mjs_files)} .mjs suites, {len(standalone_files)} standalone JS suites)."
+        f"SUCCESS: Node.js test suite ({plat}) passed "
+        f"({total_suites} suites: {len(mjs_files)} .mjs [{mjs_tests} tests, 0 skipped], "
+        f"{len(tools_js_files)} standalone scripts)."
     )
     return 0
 
@@ -1388,7 +1485,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
             "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
-            "browser-suite=600, root-unit-suite=600, tools-unit-suite=600, js-suite=600)."
+            "browser-suite=600, root-unit-suite=600, tools-unit-suite=600, js-suite=300)."
         ),
     )
     return parser
@@ -1448,6 +1545,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_js_suite(
             platform_name=args.platform,
             min_tests=args.min_tests,
+            verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )
 
