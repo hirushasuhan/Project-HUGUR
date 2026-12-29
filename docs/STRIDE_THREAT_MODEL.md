@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Desktop bridge `PATCH`/`DELETE` workspace-policy bypass, dead policy drift & UI-to-bridge route contract drift (B1)
+- **Spoofing:** Every `/api/` request across `GET`, `PUT`, `PATCH`, `DELETE`, and `POST` passes through the shared `PAIBridgeHandler._dispatch_api_request` pipeline enforcing loopback `Host`/`Origin` validation (`_validate_request`) and constant-time `X-PAI-Token`/`X-HUGUR-Token` checks (`_validate_api_token`) before any body parsing or handler invocation.
+- **Tampering:** Eliminates the per-verb bypass where `do_PATCH` and `do_DELETE` previously skipped `_enforce_workspace_boundary`. All 229 exact and 13 prefix `/api/` routes are bound in `BRIDGE_API_ROUTE_REGISTRY` (`BridgeRouteRegistry`) with mandatory `WorkspaceRoutePolicy` entries; `_enforce_workspace_boundary` validates both query parameters and JSON body fields simultaneously (closing query-vs-body smuggling on `DELETE /api/models/gguf_roots` under `mode="model_root"` on `path`), declares explicit policies for `DELETE /api/models/gguf_roots`, `DELETE /api/rag/collections`, `DELETE /api/sessions/`, and `PATCH /api/sessions/`, and activates `DELETE /api/presets/`.
+- **Repudiation:** Route registration fails fast at import time on missing/invalid policies or duplicate exact routes, and `tests/test_bridge_route_contracts.py` audits all UI `/api/` call sites in `desktop/ui/app.js` and `desktop/ui/mcp_app_host.js` alongside an explicit disposition table for uncalled exact routes so unused attack surface is tracked in CI.
+- **Information disclosure:** Out-of-root `DELETE /api/models/gguf_roots` requests and unmapped `PATCH`/`DELETE` requests carrying out-of-workspace path parameters fail closed with HTTP `403` before route handlers or HTTP `404` responses run, reducing probing of unregistered host paths.
+- **Denial of service:** Declarative per-route `max_body_bytes` caps (`_MAX_PARSE_FILE_BODY` for `/api/chat/parse_file`, `_MAX_SESSION_IMPORT_BODY` for `/api/sessions/import`, and `_MAX_REQUEST_BODY` for all other endpoints including `PUT`/`PATCH`/`DELETE`) are enforced centrally inside `_dispatch_api_request` via `_read_json_body`.
+- **Elevation of privilege:** Unmapped `/api/` routes across all five HTTP verbs default fail-closed to `WorkspaceRoutePolicy(mode="workspace", param_names=_DEFAULT_WORKSPACE_PARAM_NAMES)` before dispatch, preventing newly added or unmapped mutation endpoints from bypassing workspace containment.
+Residual: authenticated local processes holding `X-PAI-Token` retain access to `_WORKSPACE_FREE_POLICY` routes and approved workspace/model roots within `B1`; non-canonical parent aliases (e.g., Windows 8.3 short paths) on `DELETE /api/models/gguf_roots` are permitted only when the leaf is not a symlink and resolves strictly to an already-registered watch folder root. Verified by `research/tests/test_desktop_security.py` (`TestBridgeRouteRegistryAndUnifiedWorkspaceGate`), `tests/test_bridge_team_handlers.py`, and `tests/test_bridge_route_contracts.py`.
 
 ## 4. Feature-Change Sync Protocol
 
