@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Split-view header/banner UI collision, obscured dismiss/action controls, and involuntary sidebar state mutation (B1)
+- **Spoofing:** Prevents overlapping `.chat-header-left` controls (`#btn-chat-header-tags`) from visually obscuring `#btn-chat-tools` at `1024x768` or narrow split widths, and prevents `.zero-key-banner-dismiss` from overflowing outside `.zero-key-setup-banner` where it could misalign clicks against adjacent UI controls (`desktop/ui/styles/views.css`, `desktop/ui/index.html`).
+- **Tampering:** `RightDrawerCoordinator` (`desktop/ui/app.js`) collapses and restores `#chat-history-sidebar` with `{ persist: false, restoreFocus: false }` so transient split-view layout adjustments never overwrite the user's persisted `pai_history_collapsed` preference in `localStorage`, and `notifyHistoryManualToggle()` clears coordinator ownership whenever the user explicitly toggles History.
+- **Repudiation:** Drawer state transitions preserve existing `aria-expanded`, `aria-hidden`, `inert`, and synced `aria-label` attributes on `#chat-history-sidebar`, `#btn-toggle-chat-history`, `#btn-chat-header-tags`, `#artifact-preview-drawer`, and `#preset-editor-drawer` so assistive technologies and keyboard users observe consistent state.
+- **Information disclosure:** No new API endpoints, storage keys, or outbound requests are introduced; `#artifact-preview-drawer` retains its existing sandboxed `srcdoc` iframe isolation and fullscreen mode (`T119`).
+- **Denial of service:** Auto-collapsing `#chat-history-sidebar` below `1440px` on right-drawer split and applying CSS container queries (`container-type: inline-size` on `.chat-main-column` with `@container (max-width: 640px)`) prevents `.zero-key-setup-banner` from crushing to unusable vertical height (`559px`) or clipping action/dismiss controls during side-by-side chat and preview/preset workflows.
+- **Elevation of privilege:** No new Tauri commands, bridge routes, or CSP relaxations are introduced; focus restoration and modal/disclosure escape handling remain unchanged.
+Residual: Layout and coordinator guards operate purely within the desktop WebView DOM (`B1`) and assume a Chromium/WebView2 engine supporting CSS `@container` inline-size queries; `@media (max-width: 900px)` remains as a viewport fallback. Verified by `tests/test_chat_split_banner_header_layout.py` and `tests/test_focused_chat_header_tools_menu.py`.
 
 ## 4. Feature-Change Sync Protocol
 
