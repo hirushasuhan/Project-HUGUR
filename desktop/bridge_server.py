@@ -15345,6 +15345,11 @@ def _sanitize_stop_sequences(raw: Any) -> list[str] | None:
 
 
 VALID_REASONING_EFFORT_LEVELS = ("auto", "off", "low", "medium", "high")
+VALID_CONTEXT_OVERFLOW_POLICIES = (
+    "truncate_middle",
+    "rolling_window",
+    "stop_at_limit",
+)
 
 
 def _sanitize_reasoning_effort(val: Any, default: str = "auto") -> str:
@@ -15353,6 +15358,18 @@ def _sanitize_reasoning_effort(val: Any, default: str = "auto") -> str:
         return default
     cleaned = val.strip().lower()
     if cleaned in VALID_REASONING_EFFORT_LEVELS:
+        return cleaned
+    return default
+
+
+def _sanitize_context_overflow_policy(
+    val: Any, default: str = "truncate_middle"
+) -> str:
+    """Validate context_overflow_policy against the allowlist; fall back to default ('truncate_middle')."""
+    if not isinstance(val, str):
+        return default
+    cleaned = val.strip().lower()
+    if cleaned in VALID_CONTEXT_OVERFLOW_POLICIES:
         return cleaned
     return default
 
@@ -15439,6 +15456,7 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
       - seed: signed 64-bit integer or None (Random)
       - stop: list of up to 8 non-empty strings (max 64 chars each) or None
       - reasoning_effort: one of 'auto', 'off', 'low', 'medium', 'high' (default 'auto')
+      - context_overflow_policy: one of 'truncate_middle', 'rolling_window', 'stop_at_limit' (default 'truncate_middle')
       - custom_system_prompt: trimmed string up to 8000 chars
       - response_format: validated json_object or json_schema dict (schema <= 32 KiB, depth <= 16) or None
     """
@@ -15456,6 +15474,9 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
     reasoning_effort = _sanitize_reasoning_effort(
         src.get("reasoning_effort"), default="auto"
     )
+    context_overflow_policy = _sanitize_context_overflow_policy(
+        src.get("context_overflow_policy"), default="truncate_middle"
+    )
 
     raw_sys = src.get("custom_system_prompt")
     custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
@@ -15472,6 +15493,7 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
         "seed": seed,
         "stop": stop,
         "reasoning_effort": reasoning_effort,
+        "context_overflow_policy": context_overflow_policy,
         "custom_system_prompt": custom_system_prompt,
         "response_format": response_format,
     }
@@ -31515,6 +31537,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         seed_override = inf_params["seed"]
         stop_override = inf_params["stop"]
         reasoning_effort_val = inf_params["reasoning_effort"]
+        context_overflow_policy_val = inf_params["context_overflow_policy"]
         custom_sys_prompt = inf_params["custom_system_prompt"]
         response_format_override = inf_params["response_format"]
 
@@ -31569,6 +31592,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if max_tokens_override is not None
             else ctx_budget.max_tokens
         )
+        if num_ctx_override is not None or max_tokens_override is not None:
+            from dataclasses import replace as _dc_replace
+
+            ctx_budget = _dc_replace(
+                ctx_budget,
+                num_ctx=ctx_size,
+                max_tokens=cloud_max_tokens,
+            )
 
         # Deferred Local SQLite RAG retrieval (runs after all slash-command, tool, memory, and topic routers)
         attachment_retrieval_query = mention_clean_query or raw_prompt
@@ -31801,7 +31832,53 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             context_mode=context_mode_eval.mode,
             topic_decision=topic_routing.decision if topic_routing else "same_topic",
             topic_id=topic_routing.target_topic_id if topic_routing else "main",
+            overflow_policy=context_overflow_policy_val,
         )
+
+        if (
+            context_overflow_policy_val == "stop_at_limit"
+            and ctx_telemetry is not None
+            and bool(getattr(ctx_telemetry, "context_length_exceeded", False))
+        ):
+            append_log(
+                f"[ContextOverflow] Halted before model inference under stop_at_limit "
+                f"(est={ctx_telemetry.total_tokens_est}, num_ctx={ctx_telemetry.num_ctx})"
+            )
+            halt_msg = (
+                f"Context length limit reached ({ctx_telemetry.total_tokens_est:,} / "
+                f"{ctx_telemetry.num_ctx:,} tokens). Inference stopped because Context Overflow Policy "
+                f"is set to Stop at limit. Increase Context Length or switch overflow policy to continue."
+            )
+            halt_telemetry = _normalize_inference_telemetry(
+                {"finish_reason": "context_length_reached"},
+                fallback_elapsed_ms=0.0,
+                model=actual_model_used,
+                engine="policy_guard",
+            )
+            return {
+                "success": True,
+                "response": halt_msg,
+                "thinking": "",
+                "finish_reason": "context_length_reached",
+                "deep_think_used": False,
+                "thought_graph_mermaid": "",
+                "context_budget": _safe_asdict(ctx_budget),
+                "context_telemetry": _safe_asdict(ctx_telemetry),
+                "inference_telemetry": halt_telemetry,
+                "structured_output": bool(response_format_override),
+                "response_format": response_format_override,
+                "context_mode": context_mode_eval.mode
+                if "context_mode_eval" in locals()
+                else "chat",
+                "evaluator_refined": False,
+                "verification_report": None,
+                "tool_trace": [],
+                "pending_mcp_confirmation": None,
+                "pending_confirmation": None,
+                "visual_data": None,
+                "pending_question": None,
+                "model": actual_model_used,
+            }
 
         reply_text = ""
         think_text = ""
@@ -32961,7 +33038,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
         resolved_finish_reason = (
             raw_finish_reason
-            if raw_finish_reason in ("stop", "length", "tool_calls")
+            if raw_finish_reason
+            in ("stop", "length", "tool_calls", "context_length_reached")
             else "stop"
         )
 
@@ -33455,7 +33533,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         res["finish_reason"] = (
                             tel_reason
-                            if tel_reason in ("stop", "length", "tool_calls")
+                            if tel_reason
+                            in (
+                                "stop",
+                                "length",
+                                "tool_calls",
+                                "context_length_reached",
+                            )
                             else "stop"
                         )
                     if continue_turn_id:

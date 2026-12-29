@@ -958,6 +958,23 @@
                 <button type="button" id="btn-composer-privacy-action" class="composer-privacy-action-btn">Enable Online...</button>
               </div>
 
+              <!-- Inline Context Overflow Warning Banner -->
+              <div id="composer-overflow-banner" class="composer-overflow-banner hidden" role="status" aria-live="polite" aria-atomic="true" data-severity="warning">
+                <div class="composer-overflow-banner-copy">
+                  <svg class="composer-overflow-banner-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                  </svg>
+                  <span id="composer-overflow-banner-text" class="composer-overflow-banner-text"></span>
+                </div>
+                <div class="composer-overflow-banner-actions">
+                  <button type="button" id="btn-composer-overflow-switch-policy" class="composer-overflow-action-btn">Switch to Stop at limit</button>
+                  <button type="button" id="btn-composer-overflow-open-params" class="composer-overflow-action-btn">Increase Context Length</button>
+                  <button type="button" id="btn-composer-overflow-dismiss" class="composer-overflow-dismiss" aria-label="Dismiss context overflow warning" title="Dismiss">&times;</button>
+                </div>
+              </div>
+
               <!-- Composer Context-Window Usage Bar -->
               <div id="composer-context-bar" class="composer-context-bar hidden" data-level="normal">
                 <div class="composer-context-row">
@@ -1157,6 +1174,16 @@
                         </select>
                       </div>
                       <p class="params-helper-text">Clamped safely to local RAM/VRAM budget</p>
+                    </div>
+
+                    <div class="params-field">
+                      <span class="params-label" id="chat-param-overflow-policy-label">Context Overflow Policy</span>
+                      <div id="chat-param-overflow-policy" class="params-segmented params-segmented-3" role="group" aria-labelledby="chat-param-overflow-policy-label">
+                        <button type="button" id="btn-chat-overflow-truncate-middle" class="params-segmented-btn active" data-overflow-policy="truncate_middle" aria-pressed="true">Truncate middle</button>
+                        <button type="button" id="btn-chat-overflow-rolling-window" class="params-segmented-btn" data-overflow-policy="rolling_window" aria-pressed="false">Rolling window</button>
+                        <button type="button" id="btn-chat-overflow-stop-at-limit" class="params-segmented-btn" data-overflow-policy="stop_at_limit" aria-pressed="false">Stop at limit</button>
+                      </div>
+                      <p class="params-helper-text" id="chat-param-overflow-policy-helper">Keeps system prompt, first message, and recent turns when history exceeds the limit.</p>
                     </div>
 
                     <div class="params-field">

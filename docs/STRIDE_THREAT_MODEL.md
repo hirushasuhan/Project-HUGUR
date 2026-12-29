@@ -1242,6 +1242,15 @@ Residual: Continuous Supervisor logs are held in memory only and cleared on brid
 - **Elevation of privilege:** Session-scoped `(server, tool)` approvals in `MCPHubManager._session_approved_tools` remain strictly in memory (cleared on `disconnect_server()` or server restart) and are unconditionally overridden at call time by server `read_only`, `lockdown_mode`, `allowed_tools`, and `excluded_tools` policies in `MCPClient.call_tool()`.
 Residual: `confirm: true` on `/api/mcp/toggle` and `/api/mcp/call_tool` remains a caller-supplied UI interlock for authenticated `B1` callers holding `X-PAI-Token`; an active session grant allows subsequent calls to the same `(server, tool)` until disconnect or restart unless `read_only` or `lockdown_mode` is enabled. Verified by `research/tests/test_mcp_approval_and_tool_toggles.py` and `research/tests/test_desktop_security.py`.
 
+### T185 — Per-chat `context_overflow_policy` parameter tampering, silent constraint truncation & inline banner injection (B1 / B5)
+- **Spoofing:** Prevents silent context truncation from appearing as a complete prompt evaluation by surfacing `overflow_policy`, `compacted_turns`, `dropped_turns`, `context_length_exceeded`, and `stages_applied` on `ContextTelemetry` and returning `finish_reason: "context_length_reached"` when `stop_at_limit` halts inference.
+- **Tampering:** `_sanitize_context_overflow_policy` and `_parse_inference_params` (`desktop/bridge_server.py`), `normalize_overflow_policy` (`research/context_engine.py`), `_normalize_overflow_policy` (`research/model_resource_manager.py`), and `normalizeContextOverflowPolicy` (`desktop/ui/app.js`) enforce a strict 3-value allowlist (`truncate_middle`, `rolling_window`, `stop_at_limit`), falling back to `truncate_middle` for unknown or non-string values. The inline `#composer-overflow-banner` renders telemetry messages strictly via `textContent` (no `innerHTML`).
+- **Repudiation:** Bridge logs record `[ContextOverflow]` halts with estimated token counts and `num_ctx`, and responses include full `context_telemetry` and `finish_reason: "context_length_reached"` for auditability.
+- **Information disclosure:** No new external network egress or sensitive telemetry fields are added; `context_overflow_policy` is persisted only alongside existing per-session `inferenceParams` in local storage.
+- **Denial of service:** Under `stop_at_limit`, `_execute_chat_pipeline_sync_impl` short-circuits before invoking local Ollama, llama-server, Deep Think, or cloud backends whenever `context_length_exceeded` is true, avoiding wasted inference compute on oversized prompts.
+- **Elevation of privilege:** No new HTTP routes, Tauri commands, or CSP relaxations are introduced; existing `X-PAI-Token` authentication (`B1`) and `num_ctx` resource clamping remain enforced.
+Residual: authenticated local callers holding `X-PAI-Token` can still select `truncate_middle` or `rolling_window` on large histories within existing `num_ctx` and runtime admission bounds (`B1`/`B5`). Verified by `tests/test_context_overflow_policy.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

@@ -51,6 +51,21 @@ def estimate_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4)
 
 
+VALID_OVERFLOW_POLICIES: tuple[str, ...] = (
+    "truncate_middle",
+    "rolling_window",
+    "stop_at_limit",
+)
+
+
+def normalize_overflow_policy(policy: str | None) -> str:
+    """Normalize a context overflow policy string against the allowlist."""
+    cleaned = str(policy or "").strip().lower()
+    if cleaned in VALID_OVERFLOW_POLICIES:
+        return cleaned
+    return "truncate_middle"
+
+
 @dataclass
 class ContextTelemetry:
     num_ctx: int
@@ -66,6 +81,10 @@ class ContextTelemetry:
     topic_decision: str = "same_topic"
     topic_id: str = "main"
     workspace_attached: bool = False
+    overflow_policy: str = "truncate_middle"
+    context_length_exceeded: bool = False
+    dropped_turns: int = 0
+    stages_applied: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -75,29 +94,75 @@ class ContextWindowAssembler:
     """Packs prompt layers into `ContextBudget.num_ctx` with Observation Masking, Strategic Compaction & KV stability."""
 
     @staticmethod
-    def compact_history_with_observation_masking(
+    def _compact_history_with_policy(
         history_turns: list[dict[str, str]],
         max_chars: int = 5600,
         recent_full_turns: int = 4,
         bulky_threshold: int = 1100,
-    ) -> tuple[str, int]:
-        """Compacts older verbose tool/code outputs and summarizes prior phases when turns grow long."""
+        overflow_policy: str = "truncate_middle",
+    ) -> tuple[str, int, int]:
+        """Policy-aware history trimmer returning (rendered_text, compacted_turns, dropped_turns)."""
         if not history_turns:
-            return "", 0
-        compacted_count = 0
-        total = len(history_turns)
-        older_summaries: list[str] = []
-        rendered: list[str] = []
+            return "", 0, 0
 
-        # Strategic phase compaction: keep recent 4 messages (2 exchanges) verbatim; condense earlier turns up to 14 bullets
+        policy = normalize_overflow_policy(overflow_policy)
+        total = len(history_turns)
+
+        if policy == "stop_at_limit":
+            verbatim_lines = [
+                f"{str(turn.get('role', 'user')).capitalize()}: {str(turn.get('content', '')).strip()}"
+                for turn in history_turns
+            ]
+            return "\n".join(verbatim_lines), 0, 0
+
+        if policy == "rolling_window":
+            # Drop oldest turns first while keeping recent exchanges verbatim.
+            formatted = [
+                f"{str(turn.get('role', 'user')).capitalize()}: {str(turn.get('content', '')).strip()}"
+                for turn in history_turns
+            ]
+            kept = list(formatted)
+            dropped_count = 0
+            marker = "... [earlier turns dropped to fit rolling window] ...\n"
+            while len(kept) > 1:
+                candidate = (marker if dropped_count > 0 else "") + "\n".join(kept)
+                if len(candidate) <= max_chars:
+                    break
+                kept.pop(0)
+                dropped_count += 1
+            joined = (marker if dropped_count > 0 else "") + "\n".join(kept)
+            if len(joined) > max_chars:
+                keep_tail = max(120, max_chars - len(marker))
+                joined = marker + joined[-keep_tail:]
+                if dropped_count == 0:
+                    dropped_count = 1
+            return joined, 0, dropped_count
+
+        # Default policy: truncate_middle — preserve first user message + newest turns; compact/drop middle.
+        compacted_count = 0
+        dropped_count = 0
+        first_user_idx = next(
+            (
+                i
+                for i, t in enumerate(history_turns)
+                if str(t.get("role", "")).strip().lower() == "user"
+            ),
+            0,
+        )
         use_phase_summary = total >= 5
         recent_cutoff = max(0, total - max(2, recent_full_turns))
-
         mask_cutoff = max(0, total - min(2, recent_full_turns))
+
+        anchor_line = ""
+        older_summaries: list[str] = []
+        rendered_recent: list[str] = []
 
         for idx, turn in enumerate(history_turns):
             role = str(turn.get("role", "user")).capitalize()
             content = str(turn.get("content", "")).strip()
+            if idx == first_user_idx and idx < recent_cutoff:
+                anchor_line = f"{role}: {content}"
+                continue
             is_older = idx < recent_cutoff
             if use_phase_summary and is_older:
                 snippet = re.sub(r"\s+", " ", content)[:240].strip()
@@ -105,32 +170,98 @@ class ContextWindowAssembler:
                     older_summaries.append(f"- {role}: {snippet}")
                 compacted_count += 1
                 continue
-            if idx < mask_cutoff and len(content) > bulky_threshold:
-                content, meta = prompt_optimizer.smart_crush_text(
+            if (
+                idx != first_user_idx
+                and idx < mask_cutoff
+                and len(content) > bulky_threshold
+            ):
+                content, _meta = prompt_optimizer.smart_crush_text(
                     content,
                     max_chars=max(560, bulky_threshold),
                     label=f"turn_{idx}",
                 )
                 compacted_count += 1
-            rendered.append(f"{role}: {content}")
+            rendered_recent.append(f"{role}: {content}")
 
-        parts_out: list[str] = []
-        if older_summaries:
-            summary_block = (
-                "<compacted_phase_summary>\n"
-                + "\n".join(older_summaries[-14:])
-                + "\n</compacted_phase_summary>"
-            )
-            parts_out.append(summary_block)
-        if rendered:
-            parts_out.append("\n".join(rendered))
+        def _join_middle(
+            anchor: str, summaries: list[str], recent: list[str], had_drop: bool
+        ) -> str:
+            parts_out: list[str] = []
+            if anchor:
+                parts_out.append(anchor)
+            if summaries:
+                summary_block = (
+                    "<compacted_phase_summary>\n"
+                    + "\n".join(summaries[-14:])
+                    + "\n</compacted_phase_summary>"
+                )
+                parts_out.append(summary_block)
+            elif had_drop:
+                parts_out.append(
+                    "... [middle turns truncated to fit context budget] ..."
+                )
+            if recent:
+                parts_out.append("\n".join(recent))
+            return "\n\n".join(parts_out)
 
-        joined = "\n\n".join(parts_out)
+        if len(older_summaries) > 14:
+            dropped_count += len(older_summaries) - 14
+            older_summaries = older_summaries[-14:]
+
+        joined = _join_middle(
+            anchor_line, older_summaries, rendered_recent, dropped_count > 0
+        )
+
+        # If still over budget, drop middle summary lines first, then oldest recent turns (never dropping anchor or newest turn)
+        while len(joined) > max_chars and older_summaries:
+            older_summaries.pop(0)
+            dropped_count += 1
+            joined = _join_middle(anchor_line, older_summaries, rendered_recent, True)
+
+        while len(joined) > max_chars and len(rendered_recent) > 1:
+            # Keep first_user_idx if it landed inside rendered_recent
+            if not anchor_line and len(rendered_recent) > 2:
+                rendered_recent.pop(1)
+            else:
+                rendered_recent.pop(0)
+            dropped_count += 1
+            joined = _join_middle(anchor_line, older_summaries, rendered_recent, True)
+
         if len(joined) > max_chars:
-            joined = (
-                "... [earlier turns truncated to fit context budget] ...\n"
-                + joined[-(max_chars - 60) :]
+            marker = "\n... [middle turns truncated to fit context budget] ...\n"
+            avail = max(160, max_chars - len(marker))
+            if anchor_line:
+                head_budget = min(len(anchor_line), max(80, avail // 2))
+                tail_budget = max(80, avail - head_budget)
+                tail_src = "\n".join(rendered_recent) if rendered_recent else joined
+                joined = anchor_line[:head_budget] + marker + tail_src[-tail_budget:]
+            else:
+                head_budget = avail // 3
+                tail_budget = avail - head_budget
+                joined = joined[:head_budget] + marker + joined[-tail_budget:]
+            if dropped_count == 0:
+                dropped_count = 1
+
+        return joined, compacted_count, dropped_count
+
+    @staticmethod
+    def compact_history_with_observation_masking(
+        history_turns: list[dict[str, str]],
+        max_chars: int = 5600,
+        recent_full_turns: int = 4,
+        bulky_threshold: int = 1100,
+        overflow_policy: str = "truncate_middle",
+    ) -> tuple[str, int]:
+        """Compacts older verbose tool/code outputs and summarizes prior phases when turns grow long."""
+        joined, compacted_count, _dropped_count = (
+            ContextWindowAssembler._compact_history_with_policy(
+                history_turns=history_turns,
+                max_chars=max_chars,
+                recent_full_turns=recent_full_turns,
+                bulky_threshold=bulky_threshold,
+                overflow_policy=overflow_policy,
             )
+        )
         return joined, compacted_count
 
     @classmethod
@@ -149,8 +280,10 @@ class ContextWindowAssembler:
         context_mode: str = "chat",
         topic_decision: str = "same_topic",
         topic_id: str = "main",
+        overflow_policy: str = "truncate_middle",
     ) -> tuple[str, ContextTelemetry]:
         """Assembles prompt sections strictly bounded within `budget.num_ctx` tokens."""
+        policy = normalize_overflow_policy(overflow_policy)
         max_total_chars = max(
             4000, (budget.num_ctx - min(budget.max_tokens, budget.num_ctx // 3)) * 4
         )
@@ -180,7 +313,12 @@ class ContextWindowAssembler:
         def _take(label: str, raw: str, share: float) -> str:
             nonlocal allocatable, saved_tokens_est
             clean = (raw or "").strip()
-            if not clean or allocatable <= 120:
+            if not clean:
+                return ""
+            if policy == "stop_at_limit":
+                sections[label] = estimate_tokens(clean)
+                return clean
+            if allocatable <= 120:
                 return ""
             cap = min(allocatable, max(300, int(allocatable * share)))
             if len(clean) > cap:
@@ -210,12 +348,16 @@ class ContextWindowAssembler:
         )
 
         hist_budget_chars = max(600, allocatable + history_reserve)
-        hist_text, compacted_turns = cls.compact_history_with_observation_masking(
+        hist_text, compacted_turns, dropped_turns = cls._compact_history_with_policy(
             effective_history,
             max_chars=hist_budget_chars,
+            overflow_policy=policy,
         )
         if hist_text:
             sections["history"] = estimate_tokens(hist_text)
+
+        context_length_exceeded = False
+        stages_applied: list[str] = []
 
         # Enforce Overmind reserve_output() + 4-stage Context Pressure Cascader + canonical Zone-2 order
         if os.environ.get("HUGUR_CANONICAL_PREFIX_ORDER", "1") != "0":
@@ -234,6 +376,7 @@ class ContextWindowAssembler:
                 max_output_tokens=min(
                     int(budget.max_tokens), max(512, int(budget.num_ctx) // 3)
                 ),
+                overflow_policy=policy,
             )
             c_sec = cascade["sections"]
             tool_blk = c_sec["mcp_tool_index"]
@@ -241,6 +384,44 @@ class ContextWindowAssembler:
             web_blk = c_sec["grounded_web"]
             proj_blk = c_sec["project_files"]
             hist_text = c_sec["history"]
+            context_length_exceeded = bool(
+                cascade.get("context_length_exceeded", False)
+            )
+            stages_applied = list(cascade.get("stages_applied") or [])
+            if hist_text:
+                sections["history"] = estimate_tokens(hist_text)
+        elif policy == "stop_at_limit":
+            deployed_ctx = max(1024, int(budget.num_ctx))
+            reserve = max(
+                256,
+                min(
+                    min(int(budget.max_tokens), max(512, deployed_ctx // 3)),
+                    max(256, deployed_ctx // 2),
+                ),
+            )
+            available_input = max(
+                256,
+                deployed_ctx - reserve - model_resource_manager.CONTEXT_HEADROOM,
+            )
+            raw_chars = sum(
+                len(x)
+                for x in (
+                    sys_str,
+                    tool_blk,
+                    res_blk,
+                    web_blk,
+                    proj_blk,
+                    hist_text,
+                    extra_guidance.strip(),
+                    usr_str,
+                )
+            )
+            if estimate_tokens("x" * raw_chars) > available_input:
+                context_length_exceeded = True
+                stages_applied = [
+                    "stage4_context_budget_exceeded",
+                    "stop_at_limit_halt",
+                ]
 
         parts = [sys_str]
         if tool_blk:
@@ -278,6 +459,10 @@ class ContextWindowAssembler:
             topic_decision=topic_decision,
             topic_id=topic_id,
             workspace_attached=bool(proj_blk),
+            overflow_policy=policy,
+            context_length_exceeded=context_length_exceeded,
+            dropped_turns=dropped_turns,
+            stages_applied=stages_applied,
         )
         return assembled, telemetry
 
