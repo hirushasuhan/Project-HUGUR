@@ -69,6 +69,16 @@ export function bindUserMessageActions(msg, text, attachments = [], turnMeta = n
       forkFromTurnId(tid, text);
     });
   }
+  const btnSplit = msg.querySelector(".btn-split-msg");
+  if (btnSplit) {
+    btnSplit.addEventListener("click", () => {
+      const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      cloneOrSplitChatSession(activeSessionId, {
+        upToTurnId: tid || null,
+        messageEl: msg,
+      });
+    });
+  }
   const btnDelete = msg.querySelector(".btn-delete-msg");
   if (btnDelete) {
     btnDelete.addEventListener("click", () => {
@@ -113,6 +123,10 @@ export function appendUserMessage(text, attachments = [], turnMeta = null, optio
         <button type="button" class="btn-msg-action btn-fork-msg" title="Fork a new branch from this turn">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
           <span>Fork</span>
+        </button>
+        <button type="button" class="btn-msg-action btn-split-msg" title="Split history up to this turn into a new chat">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
+          <span>Split</span>
         </button>
         <button type="button" class="btn-msg-action btn-delete-msg" title="Delete only this turn">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
@@ -884,6 +898,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   body.classList.remove("loading-indicator");
 
   let html = "";
+  let wasAsyncWorkerMarkdown = false;
   const visualData = extra && extra.visual_data;
   const isStructuredOutput = Boolean(extra && (extra.structured_output || extra.response_format));
   const structuredEval = isStructuredOutput ? extractStructuredJsonFromReply(text) : null;
@@ -905,6 +920,45 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     html = `<div class="msg-hybrid-content"></div>`;
   } else if (isStructuredOutput && structuredEval && structuredEval.valid) {
     html = `<pre class="structured-json-pre font-mono-target"><code>${escapeHtml(structuredEval.jsonText)}</code></pre>`;
+  } else if (extra && extra.fromHistoryReload && extra.useWorkerMarkdown && !extra.forceSyncMarkdown) {
+    const workerClient = typeof _getStreamingMarkdownClient === "function" ? _getStreamingMarkdownClient() : null;
+    if (workerClient && typeof workerClient.requestChunkParse === "function") {
+      const expectedGen = extra.historyRenderGen;
+      const expectedSessionId = (extra && extra.sessionId) || activeSessionId || "";
+      let resolvedSync = false;
+      let syncHtml = "";
+      workerClient.requestChunkParse(`hist:${expectedSessionId || "default"}`, text, (parsedHtml) => {
+        if (!wasAsyncWorkerMarkdown) {
+          resolvedSync = true;
+          syncHtml = typeof parsedHtml === "string" ? parsedHtml : "";
+          return;
+        }
+        if (expectedGen !== undefined && typeof _historyRenderGen === "number" && expectedGen !== _historyRenderGen) {
+          return;
+        }
+        if (messagesList && expectedSessionId && messagesList.getAttribute("data-session-id") !== String(expectedSessionId)) {
+          return;
+        }
+        if (!body || body.isConnected === false) return;
+        const slot = body.querySelector(".msg-md-async-slot");
+        if (!slot) return;
+        if (typeof _applyAsyncHistoryMarkdownHtml === "function") {
+          _applyAsyncHistoryMarkdownHtml(body, slot, parsedHtml, msg);
+        } else {
+          slot.innerHTML = typeof parsedHtml === "string" ? parsedHtml : "";
+          if (typeof slot.removeAttribute === "function") slot.removeAttribute("data-md-pending");
+        }
+      });
+      if (resolvedSync) {
+        html = syncHtml;
+      } else {
+        wasAsyncWorkerMarkdown = true;
+        msg._hugurRawMdText = String(text || "");
+        html = `<div class="msg-md-async-slot" data-md-pending="true"><p>${escapeHtml(text || "")}</p></div>`;
+      }
+    } else {
+      html = formatMarkdown(text);
+    }
   } else {
     html = formatMarkdown(text);
   }
@@ -1016,9 +1070,9 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
 
   if (extra && extra.auto_saved_memory) {
     html = `
-      <div class="auto-memory-pill mb-2">
+      <button type="button" class="auto-memory-pill mb-2" title="Click to manage memories">
         <span>Memory saved: <strong>${escapeHtml(extra.auto_saved_memory.key)}</strong> (${escapeHtml(extra.auto_saved_memory.content)})</span>
-      </div>
+      </button>
     ` + html;
   }
 
@@ -1323,6 +1377,10 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
           <span>Fork</span>
         </button>
+        <button type="button" class="btn-msg-action btn-split-msg" title="Split history up to this turn into a new chat">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
+          <span>Split</span>
+        </button>
         <button type="button" class="btn-msg-action btn-delete-msg" title="Delete only this reply">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
           <span>Delete</span>
@@ -1360,10 +1418,23 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     html += buildFollowupChipsHtml(extraFollowUps);
   }
 
+  if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.resetHydrationState === "function") {
+    window.HugurRichRender.resetHydrationState(body);
+  }
   body.innerHTML = html;
 
   if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.hydrateContainer === "function") {
-    window.HugurRichRender.hydrateContainer(body);
+    if (extra && extra.fromHistoryReload && extra.deferRichHydration) {
+      if (!wasAsyncWorkerMarkdown) {
+        if (typeof _observeHistoryBodyForHydration === "function") {
+          _observeHistoryBodyForHydration(body);
+        } else {
+          window.HugurRichRender.hydrateContainer(body, { once: true });
+        }
+      }
+    } else {
+      window.HugurRichRender.hydrateContainer(body);
+    }
   }
 
   if (extra && extra.context_telemetry && typeof extra.context_telemetry === "object") {
@@ -1553,6 +1624,18 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     btnFork.addEventListener("click", () => {
       const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
       forkFromTurnId(tid, promptForRetry || text);
+    });
+  }
+
+  const btnSplit = body.querySelector(".btn-split-msg");
+  if (btnSplit) {
+    btnSplit.addEventListener("click", () => {
+      const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      cloneOrSplitChatSession(activeSessionId, {
+        upToTurnId: tid || null,
+        messageEl: msg,
+        sessionMsgRef: (extra && extra.sessionMsgRef) || null,
+      });
     });
   }
 
@@ -2004,7 +2087,154 @@ export function updateAssistantError(id, errText, promptForRetry = "", opts = {}
 }
 
 // 3. Project Workspace System with Native Windows Folder Picker
+function updateProjectsWorkspaceToggleLabel(projects, activePath) {
+  const list = Array.isArray(projects) ? projects : [];
+  const count = list.length;
+  const activeObj = activePath ? list.find((p) => pathsMatch(p.path, activePath)) : null;
+  const activeLabel = activePath
+    ? (activeObj && activeObj.name) || activePath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace"
+    : "";
+
+  if (btnToggleProjectsWorkspacesLabel) {
+    btnToggleProjectsWorkspacesLabel.textContent = activeLabel
+      ? `Workspaces: ${activeLabel}`
+      : `Workspaces (${count})`;
+  }
+  if (btnToggleProjectsWorkspacesDrawer) {
+    btnToggleProjectsWorkspacesDrawer.title = activeLabel
+      ? `Active workspace: ${activeLabel} (${count} saved). Click to manage or switch workspaces.`
+      : `Manage or switch project workspaces (${count} saved)`;
+  }
+}
+
+function setProjectsWorkspacesDrawerOpen(open, options = {}) {
+  const shouldOpen = Boolean(open);
+  const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
+  const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+  const toggleBtn = btnToggleProjectsWorkspacesDrawer || document.getElementById("btn-toggle-projects-workspaces-drawer");
+  if (!drawer) return;
+
+  if (shouldOpen && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("projects-workspaces");
+  }
+
+  const useController =
+    typeof DisclosureOverlayController !== "undefined" &&
+    DisclosureOverlayController.has("projects-workspaces-drawer");
+
+  if (useController) {
+    if (shouldOpen) {
+      DisclosureOverlayController.open("projects-workspaces-drawer", {
+        trigger: options.trigger || toggleBtn || null,
+        focus: options.focus !== false,
+      });
+    } else {
+      DisclosureOverlayController.close("projects-workspaces-drawer", {
+        restoreFocus: Boolean(options.restoreFocus),
+      });
+    }
+  } else {
+    drawer.classList.toggle("collapsed", !shouldOpen);
+    drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
+    try { drawer.inert = !shouldOpen; } catch (_) {}
+    if (shouldOpen) {
+      drawer.removeAttribute("inert");
+    } else {
+      drawer.setAttribute("inert", "");
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+      toggleBtn.classList.toggle("active", shouldOpen);
+    }
+    if (backdrop) {
+      backdrop.classList.toggle("hidden", !shouldOpen);
+    }
+    if (!shouldOpen && options.restoreFocus && toggleBtn && typeof toggleBtn.focus === "function") {
+      toggleBtn.focus();
+    }
+  }
+}
+
+function setProjectFileTreeCollapsed(collapsed) {
+  const isCollapsed = Boolean(collapsed);
+  const splitBody = editorSplitBody || document.getElementById("editor-split-body");
+  const pane = fileTreeContainer || document.getElementById("file-tree-container");
+  const toggleBtn = btnToggleFileTree || document.getElementById("btn-toggle-file-tree");
+
+  if (splitBody) {
+    splitBody.classList.toggle("file-tree-collapsed", isCollapsed);
+  }
+  if (pane) {
+    pane.setAttribute("aria-hidden", isCollapsed ? "true" : "false");
+    try { pane.inert = isCollapsed; } catch (_) {}
+    if (isCollapsed) {
+      pane.setAttribute("inert", "");
+    } else {
+      pane.removeAttribute("inert");
+    }
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+    toggleBtn.classList.toggle("active", !isCollapsed);
+    toggleBtn.title = isCollapsed ? "Show project file tree" : "Hide project file tree";
+  }
+}
+
 export function setupProjects() {
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("projects-workspaces-drawer", {
+      panel: "#projects-workspaces-drawer",
+      triggers: ["#btn-toggle-projects-workspaces-drawer"],
+      hiddenClass: "collapsed",
+      activeClassOnTrigger: "active",
+      initialFocus: "#proj-name-input",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      onOpen: () => {
+        const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+        if (backdrop) backdrop.classList.remove("hidden");
+      },
+      onClose: () => {
+        const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+        if (backdrop) backdrop.classList.add("hidden");
+      },
+    });
+  }
+
+  if (btnToggleProjectsWorkspacesDrawer) {
+    btnToggleProjectsWorkspacesDrawer.addEventListener("click", () => {
+      const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
+      const currentlyCollapsed = !drawer || drawer.classList.contains("collapsed");
+      setProjectsWorkspacesDrawerOpen(currentlyCollapsed, {
+        trigger: btnToggleProjectsWorkspacesDrawer,
+        restoreFocus: !currentlyCollapsed,
+      });
+    });
+  }
+
+  if (btnCloseProjectsWorkspacesDrawer) {
+    btnCloseProjectsWorkspacesDrawer.addEventListener("click", () => {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  if (projectsWorkspacesDrawerBackdrop) {
+    projectsWorkspacesDrawerBackdrop.addEventListener("click", () => {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  if (btnToggleFileTree) {
+    btnToggleFileTree.addEventListener("click", () => {
+      const splitBody = editorSplitBody || document.getElementById("editor-split-body");
+      const isCurrentlyCollapsed = Boolean(splitBody && splitBody.classList.contains("file-tree-collapsed"));
+      setProjectFileTreeCollapsed(!isCurrentlyCollapsed);
+    });
+  }
+
+  setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+  setProjectFileTreeCollapsed(false);
+
   createProjectForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = projNameInput.value.trim();
@@ -2023,7 +2253,10 @@ export function setupProjects() {
         projNameInput.value = "";
         projPathInput.value = "";
         await loadProjects();
-        await activateProject(folderPath);
+        const activated = await activateProject(folderPath);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
       } else {
         showToast(data.error || "Failed to save project", "error");
       }
@@ -2051,7 +2284,10 @@ export function setupProjects() {
           body: JSON.stringify({ name: folderName, path: folderPath }),
         });
         await loadProjects();
-        await activateProject(folderPath);
+        const activated = await activateProject(folderPath);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
         showToast(`Workspace activated: ${folderName}`, "success", "Active Project");
       }
     } catch (err) {
@@ -2194,6 +2430,16 @@ export async function openNativeFolderDialog(dialogTitle = "Select Project Works
         "warning",
         "Manual Path Entry"
       );
+      if (
+        manualInputEl &&
+        manualInputEl.id === "proj-path-input" &&
+        typeof setProjectsWorkspacesDrawerOpen === "function"
+      ) {
+        const viewProjects = document.getElementById("view-projects");
+        if (viewProjects && viewProjects.classList.contains("active")) {
+          setProjectsWorkspacesDrawerOpen(true, { focus: false });
+        }
+      }
       if (manualInputEl && typeof manualInputEl.focus === "function") {
         manualInputEl.focus();
         if (typeof manualInputEl.select === "function") manualInputEl.select();
@@ -2240,7 +2486,8 @@ export function pathsMatch(p1, p2) {
 
 export async function browseAndActivateProjectFolder() {
   try {
-    const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "");
+    const manualInput = projPathInput || document.getElementById("proj-path-input");
+    const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "", manualInput);
     if (picked && picked.path) {
       const folderPath = picked.path;
       const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
@@ -2345,6 +2592,7 @@ export function populateHeaderProjectDropdown(projects, activePath) {
 
 export function renderProjectsList(projects, activePath) {
   savedProjectsCount.textContent = (projects || []).length;
+  updateProjectsWorkspaceToggleLabel(projects || [], activePath);
   if (!projects || projects.length === 0) {
     projectsListContainer.innerHTML = `<div class="text-muted text-sm" style="padding: 10px;">No projects saved yet. Create one above or click Browse.</div>`;
     return;
@@ -2375,7 +2623,12 @@ export function renderProjectsList(projects, activePath) {
 
     const actBtn = card.querySelector(".btn-activate-proj");
     if (actBtn) {
-      actBtn.addEventListener("click", () => activateProject(p.path));
+      actBtn.addEventListener("click", async () => {
+        const activated = await activateProject(p.path);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
+      });
     }
     const delBtn = card.querySelector(".btn-del-proj");
     if (delBtn) {
@@ -2461,6 +2714,6 @@ export async function activateProject(folderPath, options = {}) {
 }
 
 
-registerCompatGlobals({ renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, bindVersionSwitcherActions, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, formatFriendlyChatError, dismissAssistantErrorCard, updateAssistantError, setupProjects, openNativeFolderDialog, openNativeFileDialog, normalizePath, pathsMatch, browseAndActivateProjectFolder, loadProjects, populateHeaderProjectDropdown, renderProjectsList, activateProject }, "chat/renderer.js");
+registerCompatGlobals({ renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, bindVersionSwitcherActions, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, formatFriendlyChatError, dismissAssistantErrorCard, updateAssistantError, setupProjects, openNativeFolderDialog, openNativeFileDialog, normalizePath, pathsMatch, browseAndActivateProjectFolder, loadProjects, populateHeaderProjectDropdown, renderProjectsList, activateProject, updateProjectsWorkspaceToggleLabel, setProjectsWorkspacesDrawerOpen, setProjectFileTreeCollapsed }, "chat/renderer.js");
 defineGlobalState("_interactiveDockSubmitFn", () => _interactiveDockSubmitFn, (__v) => { _interactiveDockSubmitFn = __v; });
 defineGlobalState("composerContextBarEventsBound", () => composerContextBarEventsBound, (__v) => { composerContextBarEventsBound = __v; });

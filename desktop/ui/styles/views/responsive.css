@@ -52,7 +52,7 @@
     .nav-item.active { box-shadow: none; border-color: var(--text-main); }
     .sidebar-footer { padding: 14px 8px; display: flex; justify-content: center; }
     .status-indicator { justify-content: center; padding: 0; }
-    .projects-layout, .team-dashboard-layout { grid-template-columns: 1fr; height: auto; }
+    .team-dashboard-layout { grid-template-columns: 1fr; height: auto; }
     .slash-commands-popup { left: 10px; right: 10px; max-width: 100%; }
   }
 
@@ -104,6 +104,18 @@
     .toast-container { top: auto; bottom: 86px; right: 12px; left: 12px; }
     .toast { min-width: 0; max-width: 100%; width: 100%; }
     .recommended-models-grid, .mcp-servers-grid, .skills-grid { grid-template-columns: 1fr; }
+    .projects-layout { height: auto; min-height: 440px; }
+    .editor-header-divider { display: none; }
+    .editor-split-body { grid-template-columns: minmax(0, 1fr); }
+    .file-tree-pane {
+      border-right: none;
+      border-bottom: 1px solid var(--border-subtle);
+      max-height: 180px;
+    }
+    .code-editor-pane {
+      min-width: 0;
+      min-height: 280px;
+    }
   }
 
   /* Narrow-Viewport Reflow Layer (WCAG 2.2 SC 1.4.10: 320 CSS px / 400% zoom) */

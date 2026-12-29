@@ -1091,6 +1091,15 @@ class TestBridgeWorkspaceBoundaryEnforcement(unittest.TestCase):
                     if pref != "/api/":
                         discovered_prefixes.add((spec.method, pref))
 
+        # Include exact and prefix routes registered for PUT/PATCH/DELETE in BRIDGE_API_ROUTE_REGISTRY
+        registry = bridge_server.BRIDGE_API_ROUTE_REGISTRY
+        for key in registry.exact_routes():
+            if key[0] in ("PUT", "PATCH", "DELETE"):
+                discovered_exact.add(key)
+        for spec in registry.prefix_routes():
+            if spec.method in ("PUT", "PATCH", "DELETE"):
+                discovered_prefixes.add((spec.method, spec.path))
+
         registered_exact = set(bridge_server.BRIDGE_API_WORKSPACE_POLICIES.keys())
         registered_prefixes = {
             (m, p) for m, p, _ in bridge_server.BRIDGE_API_WORKSPACE_PREFIX_POLICIES
@@ -1099,6 +1108,7 @@ class TestBridgeWorkspaceBoundaryEnforcement(unittest.TestCase):
         missing_exact = sorted(discovered_exact - registered_exact)
         stale_exact = sorted(registered_exact - discovered_exact)
         missing_prefixes = sorted(discovered_prefixes - registered_prefixes)
+        stale_prefixes = sorted(registered_prefixes - discovered_prefixes)
 
         self.assertEqual(
             missing_exact,
@@ -1114,6 +1124,11 @@ class TestBridgeWorkspaceBoundaryEnforcement(unittest.TestCase):
             missing_prefixes,
             [],
             f"Prefix routes missing explicit workspace policy: {missing_prefixes}",
+        )
+        self.assertEqual(
+            stale_prefixes,
+            [],
+            f"Stale entries in BRIDGE_API_WORKSPACE_PREFIX_POLICIES: {stale_prefixes}",
         )
 
         # Verify every policy entry uses a valid mode

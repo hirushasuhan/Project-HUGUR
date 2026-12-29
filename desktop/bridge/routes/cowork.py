@@ -69,7 +69,13 @@ def _get_route_72(self: Any, ctx: RouteContext) -> None:
     m_type = query_params.get("type", [None])[0]
     mems = _auto_memory_mgr.list_all(mem_type=m_type)
     serializable = {k: [asdict(e) for e in v] for k, v in mems.items()}
-    self._send_json({"success": True, "memory": serializable})
+    self._send_json(
+        {
+            "success": True,
+            "memory": serializable,
+            "memory_enabled": is_memory_enabled(),
+        }
+    )
 
 
 def _get_route_73(self: Any, ctx: RouteContext) -> None:
@@ -284,10 +290,16 @@ def _post_route_194(self: Any, ctx: RouteContext) -> None:
             status=400,
         )
     else:
-        entry = _auto_memory_mgr.save(
-            mem_type=mt or "user", key=k, content=c, source=src or "user"
-        )
-        self._send_json({"success": True, "entry": asdict(entry)})
+        try:
+            entry = _auto_memory_mgr.save(
+                mem_type=mt or "user", key=k, content=c, source=src or "user"
+            )
+            self._send_json({"success": True, "entry": asdict(entry)})
+        except ValueError as exc:
+            self._send_json(
+                {"success": False, "error": str(exc)},
+                status=400,
+            )
 
 
 def _post_route_195(self: Any, ctx: RouteContext) -> None:
@@ -310,6 +322,34 @@ def _post_route_195(self: Any, ctx: RouteContext) -> None:
                     "success": False,
                     "key": k,
                     "error": f"Memory entry not found: {k}",
+                }
+            )
+
+
+def _post_route_196(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body
+    mt, mt_err = _extract_cowork_str(
+        body, "mem_type", required=False, default="", allow_null=True
+    )
+    if mt_err:
+        self._send_json({"success": False, "error": mt_err}, status=400)
+    else:
+        clean_mt = (mt or "").strip() or None
+        valid_types = tuple(_auto_memory_mod.VALID_MEMORY_TYPES)
+        if clean_mt is not None and clean_mt not in valid_types:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": f"Invalid memory type: {clean_mt}",
+                },
+                status=400,
+            )
+        else:
+            _auto_memory_mgr.clear(clean_mt)
+            self._send_json(
+                {
+                    "success": True,
+                    "cleared": clean_mt or "all",
                 }
             )
 
@@ -436,6 +476,9 @@ def register_routes(registry: RouteRegistry) -> None:
     )
     registry.register(
         "POST", "/api/cowork/memory/delete", _post_route_195, namespace="cowork"
+    )
+    registry.register(
+        "POST", "/api/cowork/memory/clear", _post_route_196, namespace="cowork"
     )
     registry.register(
         "POST", "/api/cowork/voice/analyze", _post_route_197, namespace="cowork"

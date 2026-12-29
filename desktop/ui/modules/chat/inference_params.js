@@ -733,6 +733,9 @@ export function initChatParamsInspector() {
       onClose: () => {
         const btn = document.getElementById("btn-toggle-params-inspector");
         if (btn) btn.setAttribute("aria-pressed", "false");
+        if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.afterClose === "function") {
+          RightDrawerCoordinator.afterClose("params");
+        }
       },
     });
   }

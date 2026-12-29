@@ -350,6 +350,11 @@ export function initDocumentsDrawer() {
       restoreFocusFallback: "#btn-chat-tools",
       closeOnOutsideClick: false,
       closeOnEscape: true,
+      onClose: () => {
+        if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.afterClose === "function") {
+          RightDrawerCoordinator.afterClose("documents");
+        }
+      },
     });
   }
   if (btnToggle) {

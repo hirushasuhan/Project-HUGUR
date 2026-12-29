@@ -613,10 +613,24 @@ def _post_route_183(self: Any, ctx: RouteContext) -> None:
         )
 
 
+def _get_route_supervisor_status(self: Any, ctx: RouteContext) -> None:
+    self._handle_antigravity_status(ctx.query_params)
+
+
+def _post_route_supervisor_stop(self: Any, ctx: RouteContext) -> None:
+    self._handle_antigravity_stop(ctx.body)
+
+
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `agents` routes on the central RouteRegistry."""
     registry.register("GET", "/api/team/roster", _get_route_11, namespace="agents")
     registry.register("GET", "/api/team/status", _get_route_12, namespace="agents")
+    registry.register(
+        "GET",
+        "/api/cowork/supervisor/status",
+        _get_route_supervisor_status,
+        namespace="agents",
+    )
     registry.register(
         "GET", "/api/team/office_control", _get_route_13, namespace="agents"
     )
@@ -641,6 +655,12 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register("POST", "/api/skills/toggle", _post_route_143, namespace="agents")
     registry.register(
         "POST", "/api/antigravity/run", _post_route_146, namespace="agents"
+    )
+    registry.register(
+        "POST",
+        "/api/cowork/supervisor/stop",
+        _post_route_supervisor_stop,
+        namespace="agents",
     )
     registry.register(
         "POST", "/api/skills/optimize", _post_route_176, namespace="agents"

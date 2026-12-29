@@ -66,7 +66,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
   };
   activeChatJobs.set(pendingKey, pendingJobInfo);
   syncSendButtonForActiveSession();
-  renderChatHistorySidebar();
+  if (typeof patchSidebarGeneratingState === "function") {
+    patchSidebarGeneratingState(targetSessionId, true);
+  } else {
+    renderChatHistorySidebar();
+  }
 
   const chkDeepThinkMode = document.getElementById("chk-deep-think-mode");
   const chkCouncilMode = document.getElementById("chk-chat-council-mode");
@@ -118,7 +122,14 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (!structuredGuard.ok) {
       activeChatJobs.delete(pendingKey);
       syncSendButtonForActiveSession();
-      renderChatHistorySidebar();
+      if (typeof patchSidebarGeneratingState === "function") {
+        patchSidebarGeneratingState(
+          targetSessionId,
+          typeof isSessionGenerating === "function" ? isSessionGenerating(targetSessionId) : false
+        );
+      } else {
+        renderChatHistorySidebar();
+      }
       return;
     }
     pendingJobInfo.structuredOutputActive = Boolean(activeInfParams.response_format);
@@ -307,7 +318,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
       pendingJobInfo.isPendingSubmit = false;
       pendingJobInfo.lastPhase = "Reasoning and generating in background...";
       activeChatJobs.set(taskId, pendingJobInfo);
-      renderChatHistorySidebar();
+      if (typeof patchSidebarGeneratingState === "function") {
+        patchSidebarGeneratingState(targetSessionId, true);
+      } else {
+        renderChatHistorySidebar();
+      }
       await streamChatJobUntilComplete(taskId);
       return;
     }
@@ -1436,6 +1451,25 @@ export function getAdaptiveStreamRenderIntervalMs(textLength) {
   return 50;
 }
 
+function createAdaptiveStreamRenderScheduler(options) {
+  const impl =
+    typeof HugurSseStream !== "undefined" &&
+    HugurSseStream &&
+    typeof HugurSseStream.createAdaptiveStreamRenderScheduler === "function"
+      ? HugurSseStream.createAdaptiveStreamRenderScheduler
+      : null;
+  if (!impl) {
+    throw new Error("HugurSseStream.createAdaptiveStreamRenderScheduler is unavailable");
+  }
+  return impl({
+    getIntervalMs:
+      typeof getAdaptiveStreamRenderIntervalMs === "function"
+        ? getAdaptiveStreamRenderIntervalMs
+        : undefined,
+    ...(options || {}),
+  });
+}
+
 export function renderStreamingJobPreview(jobInfo) {
   if (!jobInfo || activeSessionId !== jobInfo.targetSessionId) return;
   const botMsgEl = document.getElementById(jobInfo.botMsgId);
@@ -1770,68 +1804,10 @@ export async function streamChatJobUntilComplete(taskId) {
   const jobInfo = activeChatJobs.get(taskId);
   if (!jobInfo) return;
 
-  const nowMs = () =>
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
-
-  let rafId = null;
-  let timerId = null;
-  let lastRenderAt = 0;
-  let dirty = false;
-  let finished = false;
-
-  const cancelScheduledRender = () => {
-    if (timerId !== null) {
-      clearTimeout(timerId);
-      timerId = null;
-    }
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-    dirty = false;
-  };
-
-  const commitRender = () => {
-    rafId = null;
-    if (!dirty || finished) return;
-    dirty = false;
-    lastRenderAt = nowMs();
-    renderStreamingJobPreview(jobInfo);
-  };
-
-  const scheduleRafCommit = () => {
-    if (rafId !== null || finished) return;
-    rafId = requestAnimationFrame(commitRender);
-  };
-
-  const scheduleRender = () => {
-    if (finished) return;
-    dirty = true;
-    if (rafId !== null || timerId !== null) return;
-    const now = nowMs();
-    const intervalMs = getAdaptiveStreamRenderIntervalMs((jobInfo.streamText || "").length);
-    const elapsed = lastRenderAt > 0 ? now - lastRenderAt : intervalMs;
-    if (elapsed >= intervalMs) {
-      scheduleRafCommit();
-    } else {
-      const delay = Math.max(0, intervalMs - elapsed);
-      timerId = setTimeout(() => {
-        timerId = null;
-        scheduleRafCommit();
-      }, delay);
-    }
-  };
-
-  const flushRenderNow = () => {
-    const hadPending = dirty || timerId !== null || rafId !== null;
-    cancelScheduledRender();
-    if (hadPending) {
-      lastRenderAt = nowMs();
-      renderStreamingJobPreview(jobInfo);
-    }
-  };
+  const scheduler = createAdaptiveStreamRenderScheduler({
+    getTextLength: () => (jobInfo.streamText || "").length,
+    onRender: () => renderStreamingJobPreview(jobInfo),
+  });
 
   try {
     const offset = Number(jobInfo.streamOffset || 0);
@@ -1856,12 +1832,12 @@ export async function streamChatJobUntilComplete(taskId) {
 
       if (evName === "phase" && payload.phase) {
         jobInfo.lastPhase = payload.phase;
-        scheduleRender();
+        scheduler.schedule();
       } else if (evName === "reset") {
         if (typeof _invalidateStreamingMarkdownJob === "function") {
           _invalidateStreamingMarkdownJob(taskId);
         }
-        cancelScheduledRender();
+        scheduler.cancel();
         jobInfo.streamText = "";
         jobInfo.streamThink = "";
         const botMsgEl = document.getElementById(jobInfo.botMsgId);
@@ -1882,36 +1858,33 @@ export async function streamChatJobUntilComplete(taskId) {
           }
           if (thinkBox.parentNode) thinkBox.parentNode.removeChild(thinkBox);
         }
-        lastRenderAt = nowMs();
+        scheduler.markRendered();
         renderStreamingJobPreview(jobInfo);
       } else if (evName === "think" && payload.delta) {
         jobInfo.streamThink = (jobInfo.streamThink || "") + payload.delta;
-        scheduleRender();
+        scheduler.schedule();
       } else if (evName === "token" && payload.delta) {
         jobInfo.streamText = (jobInfo.streamText || "") + payload.delta;
-        scheduleRender();
+        scheduler.schedule();
       } else if (evName === "done") {
-        finished = true;
+        scheduler.finish();
         if (typeof _cancelStreamingMarkdownJob === "function") {
           _cancelStreamingMarkdownJob(taskId);
         }
-        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         finalizeCompletedChatJob(taskId, jobInfo, payload.result || {});
       } else if (evName === "aborted") {
-        finished = true;
+        scheduler.finish();
         if (typeof _cancelStreamingMarkdownJob === "function") {
           _cancelStreamingMarkdownJob(taskId);
         }
-        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         finalizeAbortedChatJob(jobInfo, payload);
       } else if (evName === "error") {
-        finished = true;
+        scheduler.finish();
         if (typeof _cancelStreamingMarkdownJob === "function") {
           _cancelStreamingMarkdownJob(taskId);
         }
-        cancelScheduledRender();
         if (!activeChatJobs.has(taskId)) return;
         const errText = payload.error || "Execution error in background engine";
         if (typeof finalizeFailedChatJob === "function") {
@@ -1946,23 +1919,21 @@ export async function streamChatJobUntilComplete(taskId) {
 
     await consumeSseStream(res.body, {
       signal: sig,
-      shouldContinue: () => !finished,
+      shouldContinue: () => !scheduler.isFinished(),
       onEvent: (evName, data) => {
         handleEvent(evName, data);
-        if (finished) return false;
+        if (scheduler.isFinished()) return false;
       },
     });
-    if (finished) return;
+    if (scheduler.isFinished()) return;
 
-    if (!finished && dirty) {
-      flushRenderNow();
-    }
+    scheduler.flushNow();
 
-    if (!finished && activeChatJobs.has(taskId)) {
+    if (!scheduler.isFinished() && activeChatJobs.has(taskId)) {
       await pollChatJobUntilComplete(taskId);
     }
   } catch (err) {
-    cancelScheduledRender();
+    scheduler.cancel();
     if ((err && err.name === "AbortError") || jobInfo.abortController?.signal?.aborted) {
       finalizeAbortedChatJob(jobInfo);
       return;
@@ -1971,7 +1942,7 @@ export async function streamChatJobUntilComplete(taskId) {
       await pollChatJobUntilComplete(taskId);
     }
   } finally {
-    cancelScheduledRender();
+    scheduler.cancel();
   }
 }
 
@@ -2095,6 +2066,8 @@ export function pollChatJobUntilComplete(taskId) {
                 finalizeAbortedChatJob(jobInfo, {
                   partial_text: task.partial_text,
                   partial_thinking: task.partial_thinking,
+                  continue_turn_id: task.continue_turn_id,
+                  continue_prefix: task.continue_prefix,
                 });
                 finish();
                 return;
@@ -2134,8 +2107,13 @@ export function pollChatJobUntilComplete(taskId) {
 
               if (status === "running" || status === "queued" || status === "pending") {
                 jobInfo.lastPhase = nextPhase;
-                if (task.partial_text && task.partial_text.length > (jobInfo.streamText || "").length) {
-                  jobInfo.streamText = task.partial_text;
+                if (task.partial_text) {
+                  const candidateText = jobInfo.isContinue
+                    ? ((jobInfo.continuePrefix || "") + task.partial_text)
+                    : task.partial_text;
+                  if (candidateText.length > (jobInfo.streamText || "").length) {
+                    jobInfo.streamText = candidateText;
+                  }
                 }
                 if (task.partial_thinking && task.partial_thinking.length > (jobInfo.streamThink || "").length) {
                   jobInfo.streamThink = task.partial_thinking;
@@ -2216,5 +2194,5 @@ export function pollChatJobUntilComplete(taskId) {
 }
 
 
-registerCompatGlobals({ hasPersistedBackendDagContext, dispatchChatRequest, _getStreamingMarkdownClient, _invalidateStreamingMarkdownJob, _cancelStreamingMarkdownJob, _invalidateStreamingMarkdownAll, resetStreamingContainerState, _advanceMarkdownStreamBoundary, _appendHtmlBefore, _trimCodeElementWhitespace, _appendInlineHtmlNodes, _createActiveMarkdownBlock, _updateActiveMarkdownBlock, _renderIncrementalMarkdown, _getOpenUIActionCallbacks, renderHybridContentIntoContainer, _updateStreamThinkPre, _scrollMessagesListIfSticky, getAdaptiveStreamRenderIntervalMs, renderStreamingJobPreview, finalizeCompletedChatJob, finalizeFailedChatJob, streamChatJobUntilComplete, sleepAbortable, pollChatJobUntilComplete, activeChatJobs, MAX_FALLBACK_CHAT_HISTORY_MESSAGES, _streamContainerStates, _hybridSlotStates, _streamThinkStates }, "chat/dispatcher.js");
+registerCompatGlobals({ hasPersistedBackendDagContext, dispatchChatRequest, _getStreamingMarkdownClient, _invalidateStreamingMarkdownJob, _cancelStreamingMarkdownJob, _invalidateStreamingMarkdownAll, resetStreamingContainerState, _advanceMarkdownStreamBoundary, _appendHtmlBefore, _trimCodeElementWhitespace, _appendInlineHtmlNodes, _createActiveMarkdownBlock, _updateActiveMarkdownBlock, _renderIncrementalMarkdown, _getOpenUIActionCallbacks, renderHybridContentIntoContainer, _updateStreamThinkPre, _scrollMessagesListIfSticky, getAdaptiveStreamRenderIntervalMs, renderStreamingJobPreview, finalizeCompletedChatJob, finalizeFailedChatJob, streamChatJobUntilComplete, sleepAbortable, pollChatJobUntilComplete, activeChatJobs, MAX_FALLBACK_CHAT_HISTORY_MESSAGES, _streamContainerStates, _hybridSlotStates, _streamThinkStates, createAdaptiveStreamRenderScheduler }, "chat/dispatcher.js");
 defineGlobalState("_streamingMarkdownClient", () => _streamingMarkdownClient, (__v) => { _streamingMarkdownClient = __v; });

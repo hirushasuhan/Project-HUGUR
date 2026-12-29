@@ -532,6 +532,9 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
         active_ctx = 16384
 
     try:
+        is_ephemeral = _is_ephemeral_request(body)
+        if is_ephemeral and session_id:
+            ephemeral_policy.register_ephemeral_session(session_id)
         vault = get_attachment_vault()
         meta = vault.save_attachment(
             session_id=session_id,
@@ -540,6 +543,7 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
             declared_mime="text/plain",
             context_window=active_ctx,
             source="url",
+            ephemeral=is_ephemeral,
         )
         resp_payload: dict[str, Any] = {
             "success": True,
@@ -569,9 +573,14 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
             "preview_url": meta["preview_url"],
             "preview": meta["preview"],
             "source": "url",
-            "vault_saved": True,
+            "vault_saved": bool(meta.get("vault_saved", not is_ephemeral)),
+            "ephemeral": is_ephemeral,
+            "storage": meta.get("storage", "memory" if is_ephemeral else "disk"),
         }
-        if int(meta.get("char_count") or 0) > get_rag_char_budget():
+        if (
+            not is_ephemeral
+            and int(meta.get("char_count") or 0) > get_rag_char_budget()
+        ):
             try:
                 doc_text = (
                     vault.load_document_text(meta["session_id"], meta["attachment_id"])
@@ -823,6 +832,10 @@ def _delete_route_237(self: Any, ctx: RouteContext) -> None:
     self._handle_session_branch_delete(path)
 
 
+def _post_route_session_clone(self: Any, ctx: RouteContext) -> None:
+    self._handle_session_clone(ctx.path, ctx.body)
+
+
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `chat` routes on the central RouteRegistry."""
     registry.register("GET", "/api/chat/status", _get_route_74, namespace="chat")
@@ -892,6 +905,15 @@ def register_routes(registry: RouteRegistry) -> None:
         namespace="chat",
         matcher=lambda path: (
             path.startswith("/api/sessions/") and path.endswith("/archive")
+        ),
+    )
+    registry.register(
+        "POST",
+        'path.startswith("/api/sessions/") and path.endswith("/clone")',
+        _post_route_session_clone,
+        namespace="chat",
+        matcher=lambda path: (
+            path.startswith("/api/sessions/") and path.endswith("/clone")
         ),
     )
     registry.register(

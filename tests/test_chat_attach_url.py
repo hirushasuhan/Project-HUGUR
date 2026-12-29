@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,6 +22,9 @@ if str(RESEARCH_DIR) not in sys.path:
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import AttachmentVault  # noqa: E402
+from research import ephemeral_policy  # noqa: E402
+
+APP_JS = ROOT / "desktop" / "ui" / "modules" / "chat" / "followups.js"
 
 
 class TestChatAttachUrlEndpoint(unittest.TestCase):
@@ -230,7 +234,271 @@ class TestChatAttachUrlEndpoint(unittest.TestCase):
             self.assertTrue(data.get("auto_rag"))
             self.assertEqual(data.get("rag_doc_id"), "rag-doc-url-1")
             self.assertGreaterEqual(int(data.get("chunk_count") or 0), 4)
+            self.assertTrue(data.get("vault_saved"))
+            self.assertFalse(data.get("ephemeral"))
+            self.assertEqual(data.get("storage"), "disk")
             fake_rag_store.index_document.assert_called_once()
+
+    def test_ephemeral_unregistered_session_writes_zero_disk_files(self) -> None:
+        """Negative control: ephemeral URL attach on an unregistered session must not touch disk."""
+        sid = "sess_eph_unreg_url_1"
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                vault_dir = Path(tmpdir) / "vault"
+                vault = AttachmentVault(root_dir=vault_dir)
+                sample_text = "Confidential temporary webpage snippet."
+                with (
+                    mock.patch.object(
+                        bridge_server, "is_internet_enabled", return_value=True
+                    ),
+                    mock.patch.object(
+                        bridge_server,
+                        "fetch_url_text",
+                        return_value=(True, sample_text),
+                    ),
+                    mock.patch.object(
+                        bridge_server, "get_attachment_vault", return_value=vault
+                    ),
+                    mock.patch.object(
+                        bridge_server, "get_rag_char_budget", return_value=50000
+                    ),
+                ):
+                    status, data = self._post_json(
+                        "/api/chat/attach_url",
+                        {
+                            "url": "https://example.com/private-note",
+                            "session_id": sid,
+                            "ephemeral": True,
+                        },
+                    )
+
+                self.assertEqual(status, 200, data)
+                self.assertTrue(data.get("success"))
+                self.assertFalse(data.get("vault_saved"))
+                self.assertTrue(data.get("ephemeral"))
+                self.assertEqual(data.get("storage"), "memory")
+                self.assertTrue(ephemeral_policy.is_ephemeral_active(sid))
+                disk_entries = list(vault_dir.rglob("*")) if vault_dir.exists() else []
+                self.assertEqual(
+                    disk_entries,
+                    [],
+                    f"Expected zero files written to vault dir, found: {disk_entries}",
+                )
+                mem_text = vault.load_document_text(
+                    data["session_id"], data["attachment_id"]
+                )
+                self.assertIn(sample_text, mem_text or "")
+        finally:
+            ephemeral_policy.unregister_ephemeral_session(sid)
+
+    def test_ephemeral_large_webpage_skips_auto_rag_for_unregistered_session(
+        self,
+    ) -> None:
+        """Negative control: large webpage in unregistered ephemeral session skips SQLite RAG and disk."""
+        sid = "sess_eph_unreg_large_1"
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                vault_dir = Path(tmpdir) / "vault"
+                vault = AttachmentVault(root_dir=vault_dir)
+                large_text = "Temporary large article content. " * 200
+                fake_rag_store = mock.MagicMock()
+                with (
+                    mock.patch.object(
+                        bridge_server, "is_internet_enabled", return_value=True
+                    ),
+                    mock.patch.object(
+                        bridge_server,
+                        "fetch_url_text",
+                        return_value=(True, large_text),
+                    ),
+                    mock.patch.object(
+                        bridge_server, "get_attachment_vault", return_value=vault
+                    ),
+                    mock.patch.object(
+                        bridge_server, "get_rag_char_budget", return_value=500
+                    ),
+                    mock.patch.object(
+                        bridge_server, "_local_rag_store", fake_rag_store
+                    ),
+                ):
+                    status, data = self._post_json(
+                        "/api/chat/attach_url",
+                        {
+                            "url": "https://example.com/long-article",
+                            "session_id": sid,
+                            "ephemeral": True,
+                        },
+                    )
+
+                self.assertEqual(status, 200, data)
+                self.assertTrue(data.get("success"))
+                self.assertFalse(data.get("vault_saved"))
+                self.assertTrue(data.get("ephemeral"))
+                self.assertEqual(data.get("storage"), "memory")
+                self.assertFalse(data.get("auto_rag"))
+                self.assertNotIn("rag_doc_id", data)
+                fake_rag_store.index_document.assert_not_called()
+                disk_entries = list(vault_dir.rglob("*")) if vault_dir.exists() else []
+                self.assertEqual(disk_entries, [])
+        finally:
+            ephemeral_policy.unregister_ephemeral_session(sid)
+
+    def test_ephemeral_large_webpage_skips_auto_rag_for_preregistered_session(
+        self,
+    ) -> None:
+        """Negative control: pre-registered ephemeral session stays isolated even when ephemeral flag is omitted."""
+        sid = "sess_eph_prereg_large_1"
+        ephemeral_policy.register_ephemeral_session(sid)
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                vault_dir = Path(tmpdir) / "vault"
+                vault = AttachmentVault(root_dir=vault_dir)
+                large_text = "Pre-registered temporary session webpage text. " * 200
+                fake_rag_store = mock.MagicMock()
+                with (
+                    mock.patch.object(
+                        bridge_server, "is_internet_enabled", return_value=True
+                    ),
+                    mock.patch.object(
+                        bridge_server,
+                        "fetch_url_text",
+                        return_value=(True, large_text),
+                    ),
+                    mock.patch.object(
+                        bridge_server, "get_attachment_vault", return_value=vault
+                    ),
+                    mock.patch.object(
+                        bridge_server, "get_rag_char_budget", return_value=500
+                    ),
+                    mock.patch.object(
+                        bridge_server, "_local_rag_store", fake_rag_store
+                    ),
+                ):
+                    status, data = self._post_json(
+                        "/api/chat/attach_url",
+                        {
+                            "url": "https://example.com/prereg-article",
+                            "session_id": sid,
+                        },
+                    )
+
+                self.assertEqual(status, 200, data)
+                self.assertTrue(data.get("success"))
+                self.assertFalse(data.get("vault_saved"))
+                self.assertTrue(data.get("ephemeral"))
+                self.assertEqual(data.get("storage"), "memory")
+                self.assertFalse(data.get("auto_rag"))
+                self.assertNotIn("rag_doc_id", data)
+                fake_rag_store.index_document.assert_not_called()
+                disk_entries = list(vault_dir.rglob("*")) if vault_dir.exists() else []
+                self.assertEqual(disk_entries, [])
+        finally:
+            ephemeral_policy.unregister_ephemeral_session(sid)
+
+    def test_frontend_attach_url_propagates_ephemeral_flag(self) -> None:
+        """Verify attachUrlToChat sends ephemeral=true for temporary sessions and false for normal sessions."""
+        script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const appJs = fs
+  .readFileSync(process.argv[2], 'utf8')
+  .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, '');
+const startIdx = appJs.indexOf('function normalizeContextUrl(');
+const endIdx = appJs.indexOf('function setupContextAutocomplete(');
+assert(startIdx !== -1 && endIdx > startIdx, 'Could not locate attachUrlToChat slice');
+const slice = appJs.slice(startIdx, endIdx);
+
+const fetchCalls = [];
+let tempSessions = new Set(['temp_sess_1']);
+
+const sandbox = {
+  console,
+  Date,
+  Math,
+  Set,
+  AbortController,
+  API_BASE: 'http://127.0.0.1:8765',
+  MAX_ATTACHMENTS_PER_MESSAGE: 8,
+  pendingAttachmentSeq: 0,
+  pendingAttachmentParses: [],
+  currentChatAttachments: [],
+  attachmentInspectorCollapsed: true,
+  serverContextWindow: 16384,
+  activeSessionId: 'temp_sess_1',
+  activeModel: 'llama3.2',
+  isTemporarySession: (sid) => tempSessions.has(sid),
+  formatBytes: (n) => `${n} B`,
+  formatTokenCount: (n) => String(n),
+  getActiveModelContextWindow: () => 16384,
+  renderChatAttachmentsTray: () => {},
+  syncAttachmentSendGuardState: () => {},
+  savePinnedChatAttachments: () => {},
+  showToast: () => {},
+  fetch: async (url, opts) => {
+    const parsed = JSON.parse(opts.body);
+    fetchCalls.push({ url, body: parsed });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        attachment_id: `att-${fetchCalls.length}`,
+        session_id: parsed.session_id,
+        display_name: 'example.com/page',
+        url: parsed.url,
+        type: 'txt',
+        mime_type: 'text/plain',
+        size: 120,
+        char_count: 120,
+        token_estimate: 30,
+        vault_saved: !parsed.ephemeral,
+        ephemeral: Boolean(parsed.ephemeral),
+        storage: parsed.ephemeral ? 'memory' : 'disk',
+      }),
+    };
+  },
+};
+vm.createContext(sandbox);
+vm.runInContext(slice, sandbox);
+
+(async () => {
+  const okTemp = await sandbox.attachUrlToChat('https://example.com/temp-page');
+  assert.strictEqual(okTemp, true);
+  assert.strictEqual(fetchCalls.length, 1);
+  assert.strictEqual(fetchCalls[0].url, 'http://127.0.0.1:8765/api/chat/attach_url');
+  assert.strictEqual(fetchCalls[0].body.session_id, 'temp_sess_1');
+  assert.strictEqual(fetchCalls[0].body.ephemeral, true);
+
+  sandbox.activeSessionId = 'normal_sess_1';
+  const okNormal = await sandbox.attachUrlToChat('https://example.com/normal-page');
+  assert.strictEqual(okNormal, true);
+  assert.strictEqual(fetchCalls.length, 2);
+  assert.strictEqual(fetchCalls[1].body.session_id, 'normal_sess_1');
+  assert.strictEqual(fetchCalls[1].body.ephemeral, false);
+
+  console.log(JSON.stringify({ ok: true }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+        proc = subprocess.run(
+            ["node", "-", str(APP_JS)],
+            input=script,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node VM test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertTrue(data.get("ok"))
 
 
 if __name__ == "__main__":

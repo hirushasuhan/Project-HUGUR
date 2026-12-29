@@ -764,10 +764,7 @@ def _delete_route_235(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     body = ctx.body
     target_path = (query_params.get("path", [""])[0] or "").strip()
-    if not target_path:
-        body = self._read_json_body()
-        if body is None:
-            return
+    if not target_path and isinstance(body, dict):
         target_path = str(body.get("path") or "").strip()
     status_code, payload = unlink_external_gguf_root(target_path)
     self._send_json(payload, status=status_code)
@@ -853,5 +850,5 @@ def register_routes(registry: RouteRegistry) -> None:
         "/api/models/gguf_roots",
         _delete_route_235,
         namespace="models",
-        enforce_workspace=False,
+        parse_json_body=True,
     )

@@ -187,6 +187,135 @@ export async function retryPreloadModel(modelName, triggerBtn = null) {
   }
 }
 
+const _ALLOWED_LOAD_CONFIG_OVERRIDE_KEYS = [
+  "ctx_size",
+  "n_gpu_layers",
+  "kv_cache_k",
+  "kv_cache_v",
+  "flash_attention",
+  "offload_kv_cache_to_gpu",
+  "idle_ttl_minutes",
+  "auto_evict",
+];
+
+async function applyPreloadRecoveryAction(modelName, action, triggerBtn = null) {
+  const target = String(modelName || activeModel || "").trim();
+  if (!target || !action || typeof action !== "object") return;
+
+  const actionId = String(action.id || "").trim();
+  if (actionId !== "lower_context" && actionId !== "reduce_gpu_offload") return;
+
+  const rawOverrides = action.overrides && typeof action.overrides === "object" ? action.overrides : {};
+  const overridePatch = {};
+  if (actionId === "lower_context" && Number.isInteger(rawOverrides.ctx_size) && rawOverrides.ctx_size >= 512) {
+    overridePatch.ctx_size = rawOverrides.ctx_size;
+  } else if (actionId === "reduce_gpu_offload" && Number.isInteger(rawOverrides.n_gpu_layers) && rawOverrides.n_gpu_layers >= 0) {
+    overridePatch.n_gpu_layers = rawOverrides.n_gpu_layers;
+  } else {
+    return;
+  }
+
+  const origLabel = triggerBtn ? triggerBtn.textContent : "";
+  const advEl = document.getElementById("popover-mem-advisory");
+  const siblingBtns = advEl ? Array.from(advEl.querySelectorAll("button")) : [];
+  siblingBtns.forEach((b) => {
+    b.disabled = true;
+  });
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Retrying...";
+  }
+
+  const mergedConfig = {};
+  try {
+    const getPath = `/api/models/load_config?model=${encodeURIComponent(target)}`;
+    let existingRes = null;
+    if (typeof fetchBridgeJson === "function") {
+      existingRes = await fetchBridgeJson(getPath);
+    } else {
+      const r = await fetch(`${API_BASE}${getPath}`);
+      const d = await r.json();
+      existingRes = { ok: r.ok, status: r.status, data: d };
+    }
+    const savedOverride = existingRes && existingRes.ok && existingRes.data && existingRes.data.saved_override;
+    if (savedOverride && typeof savedOverride === "object") {
+      _ALLOWED_LOAD_CONFIG_OVERRIDE_KEYS.forEach((key) => {
+        if (Object.prototype.hasOwnProperty.call(savedOverride, key) && savedOverride[key] !== undefined && savedOverride[key] !== null) {
+          mergedConfig[key] = savedOverride[key];
+        }
+      });
+    }
+  } catch (_) {
+    // Fall back to posting the selected recovery override alone if reading current overrides fails.
+  }
+  Object.assign(mergedConfig, overridePatch);
+
+  _pendingPreloadModel = target;
+  if (_latestMemoryStatus && typeof _latestMemoryStatus === "object") {
+    _latestMemoryStatus = { ..._latestMemoryStatus, preload_error: null, loading_model: target };
+  }
+  updateModelTriggerStatusBadge();
+  if (_latestMemoryStatus) {
+    renderUnifiedMemoryPane(_latestMemoryStatus);
+  }
+
+  try {
+    const postOpts = {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: target,
+        config: mergedConfig,
+        load_now: true,
+      }),
+    };
+    let resObj = null;
+    if (typeof fetchBridgeJson === "function") {
+      resObj = await fetchBridgeJson("/api/models/load_config", postOpts);
+    } else {
+      const r = await fetch(`${API_BASE}/api/models/load_config`, postOpts);
+      const d = await r.json();
+      resObj = { ok: r.ok, status: r.status, data: d };
+    }
+    const data = resObj && resObj.data;
+    if (!resObj || !resObj.ok || !data || !data.success) {
+      throw new Error((data && data.error) || `HTTP ${(resObj && resObj.status) || 500}`);
+    }
+    if (typeof refreshHardwareFitCache === "function") {
+      refreshHardwareFitCache({ force: true });
+    }
+    if (data.reloading === true) {
+      _pendingPreloadModel = target;
+      updateModelTriggerStatusBadge();
+      triggerActiveMemoryPolling(true);
+      const detail = actionId === "lower_context"
+        ? `ctx ${overridePatch.ctx_size}`
+        : `${overridePatch.n_gpu_layers} GPU layers`;
+      showToast(`Retrying ${target} with ${detail}...`, "info", "Preloading Model");
+    } else {
+      _pendingPreloadModel = null;
+      updateModelTriggerStatusBadge();
+      const reason = String(data.reload_reason || "Model reload did not start.").trim();
+      showToast(`Settings saved, but reload did not start: ${reason}`, "warning", "Reload Not Started");
+    }
+  } catch (err) {
+    _pendingPreloadModel = null;
+    updateModelTriggerStatusBadge();
+    showToast(`Failed to apply recovery settings for ${target}: ${err.message}`, "error", "Recovery Failed");
+    await refreshMemoryOptimizerPill(false);
+  } finally {
+    siblingBtns.forEach((b) => {
+      if (document.body.contains(b)) {
+        b.disabled = false;
+      }
+    });
+    if (triggerBtn && document.body.contains(triggerBtn)) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origLabel || "Retry Load";
+    }
+  }
+}
+
 export function formatFitModeInfo(fitMode) {
   const mode = String(fitMode || "").toUpperCase();
   if (mode === "GPU_FULL") return { label: "GPU Full", cssClass: "fit-gpu fit-gpu-full" };
@@ -512,8 +641,69 @@ export function renderUnifiedMemoryPane(data) {
         retryPreloadModel(errModel, retryBtn);
       });
 
+      const errCode = String(preloadErr.error_code || "").trim().toLowerCase();
+      const rawRecoveryActions = Array.isArray(preloadErr.recovery_actions)
+        ? preloadErr.recovery_actions
+        : [];
+      const recoveryActions = errCode === "oom"
+        ? rawRecoveryActions.filter(
+            (act) =>
+              act &&
+              typeof act === "object" &&
+              (act.id === "lower_context" ||
+                act.id === "reduce_gpu_offload" ||
+                act.id === "open_load_settings")
+          )
+        : [];
+
       advEl.appendChild(bodyEl);
-      advEl.appendChild(retryBtn);
+      if (recoveryActions.length > 0) {
+        advEl.className = "cmd-mem-advisory error has-recovery-actions";
+        const actionsRow = document.createElement("div");
+        actionsRow.className = "cmd-mem-advisory-actions";
+
+        recoveryActions.forEach((act) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = act.id === "lower_context"
+            ? "cmd-mem-recovery-btn is-primary"
+            : "cmd-mem-recovery-btn";
+          btn.setAttribute("data-recovery-action", String(act.id));
+          if (act.id === "lower_context") {
+            btn.id = "btn-popover-recovery-lower-ctx";
+            btn.textContent = String(act.label || "Retry with Lower Context");
+            btn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              applyPreloadRecoveryAction(errModel, act, btn);
+            });
+          } else if (act.id === "reduce_gpu_offload") {
+            btn.id = "btn-popover-recovery-fewer-layers";
+            btn.textContent = String(act.label || "Offload Fewer Layers");
+            btn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              applyPreloadRecoveryAction(errModel, act, btn);
+            });
+          } else if (act.id === "open_load_settings") {
+            btn.id = "btn-popover-recovery-load-settings";
+            btn.textContent = String(act.label || "Open Load Settings");
+            btn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              if (typeof closeCustomModelMenu === "function") {
+                closeCustomModelMenu({ restoreFocus: false });
+              }
+              if (typeof openModelLoadSettingsDrawer === "function") {
+                openModelLoadSettingsDrawer(errModel);
+              }
+            });
+          }
+          actionsRow.appendChild(btn);
+        });
+
+        actionsRow.appendChild(retryBtn);
+        advEl.appendChild(actionsRow);
+      } else {
+        advEl.appendChild(retryBtn);
+      }
     } else if (data.freed_mb && Number(data.freed_mb) > 0) {
       const actionsTxt = Array.isArray(data.actions) && data.actions.length ? ` · ${data.actions.join(" · ")}` : "";
       advEl.textContent = `Reclaimed ${data.freed_mb} MB RAM${actionsTxt}`;
@@ -1243,7 +1433,7 @@ export function setupMemoryOptimizer() {
 }
 
 
-registerCompatGlobals({ _formatMemGb, modelNamesMatch, isLocalModelName, getNormalizedLoadedModels, getResidentModelEntry, hasAnyResidentLocalModel, getResidencySignature, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, scheduleNextMemoryPoll, triggerActiveMemoryPolling, renderUnifiedMemoryUnavailable, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, ejectResidentModel, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, setupMemoryOptimizer, MEM_POLL_ACTIVE_MS }, "models/header_memory.js");
+registerCompatGlobals({ _formatMemGb, modelNamesMatch, isLocalModelName, getNormalizedLoadedModels, getResidentModelEntry, hasAnyResidentLocalModel, getResidencySignature, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, scheduleNextMemoryPoll, triggerActiveMemoryPolling, renderUnifiedMemoryUnavailable, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, ejectResidentModel, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, setupMemoryOptimizer, MEM_POLL_ACTIVE_MS, applyPreloadRecoveryAction, _ALLOWED_LOAD_CONFIG_OVERRIDE_KEYS }, "models/header_memory.js");
 defineGlobalState("_latestMemoryStatus", () => _latestMemoryStatus, (__v) => { _latestMemoryStatus = __v; });
 defineGlobalState("_latestFitMatrixList", () => _latestFitMatrixList, (__v) => { _latestFitMatrixList = __v; });
 defineGlobalState("_latestFitMatrixByModel", () => _latestFitMatrixByModel, (__v) => { _latestFitMatrixByModel = __v; });

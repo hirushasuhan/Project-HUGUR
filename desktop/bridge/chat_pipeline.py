@@ -3802,10 +3802,10 @@ class _ChatPipelineHandlerMixin:
             append_log(f"[Diagnostics] Error running PC diagnostic: {diag_exc}")
 
         # Check auto-memory intent: explicit directives ("remember that...", "don't use...") + implicit workflow preferences
-        # Guard: ephemeral/temporary chat sessions must never write to _auto_memory_mgr
+        # Guard: ephemeral/temporary chat sessions or disabled global memory must never write to _auto_memory_mgr
         is_ephemeral = _is_ephemeral_request(body)
         auto_saved_memory = None
-        if not is_ephemeral:
+        if not is_ephemeral and is_memory_enabled():
             mem_intent = detect_memory_intent(raw_prompt)
             if mem_intent:
                 m_type, m_key, m_content = mem_intent
@@ -4114,8 +4114,10 @@ class _ChatPipelineHandlerMixin:
                     exc_info=True,
                 )
 
-        # Load active persistent memory context
-        active_mem_ctx = _auto_memory_mgr.format_context_for_prompt()
+        # Load active persistent memory context (skipped when global memory toggle is off)
+        active_mem_ctx = (
+            _auto_memory_mgr.format_context_for_prompt() if is_memory_enabled() else ""
+        )
 
         # Load user writing voice profile
         voice_prof = _stylometry_analyzer.load_profile()
@@ -6137,6 +6139,7 @@ class _ChatPipelineHandlerMixin:
             compare_group_id=compare_group_id,
             ephemeral=is_ephemeral,
             continue_turn_id=continue_turn_id,
+            continue_prefix=existing_turn_text,
         )
 
         handler_self = self

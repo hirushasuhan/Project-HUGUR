@@ -205,6 +205,7 @@ class ChatJobManager:
         shared_user_turn_id: str = "",
         ephemeral: bool = False,
         continue_turn_id: str = "",
+        continue_prefix: str = "",
     ) -> dict[str, Any]:
         is_eph = bool(ephemeral) or ephemeral_policy.is_ephemeral_active(session_id)
         if is_eph and session_id:
@@ -219,6 +220,7 @@ class ChatJobManager:
                 "compare_group_id": str(compare_group_id or "").strip(),
                 "shared_user_turn_id": str(shared_user_turn_id or "").strip(),
                 "continue_turn_id": str(continue_turn_id or "").strip(),
+                "continue_prefix": str(continue_prefix or ""),
                 "ephemeral": is_eph,
                 "status": "running",
                 "phase": "Grounding and reasoning in background...",
@@ -361,6 +363,7 @@ class ChatJobManager:
     def cancel_job(self, task_id: str) -> bool:
         persist_payload: tuple[str, dict[str, Any], dict[str, Any]] | None = None
         compare_persist_payload: tuple[str, str, dict[str, Any], str] | None = None
+        continue_persist_payload: tuple[str, str, str, str, str, str] | None = None
         cancelled_payload: dict[str, Any] | None = None
         found = False
         with self.lock:
@@ -379,18 +382,28 @@ class ChatJobManager:
             job["turn_persisted"] = True
             partial_text = str(job.get("partial_text") or "")
             partial_thinking = str(job.get("partial_thinking") or "")
+            continue_turn_id = str(job.get("continue_turn_id") or "").strip()
+            continue_prefix = str(job.get("continue_prefix") or "")
+            combined_partial_text = (
+                (continue_prefix + partial_text) if continue_turn_id else partial_text
+            )
             job["status"] = "aborted"
             job["phase"] = "Stopped by user"
             job["error"] = "Task stopped by user"
             job["updated_at"] = time.time()
+            aborted_event_data: dict[str, Any] = {
+                "error": "Task stopped by user",
+                "partial_text": combined_partial_text,
+                "partial_thinking": partial_thinking,
+            }
+            if continue_turn_id:
+                aborted_event_data["continue_turn_id"] = continue_turn_id
+                aborted_event_data["continue_prefix"] = continue_prefix
+                aborted_event_data["continuation_delta"] = partial_text
             job.setdefault("events", []).append(
                 {
                     "type": "aborted",
-                    "data": {
-                        "error": "Task stopped by user",
-                        "partial_text": partial_text,
-                        "partial_thinking": partial_thinking,
-                    },
+                    "data": aborted_event_data,
                 }
             )
             is_eph = bool(job.get("ephemeral")) or ephemeral_policy.is_ephemeral_active(
@@ -405,47 +418,106 @@ class ChatJobManager:
                         "status": "aborted",
                         "prompt": job.get("prompt", ""),
                         "error": "Task stopped by user",
-                        "partial_text": partial_text,
+                        "partial_text": combined_partial_text,
                         "partial_thinking": partial_thinking,
                     }
-            if (
-                not is_eph
-                and job.get("session_id")
-                and (partial_text.strip() or partial_thinking.strip())
-            ):
-                user_rec = dict(
-                    job.get("user_record")
-                    or {
-                        "role": "user",
-                        "text": job.get("prompt", ""),
+                    if continue_turn_id:
+                        cancelled_payload["continue_turn_id"] = continue_turn_id
+                        cancelled_payload["continue_prefix"] = continue_prefix
+                        cancelled_payload["continuation_delta"] = partial_text
+            if not is_eph and job.get("session_id"):
+                if continue_turn_id:
+                    if partial_text.strip():
+                        continue_persist_payload = (
+                            str(job["session_id"]),
+                            continue_turn_id,
+                            partial_text,
+                            partial_thinking,
+                            task_id,
+                            str(job.get("model") or ""),
+                        )
+                elif partial_text.strip() or partial_thinking.strip():
+                    user_rec = dict(
+                        job.get("user_record")
+                        or {
+                            "role": "user",
+                            "text": job.get("prompt", ""),
+                            "timestamp": time.strftime("%I:%M %p"),
+                        }
+                    )
+                    assistant_rec = {
+                        "role": "assistant",
+                        "text": partial_text,
+                        "thinking": partial_thinking,
+                        "stopped": True,
+                        "aborted": True,
+                        "task_id": task_id,
+                        "userPrompt": user_rec.get("text", job.get("prompt", "")),
+                        "model": job.get("model", ""),
                         "timestamp": time.strftime("%I:%M %p"),
                     }
-                )
-                assistant_rec = {
-                    "role": "assistant",
-                    "text": partial_text,
-                    "thinking": partial_thinking,
-                    "stopped": True,
-                    "aborted": True,
-                    "task_id": task_id,
-                    "userPrompt": user_rec.get("text", job.get("prompt", "")),
-                    "model": job.get("model", ""),
-                    "timestamp": time.strftime("%I:%M %p"),
-                }
-                shared_user_turn_id = str(job.get("shared_user_turn_id") or "").strip()
-                compare_group_id = str(job.get("compare_group_id") or "").strip()
-                if shared_user_turn_id:
-                    assistant_rec["compare_group_id"] = compare_group_id
-                    compare_persist_payload = (
-                        str(job["session_id"]),
-                        shared_user_turn_id,
-                        assistant_rec,
-                        compare_group_id,
-                    )
-                else:
-                    persist_payload = (str(job["session_id"]), user_rec, assistant_rec)
+                    shared_user_turn_id = str(
+                        job.get("shared_user_turn_id") or ""
+                    ).strip()
+                    compare_group_id = str(job.get("compare_group_id") or "").strip()
+                    if shared_user_turn_id:
+                        assistant_rec["compare_group_id"] = compare_group_id
+                        compare_persist_payload = (
+                            str(job["session_id"]),
+                            shared_user_turn_id,
+                            assistant_rec,
+                            compare_group_id,
+                        )
+                    else:
+                        persist_payload = (
+                            str(job["session_id"]),
+                            user_rec,
+                            assistant_rec,
+                        )
             self.cond.notify_all()
-        if compare_persist_payload is not None:
+        if continue_persist_payload is not None:
+            (
+                c_sid,
+                c_turn_id,
+                c_delta,
+                c_thinking,
+                c_task_id,
+                c_model,
+            ) = continue_persist_payload
+            try:
+                with self.get_session_lock(c_sid):
+                    dag = self.load_or_migrate_session_dag(
+                        c_sid, persist_if_migrated=False
+                    )
+                    target_turn = dag.turns.get(c_turn_id)
+                    if (
+                        target_turn is not None
+                        and getattr(target_turn, "role", "") == "assistant"
+                    ):
+                        current_content = str(getattr(target_turn, "content", "") or "")
+                        combined_text = current_content + c_delta
+                        dag.edit_turn_in_place(c_turn_id, combined_text)
+                        turn_rec: dict[str, Any] = {
+                            "role": "assistant",
+                            "text": combined_text,
+                            "stopped": True,
+                            "aborted": True,
+                            "task_id": c_task_id,
+                            "model": c_model,
+                            "timestamp": time.strftime("%I:%M %p"),
+                        }
+                        if c_thinking.strip():
+                            turn_rec["thinking"] = c_thinking
+                        self.persist_session_mutation(
+                            c_sid,
+                            dag,
+                            turn_records={c_turn_id: turn_rec},
+                        )
+            except Exception as exc:
+                append_log(
+                    f"[SessionDisk] Error persisting cancelled continuation {c_turn_id} in {c_sid}: {exc}"
+                )
+        elif compare_persist_payload is not None:
             c_sid, c_user_turn_id, c_asst_rec, c_group_id = compare_persist_payload
             self.save_compare_sibling_turn(
                 c_sid,
@@ -1558,6 +1630,158 @@ class ChatJobManager:
             "error_count": len(errors),
         }
 
+    def clone_session(
+        self,
+        source_session_id: str,
+        *,
+        up_to_turn_id: str | None = None,
+        title: str | None = None,
+        now_iso: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Clones a full session or splits history up to `up_to_turn_id` into a new standalone session.
+
+        Returns None if the source session does not exist on disk.
+        Raises KeyError if `up_to_turn_id` is not found in the source DAG.
+        Raises ValueError on invalid session_id or turn_id.
+        """
+        clean_src = self._validate_session_id(source_session_id)
+        clean_turn_id: str | None = None
+        if up_to_turn_id is not None:
+            if not isinstance(up_to_turn_id, str):
+                raise ValueError("Field 'up_to_turn_id' must be a string.")
+            stripped_tid = up_to_turn_id.strip()
+            if stripped_tid:
+                if (
+                    ".." in stripped_tid
+                    or "/" in stripped_tid
+                    or "\\" in stripped_tid
+                    or "\x00" in stripped_tid
+                ):
+                    raise ValueError("Invalid up_to_turn_id.")
+                clean_turn_id = stripped_tid
+
+        ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with self.get_session_lock(clean_src):
+            if not self._session_exists_on_disk(clean_src):
+                return None
+
+            src_dag = self.load_or_migrate_session_dag(
+                clean_src, persist_if_migrated=False
+            )
+            cached = self._get_cached_entry_locked(clean_src)
+            src_flat = self.load_flat_session(clean_src)
+
+            if clean_turn_id is not None:
+                if clean_turn_id not in src_dag.turns:
+                    raise KeyError(f"Turn not found: {clean_turn_id}")
+                source_turns = src_dag.get_path_to_turn(clean_turn_id)
+            else:
+                source_turns = src_dag.get_active_path()
+
+            flat_by_turn: dict[str, dict[str, Any]] = {}
+            if isinstance(src_flat, dict) and isinstance(
+                src_flat.get("messages"), list
+            ):
+                for msg in src_flat["messages"]:
+                    if isinstance(msg, dict):
+                        tid_key = str(msg.get("turn_id") or "").strip()
+                        if tid_key:
+                            flat_by_turn[tid_key] = dict(msg)
+            if cached is not None and isinstance(cached.flat_records, dict):
+                for tid_key, rec in cached.flat_records.items():
+                    if isinstance(rec, dict):
+                        merged = dict(flat_by_turn.get(str(tid_key), {}))
+                        merged.update(rec)
+                        flat_by_turn[str(tid_key)] = merged
+
+            src_title = ""
+            if isinstance(src_flat, dict) and isinstance(src_flat.get("title"), str):
+                src_title = src_flat["title"].strip()
+            if (
+                not src_title
+                and cached is not None
+                and isinstance(cached.flat_meta.get("title"), str)
+            ):
+                src_title = cached.flat_meta["title"].strip()
+            if not src_title:
+                src_title = "Conversation"
+
+            src_tags = self._normalize_chat_tags(
+                src_flat.get("tags") if isinstance(src_flat, dict) else []
+            )
+
+            # Snapshot copied turn tuples before releasing the source lock
+            copied_nodes: list[tuple[str, str, dict[str, Any]]] = []
+            for node in source_turns:
+                src_meta = flat_by_turn.get(node.turn_id, {})
+                extra_rec: dict[str, Any] = {}
+                for keep_key in ("thinking", "model", "sources", "timestamp"):
+                    if src_meta.get(keep_key) is not None:
+                        extra_rec[keep_key] = src_meta[keep_key]
+                if "timestamp" not in extra_rec and getattr(node, "timestamp", None):
+                    extra_rec["timestamp"] = node.timestamp
+                copied_nodes.append((node.role, node.content, extra_rec))
+
+        suffix = " (Split)" if clean_turn_id is not None else " (Copy)"
+        if isinstance(title, str) and title.strip():
+            new_title = title.strip()[:_TITLE_MAX_LEN]
+        else:
+            max_base = max(1, _TITLE_MAX_LEN - len(suffix))
+            new_title = f"{src_title[:max_base].rstrip()}{suffix}"
+
+        target_sid = self._allocate_unique_session_id(clean_src)
+        new_dag = ConversationDAG(session_id=target_sid)
+        main_branch = new_dag.spawn_branch(
+            label=new_title[:120] or "Main", activate=True
+        )
+        turn_records: dict[str, dict[str, Any]] = {}
+        prev_tid: str | None = None
+        for role, content, extra_rec in copied_nodes:
+            turn = new_dag.append_turn(
+                main_branch.topic_id,
+                role,
+                content,
+                parent_turn_id=prev_tid,
+            )
+            if extra_rec:
+                turn_records[turn.turn_id] = extra_rec
+            prev_tid = turn.turn_id
+
+        meta_overrides: dict[str, Any] = {
+            "title": new_title,
+            "force_title": True,
+            "titleEdited": True,
+            "pinned": False,
+            "archived": False,
+            "archivedAt": None,
+            "createdAt": ts_iso,
+            "updatedAt": ts_iso,
+            "tags": src_tags,
+        }
+        self.persist_session_mutation(
+            target_sid,
+            new_dag,
+            turn_records=turn_records if turn_records else None,
+            force_compact=True,
+            meta_overrides=meta_overrides,
+            replace_existing_flat=True,
+        )
+        flat_payload = self._build_flat_session_payload(
+            target_sid,
+            new_dag,
+            turn_records=turn_records if turn_records else None,
+            meta_overrides=meta_overrides,
+            now_iso=ts_iso,
+        )
+        return {
+            "success": True,
+            "source_session_id": clean_src,
+            "up_to_turn_id": clean_turn_id,
+            "session": flat_payload,
+            "dag": new_dag.serialize_tree_response(include_turns=True),
+        }
+
     def compact_all_sessions(self) -> int:
         """Compacts all sessions with uncompacted WAL entries in `self.sessions_dir`."""
         base = self.sessions_dir.resolve()
@@ -1722,12 +1946,16 @@ class ChatJobManager:
             ):
                 return None
 
-            loaded = self.load_flat_session(clean_sid)
-            if not isinstance(loaded, dict):
-                dag = self.load_or_migrate_session_dag(clean_sid)
-                loaded = self._build_flat_session_payload(
-                    clean_sid, dag, now_iso=ts_iso
-                )
+            def _load_snapshot() -> dict[str, Any]:
+                snap = self.load_flat_session(clean_sid)
+                if not isinstance(snap, dict):
+                    dag = self.load_or_migrate_session_dag(clean_sid)
+                    snap = self._build_flat_session_payload(
+                        clean_sid, dag, now_iso=ts_iso
+                    )
+                return snap
+
+            loaded = _load_snapshot()
 
             current_archived = bool(loaded.get("archived", False))
             target_archived = (
@@ -1736,6 +1964,8 @@ class ChatJobManager:
             cancelled_jobs = 0
             if target_archived:
                 cancelled_jobs = self.cancel_session_jobs(clean_sid)
+                if cancelled_jobs > 0:
+                    loaded = _load_snapshot()
 
             updated = dict(loaded)
             updated["archived"] = target_archived

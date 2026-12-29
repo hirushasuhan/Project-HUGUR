@@ -4,10 +4,10 @@
      ========================================================================== */
   .projects-layout {
     display: grid;
-    grid-template-columns: 350px 1fr;
-    gap: 18px;
-    height: calc(100vh - 165px);
-    min-height: 500px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    height: calc(100vh - 210px);
+    min-height: 440px;
   }
   .projects-sidebar-col {
     display: flex;
@@ -15,7 +15,80 @@
     overflow-y: auto;
     gap: 14px;
   }
-  .projects-main-col { display: flex; flex-direction: column; min-width: 0; }
+  .projects-main-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+
+  /* Collapsible Project Workspaces Slide-Over Drawer */
+  .projects-workspaces-drawer-backdrop {
+    position: absolute;
+    inset: 0;
+    background: var(--backdrop-bg);
+    z-index: var(--z-drawer);
+  }
+  .projects-workspaces-drawer-backdrop.hidden { display: none; }
+  .projects-workspaces-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(390px, 100%);
+    max-width: 100%;
+    z-index: var(--z-drawer);
+    background: var(--bg-card);
+    border-left: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-lg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .projects-workspaces-drawer.collapsed { display: none; }
+  .projects-workspaces-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    flex-shrink: 0;
+  }
+  .projects-workspaces-drawer-title-group { min-width: 0; }
+  .projects-workspaces-drawer-title {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+    color: var(--text-main);
+  }
+  .projects-workspaces-drawer-subtitle {
+    margin: 2px 0 0;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+  .projects-workspaces-drawer-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    padding: 4px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface);
+    color: var(--text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: color var(--trans-fast), background var(--trans-fast), border-color var(--trans-fast);
+  }
+  .projects-workspaces-drawer-close:hover {
+    color: var(--text-main);
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+  .projects-workspaces-drawer-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 16px;
+    overflow-y: auto;
+  }
   .projects-list { display: flex; flex-direction: column; gap: 8px; max-height: 380px; overflow-y: auto; }
   .project-card {
     background: var(--bg-surface);
@@ -53,6 +126,56 @@
     padding: 10px 14px;
     background: var(--bg-surface);
     border-bottom: 1px solid var(--border-subtle);
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .editor-header-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
+    gap: 10px;
+  }
+  .editor-header-divider {
+    width: 1px;
+    height: 16px;
+    background: var(--border-subtle);
+    flex-shrink: 0;
+  }
+  .editor-header-toggles {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .editor-toggle-btn {
+    min-height: var(--target-min-size);
+    background: var(--bg-input);
+    border-color: var(--border-subtle);
+    color: var(--text-secondary);
+  }
+  .editor-toggle-btn:hover {
+    color: var(--text-main);
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
+  .editor-toggle-btn.active {
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
+    color: var(--text-main);
+    font-weight: 600;
+  }
+  [data-theme="light"] .editor-toggle-btn.active {
+    background: var(--bg-active);
+    border-color: var(--border-strong);
+    color: var(--text-main);
+  }
+  .editor-workspace-toggle-label {
+    max-width: 165px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .active-file-info { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 8px; }
   .editor-actions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 8px; }
@@ -71,7 +194,9 @@
     line-height: 1.2;
     flex-shrink: 0;
   }
-  .editor-split-body { flex: 1; display: grid; grid-template-columns: 230px 1fr; min-height: 0; background: var(--bg-base); }
+  .editor-split-body { flex: 1; display: grid; grid-template-columns: clamp(180px, 18vw, 230px) minmax(0, 1fr); min-height: 0; background: var(--bg-base); }
+  .editor-split-body.file-tree-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .editor-split-body.file-tree-collapsed .file-tree-pane { display: none; }
   .file-tree-pane {
     border-right: 1px solid var(--border-subtle);
     overflow-y: auto;
@@ -80,6 +205,7 @@
     flex-direction: column;
     gap: 2px;
     background: var(--bg-sidebar);
+    min-width: 0;
   }
   .file-tree-empty { padding: 16px 12px; font-size: var(--text-xs); text-align: center; color: var(--text-dim); }
   .file-item, .file-tree-item {
@@ -120,7 +246,7 @@
     margin-left: auto;
   }
   .file-item svg { width: 13px; height: 13px; stroke: currentColor; flex-shrink: 0; }
-  .code-editor-pane { display: flex; flex-direction: column; min-height: 0; background: var(--bg-base); }
+  .code-editor-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg-base); }
   .editor-load-error-banner {
     display: flex;
     align-items: center;

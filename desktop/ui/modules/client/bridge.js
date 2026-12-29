@@ -652,6 +652,9 @@ if (messagesList) {
       }
       const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
       isMessagesListSticky = distFromBottom < 220;
+      if (messagesList.scrollTop < 300 && typeof _maybePrependHistoryOnScroll === "function") {
+        _maybePrependHistoryOnScroll();
+      }
     },
     { passive: true }
   );
@@ -712,6 +715,13 @@ export const btnBrowseProjFolder = document.getElementById("btn-browse-proj-fold
 export const btnEmptyBrowseFolder = document.getElementById("btn-empty-browse-folder");
 export const projectsListContainer = document.getElementById("projects-list-container");
 export const savedProjectsCount = document.getElementById("saved-projects-count");
+const projectsWorkspacesDrawer = document.getElementById("projects-workspaces-drawer");
+const projectsWorkspacesDrawerBackdrop = document.getElementById("projects-workspaces-drawer-backdrop");
+const btnToggleProjectsWorkspacesDrawer = document.getElementById("btn-toggle-projects-workspaces-drawer");
+const btnToggleProjectsWorkspacesLabel = document.getElementById("btn-toggle-projects-workspaces-label");
+const btnCloseProjectsWorkspacesDrawer = document.getElementById("btn-close-projects-workspaces-drawer");
+const btnToggleFileTree = document.getElementById("btn-toggle-file-tree");
+const editorSplitBody = document.getElementById("editor-split-body");
 export const currentOpenFilename = document.getElementById("current-open-filename");
 export const editorDirtyBadge = document.getElementById("editor-dirty-badge");
 export const editorStatusLive = document.getElementById("editor-status-live");
@@ -861,10 +871,14 @@ export const AriaTabController = (() => {
         const currentIndex = tabs.indexOf(document.activeElement);
         if (currentIndex === -1) return;
 
+        const isVertical =
+          options.orientation === "vertical" ||
+          container.getAttribute("aria-orientation") === "vertical";
+
         let nextIndex = null;
-        if (e.key === "ArrowRight") {
+        if (e.key === "ArrowRight" || (isVertical && e.key === "ArrowDown")) {
           nextIndex = (currentIndex + 1) % tabs.length;
-        } else if (e.key === "ArrowLeft") {
+        } else if (e.key === "ArrowLeft" || (isVertical && e.key === "ArrowUp")) {
           nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
         } else if (e.key === "Home") {
           nextIndex = 0;
@@ -1306,7 +1320,7 @@ export function hydrateDeferredStartupCatalogs() {
 }
 
 
-registerCompatGlobals({ fetchBridgeJson, runBridgeAction, formatPerformativeLabel, formatPanelErrorMessage, renderPanelErrorState, createBoundedPoller, _scrollMessagesListToBottom, reportStartupProgress, waitForBridgeReady, _escapeCssIdent, _hasProgrammaticLabel, _isLabelableFormControl, _collectMatchingElements, enhanceControlAccessibility, initAccessibilityEnhancer, hydrateDeferredStartupCatalogs, BridgeConnectionStore, FIPA_PERFORMATIVE_LABELS, COMPARE_MIN_MODELS, COMPARE_MAX_MODELS, projectEditorState, SVG_ICONS, navItems, tabViews, serverStatusDot, serverStatusText, headerModelSelect, headerProjectSelect, btnHeaderBrowseFolder, toggleInternet, toggleFactcheck, messagesList, chatForm, chatInput, btnSend, chatProjectBanner, chatProjectName, chatProjectPath, btnClearChatProj, btnAttachFile, chatFileInput, chatAttachmentsTray, chatDropOverlay, chatHistorySidebar, btnNewChat, chatHistorySearchInput, btnClearChatSearch, chatTagFilterBar, chatHistoryList, btnExportAllHistory, btnClearAllHistory, btnToggleChatHistory, chatSessionIndicator, currentChatTitle, btnChatHeaderTags, chatHeaderTagsLabel, btnExportCurrentChat, chatHeaderExportMenu, CHAT_TAG_MAX_LEN, CHAT_TAGS_MAX_PER_SESSION, CHAT_TAG_UNTAGGED_FILTER, activeChatTagFilters, createProjectForm, projNameInput, projPathInput, btnBrowseProjFolder, btnEmptyBrowseFolder, projectsListContainer, savedProjectsCount, currentOpenFilename, editorDirtyBadge, editorStatusLive, btnRefreshFiles, btnNewFile, btnSaveFile, btnSaveFileLabel, fileTreeContainer, editorLoadErrorBanner, editorLoadErrorText, btnRetryOpenFile, codeEditorTextarea, teamRosterCards, teamSprintForm, teamTaskInput, btnRunTeam, teamTargetProjNote, teamActivityFeed, teamDeliverableView, delivTabBtns, btnCopyDeliverable, AriaTabController, skillsCatalogGrid, installedModelsList, recommendedModelsGrid, btnRefreshModels, pullModelNameInput, btnPullModel, pullProgressContainer, pullProgressBar, pullStatusText, pullPercentText, cloudForm, cfgModelName, cfgProviderUrl, cfgApiKey, btnToggleKeyVis, antigravityLog, toggleAgTeamMode, toastContainer, btnResetSettings, settingFontFamily, settingFontSize, slashCommandsPopup, slashCommandsList, mentionAgentsPopup, mentionAgentsList, mentionDivisionPills, mentionPopupTitle, contextMentionsPopup, contextMentionsList, contextPopupTitle, chatAutocompleteStatus, mcpStudioSplit, mcpJsonEditor, mcpJsonStatusBadge, mcpJsonErrorBar, mcpSecretWarningBanner, mcpSecretWarningText, btnMcpMoveToVault, btnMcpImportFile, mcpJsonFileInput, btnMcpFormatJson, btnMcpVaultSecret, btnMcpProbeChanges, btnMcpValidateApply, mcpInspectorSummary, mcpInspectorServerStrip, mcpInspectorServerBar, mcpInspectorServerBadges, btnMcpInspectorConnect, mcpProbeStatusBanner, mcpProbeStatusContent, btnMcpDismissProbe, mcpToolFilterInput, mcpInspectorToolsList, mcpServersCount, formAddPlugin, pluginNameInput, pluginCatInput, pluginDescInput, preflightModal, btnClosePreflight, btnDismissPreflight, preflightStatusItems, preflightActionBox, preflightActionText, preflightActionButtons, CONTROL_ACCESSIBLE_LABELS }, "api/bridge.js");
+registerCompatGlobals({ fetchBridgeJson, runBridgeAction, formatPerformativeLabel, formatPanelErrorMessage, renderPanelErrorState, createBoundedPoller, _scrollMessagesListToBottom, reportStartupProgress, waitForBridgeReady, _escapeCssIdent, _hasProgrammaticLabel, _isLabelableFormControl, _collectMatchingElements, enhanceControlAccessibility, initAccessibilityEnhancer, hydrateDeferredStartupCatalogs, BridgeConnectionStore, FIPA_PERFORMATIVE_LABELS, COMPARE_MIN_MODELS, COMPARE_MAX_MODELS, projectEditorState, SVG_ICONS, navItems, tabViews, serverStatusDot, serverStatusText, headerModelSelect, headerProjectSelect, btnHeaderBrowseFolder, toggleInternet, toggleFactcheck, messagesList, chatForm, chatInput, btnSend, chatProjectBanner, chatProjectName, chatProjectPath, btnClearChatProj, btnAttachFile, chatFileInput, chatAttachmentsTray, chatDropOverlay, chatHistorySidebar, btnNewChat, chatHistorySearchInput, btnClearChatSearch, chatTagFilterBar, chatHistoryList, btnExportAllHistory, btnClearAllHistory, btnToggleChatHistory, chatSessionIndicator, currentChatTitle, btnChatHeaderTags, chatHeaderTagsLabel, btnExportCurrentChat, chatHeaderExportMenu, CHAT_TAG_MAX_LEN, CHAT_TAGS_MAX_PER_SESSION, CHAT_TAG_UNTAGGED_FILTER, activeChatTagFilters, createProjectForm, projNameInput, projPathInput, btnBrowseProjFolder, btnEmptyBrowseFolder, projectsListContainer, savedProjectsCount, currentOpenFilename, editorDirtyBadge, editorStatusLive, btnRefreshFiles, btnNewFile, btnSaveFile, btnSaveFileLabel, fileTreeContainer, editorLoadErrorBanner, editorLoadErrorText, btnRetryOpenFile, codeEditorTextarea, teamRosterCards, teamSprintForm, teamTaskInput, btnRunTeam, teamTargetProjNote, teamActivityFeed, teamDeliverableView, delivTabBtns, btnCopyDeliverable, AriaTabController, skillsCatalogGrid, installedModelsList, recommendedModelsGrid, btnRefreshModels, pullModelNameInput, btnPullModel, pullProgressContainer, pullProgressBar, pullStatusText, pullPercentText, cloudForm, cfgModelName, cfgProviderUrl, cfgApiKey, btnToggleKeyVis, antigravityLog, toggleAgTeamMode, toastContainer, btnResetSettings, settingFontFamily, settingFontSize, slashCommandsPopup, slashCommandsList, mentionAgentsPopup, mentionAgentsList, mentionDivisionPills, mentionPopupTitle, contextMentionsPopup, contextMentionsList, contextPopupTitle, chatAutocompleteStatus, mcpStudioSplit, mcpJsonEditor, mcpJsonStatusBadge, mcpJsonErrorBar, mcpSecretWarningBanner, mcpSecretWarningText, btnMcpMoveToVault, btnMcpImportFile, mcpJsonFileInput, btnMcpFormatJson, btnMcpVaultSecret, btnMcpProbeChanges, btnMcpValidateApply, mcpInspectorSummary, mcpInspectorServerStrip, mcpInspectorServerBar, mcpInspectorServerBadges, btnMcpInspectorConnect, mcpProbeStatusBanner, mcpProbeStatusContent, btnMcpDismissProbe, mcpToolFilterInput, mcpInspectorToolsList, mcpServersCount, formAddPlugin, pluginNameInput, pluginCatInput, pluginDescInput, preflightModal, btnClosePreflight, btnDismissPreflight, preflightStatusItems, preflightActionBox, preflightActionText, preflightActionButtons, CONTROL_ACCESSIBLE_LABELS, projectsWorkspacesDrawer, projectsWorkspacesDrawerBackdrop, btnToggleProjectsWorkspacesDrawer, btnToggleProjectsWorkspacesLabel, btnCloseProjectsWorkspacesDrawer, btnToggleFileTree, editorSplitBody }, "api/bridge.js");
 defineGlobalState("currentTab", () => currentTab, (__v) => { currentTab = __v; });
 defineGlobalState("activeModel", () => activeModel, (__v) => { activeModel = __v; });
 defineGlobalState("compareMode", () => compareMode, (__v) => { compareMode = __v; });

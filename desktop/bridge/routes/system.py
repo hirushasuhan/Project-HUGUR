@@ -235,6 +235,21 @@ def _post_route_144(self: Any, ctx: RouteContext) -> None:
             self._send_json(
                 {"success": True, "factcheck_enabled": is_factcheck_enabled()}
             )
+    elif feature == "memory":
+        prev_memory = is_memory_enabled()
+        set_memory_enabled(val)
+        if not _save_desktop_config({"memory_enabled": is_memory_enabled()}):
+            set_memory_enabled(prev_memory)
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Failed to persist memory preference.",
+                    "memory_enabled": is_memory_enabled(),
+                },
+                status=500,
+            )
+        else:
+            self._send_json({"success": True, "memory_enabled": is_memory_enabled()})
     else:
         self._send_json(
             {"success": False, "error": f"Unknown feature: {feature}"},

@@ -429,7 +429,254 @@ export function renderConfiguredCloudModels(customModels, activeModel, cloudProv
   });
 }
 
-// 8. Continuous Supervisor (Antigravity) invoked from Unified Run Composer
+// 8. Continuous Supervisor (Antigravity) & Active Runs Monitor
+const _soloTaskDispatchErrors = new Map();
+let _supervisorRuns = [];
+const _supervisorLogsExpanded = new Map();
+
+function _isSupervisorActiveStatus(status) {
+  const upper = String(status || "").toUpperCase();
+  return upper === "RUNNING" || upper === "STOPPING";
+}
+
+function _isSoloTaskActiveStatus(status) {
+  const upper = String(status || "").toUpperCase();
+  return upper === "RUNNING" || upper === "PAUSED" || upper === "STALLED_RECOVERING" || upper === "PENDING";
+}
+
+function updateActiveRunsSummary() {
+  const countEl = document.getElementById("cowork-active-runs-count");
+  const emptyEl = document.getElementById("cowork-active-runs-empty");
+  const tasksTable = document.getElementById("cowork-tasks-table");
+  const supContainer = document.getElementById("cowork-supervisor-runs");
+
+  let activeSolo = 0;
+  _coworkTasksById.forEach((t) => {
+    if (t && _isSoloTaskActiveStatus(t.status)) activeSolo += 1;
+  });
+  let activeSup = 0;
+  _supervisorRuns.forEach((r) => {
+    if (r && _isSupervisorActiveStatus(r.status)) activeSup += 1;
+  });
+  const totalActive = activeSolo + activeSup;
+
+  if (countEl) {
+    countEl.textContent = `${totalActive} Active`;
+  }
+  const hasAnyRows = Boolean(
+    (tasksTable && tasksTable.children.length > 0) ||
+    (supContainer && supContainer.children.length > 0)
+  );
+  if (emptyEl) {
+    emptyEl.classList.toggle("hidden", hasAnyRows);
+  }
+}
+
+async function triggerSoloTaskAutoRun(taskId, title = "") {
+  const tid = String(taskId || "").trim();
+  if (!tid) return false;
+  try {
+    const res = await fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: tid, mode: "solo" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      const errMsg = data.error || data.message || `HTTP ${res.status} starting auto-execution`;
+      _soloTaskDispatchErrors.set(tid, errMsg);
+      showToast(
+        `Solo task #${tid} auto-execution failed: ${errMsg}`,
+        "error",
+        "Auto-Execution Failed"
+      );
+      await loadCoworkTasks();
+      return false;
+    }
+    _soloTaskDispatchErrors.delete(tid);
+    ensureOfficePolling("", tid);
+    if (!_sseConnected) {
+      _coworkFallbackPoller.start(false);
+    }
+    await loadCoworkTasks();
+    return true;
+  } catch (err) {
+    const errMsg = err?.message || String(err || "Network error");
+    _soloTaskDispatchErrors.set(tid, errMsg);
+    showToast(
+      `Solo task #${tid} auto-execution failed: ${errMsg}`,
+      "error",
+      "Auto-Execution Failed"
+    );
+    await loadCoworkTasks();
+    return false;
+  }
+}
+
+function renderSupervisorRuns() {
+  const container = document.getElementById("cowork-supervisor-runs");
+  if (!container) return;
+
+  if (!Array.isArray(_supervisorRuns) || _supervisorRuns.length === 0) {
+    container.innerHTML = "";
+    updateActiveRunsSummary();
+    return;
+  }
+
+  container.innerHTML = _supervisorRuns.map((run) => {
+    const rid = String(run.run_id || "");
+    const statusUpper = String(run.status || "RUNNING").toUpperCase();
+    const statusClass = statusUpper === "RUNNING"
+      ? "status-running"
+      : (statusUpper === "STOPPING"
+        ? "status-stopping"
+        : (statusUpper === "COMPLETED"
+          ? "status-completed"
+          : (statusUpper === "FAILED" ? "status-stalled" : "status-stopped")));
+    const isRunning = statusUpper === "RUNNING";
+    const isStopping = statusUpper === "STOPPING";
+    const canStop = isRunning || isStopping;
+    const expanded = _supervisorLogsExpanded.has(rid)
+      ? Boolean(_supervisorLogsExpanded.get(rid))
+      : canStop;
+    const currentTurn = Number(run.current_turn || 1);
+    const maxTurns = Number(run.max_turns || 6);
+    const logs = Array.isArray(run.logs) ? run.logs : [];
+    const logsHtml = logs.length > 0
+      ? logs.map((entry) => {
+          const ts = escapeHtml(entry?.ts || "");
+          const txt = escapeHtml(entry?.text || "");
+          const lvl = String(entry?.level || "info");
+          const lvlClass = lvl === "error" ? " is-error" : (lvl === "warn" ? " is-warn" : "");
+          return `<div class="supervisor-log-line${lvlClass}"><span class="supervisor-log-ts">[${ts}]</span>${txt}</div>`;
+        }).join("")
+      : `<div class="supervisor-log-line">Waiting for supervisor telemetry...</div>`;
+
+    return `
+      <div class="supervisor-run-row" data-run-id="${escapeHtml(rid)}">
+        <div class="supervisor-run-header">
+          <div class="cowork-task-title-line">
+            <span class="cowork-run-mode-tag">Supervisor</span>
+            <span class="cowork-task-status-badge ${statusClass}">${escapeHtml(statusUpper)}</span>
+            <strong>${escapeHtml(run.task || "Continuous Supervisor")}</strong>
+            <span class="supervisor-run-meta">${escapeHtml(rid)} &middot; Turn ${escapeHtml(String(currentTurn))} of ${escapeHtml(String(maxTurns))}</span>
+          </div>
+          <div class="cowork-task-actions">
+            <button type="button" class="btn btn-secondary btn-xs btn-toggle-supervisor-logs" data-run-id="${escapeHtml(rid)}" aria-expanded="${expanded ? "true" : "false"}">Logs</button>
+            ${canStop ? `
+              <button type="button" class="btn btn-secondary btn-xs btn-stop-supervisor" data-run-id="${escapeHtml(rid)}" ${isStopping ? "disabled" : ""}>${isStopping ? "Stopping..." : "Stop Supervisor"}</button>
+            ` : ""}
+          </div>
+        </div>
+        <div class="supervisor-telemetry-console${expanded ? "" : " hidden"}" data-run-log-id="${escapeHtml(rid)}" role="log" aria-live="polite">
+          ${logsHtml}
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  container.querySelectorAll(".btn-toggle-supervisor-logs").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rid = btn.getAttribute("data-run-id") || "";
+      const logBox = container.querySelector(`[data-run-log-id="${CSS.escape(rid)}"]`);
+      const nextExpanded = logBox ? logBox.classList.contains("hidden") : true;
+      _supervisorLogsExpanded.set(rid, nextExpanded);
+      if (logBox) {
+        logBox.classList.toggle("hidden", !nextExpanded);
+        if (nextExpanded) {
+          logBox.scrollTop = logBox.scrollHeight;
+        }
+      }
+      btn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+    });
+  });
+
+  container.querySelectorAll(".btn-stop-supervisor").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const rid = btn.getAttribute("data-run-id") || "";
+      if (!rid) return;
+      await stopSupervisorRun(rid, btn);
+    });
+  });
+
+  container.querySelectorAll(".supervisor-telemetry-console:not(.hidden)").forEach((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+
+  updateActiveRunsSummary();
+}
+
+async function loadSupervisorRuns({ fromPoller = false } = {}) {
+  const container = document.getElementById("cowork-supervisor-runs");
+  if (!container) {
+    if (fromPoller) _supervisorPoller.stop();
+    return;
+  }
+  const res = await fetchBridgeJson("/api/cowork/supervisor/status");
+  if (!res.ok || !res.data || res.data.success === false) {
+    if (fromPoller && !_supervisorRuns.some((r) => _isSupervisorActiveStatus(r.status))) {
+      _supervisorPoller.stop();
+    }
+    return;
+  }
+  const runs = Array.isArray(res.data.runs) ? res.data.runs : [];
+  _supervisorRuns = runs;
+  renderSupervisorRuns();
+
+  const hasActive = _supervisorRuns.some((r) => _isSupervisorActiveStatus(r.status));
+  if (hasActive) {
+    if (!_supervisorPoller.isRunning()) {
+      _supervisorPoller.start(false);
+    }
+  } else {
+    _supervisorPoller.stop();
+  }
+}
+
+async function stopSupervisorRun(runId, triggerBtn = null) {
+  const rid = String(runId || "").trim();
+  if (!rid) return;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Stopping...";
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/cowork/supervisor/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run_id: rid }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      showToast(data.error || "Could not stop supervisor run.", "error", "Stop Failed");
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = "Stop Supervisor";
+      }
+      return;
+    }
+    if (data.run) {
+      const idx = _supervisorRuns.findIndex((r) => r.run_id === rid);
+      if (idx >= 0) {
+        _supervisorRuns[idx] = data.run;
+      } else {
+        _supervisorRuns.unshift(data.run);
+      }
+      renderSupervisorRuns();
+    }
+    showToast(`Stop requested for supervisor ${rid}.`, "info", "Stopping Supervisor");
+    if (!_supervisorPoller.isRunning()) {
+      _supervisorPoller.start(false);
+    }
+  } catch (err) {
+    showToast(`Failed to stop supervisor: ${err?.message || err}`, "error", "Stop Failed");
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = "Stop Supervisor";
+    }
+  }
+}
+
 export async function runContinuousSupervisor({ task, project_path = "", use_team = true }) {
   if (!task) return;
   const targetPath = project_path || activeProjectPath || "";
@@ -445,11 +692,6 @@ export async function runContinuousSupervisor({ task, project_path = "", use_tea
   });
   if (!ok) return;
 
-  if (antigravityLog) antigravityLog.classList.remove("hidden");
-  appendLog(`[START] Running continuous supervisor: "${task}"`);
-  if (use_team) {
-    appendLog(`[AI TEAM] Delegating execution steps to PM, Architect, Specialist & QA...`);
-  }
   if (btnRunTeam) btnRunTeam.disabled = true;
   try {
     const res = await fetch(`${API_BASE}/api/antigravity/run`, {
@@ -457,23 +699,36 @@ export async function runContinuousSupervisor({ task, project_path = "", use_tea
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         task,
-        project_path: project_path || activeProjectPath || "",
+        project_path: targetPath,
         use_team,
         confirm: true,
       }),
     });
-    const data = await res.json();
-    if (data.success) {
-      appendLog(`[STEERING] ${data.message || data.summary || "Continuous supervisor loop started."}`);
-      appendLog(`[STATUS] Continuous supervisor loop iterating across SDLC milestones...`);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      const runObj = data.run || {
+        run_id: data.run_id || "run-active",
+        task,
+        project_dir: targetPath,
+        use_team,
+        status: data.status || "RUNNING",
+        current_turn: 1,
+        max_turns: 6,
+        logs: [],
+      };
+      _supervisorLogsExpanded.set(runObj.run_id, true);
+      _supervisorRuns = [
+        runObj,
+        ..._supervisorRuns.filter((r) => r.run_id !== runObj.run_id),
+      ];
+      renderSupervisorRuns();
+      _supervisorPoller.start(false);
       showToast(data.message || "Continuous supervisor started.", "success", "Supervisor Active");
     } else {
-      appendLog(`[ERROR] ${data.error}`);
-      showToast(data.error || "Continuous supervisor failed", "error");
+      showToast(data.error || "Continuous supervisor failed", "error", "Supervisor Error");
     }
   } catch (err) {
-    appendLog(`[CONNECTION ERROR] ${err.message}`);
-    showToast(`Supervisor connection error: ${err.message}`, "error");
+    showToast(`Supervisor connection error: ${err.message}`, "error", "Supervisor Error");
   } finally {
     if (btnRunTeam) btnRunTeam.disabled = false;
   }
@@ -493,6 +748,9 @@ export function appendLog(line) {
 export function setupHumanizerTool() {
   document.getElementById("btn-tools-back-humanizer")?.addEventListener("click", () => {
     switchTab("settings");
+    if (typeof switchSettingsCategoryTab === "function") {
+      switchSettingsCategoryTab("integrations");
+    }
   });
   const inputEl = document.getElementById("humanizer-input-text");
   const outputEl = document.getElementById("humanizer-output-text");
@@ -2580,7 +2838,7 @@ export function resetInlineSetupDownloadUI(errorMsg = "") {
 }
 
 
-registerCompatGlobals({ loadCloudModels, renderCloudProvidersHub, renderConfiguredCloudModels, runContinuousSupervisor, appendLog, setupHumanizerTool, updateGithubTokenStorageCopy, applyPlatformOsCopy, loadSystemCapabilities, applySystemCapabilitiesToUI, renderInlineFitMatrix, applyDoctorHardwareTelemetry, loadDoctorTelemetry, isZeroKeyOnlineConsented, findZeroKeyPresetForModel, getOllamaOsGuidance, activateZeroKeyPreset, ensureZeroKeyFallbackOnStartup, renderZeroKeyProviderPopover, openZeroKeyProviderPopover, closeZeroKeyProviderPopover, formatInlineHardwareSummary, resolveZeroKeySetupPreset, activateZeroKeyCloudSetup, updateZeroKeySetupBanner, setupZeroKeySetupBanner, fetchSystemPreflight, stopPreflightPolling, dismissPreflightModal, startPreflightPolling, buildStarterCardsHtml, dismissInlineSetupCard, syncInlineSetupDownloadUI, resetInlineSetupDownloadUI, WEATHER_SVGS, ZERO_KEY_BANNER_DISMISSED_KEY, ZERO_KEY_CLOUD_PRESETS, STARTER_PROMPTS }, "projects/workspace_providers.js");
+registerCompatGlobals({ loadCloudModels, renderCloudProvidersHub, renderConfiguredCloudModels, runContinuousSupervisor, appendLog, setupHumanizerTool, updateGithubTokenStorageCopy, applyPlatformOsCopy, loadSystemCapabilities, applySystemCapabilitiesToUI, renderInlineFitMatrix, applyDoctorHardwareTelemetry, loadDoctorTelemetry, isZeroKeyOnlineConsented, findZeroKeyPresetForModel, getOllamaOsGuidance, activateZeroKeyPreset, ensureZeroKeyFallbackOnStartup, renderZeroKeyProviderPopover, openZeroKeyProviderPopover, closeZeroKeyProviderPopover, formatInlineHardwareSummary, resolveZeroKeySetupPreset, activateZeroKeyCloudSetup, updateZeroKeySetupBanner, setupZeroKeySetupBanner, fetchSystemPreflight, stopPreflightPolling, dismissPreflightModal, startPreflightPolling, buildStarterCardsHtml, dismissInlineSetupCard, syncInlineSetupDownloadUI, resetInlineSetupDownloadUI, WEATHER_SVGS, ZERO_KEY_BANNER_DISMISSED_KEY, ZERO_KEY_CLOUD_PRESETS, STARTER_PROMPTS, _isSupervisorActiveStatus, _isSoloTaskActiveStatus, updateActiveRunsSummary, triggerSoloTaskAutoRun, renderSupervisorRuns, loadSupervisorRuns, stopSupervisorRun, _soloTaskDispatchErrors, _supervisorLogsExpanded }, "projects/workspace_providers.js");
 defineGlobalState("_detectedPlatformOs", () => _detectedPlatformOs, (__v) => { _detectedPlatformOs = __v; });
 defineGlobalState("preflightPollTimer", () => preflightPollTimer, (__v) => { preflightPollTimer = __v; });
 defineGlobalState("preflightDismissed", () => preflightDismissed, (__v) => { preflightDismissed = __v; });
@@ -2590,3 +2848,4 @@ defineGlobalState("pendingZeroKeyPreset", () => pendingZeroKeyPreset, (__v) => {
 defineGlobalState("openOnlineConsentModalFn", () => openOnlineConsentModalFn, (__v) => { openOnlineConsentModalFn = __v; });
 defineGlobalState("zeroKeyProviderMenuController", () => zeroKeyProviderMenuController, (__v) => { zeroKeyProviderMenuController = __v; });
 defineGlobalState("preflightRequestInFlight", () => preflightRequestInFlight, (__v) => { preflightRequestInFlight = __v; });
+defineGlobalState("_supervisorRuns", () => _supervisorRuns, (__v) => { _supervisorRuns = __v; });

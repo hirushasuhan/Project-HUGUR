@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 from collections.abc import Callable
 from http.server import (
@@ -375,6 +376,35 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             ok_dir, dir_err, resolved_dir = _hub_download_mgr.validate_target_dir(
                 stripped
             )
+            if (
+                not ok_dir or resolved_dir is None
+            ) and policy.allow_canonical_root_alias:
+                # Allow non-canonical parent aliases (e.g., Windows 8.3 short paths or
+                # parent symlink aliases) ONLY when the leaf itself is not a symlink and
+                # resolves exactly to an already-registered watch folder root.
+                cand_raw = Path(os.path.expanduser(stripped))
+                if cand_raw.is_absolute() and not (
+                    os.path.lexists(str(cand_raw))
+                    and ingest._is_symlink_or_reparse(str(cand_raw))
+                ):
+                    try:
+                        cand_res = cand_raw.resolve()
+                        for wf in _gguf_indexer.list_watch_folders():
+                            wf_path = str(wf.get("path") or "").strip()
+                            if not wf_path:
+                                continue
+                            try:
+                                if Path(wf_path).resolve() == cand_res:
+                                    ok_dir, dir_err, resolved_dir = True, "", cand_res
+                                    break
+                            except OSError:
+                                continue
+                    except OSError:
+                        _log.debug(
+                            "model_root alias resolution failed for %r",
+                            stripped,
+                            exc_info=True,
+                        )
             if not ok_dir or resolved_dir is None:
                 resolved, ws_status, ws_err = (
                     None,
@@ -419,17 +449,13 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         all_param_names = tuple(
             dict.fromkeys((*policy.param_names, *policy.required_param_names))
         )
+        present_params: set[str] = set()
 
         if query_params is not None:
             for param_name in all_param_names:
                 is_required = param_name in required_params
                 values = query_params.get(param_name)
                 if not values:
-                    if is_required:
-                        self._send_workspace_policy_error(
-                            400, "Path cannot be empty.", policy
-                        )
-                        return False
                     continue
                 normalized_vals: list[str] = []
                 for item in values:
@@ -438,6 +464,10 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                     )
                     if not ok:
                         return False
+                    if canonical is not None or (
+                        isinstance(item, str) and item.strip()
+                    ):
+                        present_params.add(param_name)
                     normalized_vals.append(canonical if canonical is not None else item)
                 query_params[param_name] = normalized_vals
 
@@ -445,19 +475,20 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             for param_name in all_param_names:
                 is_required = param_name in required_params
                 if param_name not in body:
-                    if is_required:
-                        self._send_workspace_policy_error(
-                            400, "Path cannot be empty.", policy
-                        )
-                        return False
                     continue
+                raw_body_val = body.get(param_name)
                 canonical, ok = self._validate_workspace_value_for_policy(
-                    body.get(param_name), policy, required=is_required
+                    raw_body_val,
+                    policy,
+                    required=is_required and param_name not in present_params,
                 )
                 if not ok:
                     return False
                 if canonical is not None:
                     body[param_name] = canonical
+                    present_params.add(param_name)
+                elif isinstance(raw_body_val, str) and raw_body_val.strip():
+                    present_params.add(param_name)
 
             for nested_path in policy.nested_param_paths:
                 if not nested_path:
@@ -478,6 +509,11 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                         return False
                     if canonical is not None:
                         cur[leaf_key] = canonical
+
+        for param_name in required_params:
+            if param_name not in present_params:
+                self._send_workspace_policy_error(400, "Path cannot be empty.", policy)
+                return False
 
         return True
 
@@ -502,6 +538,8 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             return session_id, "dag", None
         if len(raw_parts) == 4 and raw_parts[3] == "archive":
             return session_id, "archive", None
+        if len(raw_parts) == 4 and raw_parts[3] == "clone":
+            return session_id, "clone", None
         if len(raw_parts) == 5 and raw_parts[3] == "branches":
             segment = raw_parts[4]
             if segment in ("switch", "fork"):
@@ -779,6 +817,73 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         self._execute_session_dag_mutation(
             session_id, _mutate, error_prefix="Failed to fork branch"
         )
+
+    def _handle_session_clone(self, path: str, body: dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "clone":
+            self._send_json(
+                {"success": False, "error": "Invalid session clone route or ID."},
+                status=400,
+            )
+            return
+        if body is not None and not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Request body must be a JSON object."},
+                status=400,
+            )
+            return
+        payload = body if isinstance(body, dict) else {}
+        raw_turn_id = payload.get("up_to_turn_id")
+        if raw_turn_id is not None and not isinstance(raw_turn_id, str):
+            self._send_json(
+                {"success": False, "error": "Field 'up_to_turn_id' must be a string."},
+                status=400,
+            )
+            return
+        raw_title = payload.get("title")
+        if raw_title is not None and not isinstance(raw_title, str):
+            self._send_json(
+                {"success": False, "error": "Field 'title' must be a string."},
+                status=400,
+            )
+            return
+        try:
+            res = _chat_job_manager.clone_session(
+                session_id,
+                up_to_turn_id=raw_turn_id,
+                title=raw_title,
+            )
+        except KeyError as exc:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": str(exc).strip("'\""),
+                    "error_code": "turn_not_found",
+                },
+                status=404,
+            )
+            return
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            _log.exception("Failed to clone chat session")
+            self._send_json(
+                {"success": False, "error": f"Failed to clone session: {exc}"},
+                status=500,
+            )
+            return
+        if res is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Session not found.",
+                    "error_code": "session_not_found",
+                },
+                status=404,
+            )
+            return
+        self._send_json(res, status=200)
 
     def _handle_session_branch_patch(self, path: str, body: dict[str, Any]) -> None:
         session_id, action, topic_id = self._parse_session_dag_path(path)
@@ -1297,6 +1402,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "memory_enabled": is_memory_enabled(),
             "bridge_ok": True,
             "ollama_online": ollama_online,
             "ollama_probe_state": ollama_probe_state,
@@ -1637,6 +1743,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             "profile": prof_val,
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "memory_enabled": is_memory_enabled(),
             "active_model": get_current_model(),
         }
         if include_fit:
@@ -4251,6 +4358,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
 
     def _handle_antigravity_run(self, body: dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
+        global _SUPERVISOR_LATEST_RUN_ID
         task_prompt = str(body.get("task") or "").strip()
         project_path = str(body.get("project_path") or "").strip()
         use_team = bool(body.get("use_team", True))
@@ -4265,42 +4373,269 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             return
 
         p_dir: Path | None = Path(project_path) if project_path else None
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        cancel_ev = threading.Event()
+        now = time.time()
+        max_turns = 6
+
+        with _SUPERVISOR_RUNS_LOCK:
+            _SUPERVISOR_RUNS[run_id] = {
+                "run_id": run_id,
+                "task": task_prompt,
+                "project_dir": str(p_dir) if p_dir else "",
+                "use_team": use_team,
+                "status": "RUNNING",
+                "current_turn": 1,
+                "max_turns": max_turns,
+                "started_at": now,
+                "updated_at": now,
+                "finished_at": None,
+                "error": "",
+                "summary": "",
+                "logs": [],
+            }
+            _SUPERVISOR_CANCEL_EVENTS[run_id] = cancel_ev
+            _SUPERVISOR_LATEST_RUN_ID = run_id
+            _prune_supervisor_runs_locked()
+
+        mode_label = (
+            "AI Team (PM, Architect, Specialist, QA)"
+            if use_team
+            else "Antigravity CLI Supervisor"
+        )
+        _append_supervisor_log(
+            run_id, f"SDLC::Start — Launching {mode_label} for: {task_prompt}"
+        )
 
         ensure_ollama_server()
 
+        def _on_turn(turn_num: int, turn_limit: int) -> None:
+            with _SUPERVISOR_RUNS_LOCK:
+                entry = _SUPERVISOR_RUNS.get(run_id)
+                if entry is not None:
+                    entry["current_turn"] = int(turn_num)
+                    entry["max_turns"] = int(turn_limit)
+                    entry["updated_at"] = time.time()
+
+        def _on_team_event(evt: dict[str, Any]) -> None:
+            if not isinstance(evt, dict):
+                return
+            role = str(evt.get("role") or evt.get("stage") or "Team")
+            msg = str(
+                evt.get("message")
+                or evt.get("task")
+                or evt.get("summary")
+                or evt.get("event")
+                or ""
+            ).strip()
+            if msg:
+                _append_supervisor_log(run_id, f"SDLC::{role} — {msg}")
+            step_num = evt.get("turn") or evt.get("step")
+            if isinstance(step_num, int) and step_num > 0:
+                _on_turn(min(step_num, max_turns), max_turns)
+
         def _bg_run():
-            if use_team:
-                try:
-                    from research.multi_agent import MultiAgentTeam
-                except ImportError:
-                    from multi_agent import MultiAgentTeam
-                team = MultiAgentTeam()
-                team.run_collaborative_workflow(
-                    f"[Antigravity Autonomous Sprint] {task_prompt}",
-                    active_project_dir=p_dir,
-                )
-            else:
-                try:
-                    from research.antigravity_driver import (
-                        run_antigravity_continuous_task,
+            final_status = "COMPLETED"
+            final_error = ""
+            final_summary = ""
+            try:
+                if cancel_ev.is_set():
+                    final_status = "STOPPED"
+                    final_summary = "Supervisor stopped by user before execution."
+                    _append_supervisor_log(
+                        run_id, "SDLC::Stop — Cancelled before start."
                     )
-                except ImportError:
-                    from antigravity_driver import run_antigravity_continuous_task
-                ok, msg = run_antigravity_continuous_task(
-                    task_prompt,
-                    max_turns=6,
-                    open_browser=True,
-                    base_dir=p_dir,
-                )
-                append_log(
-                    f"[Antigravity] Completed (ok={ok}): {msg.splitlines()[0] if msg else ''}"
-                )
+                    return
+
+                if use_team:
+                    try:
+                        from research.multi_agent import MultiAgentTeam
+                    except ImportError:
+                        from multi_agent import MultiAgentTeam
+
+                    def _team_out(line: str) -> None:
+                        _append_supervisor_log(run_id, str(line))
+
+                    team = MultiAgentTeam(
+                        output_fn=_team_out,
+                        event_callback=_on_team_event,
+                        cancel_event=cancel_ev,
+                    )
+                    team.run_collaborative_workflow(
+                        f"[Antigravity Autonomous Sprint] {task_prompt}",
+                        active_project_dir=p_dir,
+                    )
+                    if cancel_ev.is_set():
+                        final_status = "STOPPED"
+                        final_summary = "Supervisor stopped by user."
+                        _append_supervisor_log(
+                            run_id, "SDLC::Stop — Supervisor halted cleanly."
+                        )
+                    else:
+                        final_status = "COMPLETED"
+                        final_summary = "Autonomous AI Team supervisor completed."
+                        _append_supervisor_log(
+                            run_id, "SDLC::Done — Autonomous supervisor completed."
+                        )
+                else:
+                    try:
+                        from research.antigravity_driver import (
+                            run_antigravity_continuous_task,
+                        )
+                    except ImportError:
+                        from antigravity_driver import run_antigravity_continuous_task
+
+                    ok, msg = run_antigravity_continuous_task(
+                        task_prompt,
+                        max_turns=max_turns,
+                        open_browser=True,
+                        base_dir=p_dir,
+                    )
+                    first_line = msg.splitlines()[0] if msg else ""
+                    append_log(f"[Antigravity] Completed (ok={ok}): {first_line}")
+                    final_summary = first_line
+                    if cancel_ev.is_set():
+                        final_status = "STOPPED"
+                        _append_supervisor_log(
+                            run_id, "SDLC::Stop — Supervisor halted cleanly."
+                        )
+                    elif ok:
+                        final_status = "COMPLETED"
+                        _append_supervisor_log(
+                            run_id, f"SDLC::Done — {first_line or 'Completed.'}"
+                        )
+                    else:
+                        final_status = "FAILED"
+                        final_error = first_line or "Supervisor run did not complete."
+                        _append_supervisor_log(
+                            run_id,
+                            f"SDLC::Error — {final_error}",
+                            level="error",
+                        )
+            except Exception as exc:
+                if cancel_ev.is_set():
+                    final_status = "STOPPED"
+                    final_summary = "Supervisor stopped by user."
+                    _append_supervisor_log(
+                        run_id, "SDLC::Stop — Supervisor halted cleanly."
+                    )
+                else:
+                    final_status = "FAILED"
+                    final_error = str(exc) or "Supervisor execution failed."
+                    _append_supervisor_log(
+                        run_id, f"SDLC::Error — {final_error}", level="error"
+                    )
+            finally:
+                with _SUPERVISOR_RUNS_LOCK:
+                    entry = _SUPERVISOR_RUNS.get(run_id)
+                    if entry is not None:
+                        entry["status"] = final_status
+                        entry["error"] = final_error
+                        if final_summary:
+                            entry["summary"] = final_summary
+                        done_ts = time.time()
+                        entry["finished_at"] = done_ts
+                        entry["updated_at"] = done_ts
 
         _agent_executor.submit(_bg_run)
+        with _SUPERVISOR_RUNS_LOCK:
+            initial_snap = _snapshot_supervisor_run(_SUPERVISOR_RUNS[run_id])
+
         self._send_json(
             {
                 "success": True,
-                "message": f"Autonomous agent supervisor started with AI Team for: '{task_prompt}'.",
+                "run_id": run_id,
+                "status": initial_snap["status"],
+                "run": initial_snap,
+                "message": f"Autonomous agent supervisor started ({run_id}) for: '{task_prompt}'.",
                 "project_dir": str(p_dir) if p_dir else "None",
+            }
+        )
+
+    def _handle_antigravity_status(self, query_params: dict[str, list[str]]) -> None:
+        """Return live status and bounded telemetry logs for Continuous Supervisor runs."""
+        run_id = str((query_params.get("run_id") or [""])[0] or "").strip()
+        with _SUPERVISOR_RUNS_LOCK:
+            if run_id:
+                entry = _SUPERVISOR_RUNS.get(run_id)
+                if entry is None:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Supervisor run '{run_id}' not found",
+                        },
+                        status=404,
+                    )
+                    return
+                snap = _snapshot_supervisor_run(entry)
+                self._send_json(
+                    {
+                        "success": True,
+                        "run_id": run_id,
+                        "status": snap["status"],
+                        "run": snap,
+                        "runs": [snap],
+                        "active_count": 1
+                        if snap["status"] in ("RUNNING", "STOPPING")
+                        else 0,
+                    }
+                )
+                return
+
+            ordered = sorted(
+                _SUPERVISOR_RUNS.values(),
+                key=lambda item: float(item.get("started_at", 0.0)),
+                reverse=True,
+            )
+            snaps = [_snapshot_supervisor_run(item) for item in ordered]
+            active_count = sum(
+                1 for item in snaps if item.get("status") in ("RUNNING", "STOPPING")
+            )
+
+        self._send_json(
+            {
+                "success": True,
+                "runs": snaps,
+                "active_count": active_count,
+            }
+        )
+
+    def _handle_antigravity_stop(self, body: dict[str, Any]) -> None:
+        """Signal cooperative cancellation for an active Continuous Supervisor run."""
+        run_id = str(body.get("run_id") or "").strip()
+        with _SUPERVISOR_RUNS_LOCK:
+            target_id = run_id or _SUPERVISOR_LATEST_RUN_ID
+            entry = _SUPERVISOR_RUNS.get(target_id) if target_id else None
+            ev = _SUPERVISOR_CANCEL_EVENTS.get(target_id) if target_id else None
+            if entry is None:
+                self._send_json(
+                    {"success": False, "error": "Supervisor run not found"},
+                    status=404,
+                )
+                return
+            if ev is not None and hasattr(ev, "set"):
+                ev.set()
+            if entry.get("status") == "RUNNING":
+                entry["status"] = "STOPPING"
+                entry["updated_at"] = time.time()
+            snap = _snapshot_supervisor_run(entry)
+
+        if snap["status"] == "STOPPING":
+            _append_supervisor_log(
+                target_id,
+                "SDLC::Stop — Stop requested by user; waiting for active step to halt...",
+                level="warn",
+            )
+            with _SUPERVISOR_RUNS_LOCK:
+                if target_id in _SUPERVISOR_RUNS:
+                    snap = _snapshot_supervisor_run(_SUPERVISOR_RUNS[target_id])
+
+        self._send_json(
+            {
+                "success": True,
+                "run_id": target_id,
+                "status": snap["status"],
+                "stopping": snap["status"] in ("STOPPING", "STOPPED"),
+                "run": snap,
             }
         )

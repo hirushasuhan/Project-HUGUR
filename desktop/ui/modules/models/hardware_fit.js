@@ -3537,12 +3537,16 @@ export function positionHeaderFloatingPopover(triggerEl, panelEl) {
   if (!triggerEl || !panelEl || typeof window === "undefined") return;
   panelEl.classList.add("floating");
   const triggerRect = triggerEl.getBoundingClientRect();
-  const panelRect = panelEl.getBoundingClientRect();
   const margin = 8;
   const vw = window.innerWidth || document.documentElement?.clientWidth || 1280;
   const vh = window.innerHeight || document.documentElement?.clientHeight || 800;
+
+  const top = Math.round(triggerRect.bottom + 6);
+  const maxHeight = Math.max(120, Math.floor(vh - top - margin));
+  panelEl.style.maxHeight = `${maxHeight}px`;
+
+  const panelRect = panelEl.getBoundingClientRect();
   const panelWidth = panelRect.width || 260;
-  const panelHeight = panelRect.height || 240;
 
   let left = triggerRect.right - panelWidth;
   if (left + panelWidth > vw - margin) {
@@ -3552,15 +3556,8 @@ export function positionHeaderFloatingPopover(triggerEl, panelEl) {
     left = margin;
   }
 
-  let top = triggerRect.bottom + 6;
-  if (top + panelHeight > vh - margin && triggerRect.top - panelHeight - 6 >= margin) {
-    top = triggerRect.top - panelHeight - 6;
-  } else if (top + panelHeight > vh - margin) {
-    top = Math.max(margin, vh - panelHeight - margin);
-  }
-
   panelEl.style.left = `${Math.round(left)}px`;
-  panelEl.style.top = `${Math.round(top)}px`;
+  panelEl.style.top = `${top}px`;
   panelEl.style.right = "auto";
 }
 
@@ -3629,7 +3626,9 @@ export function syncChatHeaderCompactMode() {
     window.innerWidth <= 1024 ||
     (barWidth > 0 && barWidth <= 760) ||
     (anyRightDrawerOpen &&
-      ((barWidth > 0 && barWidth <= 920) || (mainColWidth > 0 && mainColWidth <= 760)));
+      (window.innerWidth < 1440 ||
+        (barWidth > 0 && barWidth <= 920) ||
+        (mainColWidth > 0 && mainColWidth <= 760)));
   headerBar.classList.toggle("is-compact", shouldCompact);
 }
 
@@ -3698,8 +3697,12 @@ export function setupChatToolsMenu() {
     });
 
     menu.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented) return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("#chat-header-export-menu")) {
+        return;
+      }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-      const items = Array.from(menu.querySelectorAll(".chat-tools-menu-item, .chat-export-menu:not(.hidden) .chat-export-menu-item"))
+      const items = Array.from(menu.querySelectorAll(".chat-tools-menu-item"))
         .filter((el) => !el.disabled && !el.closest(".hidden"));
       if (items.length === 0) return;
       const idx = items.indexOf(document.activeElement);
@@ -3897,19 +3900,13 @@ export function setupChatOptionsPopover() {
     }
   });
 
-  const chkAutoTitle = document.getElementById("chk-auto-generate-titles");
-  if (chkAutoTitle) {
-    chkAutoTitle.checked = isAutoTitleEnabled();
-    chkAutoTitle.addEventListener("change", (e) => {
-      setAutoTitleEnabled(Boolean(e.target && e.target.checked));
-    });
-  }
-
-  const selChatTitleModel = document.getElementById("select-chat-title-model");
-  if (selChatTitleModel) {
-    populateTitleGenerationModelSelectors(availableModels || []);
-    selChatTitleModel.addEventListener("change", (e) => {
-      setTitleGenerationModel(e.target ? e.target.value : "");
+  const btnMoreSettings = document.getElementById("btn-chat-options-more-settings");
+  if (btnMoreSettings) {
+    btnMoreSettings.addEventListener("click", () => {
+      closeChatOptionsPopover({ restoreFocus: false });
+      if (typeof switchTab === "function") {
+        switchTab("settings");
+      }
     });
   }
 

@@ -52,12 +52,62 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
     activeChatJobs.delete(jobInfo.pendingKey);
   }
 
+  const isContinue = Boolean(jobInfo.isContinue);
+  const continuePrefix = isContinue ? String(jobInfo.continuePrefix || "") : "";
   const payloadText = typeof payload.partial_text === "string" ? payload.partial_text : "";
   const payloadThink = typeof payload.partial_thinking === "string" ? payload.partial_thinking : "";
-  const partialText = payloadText.length > (jobInfo.streamText || "").length ? payloadText : (jobInfo.streamText || "");
+
+  let partialText = "";
+  let hasContinuationDelta = false;
+  if (isContinue) {
+    const rawStream = String(jobInfo.streamText || "");
+    const clientDelta = !rawStream
+      ? ""
+      : (continuePrefix && rawStream.startsWith(continuePrefix)
+          ? rawStream.slice(continuePrefix.length)
+          : rawStream);
+    let serverDelta = "";
+    if (typeof payload.continuation_delta === "string") {
+      serverDelta = payload.continuation_delta;
+    } else if (continuePrefix && payloadText.startsWith(continuePrefix)) {
+      serverDelta = payloadText.slice(continuePrefix.length);
+    } else {
+      serverDelta = payloadText;
+    }
+    const bestDelta = serverDelta.length > clientDelta.length ? serverDelta : clientDelta;
+    hasContinuationDelta = Boolean(bestDelta.trim());
+    partialText = continuePrefix + bestDelta;
+  } else {
+    partialText = payloadText.length > (jobInfo.streamText || "").length ? payloadText : (jobInfo.streamText || "");
+  }
   const partialThink = payloadThink.length > (jobInfo.streamThink || "").length ? payloadThink : (jobInfo.streamThink || "");
 
-  if (partialText.trim() || partialThink.trim()) {
+  let storedRecord = jobInfo.targetMsgRef || null;
+  if (isContinue) {
+    if (hasContinuationDelta) {
+      const partialRecord = {
+        role: "assistant",
+        text: partialText,
+        thinking: partialThink,
+        stopped: true,
+        aborted: true,
+        turn_id: jobInfo.continueTurnId || undefined,
+        task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
+        userPrompt: jobInfo.promptToSend || "",
+        model: activeModel,
+        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      };
+      storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, null, partialRecord, {
+        isContinue: true,
+        targetMsgRef: jobInfo.targetMsgRef || null,
+        targetMsgId: jobInfo.targetMsgId || "",
+      });
+    }
+    if (activeSessionId === jobInfo.targetSessionId) {
+      const curSes = chatSessions.find((s) => s.id === activeSessionId);
+      if (curSes) rebuildChatHistoryFromSession(curSes);
+    }
+  } else if (partialText.trim() || partialThink.trim()) {
     const partialRecord = {
       role: "assistant",
       text: partialText,
@@ -69,7 +119,7 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
       model: activeModel,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
-    saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
+    storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
 
     if (activeSessionId === jobInfo.targetSessionId) {
       if (jobInfo.promptToSend) {
@@ -83,12 +133,20 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
     renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, {
       partialText,
       partialThinking: partialThink,
-      sessionMsgRef: jobInfo.targetMsgRef || null,
+      sessionMsgRef: storedRecord || jobInfo.targetMsgRef || null,
+      sessionMsgId: jobInfo.targetMsgId || "",
     });
   }
 
   syncSendButtonForActiveSession();
-  renderChatHistorySidebar();
+  if (typeof patchSidebarGeneratingState === "function") {
+    patchSidebarGeneratingState(
+      jobInfo.targetSessionId,
+      typeof isSessionGenerating === "function" ? isSessionGenerating(jobInfo.targetSessionId) : false
+    );
+  } else {
+    renderChatHistorySidebar();
+  }
 }
 
 export function stopChatGenerationForSession(sessionId, options = {}) {
@@ -261,6 +319,9 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
   }
 
   if (hasPartialText) {
+    if (typeof msg.setAttribute === "function") {
+      msg.setAttribute("data-raw-content", partialText);
+    }
     const contentDiv = document.createElement("div");
     contentDiv.className = "stopped-partial-content";
     renderHybridContentIntoContainer(contentDiv, partialText, { isStreaming: false });

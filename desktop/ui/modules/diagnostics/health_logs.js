@@ -644,9 +644,17 @@ export function updateActiveVersionDisplay(version) {
   if (!version) return;
   const cleanV = String(version).trim().replace(/^v/, "");
   const badgeVer = document.getElementById("badge-current-version");
+  const statusTitle = document.getElementById("update-status-title");
   const modalCurrVer = document.getElementById("modal-curr-ver");
   if (badgeVer) {
     badgeVer.textContent = `v${cleanV} (Installed)`;
+  }
+  if (
+    statusTitle &&
+    (statusTitle.textContent.trim() === "Checking update status..." ||
+      /^HUGUR Studio v/.test(statusTitle.textContent.trim()))
+  ) {
+    statusTitle.textContent = `HUGUR Studio v${cleanV}`;
   }
   if (modalCurrVer) {
     modalCurrVer.textContent = `v${cleanV}`;

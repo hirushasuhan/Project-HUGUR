@@ -1231,10 +1231,20 @@ export function handleExportMenuKeydown(e, menuEl, triggerEl) {
     triggerEl?.focus();
   } else if (e.key === "ArrowDown") {
     e.preventDefault();
+    e.stopPropagation();
     items[(idx + 1) % items.length].focus();
   } else if (e.key === "ArrowUp") {
     e.preventDefault();
+    e.stopPropagation();
     items[(idx - 1 + items.length) % items.length].focus();
+  } else if (e.key === "Home") {
+    e.preventDefault();
+    e.stopPropagation();
+    items[0].focus();
+  } else if (e.key === "End") {
+    e.preventDefault();
+    e.stopPropagation();
+    items[items.length - 1].focus();
   }
 }
 
@@ -1248,10 +1258,10 @@ export function openRowExportMenu(sessionId, triggerBtn, rowEl) {
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", "Export conversation format");
   menu.innerHTML = `
-    <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem" aria-label="Export as Markdown">
+    <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem">
       <span>Export as Markdown (.md)</span>
     </button>
-    <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem" aria-label="Export as JSON">
+    <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem">
       <span>Export as JSON (.json)</span>
     </button>
   `;
@@ -1459,6 +1469,12 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
             <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
           </svg>
         </button>
+        <button type="button" class="btn-session-action btn-clone-session" title="Clone conversation" aria-label="Clone conversation: ${safeTitle}">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
         <button type="button" class="btn-session-action btn-export-session" title="Export conversation" aria-label="Export conversation" aria-haspopup="menu" aria-expanded="false">
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -1487,31 +1503,33 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
   btnCheckbox?.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
+    const restoreFocusSelector = `[data-session-id="${CSS.escape(session.id)}"] .chat-history-select-checkbox`;
     if (e.shiftKey && selectionAnchorId) {
-      selectSessionRange(session.id);
+      selectSessionRange(session.id, { restoreFocusSelector });
     } else {
-      toggleSessionSelected(session.id);
+      toggleSessionSelected(session.id, { restoreFocusSelector });
     }
   });
 
   const btnSelect = item.querySelector(".chat-history-item-content") || item.querySelector(".chat-history-select-btn");
   btnSelect?.addEventListener("click", (e) => {
+    const restoreFocusSelector = `[data-tree-type="chat"][data-tree-id="${CSS.escape(session.id)}"]`;
     if (e && e.shiftKey) {
       e.preventDefault();
       e.stopPropagation();
       if (!chatSelectionMode) {
-        enterChatSelectionMode({ initialSessionId: session.id });
+        enterChatSelectionMode({ initialSessionId: session.id, restoreFocusSelector });
       } else if (selectionAnchorId) {
-        selectSessionRange(session.id);
+        selectSessionRange(session.id, { restoreFocusSelector });
       } else {
-        toggleSessionSelected(session.id);
+        toggleSessionSelected(session.id, { restoreFocusSelector });
       }
       return;
     }
     if (chatSelectionMode) {
       e?.preventDefault();
       e?.stopPropagation();
-      toggleSessionSelected(session.id);
+      toggleSessionSelected(session.id, { restoreFocusSelector });
       return;
     }
     const now = Date.now();
@@ -1564,6 +1582,12 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
   btnRename?.addEventListener("click", (e) => {
     e.stopPropagation();
     startSidebarRename(session.id, ".btn-rename-session");
+  });
+
+  const btnClone = item.querySelector(".btn-clone-session");
+  btnClone?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    cloneOrSplitChatSession(session.id);
   });
 
   const btnExport = item.querySelector(".btn-export-session");
@@ -1794,6 +1818,143 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
   return node;
 }
 
+function findSidebarRowBySessionId(sessionId) {
+  if (!chatHistoryList || !sessionId || typeof chatHistoryList.querySelector !== "function") {
+    return null;
+  }
+  const escaped =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(String(sessionId))
+      : String(sessionId).replace(/["\\]/g, "\\$&");
+  return (
+    chatHistoryList.querySelector(`.chat-history-item[data-session-id="${escaped}"]`) ||
+    chatHistoryList.querySelector(`.chat-history-item[data-id="${escaped}"]`)
+  );
+}
+
+function patchSidebarActiveSession(prevId, nextId) {
+  if (!chatHistoryList || typeof chatHistoryList.querySelector !== "function") {
+    renderChatHistorySidebar();
+    return false;
+  }
+  const nextIsEphemeral = Boolean(
+    nextId && typeof isTemporarySession === "function" && isTemporarySession(nextId)
+  );
+  const nextRow = nextId && !nextIsEphemeral ? findSidebarRowBySessionId(nextId) : null;
+  if (nextId && !nextIsEphemeral && !nextRow) {
+    renderChatHistorySidebar();
+    return false;
+  }
+
+  let clearedPrev = false;
+  if (prevId && prevId !== nextId) {
+    const prevRow = findSidebarRowBySessionId(prevId);
+    if (prevRow) {
+      prevRow.classList.remove("active");
+      const prevBtn = prevRow.querySelector(".chat-history-select-btn");
+      if (prevBtn) prevBtn.setAttribute("aria-current", "false");
+      clearedPrev = true;
+    }
+  }
+  if (!clearedPrev && typeof chatHistoryList.querySelectorAll === "function") {
+    const activeRows = chatHistoryList.querySelectorAll(".chat-history-item.active");
+    for (let i = 0; i < activeRows.length; i++) {
+      const row = activeRows[i];
+      const rowId = row.dataset?.sessionId || row.dataset?.id || "";
+      if (rowId !== nextId) {
+        row.classList.remove("active");
+        const btn = row.querySelector(".chat-history-select-btn");
+        if (btn) btn.setAttribute("aria-current", "false");
+      }
+    }
+  }
+
+  if (nextRow) {
+    nextRow.classList.add("active");
+    const nextBtn = nextRow.querySelector(".chat-history-select-btn");
+    if (nextBtn) nextBtn.setAttribute("aria-current", "true");
+  }
+  return true;
+}
+
+function patchSidebarSelectionState(changedIds) {
+  if (!chatHistoryList || !chatSelectionMode || typeof chatHistoryList.querySelector !== "function") {
+    renderChatHistorySidebar();
+    return false;
+  }
+  const ids = Array.from(new Set(Array.isArray(changedIds) ? changedIds.filter(Boolean) : []));
+  const targets = [];
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const row = findSidebarRowBySessionId(id);
+    if (!row) {
+      renderChatHistorySidebar();
+      return false;
+    }
+    const checkbox = row.querySelector(".chat-history-select-checkbox");
+    const checkboxBox = checkbox ? checkbox.querySelector(".chat-history-checkbox-box") : null;
+    if (!checkbox || !checkboxBox) {
+      renderChatHistorySidebar();
+      return false;
+    }
+    targets.push({ id, row, checkbox, checkboxBox });
+  }
+
+  for (let i = 0; i < targets.length; i++) {
+    const { id, row, checkbox, checkboxBox } = targets[i];
+    const isSelected = typeof selectedSessionIds !== "undefined" && selectedSessionIds.has(id);
+    row.classList.toggle("is-selected", isSelected);
+    checkbox.setAttribute("aria-checked", isSelected ? "true" : "false");
+    const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
+    const sessionTitle = (session && session.title) || "New Conversation";
+    checkbox.setAttribute("aria-label", `${isSelected ? "Deselect" : "Select"} conversation: ${sessionTitle}`);
+    if (isSelected) {
+      if (!checkboxBox.querySelector("svg")) {
+        checkboxBox.innerHTML = `<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
+      }
+    } else if (checkboxBox.firstChild) {
+      checkboxBox.textContent = "";
+    }
+  }
+
+  if (typeof syncBulkSelectionUi === "function") {
+    syncBulkSelectionUi();
+  }
+  return true;
+}
+
+function patchSidebarGeneratingState(sessionId, isRunning) {
+  if (sessionId && typeof isTemporarySession === "function" && isTemporarySession(sessionId)) {
+    return true;
+  }
+  if (!chatHistoryList || !sessionId || typeof chatHistoryList.querySelector !== "function") {
+    renderChatHistorySidebar();
+    return false;
+  }
+  const row = findSidebarRowBySessionId(sessionId);
+  if (!row) {
+    renderChatHistorySidebar();
+    return false;
+  }
+  const actionsEl = row.querySelector(".chat-history-item-actions");
+  if (!actionsEl) {
+    renderChatHistorySidebar();
+    return false;
+  }
+  const existingSpinner = actionsEl.querySelector(".chat-generating-spinner");
+  const running = Boolean(isRunning);
+  if (running && !existingSpinner) {
+    const spinner = document.createElement("span");
+    spinner.className = "chat-generating-spinner";
+    spinner.title = "AI thinking & generating in background...";
+    spinner.setAttribute("aria-label", "Generating response");
+    actionsEl.insertBefore(spinner, actionsEl.firstChild);
+  } else if (!running && existingSpinner) {
+    existingSpinner.remove();
+  }
+  return true;
+}
+
 export function renderChatHistorySidebar(options = {}) {
   if (!chatHistoryList) return;
   if (typeof cancelPendingChatHistorySearch === "function") {
@@ -1801,6 +1962,49 @@ export function renderChatHistorySidebar(options = {}) {
   }
   const announceSearch = Boolean(options && options.announceSearch);
   const preserveTagPopover = Boolean(options && options.preserveTagPopover);
+  const rebindPreservedTagPopover = () => {
+    if (
+      !preserveTagPopover ||
+      typeof activeTagPopover === "undefined" ||
+      !activeTagPopover ||
+      typeof activeTagPopoverSessionId === "undefined" ||
+      !activeTagPopoverSessionId
+    ) {
+      return;
+    }
+    const hadRowAnchor = Boolean(typeof activeTagPopoverRow !== "undefined" && activeTagPopoverRow);
+    const hasDisconnectedAnchor = Boolean(
+      typeof activeTagPopoverAnchor !== "undefined" &&
+      activeTagPopoverAnchor &&
+      !activeTagPopoverAnchor.isConnected
+    );
+    if (!hadRowAnchor && !hasDisconnectedAnchor) {
+      return;
+    }
+    const rows =
+      typeof chatHistoryList.querySelectorAll === "function"
+        ? Array.from(chatHistoryList.querySelectorAll(".chat-history-item"))
+        : [];
+    const newRow =
+      rows.find((el) => el && el.dataset && el.dataset.sessionId === activeTagPopoverSessionId) || null;
+    const newAnchor =
+      newRow && typeof newRow.querySelector === "function"
+        ? newRow.querySelector(".btn-tag-session")
+        : null;
+    if (newRow && newAnchor) {
+      activeTagPopoverRow = newRow;
+      activeTagPopoverAnchor = newAnchor;
+      newRow.classList.add("menu-open");
+      newAnchor.classList.add("is-open");
+      newAnchor.setAttribute("aria-expanded", "true");
+      if (typeof positionChatTagPopover === "function") {
+        positionChatTagPopover(activeTagPopover, newAnchor);
+      }
+    } else {
+      if (typeof activeTagPopoverRow !== "undefined") activeTagPopoverRow = null;
+      if (typeof activeTagPopoverAnchor !== "undefined") activeTagPopoverAnchor = null;
+    }
+  };
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus({ preserveTagPopover });
   }
@@ -1819,6 +2023,7 @@ export function renderChatHistorySidebar(options = {}) {
 
   if (sessionsList.length === 0 && foldersList.length === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No saved conversations</div>`;
+    rebindPreservedTagPopover();
     if (typeof syncBulkSelectionUi === "function") syncBulkSelectionUi();
     if (announceSearch) announceChatHistorySearchStatus("Search cleared. Showing 0 saved conversations");
     return;
@@ -1943,10 +2148,12 @@ export function renderChatHistorySidebar(options = {}) {
       if (useFragment) {
         chatHistoryList.appendChild(targetContainer);
       }
+      rebindPreservedTagPopover();
       if (typeof syncBulkSelectionUi === "function") syncBulkSelectionUi();
       return;
     }
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
+    rebindPreservedTagPopover();
     if (typeof syncBulkSelectionUi === "function") syncBulkSelectionUi();
     if (announceSearch) announceChatHistorySearchStatus("No matching conversations");
     return;
@@ -2140,6 +2347,7 @@ export function renderChatHistorySidebar(options = {}) {
   if (useFragment) {
     chatHistoryList.appendChild(targetContainer);
   }
+  rebindPreservedTagPopover();
   if (typeof syncBulkSelectionUi === "function") {
     syncBulkSelectionUi();
   }
@@ -2168,6 +2376,14 @@ export const DEFAULT_AUDIO_SETTINGS = Object.freeze({
   ttsSpeed: 1.0,
   autoRead: false,
 });
+const VALID_TTS_SPEEDS = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
+
+function _normalizeReadAloudSpeed(rawSpeed) {
+  const parsedSpeed = Number(rawSpeed);
+  return Number.isFinite(parsedSpeed) && VALID_TTS_SPEEDS.includes(parsedSpeed)
+    ? parsedSpeed
+    : DEFAULT_AUDIO_SETTINGS.ttsSpeed;
+}
 
 let _audioCapabilitiesCache = null;
 let _activeReadAloud = null; // { msgEl, btnEl, speedSelectEl, audio, objectUrl, abortController, text }
@@ -2180,13 +2396,11 @@ export function getAudioSettings() {
     if (!raw) return { ...DEFAULT_AUDIO_SETTINGS };
     const parsed = JSON.parse(raw);
     const validModels = ["tiny", "base", "small", "medium"];
-    const validSpeeds = [0.75, 1, 1.25, 1.5, 2];
     const sttModel = validModels.includes(parsed.sttModel) ? parsed.sttModel : DEFAULT_AUDIO_SETTINGS.sttModel;
     const ttsVoice = typeof parsed.ttsVoice === "string" && parsed.ttsVoice.trim()
       ? parsed.ttsVoice.trim()
       : DEFAULT_AUDIO_SETTINGS.ttsVoice;
-    const parsedSpeed = Number(parsed.ttsSpeed);
-    const ttsSpeed = validSpeeds.includes(parsedSpeed) ? parsedSpeed : DEFAULT_AUDIO_SETTINGS.ttsSpeed;
+    const ttsSpeed = _normalizeReadAloudSpeed(parsed.ttsSpeed);
     const autoRead = Boolean(parsed.autoRead);
     return { sttModel, ttsVoice, ttsSpeed, autoRead };
   } catch (_) {
@@ -2265,6 +2479,9 @@ export function clearPendingDictationRecovery() {
 export function openAudioSettings() {
   if (typeof switchTab === "function") {
     switchTab("settings");
+  }
+  if (typeof switchSettingsCategoryTab === "function") {
+    switchSettingsCategoryTab("voice");
   }
   loadAudioRuntimeStatus();
   const card = document.getElementById("audio-voice-settings-card");
@@ -2445,7 +2662,7 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
   }
 
   const settings = getAudioSettings();
-  const activeSpeed = speedSelectEl ? Number(speedSelectEl.value || settings.ttsSpeed || 1) : settings.ttsSpeed;
+  const initialSettingsSpeed = settings.ttsSpeed;
   const abortController = new AbortController();
   const state = {
     msgEl,
@@ -2472,7 +2689,7 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
       body: JSON.stringify({
         text: spokenText,
         voice: settings.ttsVoice,
-        speed: activeSpeed,
+        speed: 1.0,
       }),
     });
 
@@ -2501,9 +2718,23 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
     const wavBlob = await res.blob();
     if (_activeReadAloud !== state) return;
 
+    const latestSettings = getAudioSettings();
+    const rawPlaybackSpeed =
+      latestSettings.ttsSpeed !== initialSettingsSpeed
+        ? latestSettings.ttsSpeed
+        : (speedSelectEl && speedSelectEl.value !== "" ? speedSelectEl.value : latestSettings.ttsSpeed);
+    const playbackSpeed = _normalizeReadAloudSpeed(rawPlaybackSpeed);
+
     const objectUrl = URL.createObjectURL(wavBlob);
     const audio = new Audio(objectUrl);
-    audio.playbackRate = Number.isFinite(activeSpeed) ? activeSpeed : 1.0;
+    if ("preservesPitch" in audio) {
+      audio.preservesPitch = true;
+    } else if ("webkitPreservesPitch" in audio) {
+      audio.webkitPreservesPitch = true;
+    } else if ("mozPreservesPitch" in audio) {
+      audio.mozPreservesPitch = true;
+    }
+    audio.playbackRate = playbackSpeed;
     state.audio = audio;
     state.objectUrl = objectUrl;
 
@@ -3563,6 +3794,17 @@ export function setupChat() {
     chatInput.value = "";
     resizeChatInput();
     clearChatDraft(activeSessionId);
+
+    const activeArchivedSession = Array.isArray(chatSessions)
+      ? chatSessions.find((s) => s && s.id === activeSessionId && !s.ephemeral && s.archived)
+      : null;
+    if (activeArchivedSession && typeof unarchiveChatSession === "function") {
+      await unarchiveChatSession(activeArchivedSession.id, null, { silentToast: true });
+      if (typeof showToast === "function") {
+        showToast(`Restored "${activeArchivedSession.title || "Conversation"}" to Saved Chats`, "info");
+      }
+    }
+
     appendUserMessage(promptToSend, sentAttachments);
 
     const userMsgRecord = {
@@ -3657,7 +3899,7 @@ export function setupChat() {
 }
 
 
-registerCompatGlobals({ getFolderById, getFolderDepth, collectDescendantFolderIds, getFolderSubtreeHeight, canMoveFolderToParent, hasFolderConfiguredDefaults, getEffectiveFolderDefaults, resolveSessionInferenceParams, createChatFolder, renameChatFolder, startFolderInlineRename, toggleFolderExpanded, moveFolderToParent, moveChatSessionToFolder, deleteChatFolder, createNewChatSessionInFolder, closeAllFolderMenus, positionFloatingFolderMenu, bindFloatingFolderMenuKeys, buildFlattenedFolderOptions, openMoveToFolderMenu, openFolderActionsMenu, renderFolderSettingsRagList, syncFolderSettingsFormFromParams, openFolderSettingsDrawer, closeFolderSettingsDrawer, saveFolderSettingsFromDrawer, initFolderSettingsDrawer, readDragPayloadFromEvent, attachDropTargetHandlers, bindChatHistoryTreeKeyboardNav, hasOpenChatExportMenu, closeAllChatExportMenus, handleExportMenuKeydown, openRowExportMenu, createChatHistoryItemElement, announceChatHistorySearchStatus, createChatFolderNodeElement, renderChatHistorySidebar, getAudioSettings, saveAudioSettings, syncAudioSettingsControls, formatAudioSpeedLabel, stripMarkdownForSpeech, clearPendingDictationRecovery, openAudioSettings, _audioMimeToExtension, downloadPendingDictationAudio, showComposerAudioNotice, hideComposerAudioNotice, _announceComposerAudioStatus, _isFocusInDictationOrLost, _restoreDictationFocus, _setReadAloudButtonIdle, stopActiveReadAloud, toggleReadAloudForMessage, maybeAutoReadAssistantMessage, _formatElapsedSeconds, _resetDictationUi, _cleanupDictationResources, cancelLocalDictation, _blobToBase64, _showDictationRecoveryNotice, _showDictationPreflightNotice, _submitPendingDictation, retryPendingDictation, confirmLocalDictation, startLocalDictation, initLocalVoiceDictation, _renderAudioRuntimeStatus, loadAudioRuntimeStatus, initAudioSettings, setupChat, AUDIO_SETTINGS_STORAGE_KEY, DEFAULT_AUDIO_SETTINGS }, "chat/folders.js");
+registerCompatGlobals({ getFolderById, getFolderDepth, collectDescendantFolderIds, getFolderSubtreeHeight, canMoveFolderToParent, hasFolderConfiguredDefaults, getEffectiveFolderDefaults, resolveSessionInferenceParams, createChatFolder, renameChatFolder, startFolderInlineRename, toggleFolderExpanded, moveFolderToParent, moveChatSessionToFolder, deleteChatFolder, createNewChatSessionInFolder, closeAllFolderMenus, positionFloatingFolderMenu, bindFloatingFolderMenuKeys, buildFlattenedFolderOptions, openMoveToFolderMenu, openFolderActionsMenu, renderFolderSettingsRagList, syncFolderSettingsFormFromParams, openFolderSettingsDrawer, closeFolderSettingsDrawer, saveFolderSettingsFromDrawer, initFolderSettingsDrawer, readDragPayloadFromEvent, attachDropTargetHandlers, bindChatHistoryTreeKeyboardNav, hasOpenChatExportMenu, closeAllChatExportMenus, handleExportMenuKeydown, openRowExportMenu, createChatHistoryItemElement, announceChatHistorySearchStatus, createChatFolderNodeElement, renderChatHistorySidebar, getAudioSettings, saveAudioSettings, syncAudioSettingsControls, formatAudioSpeedLabel, stripMarkdownForSpeech, clearPendingDictationRecovery, openAudioSettings, _audioMimeToExtension, downloadPendingDictationAudio, showComposerAudioNotice, hideComposerAudioNotice, _announceComposerAudioStatus, _isFocusInDictationOrLost, _restoreDictationFocus, _setReadAloudButtonIdle, stopActiveReadAloud, toggleReadAloudForMessage, maybeAutoReadAssistantMessage, _formatElapsedSeconds, _resetDictationUi, _cleanupDictationResources, cancelLocalDictation, _blobToBase64, _showDictationRecoveryNotice, _showDictationPreflightNotice, _submitPendingDictation, retryPendingDictation, confirmLocalDictation, startLocalDictation, initLocalVoiceDictation, _renderAudioRuntimeStatus, loadAudioRuntimeStatus, initAudioSettings, setupChat, AUDIO_SETTINGS_STORAGE_KEY, DEFAULT_AUDIO_SETTINGS, findSidebarRowBySessionId, patchSidebarActiveSession, patchSidebarSelectionState, patchSidebarGeneratingState, _normalizeReadAloudSpeed, VALID_TTS_SPEEDS }, "chat/folders.js");
 defineGlobalState("folderSettingsDrawerBound", () => folderSettingsDrawerBound, (__v) => { folderSettingsDrawerBound = __v; });
 defineGlobalState("folderSettingsReturnFolderId", () => folderSettingsReturnFolderId, (__v) => { folderSettingsReturnFolderId = __v; });
 defineGlobalState("chatHistoryTreeKeyNavBound", () => chatHistoryTreeKeyNavBound, (__v) => { chatHistoryTreeKeyNavBound = __v; });

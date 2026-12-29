@@ -43,3 +43,17 @@ def read_all_ui_modules_source(*, strip_esm_syntax: bool = True) -> str:
             text = _EXPORT_PREFIX_RE.sub("", text)
         parts.append(text)
     return "\n".join(parts)
+
+
+def read_all_views_css_source() -> str:
+    """Return combined CSS source of desktop/ui/styles/views.css and all views/*.css modules."""
+    styles_dir = REPO_ROOT / "desktop" / "ui" / "styles"
+    views_dir = styles_dir / "views"
+    parts: list[str] = []
+    views_manifest = styles_dir / "views.css"
+    if views_manifest.is_file():
+        parts.append(views_manifest.read_text(encoding="utf-8"))
+    if views_dir.is_dir():
+        for css_path in sorted(views_dir.glob("*.css")):
+            parts.append(css_path.read_text(encoding="utf-8"))
+    return "\n".join(parts)

@@ -1262,72 +1262,18 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
   const col = cardEl._compareState.columns[colIdx];
   if (!col) return;
 
-  const nowMs = () =>
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
-
-  let rafId = null;
-  let timerId = null;
-  let lastRenderAt = 0;
-  let dirty = false;
-  let finished = false;
-
-  const cancelScheduledRender = () => {
-    if (timerId !== null) {
-      clearTimeout(timerId);
-      timerId = null;
-    }
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-    dirty = false;
-  };
-
-  const commitRender = () => {
-    rafId = null;
-    if (!dirty || finished) return;
-    if (activeChatJobs.get(taskId) !== jobInfo) return;
-    if (col.status !== "running") return;
-    dirty = false;
-    lastRenderAt = nowMs();
-    _renderCompareColumnStreamTick(cardEl, colIdx);
-  };
-
-  const scheduleRafCommit = () => {
-    if (rafId !== null || finished) return;
-    rafId = requestAnimationFrame(commitRender);
-  };
-
-  const scheduleRender = () => {
-    if (finished) return;
-    dirty = true;
-    if (rafId !== null || timerId !== null) return;
-    const now = nowMs();
-    const intervalMs =
-      typeof getAdaptiveStreamRenderIntervalMs === "function"
-        ? getAdaptiveStreamRenderIntervalMs((col.text || "").length)
-        : 50;
-    const elapsed = lastRenderAt > 0 ? now - lastRenderAt : intervalMs;
-    if (elapsed >= intervalMs) {
-      scheduleRafCommit();
-    } else {
-      const delay = Math.max(0, intervalMs - elapsed);
-      timerId = setTimeout(() => {
-        timerId = null;
-        scheduleRafCommit();
-      }, delay);
-    }
-  };
+  const scheduler = createAdaptiveStreamRenderScheduler({
+    getTextLength: () => (col.text || "").length,
+    canCommit: () => activeChatJobs.get(taskId) === jobInfo && col.status === "running",
+    onRender: () => _renderCompareColumnStreamTick(cardEl, colIdx),
+  });
 
   const cleanupStreamingState = () => {
-    finished = true;
-    cancelScheduledRender();
-    if (jobInfo._cancelScheduledRender === cancelScheduledRender) {
+    scheduler.finish();
+    if (jobInfo._cancelScheduledRender === scheduler.cancel) {
       jobInfo._cancelScheduledRender = null;
     }
-    if (col._cancelScheduledRender === cancelScheduledRender) {
+    if (col._cancelScheduledRender === scheduler.cancel) {
       col._cancelScheduledRender = null;
     }
     if (typeof _cancelStreamingMarkdownJob === "function") {
@@ -1339,8 +1285,8 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     }
   };
 
-  jobInfo._cancelScheduledRender = cancelScheduledRender;
-  col._cancelScheduledRender = cancelScheduledRender;
+  jobInfo._cancelScheduledRender = scheduler.cancel;
+  col._cancelScheduledRender = scheduler.cancel;
 
   try {
     const res = await fetch(
@@ -1350,7 +1296,6 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     if (!res.ok || !res.body) {
       throw new Error(`Stream failed (HTTP ${res.status})`);
     }
-    let finished = false;
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
@@ -1370,7 +1315,7 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
         if (typeof _invalidateStreamingMarkdownJob === "function") {
           _invalidateStreamingMarkdownJob(taskId);
         }
-        cancelScheduledRender();
+        scheduler.cancel();
         col.text = "";
         jobInfo.streamText = "";
         const dom = _getCompareColumnDom(cardEl, colIdx);
@@ -1386,7 +1331,7 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
         if (prevStatus !== "running") {
           _applyCompareColumnUiState(cardEl, colIdx);
         } else {
-          scheduleRender();
+          scheduler.schedule();
         }
       } else if (evName === "done") {
         cleanupStreamingState();
@@ -1445,13 +1390,13 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
 
     await consumeSseStream(res.body, {
       signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined,
-      shouldContinue: () => !finished,
+      shouldContinue: () => !scheduler.isFinished(),
       onEvent: (evName, data) => {
         handleEvent(evName, data);
-        if (finished) return false;
+        if (scheduler.isFinished()) return false;
       },
     });
-    if (!finished) {
+    if (!scheduler.isFinished()) {
       cleanupStreamingState();
       activeChatJobs.delete(taskId);
       if (jobInfo.abortController?.signal?.aborted) {
@@ -1479,11 +1424,11 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     }
     syncSendButtonForActiveSession();
   } finally {
-    cancelScheduledRender();
-    if (jobInfo._cancelScheduledRender === cancelScheduledRender) {
+    scheduler.cancel();
+    if (jobInfo._cancelScheduledRender === scheduler.cancel) {
       jobInfo._cancelScheduledRender = null;
     }
-    if (col._cancelScheduledRender === cancelScheduledRender) {
+    if (col._cancelScheduledRender === scheduler.cancel) {
       col._cancelScheduledRender = null;
     }
   }
@@ -2574,6 +2519,11 @@ export function setupPromptsDrawer() {
       restoreFocusFallback: "#btn-chat-tools",
       closeOnOutsideClick: false,
       closeOnEscape: true,
+      onClose: () => {
+        if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.afterClose === "function") {
+          RightDrawerCoordinator.afterClose("prompts");
+        }
+      },
     });
   }
 

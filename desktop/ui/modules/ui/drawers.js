@@ -24,25 +24,118 @@ export function hasOpenModalForDrawerEscape() {
 
 export const RightDrawerCoordinator = {
   _drawers: new Map(),
+  _autoCollapsedHistory: false,
+  _switchingToId: null,
+  _activeDrawerId: null,
+  _splitHistoryMaxWidth: 1440,
 
   register(id, descriptor) {
     if (!id || !descriptor || typeof descriptor.close !== "function") return;
     this._drawers.set(String(id), {
       isOpen: typeof descriptor.isOpen === "function" ? descriptor.isOpen : () => false,
       close: descriptor.close,
+      autoCollapseHistory: Boolean(descriptor.autoCollapseHistory),
     });
+  },
+
+  _hasOpenSplitDrawer(excludeId = "") {
+    const excluded = String(excludeId || "");
+    for (const [id, entry] of this._drawers.entries()) {
+      if (id === excluded || !entry.autoCollapseHistory) continue;
+      try {
+        if (entry.isOpen()) return true;
+      } catch (_) {}
+    }
+    return false;
+  },
+
+  _setHistoryCollapsed(collapsed) {
+    if (typeof window !== "undefined" && typeof window.setChatHistoryCollapsed === "function") {
+      window.setChatHistoryCollapsed(collapsed, { persist: false, restoreFocus: false });
+      return;
+    }
+    const sidebar = document.getElementById("chat-history-sidebar");
+    if (!sidebar) return;
+    const shouldCollapse = Boolean(collapsed);
+    sidebar.classList.toggle("collapsed", shouldCollapse);
+    sidebar.inert = shouldCollapse;
+    sidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
+    const toggleBtn = document.getElementById("btn-toggle-chat-history");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
+    }
+  },
+
+  notifyHistoryManualToggle() {
+    this._autoCollapsedHistory = false;
   },
 
   beforeOpen(openingId) {
     const target = String(openingId || "");
-    this._drawers.forEach((entry, id) => {
-      if (id === target) return;
-      try {
-        if (entry.isOpen()) {
-          entry.close({ restoreFocus: false });
+    const targetEntry = this._drawers.get(target);
+    this._switchingToId = target;
+    try {
+      this._drawers.forEach((entry, id) => {
+        if (id === target) return;
+        try {
+          if (entry.isOpen()) {
+            entry.close({ restoreFocus: false });
+          }
+        } catch (_) {}
+      });
+    } finally {
+      this._switchingToId = null;
+    }
+
+    this._activeDrawerId = target || null;
+
+    if (targetEntry && targetEntry.autoCollapseHistory) {
+      if (typeof window !== "undefined" && window.innerWidth < this._splitHistoryMaxWidth) {
+        const sidebar = document.getElementById("chat-history-sidebar");
+        if (sidebar && !sidebar.classList.contains("collapsed")) {
+          this._autoCollapsedHistory = true;
+          this._setHistoryCollapsed(true);
         }
-      } catch (_) {}
-    });
+      }
+    } else if (this._autoCollapsedHistory) {
+      this.afterClose(target);
+    }
+
+    if (typeof syncChatHeaderCompactMode === "function") {
+      syncChatHeaderCompactMode();
+    }
+  },
+
+  afterClose(closingId) {
+    if (this._switchingToId) return;
+    const closing = String(closingId || "");
+    if (this._activeDrawerId && closing && this._activeDrawerId !== closing) {
+      return;
+    }
+    if (this._activeDrawerId === closing) {
+      this._activeDrawerId = null;
+    }
+    if (!this._autoCollapsedHistory) {
+      if (typeof syncChatHeaderCompactMode === "function") {
+        syncChatHeaderCompactMode();
+      }
+      return;
+    }
+    if (this._hasOpenSplitDrawer(closing)) return;
+
+    this._autoCollapsedHistory = false;
+    const sidebar = document.getElementById("chat-history-sidebar");
+    if (
+      sidebar &&
+      sidebar.classList.contains("collapsed") &&
+      typeof window !== "undefined" &&
+      window.innerWidth > 900
+    ) {
+      this._setHistoryCollapsed(false);
+    }
+    if (typeof syncChatHeaderCompactMode === "function") {
+      syncChatHeaderCompactMode();
+    }
   },
 };
 
@@ -51,6 +144,7 @@ if (typeof window !== "undefined") {
 }
 
 RightDrawerCoordinator.register("params", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("chat-params-inspector");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -75,6 +169,7 @@ RightDrawerCoordinator.register("security", {
 });
 
 RightDrawerCoordinator.register("branches", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("branches-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -87,6 +182,7 @@ RightDrawerCoordinator.register("branches", {
 });
 
 RightDrawerCoordinator.register("documents", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("documents-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -127,6 +223,7 @@ RightDrawerCoordinator.register("mcp-app", {
 });
 
 RightDrawerCoordinator.register("artifact-preview", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("artifact-preview-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -139,6 +236,7 @@ RightDrawerCoordinator.register("artifact-preview", {
 });
 
 RightDrawerCoordinator.register("prompts", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("prompts-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -167,6 +265,7 @@ RightDrawerCoordinator.register("model-load-settings", {
 });
 
 RightDrawerCoordinator.register("preset-editor", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("preset-editor-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -186,6 +285,18 @@ RightDrawerCoordinator.register("dev-request-inspector", {
   close: (opts = {}) => {
     if (typeof closeDeveloperLogInspector === "function") {
       closeDeveloperLogInspector({ restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("projects-workspaces", {
+  isOpen: () => {
+    const el = document.getElementById("projects-workspaces-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof setProjectsWorkspacesDrawerOpen === "function") {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
     }
   },
 });

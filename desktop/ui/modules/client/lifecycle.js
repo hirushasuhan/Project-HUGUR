@@ -167,6 +167,9 @@ export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
     }
   } catch (_) {}
 }, 2000, { allowWhileHidden: true });
+const _supervisorPoller = createSingleFlightPoller(async () => {
+  await loadSupervisorRuns({ fromPoller: true });
+}, 1500);
 
 export function stopForegroundFallbackPollers() {
   _healthFallbackPoller.stop();
@@ -529,7 +532,14 @@ export async function applyChatJobLifecycleEvent(payload) {
       } else if (typeof setSendButtonState === "function") {
         setSendButtonState("idle");
       }
-      if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
+      if (typeof patchSidebarGeneratingState === "function") {
+        patchSidebarGeneratingState(
+          jobInfo.targetSessionId,
+          typeof isSessionGenerating === "function" ? isSessionGenerating(jobInfo.targetSessionId) : false
+        );
+      } else if (typeof renderChatHistorySidebar === "function") {
+        renderChatHistorySidebar();
+      }
     }
   } else if (status === "aborted") {
     if (typeof finalizeAbortedChatJob === "function") {
@@ -546,7 +556,14 @@ export async function applyChatJobLifecycleEvent(payload) {
       } else if (typeof setSendButtonState === "function") {
         setSendButtonState("idle");
       }
-      if (typeof renderChatHistorySidebar === "function") renderChatHistorySidebar();
+      if (typeof patchSidebarGeneratingState === "function") {
+        patchSidebarGeneratingState(
+          jobInfo.targetSessionId,
+          typeof isSessionGenerating === "function" ? isSessionGenerating(jobInfo.targetSessionId) : false
+        );
+      } else if (typeof renderChatHistorySidebar === "function") {
+        renderChatHistorySidebar();
+      }
     }
   }
 
@@ -1532,6 +1549,9 @@ export function switchTab(tab) {
   } else if (tab === "humanizer" || tab === "tools") {
     if (!isLabEnabled("humanizer")) {
       tab = "settings";
+      if (typeof switchSettingsCategoryTab === "function") {
+        switchSettingsCategoryTab("integrations");
+      }
       showToast("Enable Humanizer & AI Detector under Settings → Labs & Optional Modules.", "info", "Labs Module");
     } else {
       tab = "tools";
@@ -1583,11 +1603,21 @@ export function switchTab(tab) {
     if (typeof loadHubQueue === "function") loadHubQueue();
   }
   if (tab === "cloud") loadCloudModels();
+  if (tab !== "projects" && typeof setProjectsWorkspacesDrawerOpen === "function") {
+    setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+  }
   if (tab === "projects") {
-    loadProjects();
-    if (!activeProjectPath && (!projectsData.projects || projectsData.projects.length === 0)) {
-      showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
-    }
+    loadProjects().then(() => {
+      const viewProjects = document.getElementById("view-projects");
+      if (!viewProjects || !viewProjects.classList.contains("active")) return;
+      const savedList = Array.isArray(projectsData.projects) ? projectsData.projects : [];
+      if (!activeProjectPath && savedList.length === 0) {
+        if (typeof setProjectsWorkspacesDrawerOpen === "function") {
+          setProjectsWorkspacesDrawerOpen(true, { focus: false });
+        }
+        showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
+      }
+    });
   }
   if (tab === "team" || tab === "cowork") {
     loadCoworkData();
@@ -1623,6 +1653,9 @@ export function switchTab(tab) {
   if (tab === "settings") {
     loadSystemCapabilities();
     loadDoctorTelemetry();
+    if (typeof refreshMemorySummaryCount === "function") {
+      refreshMemorySummaryCount();
+    }
     if (typeof initRuntimeDiagnosticsConsole === "function") {
       initRuntimeDiagnosticsConsole();
       refreshRuntimeDiagnostics({ includeCounts: true });
@@ -2031,7 +2064,7 @@ export function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) 
 }
 
 
-registerCompatGlobals({ isAppWindowHidden, hasPendingBackgroundTasks, registerVisibilityListener, createVisibilityDomTimer, createSingleFlightPoller, stopForegroundFallbackPollers, stopAllFallbackPollers, syncFallbackPollers, handleMultiplexedSseEvent, scheduleStatusStreamReconnect, connectStatusStream, onAppWindowHidden, onAppWindowShown, setupWindowLifecycleCoordinator, applyChatJobLifecycleEvent, applyCoworkTaskEvent, invokeTauri, setupDesktopTitlebar, _markSvgDecorativeHtml, _assertSafeA11yAttrName, renderAccessibleIconButtonHtml, createAccessibleIconButton, createLabeledField, evictToastEntry, showToast, toggleSidebarCollapse, setupNavigation, isInternetOnline, isCloudModelName, closeOnlineConsentModal, openOnlineConsentModal, handleOnlineConsentCancel, handleOnlineConsentConfirm, initOnlineConsentModal, applyFactcheckState, applyInternetState, updateComposerPrivacyBar, updateInternetUIState, isLabEnabled, switchTab, isCloudVisionModelName, isVisionModelName, isModelNameVisionCapable, modelSupportsVision, hasVisionModelInstalled, getActiveContextWindowTokens, updateAttachmentCapabilities, isImageModelName, switchToBestChatModel, updateChatPlaceholderForActiveModel, loadChatDrafts, saveChatDrafts, scheduleSaveChatDrafts, flushChatDrafts, getChatDraft, hasChatDraft, setChatDraft, clearChatDraft, clearAllChatDrafts, resizeChatInput, restoreChatDraftForSession, refreshSkillSlashCommands, _visibilityListeners, _trackedSoloCoworkTasks, _healthFallbackPoller, _memoryFallbackPoller, _officeFallbackPoller, _updateFallbackPoller, _coworkFallbackPoller, MAX_VISIBLE_TOASTS, activeToasts, attachmentThumbCache, VISION_MODEL_PATTERNS, CLOUD_VISION_MODEL_PATTERNS, SLASH_COMMANDS, KEYBOARD_SHORTCUTS, CHAT_DRAFTS_STORAGE_KEY, CHAT_DRAFTS_SAVE_DEBOUNCE_MS }, "api/lifecycle.js");
+registerCompatGlobals({ isAppWindowHidden, hasPendingBackgroundTasks, registerVisibilityListener, createVisibilityDomTimer, createSingleFlightPoller, stopForegroundFallbackPollers, stopAllFallbackPollers, syncFallbackPollers, handleMultiplexedSseEvent, scheduleStatusStreamReconnect, connectStatusStream, onAppWindowHidden, onAppWindowShown, setupWindowLifecycleCoordinator, applyChatJobLifecycleEvent, applyCoworkTaskEvent, invokeTauri, setupDesktopTitlebar, _markSvgDecorativeHtml, _assertSafeA11yAttrName, renderAccessibleIconButtonHtml, createAccessibleIconButton, createLabeledField, evictToastEntry, showToast, toggleSidebarCollapse, setupNavigation, isInternetOnline, isCloudModelName, closeOnlineConsentModal, openOnlineConsentModal, handleOnlineConsentCancel, handleOnlineConsentConfirm, initOnlineConsentModal, applyFactcheckState, applyInternetState, updateComposerPrivacyBar, updateInternetUIState, isLabEnabled, switchTab, isCloudVisionModelName, isVisionModelName, isModelNameVisionCapable, modelSupportsVision, hasVisionModelInstalled, getActiveContextWindowTokens, updateAttachmentCapabilities, isImageModelName, switchToBestChatModel, updateChatPlaceholderForActiveModel, loadChatDrafts, saveChatDrafts, scheduleSaveChatDrafts, flushChatDrafts, getChatDraft, hasChatDraft, setChatDraft, clearChatDraft, clearAllChatDrafts, resizeChatInput, restoreChatDraftForSession, refreshSkillSlashCommands, _visibilityListeners, _trackedSoloCoworkTasks, _healthFallbackPoller, _memoryFallbackPoller, _officeFallbackPoller, _updateFallbackPoller, _coworkFallbackPoller, MAX_VISIBLE_TOASTS, activeToasts, attachmentThumbCache, VISION_MODEL_PATTERNS, CLOUD_VISION_MODEL_PATTERNS, SLASH_COMMANDS, KEYBOARD_SHORTCUTS, CHAT_DRAFTS_STORAGE_KEY, CHAT_DRAFTS_SAVE_DEBOUNCE_MS, _supervisorPoller }, "api/lifecycle.js");
 defineGlobalState("_tauriWindowHidden", () => _tauriWindowHidden, (__v) => { _tauriWindowHidden = __v; });
 defineGlobalState("_sseConnected", () => _sseConnected, (__v) => { _sseConnected = __v; });
 defineGlobalState("_sseMode", () => _sseMode, (__v) => { _sseMode = __v; });

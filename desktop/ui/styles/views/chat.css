@@ -525,7 +525,7 @@
   .chat-history-item:hover .chat-history-row-buttons,
   .chat-history-item:focus-within .chat-history-row-buttons,
   .chat-history-item.menu-open .chat-history-row-buttons {
-    max-width: 216px;
+    max-width: 244px;
     opacity: 1;
     pointer-events: auto;
   }
@@ -833,7 +833,7 @@
     font-size: var(--text-2xs);
     font-family: var(--font-mono);
     background: transparent;
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-xs);
     color: var(--text-muted);
     cursor: pointer;
@@ -940,6 +940,7 @@
     position: relative;
     overflow: hidden;
     background: var(--bg-base);
+    container-type: inline-size;
   }
 
   /* Params Header Toggle Button */
@@ -1870,8 +1871,9 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    flex: 1 1 240px;
+    flex: 1 1 0;
     min-width: 0;
+    overflow: hidden;
   }
   .btn-toggle-history {
     display: inline-flex;
@@ -1898,8 +1900,8 @@
     outline-offset: 2px;
   }
   .chat-session-indicator {
-    flex: 1 1 180px;
-    min-width: 180px;
+    flex: 1 1 auto;
+    min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
@@ -2014,7 +2016,7 @@
     width: 100%;
     min-height: var(--target-min-size);
     background: var(--bg-base);
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-xs);
     padding: 4px 8px;
     color: var(--text-main);
@@ -2278,7 +2280,7 @@
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
-    flex: 0 1 auto;
+    flex: 0 0 auto;
     min-width: 0;
     max-width: 100%;
     flex-wrap: nowrap;
@@ -2456,7 +2458,8 @@
   }
   .chat-header-bar.is-compact .btn-chat-tools .chat-header-btn-label,
   .chat-header-bar.is-compact .btn-chat-tools .btn-chevron-xs,
-  .chat-header-bar.is-compact .btn-toggle-params .chat-header-btn-label {
+  .chat-header-bar.is-compact .btn-toggle-params .chat-header-btn-label,
+  .chat-header-bar.is-compact .btn-chat-header-tags #chat-header-tags-label {
     display: none;
   }
   .chat-header-bar.is-compact .btn-chat-tools,
@@ -2464,19 +2467,32 @@
     padding: 0 7px;
     gap: 4px;
   }
+  .chat-header-bar.is-compact .btn-chat-header-tags {
+    min-width: var(--target-min-size);
+    justify-content: center;
+    padding: 0 6px;
+    gap: 0;
+  }
   @media (max-width: 1024px) {
     .chat-header-bar {
       padding: 7px 12px;
     }
     .btn-chat-tools .chat-header-btn-label,
     .btn-chat-tools .btn-chevron-xs,
-    .btn-toggle-params .chat-header-btn-label {
+    .btn-toggle-params .chat-header-btn-label,
+    .btn-chat-header-tags #chat-header-tags-label {
       display: none;
     }
     .btn-chat-tools,
     .btn-toggle-params {
       padding: 0 7px;
       gap: 4px;
+    }
+    .btn-chat-header-tags {
+      min-width: var(--target-min-size);
+      justify-content: center;
+      padding: 0 6px;
+      gap: 0;
     }
   }
   @media (max-width: 540px) {
@@ -2804,6 +2820,37 @@
     outline-offset: 2px;
   }
 
+  .chat-options-footer {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 8px;
+    margin-top: 2px;
+  }
+  .chat-options-footer-link {
+    width: 100%;
+    min-height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 2px;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: color 0.14s ease;
+  }
+  .chat-options-footer-link:hover {
+    color: var(--text-main);
+  }
+  .chat-options-footer-link:focus-visible {
+    outline: 2px solid var(--border-glow);
+    outline-offset: 2px;
+  }
+
   .btn-toggle-temp-chat {
     display: inline-flex;
     align-items: center;
@@ -2914,6 +2961,64 @@
     outline-offset: 2px;
   }
   .btn-save-temp-chat:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  /* Archived Chat Banner */
+  .archived-chat-banner {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 6px 12px;
+    margin: 10px 16px 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .archived-chat-banner.hidden { display: none; }
+  .archived-chat-banner-copy {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .archived-chat-banner-icon {
+    width: 14px;
+    height: 14px;
+    color: var(--text-dim);
+    flex-shrink: 0;
+  }
+  .btn-restore-archived-chat {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 26px;
+    padding: 3px 10px;
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    border: 1px solid var(--btn-primary-bg);
+    border-radius: var(--radius-xs);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    white-space: nowrap;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .btn-restore-archived-chat:hover {
+    background: var(--btn-primary-hover);
+    border-color: var(--btn-primary-hover);
+  }
+  .btn-restore-archived-chat:focus-visible {
+    outline: 2px solid var(--text-main);
+    outline-offset: 2px;
+  }
+  .btn-restore-archived-chat:disabled {
     opacity: 0.6;
     cursor: wait;
   }
@@ -3713,11 +3818,23 @@
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     color: var(--text-main);
-    padding: 3px 10px;
+    padding: 4px 10px;
+    min-height: 28px;
     border-radius: var(--radius-sm);
     font-size: var(--text-xs);
     font-family: var(--font-mono);
     margin-bottom: 8px;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+  .auto-memory-pill:hover {
+    background: var(--bg-surface-hover);
+    border-color: var(--border-glow);
+  }
+  .auto-memory-pill:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
   }
 
   /* Chat Input Area & Composer */

@@ -1530,6 +1530,10 @@ export function initChatHistory() {
     }
   }
 
+  if (typeof window !== "undefined") {
+    window.setChatHistoryCollapsed = setChatHistoryCollapsed;
+  }
+
   const shouldAutoCollapseNarrow = window.innerWidth <= 900;
   const initialCollapsed =
     localStorage.getItem("pai_history_collapsed") === "true" || shouldAutoCollapseNarrow;
@@ -1537,6 +1541,9 @@ export function initChatHistory() {
 
   const btnCloseHistoryDrawer = document.getElementById("btn-close-history-drawer");
   btnCloseHistoryDrawer?.addEventListener("click", () => {
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.notifyHistoryManualToggle === "function") {
+      RightDrawerCoordinator.notifyHistoryManualToggle();
+    }
     setChatHistoryCollapsed(true, { persist: window.innerWidth > 900 });
   });
 
@@ -1642,22 +1649,72 @@ export function initChatHistory() {
 
   // Header single-chat export dropdown
   if (typeof btnExportCurrentChat !== "undefined" && typeof chatHeaderExportMenu !== "undefined" && btnExportCurrentChat && chatHeaderExportMenu) {
+    let headerExportMenuController = null;
+    const openHeaderExportMenu = ({ focusMode } = {}) => {
+      closeAllChatExportMenus();
+      chatHeaderExportMenu.classList.remove("hidden");
+      btnExportCurrentChat.setAttribute("aria-expanded", "true");
+      if (headerExportMenuController) {
+        headerExportMenuController.syncRovingTabindex();
+        if (focusMode === "last") {
+          headerExportMenuController.focusLastItem();
+        } else if (focusMode === "first") {
+          headerExportMenuController.focusFirstItem();
+        }
+      } else if (focusMode === "last") {
+        const items = chatHeaderExportMenu.querySelectorAll(".chat-export-menu-item");
+        items[items.length - 1]?.focus();
+      } else if (focusMode === "first") {
+        chatHeaderExportMenu.querySelector(".chat-export-menu-item")?.focus();
+      }
+    };
+    const closeHeaderExportMenu = ({ restoreFocus = false } = {}) => {
+      chatHeaderExportMenu.classList.add("hidden");
+      btnExportCurrentChat.setAttribute("aria-expanded", "false");
+      if (restoreFocus && typeof btnExportCurrentChat.focus === "function") {
+        btnExportCurrentChat.focus();
+      }
+    };
+    if (window.HugurKeyboardMenu && typeof window.HugurKeyboardMenu.createCompositeMenuController === "function") {
+      headerExportMenuController = window.HugurKeyboardMenu.createCompositeMenuController({
+        trigger: btnExportCurrentChat,
+        menu: chatHeaderExportMenu,
+        itemSelector: '.chat-export-menu-item, [role="menuitem"]',
+        isOpen: () => !chatHeaderExportMenu.classList.contains("hidden"),
+        closeOnTab: true,
+        onOpenMenu: ({ focusMode } = {}) => {
+          openHeaderExportMenu({ focusMode: focusMode || "first" });
+        },
+        onCloseMenu: ({ restoreFocus = false } = {}) => {
+          closeHeaderExportMenu({ restoreFocus });
+        },
+        onActivateItem: (itemBtn) => {
+          itemBtn.click();
+        },
+      });
+      headerExportMenuController.syncRovingTabindex();
+    } else {
+      btnExportCurrentChat.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopPropagation();
+          openHeaderExportMenu({ focusMode: e.key === "ArrowUp" ? "last" : "first" });
+        } else if (e.key === "Escape" && !chatHeaderExportMenu.classList.contains("hidden")) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeHeaderExportMenu({ restoreFocus: true });
+        }
+      });
+      chatHeaderExportMenu.addEventListener("keydown", (e) => {
+        handleExportMenuKeydown(e, chatHeaderExportMenu, btnExportCurrentChat);
+      });
+    }
     btnExportCurrentChat.addEventListener("click", (e) => {
       e.stopPropagation();
       const willOpen = chatHeaderExportMenu.classList.contains("hidden");
       closeAllChatExportMenus();
       if (willOpen) {
-        chatHeaderExportMenu.classList.remove("hidden");
-        btnExportCurrentChat.setAttribute("aria-expanded", "true");
-      }
-    });
-    btnExportCurrentChat.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        closeAllChatExportMenus();
-        chatHeaderExportMenu.classList.remove("hidden");
-        btnExportCurrentChat.setAttribute("aria-expanded", "true");
-        chatHeaderExportMenu.querySelector(".chat-export-menu-item")?.focus();
+        openHeaderExportMenu();
       }
     });
     chatHeaderExportMenu.addEventListener("click", (e) => {
@@ -1670,9 +1727,6 @@ export function initChatHistory() {
         closeChatToolsMenu({ restoreFocus: false });
       }
       exportChatSession(activeSessionId, fmt);
-    });
-    chatHeaderExportMenu.addEventListener("keydown", (e) => {
-      handleExportMenuKeydown(e, chatHeaderExportMenu, btnExportCurrentChat);
     });
   }
 
@@ -1769,6 +1823,13 @@ export function initChatHistory() {
     await ensureChatHistoryReady();
     await promoteTemporaryChatSession();
   });
+
+  document.getElementById("btn-restore-archived-chat")?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    if (activeSessionId) {
+      await unarchiveChatSession(activeSessionId);
+    }
+  });
   const btnNewFolder = document.getElementById("btn-new-folder");
   btnNewFolder?.addEventListener("click", async () => {
     await ensureChatHistoryReady();
@@ -1786,6 +1847,9 @@ export function initChatHistory() {
 
   if (typeof initArchivedChatsModal === "function") {
     initArchivedChatsModal();
+  }
+  if (typeof initMemoryManagerModal === "function") {
+    initMemoryManagerModal();
   }
   const _selectBtn = typeof document !== "undefined" ? document.getElementById("btn-select-chat-history") : null;
   const _bulkBar = typeof document !== "undefined" ? document.getElementById("chat-bulk-action-bar") : null;
@@ -1860,6 +1924,9 @@ export function initChatHistory() {
 
   btnToggleChatHistory?.addEventListener("click", () => {
     closeAllChatExportMenus();
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.notifyHistoryManualToggle === "function") {
+      RightDrawerCoordinator.notifyHistoryManualToggle();
+    }
     if (chatHistorySidebar) {
       setChatHistoryCollapsed(!chatHistorySidebar.classList.contains("collapsed"), { persist: true });
     }
@@ -1881,6 +1948,9 @@ export function initChatHistory() {
       ]);
       chatSessions = loadedSessions;
       chatFolders = Array.isArray(loadedFolders) ? loadedFolders : [];
+      if (typeof invalidateSavedChatTagsCache === "function") {
+        invalidateSavedChatTagsCache();
+      }
     } catch (e) {
       console.warn("Could not read stored chat sessions:", e);
       if (typeof showToast === "function") {
@@ -1888,6 +1958,9 @@ export function initChatHistory() {
       }
       chatSessions = [];
       chatFolders = [];
+      if (typeof invalidateSavedChatTagsCache === "function") {
+        invalidateSavedChatTagsCache();
+      }
     }
 
     const savedActiveId = localStorage.getItem(ACTIVE_CHAT_SESSION_KEY);

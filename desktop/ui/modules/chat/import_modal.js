@@ -908,6 +908,9 @@ export async function commitChatImport() {
         const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
         return tb - ta;
       });
+      if (typeof invalidateSavedChatTagsCache === "function") {
+        invalidateSavedChatTagsCache();
+      }
 
       renderChatHistorySidebar();
     }

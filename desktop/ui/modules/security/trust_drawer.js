@@ -1758,18 +1758,10 @@ export function setupTeam() {
         if (data.success) {
           const taskId = data.task?.task_id || "1";
           showToast(`Dispatched solo task #${taskId}: '${title}'`, "success", "Solo Task Dispatched");
+          _soloTaskDispatchErrors.delete(String(taskId));
           loadCoworkData();
           _trackedSoloCoworkTasks.set(taskId, { title });
-          fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: taskId, mode: "solo" }),
-          }).then(() => {
-            ensureOfficePolling("", taskId);
-            if (!_sseConnected) {
-              _coworkFallbackPoller.start(false);
-            }
-          }).catch(() => {});
+          triggerSoloTaskAutoRun(taskId, title);
         } else {
           showToast(`Failed to dispatch solo task: ${data.error || "Unknown error"}`, "error", "Dispatch Error");
         }

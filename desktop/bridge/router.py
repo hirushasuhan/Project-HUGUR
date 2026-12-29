@@ -178,6 +178,13 @@ class RouteRegistry:
             spec.parse_json_body
             if spec is not None
             else (norm_method in ("POST", "PUT", "PATCH"))
+        ) or (
+            norm_method == "DELETE"
+            and (
+                spec is None
+                or spec.parse_json_body
+                or req_handler.headers.get("Content-Length") is not None
+            )
         )
         if should_parse_body:
             if spec is not None and spec.max_body_bytes is not None:
@@ -199,27 +206,10 @@ class RouteRegistry:
             else path.startswith("/api/")
         )
         if needs_workspace:
-            if norm_method == "GET":
-                if not req_handler._enforce_workspace_boundary(
-                    "GET", path, query_params=query_params
-                ):
-                    return
-            elif norm_method in ("POST", "PUT"):
-                if not req_handler._enforce_workspace_boundary(
-                    norm_method, path, body=body
-                ):
-                    return
-            elif norm_method == "DELETE":
-                if not req_handler._enforce_workspace_boundary(
-                    "DELETE", path, query_params=query_params
-                ):
-                    return
-            elif norm_method == "PATCH":
-                # PATCH enforces workspace boundary if policy exists
-                if not req_handler._enforce_workspace_boundary(
-                    "PATCH", path, query_params=query_params, body=body
-                ):
-                    return
+            if not req_handler._enforce_workspace_boundary(
+                norm_method, path, query_params=query_params, body=body
+            ):
+                return
 
         if spec is None:
             req_handler._send_error_response(404, f"Not Found: {path}")

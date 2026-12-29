@@ -27,11 +27,14 @@ export function setupUpdateSystem() {
   const btnFloatingUpdateClose = document.getElementById("btn-floating-update-close");
   const headerUpdatePill = document.getElementById("header-update-pill");
 
-  // Restore saved preferences & sync channel visibility
+  // Restore saved preferences & sync developer update simulator visibility
   function syncTestFlowVisibility() {
     if (!btnSimulateUpdateDev) return;
-    const currentChannel = selectChannel ? selectChannel.value : (localStorage.getItem("pai_update_channel") || "stable");
-    if (currentChannel === "beta") {
+    let devSimEnabled = false;
+    try {
+      devSimEnabled = localStorage.getItem("pai_dev_update_sim") === "true";
+    } catch (_) {}
+    if (devSimEnabled) {
       btnSimulateUpdateDev.classList.remove("hidden");
     } else {
       btnSimulateUpdateDev.classList.add("hidden");

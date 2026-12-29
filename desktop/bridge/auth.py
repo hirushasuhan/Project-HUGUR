@@ -5,12 +5,19 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
 sys.dont_write_bytecode = True
 
-from .lazy import _LazySingletonProxy, agent_trace_otel
+from .lazy import (
+    _MAX_PARSE_FILE_BODY,
+    _MAX_REQUEST_BODY,
+    _MAX_SESSION_IMPORT_BODY,
+    _LazySingletonProxy,
+    agent_trace_otel,
+)
 
 
 def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
@@ -86,6 +93,7 @@ class WorkspaceRoutePolicy(NamedTuple):
     error_extra: tuple[tuple[str, Any], ...] = ()
     require_absolute: bool = False
     required_param_names: tuple[str, ...] = ()
+    allow_canonical_root_alias: bool = False
 
 
 _DEFAULT_WORKSPACE_PARAM_NAMES: tuple[str, ...] = (
@@ -158,6 +166,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/roster"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/supervisor/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp_apps/list"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp_apps/resource"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
@@ -345,6 +354,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/projects/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/assign"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/supervisor/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/ticket"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/hire"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/budget"): _WORKSPACE_FREE_POLICY,
@@ -391,6 +401,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/cowork/folders/disconnect"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/memory/save"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/memory/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/clear"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/github/token"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/voice/analyze"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/voice/delete"): _WORKSPACE_FREE_POLICY,
@@ -434,33 +445,335 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/sessions/unarchive-all"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/presets"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/presets/import"): _WORKSPACE_FREE_POLICY,
+    # --- DELETE routes: model-root-validated and workspace-free ---
+    ("DELETE", "/api/models/gguf_roots"): WorkspaceRoutePolicy(
+        mode="model_root",
+        param_names=("path",),
+        require_existing_dir=False,
+        allow_canonical_root_alias=True,
+    ),
+    ("DELETE", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
 }
 
+_BRIDGE_ROUTE_BODY_LIMITS: dict[tuple[str, str], int] = {
+    ("POST", "/api/chat/parse_file"): _MAX_PARSE_FILE_BODY,
+    ("POST", "/api/sessions/import"): _MAX_SESSION_IMPORT_BODY,
+}
+
+_BRIDGE_ROUTE_BODY_LIMIT_ATTRS: dict[tuple[str, str], str] = {
+    ("POST", "/api/chat/parse_file"): "_MAX_PARSE_FILE_BODY",
+    ("POST", "/api/sessions/import"): "_MAX_SESSION_IMPORT_BODY",
+}
+
+_VALID_BRIDGE_ROUTE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+_VALID_WORKSPACE_POLICY_MODES = frozenset(
+    {"workspace", "registration", "model_root", "workspace_free"}
+)
+
+
+class BridgeRouteSpec(NamedTuple):
+    """Declarative specification binding an /api/ route to its handler, workspace policy, and body limit."""
+
+    method: str
+    path: str
+    handler: str
+    policy: WorkspaceRoutePolicy
+    is_prefix: bool = False
+    path_predicate: Callable[[str], bool] | None = None
+    max_body_bytes: int = _MAX_REQUEST_BODY
+    parse_body: bool = False
+    max_body_bytes_attr: str | None = None
+
+
+class BridgeRouteRegistry:
+    """Stdlib-only declarative registry for desktop bridge HTTP /api/ routes.
+
+    Enforces at registration time that every route declares a valid HTTP verb,
+    an explicit ``WorkspaceRoutePolicy``, and a positive body limit.
+    """
+
+    def __init__(self) -> None:
+        self._exact: dict[tuple[str, str], BridgeRouteSpec] = {}
+        self._prefix: list[BridgeRouteSpec] = []
+
+    def register(self, spec: BridgeRouteSpec) -> None:
+        method_upper = str(spec.method or "").upper()
+        if method_upper not in _VALID_BRIDGE_ROUTE_METHODS:
+            raise ValueError(
+                f"Unsupported HTTP method in route registry: {spec.method!r}"
+            )
+        if (
+            not isinstance(spec.path, str)
+            or not spec.path.startswith("/api/")
+            or spec.path == "/api/"
+        ):
+            raise ValueError(
+                f"Bridge API route path must start with '/api/': {spec.path!r}"
+            )
+        if not isinstance(spec.handler, str) or not spec.handler.strip():
+            raise ValueError(
+                f"Bridge API route {method_upper} {spec.path} must declare a handler name."
+            )
+        if not isinstance(spec.policy, WorkspaceRoutePolicy):
+            raise TypeError(
+                f"Bridge API route {method_upper} {spec.path} must declare a WorkspaceRoutePolicy."
+            )
+        if spec.policy.mode not in _VALID_WORKSPACE_POLICY_MODES:
+            raise ValueError(
+                f"Invalid WorkspaceRoutePolicy mode {spec.policy.mode!r} for {method_upper} {spec.path}."
+            )
+        if spec.policy.mode in ("workspace", "registration", "model_root") and not (
+            spec.policy.param_names or spec.policy.nested_param_paths
+        ):
+            raise ValueError(
+                f"Route {method_upper} {spec.path} with mode={spec.policy.mode!r} "
+                "must declare param_names or nested_param_paths."
+            )
+        if int(spec.max_body_bytes) <= 0:
+            raise ValueError(
+                f"Route {method_upper} {spec.path} must declare a positive max_body_bytes."
+            )
+
+        normalized = spec._replace(method=method_upper)
+        if normalized.is_prefix:
+            self._prefix.append(normalized)
+        else:
+            key = (method_upper, normalized.path)
+            if key in self._exact:
+                raise ValueError(f"Duplicate bridge API route registration: {key}")
+            self._exact[key] = normalized
+
+    def resolve(self, method: str, path: str) -> BridgeRouteSpec | None:
+        method_upper = method.upper()
+        direct = self._exact.get((method_upper, path))
+        if direct is not None:
+            return direct
+        for spec in self._prefix:
+            if spec.method == method_upper and path.startswith(spec.path):
+                if spec.path_predicate is None or spec.path_predicate(path):
+                    return spec
+        return None
+
+    def get_policy(self, method: str, path: str) -> WorkspaceRoutePolicy | None:
+        spec = self.resolve(method, path)
+        if spec is not None:
+            return spec.policy
+        return None
+
+    def exact_routes(self) -> dict[tuple[str, str], BridgeRouteSpec]:
+        return dict(self._exact)
+
+    def prefix_routes(self) -> tuple[BridgeRouteSpec, ...]:
+        return tuple(self._prefix)
+
+    def all_routes(self) -> tuple[BridgeRouteSpec, ...]:
+        return tuple(self._exact.values()) + tuple(self._prefix)
+
+    def export_exact_policies(self) -> dict[tuple[str, str], WorkspaceRoutePolicy]:
+        return {key: spec.policy for key, spec in self._exact.items()}
+
+    def export_prefix_policies(
+        self,
+    ) -> tuple[tuple[str, str, WorkspaceRoutePolicy], ...]:
+        seen: dict[tuple[str, str], WorkspaceRoutePolicy] = {}
+        ordered: list[tuple[str, str, WorkspaceRoutePolicy]] = []
+        for spec in self._prefix:
+            key = (spec.method, spec.path)
+            if key in seen:
+                if seen[key] != spec.policy:
+                    raise ValueError(
+                        f"Conflicting prefix policies for {key}: {seen[key]!r} vs {spec.policy!r}"
+                    )
+                continue
+            seen[key] = spec.policy
+            ordered.append((spec.method, spec.path, spec.policy))
+        return tuple(ordered)
+
+
+_EXACT_ROUTE_HANDLER_OVERRIDES: dict[tuple[str, str], tuple[str, bool]] = {
+    ("DELETE", "/api/models/gguf_roots"): ("_handle_delete_gguf_roots", True),
+    ("DELETE", "/api/rag/collections"): ("_handle_delete_rag_collection", False),
+}
+
+_PREFIX_BRIDGE_ROUTE_SPECS: tuple[BridgeRouteSpec, ...] = (
+    # GET prefix routes
+    BridgeRouteSpec(
+        method="GET",
+        path="/api/sessions/",
+        handler="_dispatch_registered_get_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/dag"),
+    ),
+    BridgeRouteSpec(
+        method="GET",
+        path="/api/chat/attachments/",
+        handler="_dispatch_registered_get_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+    ),
+    BridgeRouteSpec(
+        method="GET",
+        path="/api/presets/",
+        handler="_dispatch_registered_get_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+    ),
+    BridgeRouteSpec(
+        method="GET",
+        path="/api/local-server/logs/",
+        handler="_dispatch_registered_get_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+    ),
+    # POST prefix routes
+    BridgeRouteSpec(
+        method="POST",
+        path="/api/sessions/",
+        handler="_dispatch_registered_post_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/archive"),
+        parse_body=True,
+    ),
+    BridgeRouteSpec(
+        method="POST",
+        path="/api/sessions/",
+        handler="_dispatch_registered_post_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/clone"),
+        parse_body=True,
+    ),
+    BridgeRouteSpec(
+        method="POST",
+        path="/api/sessions/",
+        handler="_dispatch_registered_post_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/branches/switch"),
+        parse_body=True,
+    ),
+    BridgeRouteSpec(
+        method="POST",
+        path="/api/sessions/",
+        handler="_dispatch_registered_post_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/branches/fork"),
+        parse_body=True,
+    ),
+    # PUT prefix routes
+    BridgeRouteSpec(
+        method="PUT",
+        path="/api/presets/",
+        handler="_handle_preset_put",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        parse_body=True,
+    ),
+    # PATCH prefix routes
+    BridgeRouteSpec(
+        method="PATCH",
+        path="/api/sessions/",
+        handler="_dispatch_session_turn_patch",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: "/turns/" in p,
+        parse_body=True,
+    ),
+    BridgeRouteSpec(
+        method="PATCH",
+        path="/api/sessions/",
+        handler="_dispatch_session_branch_patch",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: "/branches/" in p,
+        parse_body=True,
+    ),
+    # DELETE prefix routes
+    BridgeRouteSpec(
+        method="DELETE",
+        path="/api/sessions/",
+        handler="_dispatch_session_turn_delete",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: "/turns/" in p,
+    ),
+    BridgeRouteSpec(
+        method="DELETE",
+        path="/api/sessions/",
+        handler="_dispatch_session_branch_delete",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: "/branches/" in p,
+    ),
+    BridgeRouteSpec(
+        method="DELETE",
+        path="/api/presets/",
+        handler="_handle_preset_delete",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+    ),
+)
+
+
+def _build_bridge_api_route_registry(
+    exact_policies: dict[tuple[str, str], WorkspaceRoutePolicy],
+    prefix_specs: tuple[BridgeRouteSpec, ...],
+) -> BridgeRouteRegistry:
+    registry = BridgeRouteRegistry()
+    for (method, path), policy in exact_policies.items():
+        if (method, path) in _EXACT_ROUTE_HANDLER_OVERRIDES:
+            handler_name, parse_body = _EXACT_ROUTE_HANDLER_OVERRIDES[(method, path)]
+        elif method == "GET":
+            handler_name, parse_body = "_dispatch_registered_get_route", False
+        elif method == "POST":
+            handler_name, parse_body = "_dispatch_registered_post_route", True
+        else:
+            raise ValueError(
+                f"No handler mapping declared for exact route {(method, path)!r}."
+            )
+        registry.register(
+            BridgeRouteSpec(
+                method=method,
+                path=path,
+                handler=handler_name,
+                policy=policy,
+                is_prefix=False,
+                max_body_bytes=_BRIDGE_ROUTE_BODY_LIMITS.get(
+                    (method, path), _MAX_REQUEST_BODY
+                ),
+                parse_body=parse_body,
+                max_body_bytes_attr=_BRIDGE_ROUTE_BODY_LIMIT_ATTRS.get(
+                    (method, path), "_MAX_REQUEST_BODY"
+                ),
+            )
+        )
+    for spec in prefix_specs:
+        if (
+            spec.max_body_bytes_attr is None
+            and spec.max_body_bytes == _MAX_REQUEST_BODY
+        ):
+            spec = spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
+        registry.register(spec)
+    return registry
+
+
+BRIDGE_API_ROUTE_REGISTRY: BridgeRouteRegistry = _build_bridge_api_route_registry(
+    BRIDGE_API_WORKSPACE_POLICIES, _PREFIX_BRIDGE_ROUTE_SPECS
+)
+BRIDGE_API_WORKSPACE_POLICIES = BRIDGE_API_ROUTE_REGISTRY.export_exact_policies()
 BRIDGE_API_WORKSPACE_PREFIX_POLICIES: tuple[
     tuple[str, str, WorkspaceRoutePolicy], ...
-] = (
-    ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
-    ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
-    ("GET", "/api/chat/attachments/", _WORKSPACE_FREE_POLICY),
-    ("GET", "/api/presets/", _WORKSPACE_FREE_POLICY),
-    ("PUT", "/api/presets/", _WORKSPACE_FREE_POLICY),
-    ("DELETE", "/api/presets/", _WORKSPACE_FREE_POLICY),
-    ("GET", "/api/local-server/logs/", _WORKSPACE_FREE_POLICY),
-)
+] = BRIDGE_API_ROUTE_REGISTRY.export_prefix_policies()
 
 
 def get_bridge_route_workspace_policy(
     method: str, path: str
 ) -> WorkspaceRoutePolicy | None:
     """Return the declared WorkspaceRoutePolicy for (method, path), or None if unmapped."""
-    method_upper = method.upper()
-    direct = BRIDGE_API_WORKSPACE_POLICIES.get((method_upper, path))
-    if direct is not None:
-        return direct
-    for p_method, prefix, policy in BRIDGE_API_WORKSPACE_PREFIX_POLICIES:
-        if p_method == method_upper and path.startswith(prefix):
-            return policy
-    return None
+    return BRIDGE_API_ROUTE_REGISTRY.get_policy(method, path)
 
 
 def _get_workspace_graph_bridge(project_path: str) -> WorkspaceGraphBridge | None:

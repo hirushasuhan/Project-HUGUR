@@ -18,7 +18,9 @@ class TestContextAutocompleteUI(unittest.TestCase):
     def test_index_html_has_context_popup_and_updated_placeholder(self) -> None:
         html = INDEX_HTML.read_text(encoding="utf-8")
         self.assertIn('id="context-mentions-popup"', html)
+        self.assertIn('id="context-mentions-offline-notice"', html)
         self.assertIn('id="context-mentions-list"', html)
+        self.assertIn('id="context-mentions-empty"', html)
         self.assertIn('role="listbox"', html)
         self.assertIn("@ / #", html)
 
@@ -107,7 +109,15 @@ class FakeElement {
   }
   querySelectorAll(sel) {
     if (sel === '[role="option"]') {
-      return this.children.filter(c => c.attributes['role'] === 'option');
+      const results = [];
+      const walk = (node) => {
+        for (const c of node.children) {
+          if (c.attributes['role'] === 'option') results.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return results;
     }
     return [];
   }
@@ -137,7 +147,11 @@ slashPopup.classList.add('hidden');
 const slashList = new FakeElement('div', 'slash-commands-list');
 const contextPopup = new FakeElement('div', 'context-mentions-popup');
 contextPopup.classList.add('hidden');
+const contextOfflineNotice = new FakeElement('div', 'context-mentions-offline-notice');
+contextOfflineNotice.classList.add('hidden');
 const contextList = new FakeElement('div', 'context-mentions-list');
+const contextEmptyNotice = new FakeElement('div', 'context-mentions-empty');
+contextEmptyNotice.classList.add('hidden');
 const privacyBtn = new FakeElement('button', 'btn-composer-privacy-action');
 
 const elementsById = {
@@ -146,7 +160,9 @@ const elementsById = {
   'slash-commands-popup': slashPopup,
   'slash-commands-list': slashList,
   'context-mentions-popup': contextPopup,
+  'context-mentions-offline-notice': contextOfflineNotice,
   'context-mentions-list': contextList,
+  'context-mentions-empty': contextEmptyNotice,
   'btn-composer-privacy-action': privacyBtn,
 };
 
@@ -297,18 +313,27 @@ chatInput.selectionStart = 9;
 chatInput.dispatchEvent({ type: 'input' });
 assert.strictEqual(contextPopup.classList.contains('hidden'), true);
 
-// 6. Offline URL query shows offline notice linking to #btn-composer-privacy-action while keeping local collections
+// 6. Offline URL query shows sibling offline notice and exposes enable-online as listbox option while keeping local collections
 onlineFlag = false;
 chatInput.value = '#https://example.com/docs';
 chatInput.selectionStart = chatInput.value.length;
 chatInput.dispatchEvent({ type: 'input' });
 assert.strictEqual(contextPopup.classList.contains('hidden'), false);
-const notice = contextList.children.find(c => c.className === 'context-offline-notice');
-assert(notice, 'Offline notice should be rendered');
-assert.strictEqual(contextList.querySelectorAll('[role="option"]').length, 3, 'Local collections remain visible offline');
-notice.querySelector("[data-action='context-enable-online']").click();
+assert.strictEqual(contextOfflineNotice.classList.contains('hidden'), false, 'Sibling offline notice should be visible');
+assert(contextOfflineNotice.textContent.includes('Local-Only mode'), 'Offline notice text expected');
+const offlineOpts = contextList.querySelectorAll('[role="option"]');
+assert.strictEqual(offlineOpts.length, 4, 'Enable-online option plus 3 local collections remain visible offline');
+assert.strictEqual(offlineOpts[0].dataset.contextAction, 'enable-online');
+chatInput.dispatchEvent({
+  type: 'keydown',
+  key: 'Enter',
+  shiftKey: false,
+  preventDefault() {},
+  stopImmediatePropagation() {},
+});
 assert.strictEqual(privacyBtn.clicked, true, 'Offline action should trigger #btn-composer-privacy-action');
 assert.strictEqual(contextPopup.classList.contains('hidden'), true);
+assert.strictEqual(contextOfflineNotice.classList.contains('hidden'), true);
 
 // 7. Online URL query attaches webpage via POST /api/chat/attach_url
 onlineFlag = true;

@@ -715,13 +715,27 @@
   }
 
   .settings-health-header {
-    flex-wrap: nowrap;
     gap: 12px;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .settings-health-header .card-title {
+    min-width: 0;
+    flex: 1 1 180px;
+    flex-wrap: nowrap;
+  }
+
+  .settings-health-header .card-title .title-icon {
+    flex-shrink: 0;
   }
 
   .settings-health-actions {
-    flex-wrap: nowrap;
-    flex-shrink: 0;
+    flex-wrap: wrap;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
     gap: 8px;
   }
 
@@ -766,6 +780,26 @@
 
   :root[data-theme="light"] .settings-health-dropdown {
     box-shadow: var(--shadow-md);
+  }
+
+  @media (max-width: 540px) {
+    .settings-health-dropdown {
+      left: 0;
+      right: auto;
+      max-width: calc(100vw - 32px);
+    }
+
+    .settings-health-menu-wrap:last-child .settings-health-dropdown {
+      left: auto;
+      right: 0;
+    }
+  }
+
+  @media (max-width: 380px) {
+    .settings-health-menu-wrap:last-child .settings-health-dropdown {
+      left: 0;
+      right: auto;
+    }
   }
 
   .settings-health-menu-item {

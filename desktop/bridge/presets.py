@@ -412,6 +412,9 @@ class AssistantPresetStore:
             "max_tokens": _sanitize_bounded_int(
                 preset.get("max_tokens"), cap=131072, default=None
             ),
+            "reasoning_effort": _sanitize_reasoning_effort(
+                preset.get("reasoning_effort"), default="auto"
+            ),
             "collection_ids": cls._clean_str_list(preset.get("collection_ids")),
             "mcp_server_names": cls._clean_str_list(preset.get("mcp_server_names")),
             "source_agency_id": str(preset.get("source_agency_id") or "").strip()[
@@ -570,6 +573,13 @@ class AssistantPresetStore:
             if raw_max_tokens <= 0:
                 raw_max_tokens = None
 
+        raw_reasoning_effort = _first_present(
+            entry.get("reasoning_effort"),
+            params.get("reasoning_effort"),
+            inf_params.get("reasoning_effort"),
+            op_fields.get("llm.prediction.reasoningEffort"),
+        )
+
         raw_collections: list[str] = []
         if isinstance(entry.get("collection_ids"), list):
             raw_collections.extend(str(c) for c in entry["collection_ids"] if c)
@@ -601,6 +611,9 @@ class AssistantPresetStore:
             "temperature": raw_temp if raw_temp is not None else 0.3,
             "top_p": raw_top_p if raw_top_p is not None else 0.9,
             "max_tokens": raw_max_tokens,
+            "reasoning_effort": (
+                raw_reasoning_effort if raw_reasoning_effort is not None else "auto"
+            ),
             "collection_ids": raw_collections,
             "mcp_server_names": raw_mcps,
             "source_agency_id": entry.get("source_agency_id") or "",
@@ -682,8 +695,9 @@ class AssistantPresetStore:
                                 """
                                 UPDATE assistant_presets
                                 SET name = ?, description = ?, base_model = ?, system_prompt = ?,
-                                    temperature = ?, top_p = ?, max_tokens = ?, collection_ids = ?,
-                                    mcp_server_names = ?, source_agency_id = ?, updated_at = ?
+                                    temperature = ?, top_p = ?, max_tokens = ?, reasoning_effort = ?,
+                                    collection_ids = ?, mcp_server_names = ?, source_agency_id = ?,
+                                    updated_at = ?
                                 WHERE id = ?
                                 """,
                                 (
@@ -694,6 +708,7 @@ class AssistantPresetStore:
                                     fields["temperature"],
                                     fields["top_p"],
                                     fields["max_tokens"],
+                                    fields["reasoning_effort"],
                                     json.dumps(fields["collection_ids"]),
                                     json.dumps(fields["mcp_server_names"]),
                                     fields["source_agency_id"],
@@ -724,9 +739,9 @@ class AssistantPresetStore:
                         """
                         INSERT INTO assistant_presets (
                             id, name, description, base_model, system_prompt,
-                            temperature, top_p, max_tokens, collection_ids,
+                            temperature, top_p, max_tokens, reasoning_effort, collection_ids,
                             mcp_server_names, source_agency_id, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             preset_id,
@@ -737,6 +752,7 @@ class AssistantPresetStore:
                             fields["temperature"],
                             fields["top_p"],
                             fields["max_tokens"],
+                            fields["reasoning_effort"],
                             json.dumps(fields["collection_ids"]),
                             json.dumps(fields["mcp_server_names"]),
                             fields["source_agency_id"],
@@ -789,12 +805,21 @@ _backlog_ticket_board = _LazySingletonProxy(
     lambda: TicketBoard(goal_title="Office Task & Issue Queue")
 )
 _sidecar_mgr = _LazySingletonProxy(lambda: SidecarRuntimeManager())
+
+
+class _DynamicGGUFIndexerProxy:
+    """Delegates attribute lookups to the active module-level _gguf_indexer."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(_gguf_indexer, name)
+
+
 _gguf_indexer = _LazySingletonProxy(lambda: _model_hub_mod.LocalGGUFIndexer())
 _hub_download_mgr = _LazySingletonProxy(
     lambda: _model_hub_mod.HubDownloadManager(
         storage_root_fn=lambda: Path(get_model_storage_path()),
         internet_enabled_fn=lambda: is_internet_enabled(),
-        indexer=_gguf_indexer._lazy_resolve(),
+        indexer=_DynamicGGUFIndexerProxy(),
     )
 )
 
@@ -829,5 +854,68 @@ _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: dict[str, dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: dict[str, threading.Event] = {}
 _TEAM_LATEST_RUN_ID: str = ""
+_SUPERVISOR_RUNS_LOCK = threading.Lock()
+_SUPERVISOR_RUNS: dict[str, dict[str, Any]] = {}
+_SUPERVISOR_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_SUPERVISOR_LATEST_RUN_ID: str = ""
+_SUPERVISOR_MAX_LOG_LINES = 200
+_SUPERVISOR_MAX_RUNS = 50
+_SUPERVISOR_MAX_LINE_CHARS = 500
 _STATIC_PREVIEW_LOCK = threading.Lock()
 _STATIC_PREVIEW_SERVERS: dict[str, dict[str, Any]] = {}
+
+
+def _prune_supervisor_runs_locked() -> None:
+    """Keep the in-memory supervisor run registry bounded by removing oldest terminal runs."""
+    if len(_SUPERVISOR_RUNS) <= _SUPERVISOR_MAX_RUNS:
+        return
+    terminal_ids = [
+        rid
+        for rid, entry in sorted(
+            _SUPERVISOR_RUNS.items(),
+            key=lambda kv: float(kv[1].get("started_at", 0.0)),
+        )
+        if entry.get("status") not in ("RUNNING", "STOPPING")
+    ]
+    excess = len(_SUPERVISOR_RUNS) - _SUPERVISOR_MAX_RUNS
+    for rid in terminal_ids[:excess]:
+        _SUPERVISOR_RUNS.pop(rid, None)
+        _SUPERVISOR_CANCEL_EVENTS.pop(rid, None)
+
+
+def _append_supervisor_log(run_id: str, line: str, *, level: str = "info") -> None:
+    """Append a bounded, single-line log entry to a supervisor run's in-memory ring buffer."""
+    cleaned = str(line or "").replace("\r", "").strip()
+    if not cleaned:
+        return
+    if len(cleaned) > _SUPERVISOR_MAX_LINE_CHARS:
+        cleaned = cleaned[: _SUPERVISOR_MAX_LINE_CHARS - 3] + "..."
+    ts_str = time.strftime("%H:%M:%S")
+    with _SUPERVISOR_RUNS_LOCK:
+        entry = _SUPERVISOR_RUNS.get(run_id)
+        if entry is None:
+            return
+        logs = entry.setdefault("logs", [])
+        logs.append({"ts": ts_str, "text": cleaned, "level": level})
+        if len(logs) > _SUPERVISOR_MAX_LOG_LINES:
+            del logs[:-_SUPERVISOR_MAX_LOG_LINES]
+        entry["updated_at"] = time.time()
+
+
+def _snapshot_supervisor_run(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return a JSON-safe snapshot of a Continuous Supervisor run entry."""
+    return {
+        "run_id": str(entry.get("run_id") or ""),
+        "task": str(entry.get("task") or ""),
+        "project_dir": str(entry.get("project_dir") or ""),
+        "use_team": bool(entry.get("use_team", True)),
+        "status": str(entry.get("status") or "RUNNING"),
+        "current_turn": int(entry.get("current_turn") or 0),
+        "max_turns": int(entry.get("max_turns") or 6),
+        "started_at": float(entry.get("started_at") or 0.0),
+        "updated_at": float(entry.get("updated_at") or 0.0),
+        "finished_at": entry.get("finished_at"),
+        "error": str(entry.get("error") or ""),
+        "summary": str(entry.get("summary") or ""),
+        "logs": list(entry.get("logs") or []),
+    }

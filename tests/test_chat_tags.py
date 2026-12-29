@@ -550,6 +550,36 @@ class TestChatTagsBrowserE2E(unittest.TestCase):
                     ],
                 )
 
+                # Keyboard Enter on 'rust' chip retains focus on the recreated 'rust' chip (WCAG 2.4.3)
+                rust_chip = page.locator(
+                    '#chat-history-tag-filter-bar .chat-tag-filter-chip[data-tag-filter="rust"]'
+                )
+                rust_chip.focus()
+                rust_chip.press("Enter")
+                self.assertEqual(
+                    page.evaluate(
+                        "() => document.activeElement?.dataset?.tagFilter || ''"
+                    ),
+                    "rust",
+                )
+                visible_ids = page.locator(".chat-history-item").evaluate_all(
+                    "els => els.map(e => e.dataset.sessionId)"
+                )
+                self.assertEqual(visible_ids, ["ses_timeout", "ses_async"])
+
+                # Escape on active filter chip clears filters and restores focus to '__all__'
+                page.keyboard.press("Escape")
+                self.assertEqual(
+                    page.evaluate(
+                        "() => document.activeElement?.dataset?.tagFilter || ''"
+                    ),
+                    "__all__",
+                )
+                visible_ids = page.locator(".chat-history-item").evaluate_all(
+                    "els => els.map(e => e.dataset.sessionId)"
+                )
+                self.assertEqual(len(visible_ids), 4)
+
                 # Click 'rust' chip -> filters to ses_timeout & ses_async across folders
                 page.locator(
                     '#chat-history-tag-filter-bar .chat-tag-filter-chip[data-tag-filter="rust"]'
@@ -599,9 +629,48 @@ class TestChatTagsBrowserE2E(unittest.TestCase):
                     timeout=3000,
                 )
 
-                # 4. Open chat header tag popover, capture screenshot, test keyboard autocomplete & Escape focus restore
+                # 4. Open chat header tag popover, verify combobox ARIA & contrast, capture screenshots
                 page.locator("#btn-chat-header-tags").click()
                 page.wait_for_selector("#chat-tag-editor-popover")
+
+                # Verify .chat-tag-input border contrast >= 3.0 in both dark and light themes (WCAG 1.4.11)
+                contrast_fn = """() => {
+                    const parseRgb = (str) => {
+                        const m = str.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+                        return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+                    };
+                    const lum = ([r, g, b]) => {
+                        const ch = [r, g, b].map((v) => {
+                            const s = v / 255;
+                            return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+                        });
+                        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+                    };
+                    const inputEl = document.querySelector('#chat-tag-editor-popover .chat-tag-input');
+                    const popEl = document.querySelector('#chat-tag-editor-popover');
+                    inputEl.blur();
+                    document.documentElement.offsetHeight;
+                    if (typeof document.getAnimations === 'function') {
+                        document.getAnimations().forEach((a) => { try { a.finish(); } catch (_) {} });
+                    }
+                    const borderRgb = parseRgb(getComputedStyle(inputEl).borderTopColor);
+                    const bgRgb = parseRgb(getComputedStyle(popEl).backgroundColor);
+                    const l1 = lum(borderRgb);
+                    const l2 = lum(bgRgb);
+                    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                    inputEl.focus();
+                    return ratio;
+                }"""
+                dark_contrast = page.evaluate(contrast_fn)
+                self.assertGreaterEqual(dark_contrast, 3.0)
+                page.evaluate(
+                    "() => document.documentElement.setAttribute('data-theme', 'light')"
+                )
+                light_contrast = page.evaluate(contrast_fn)
+                self.assertGreaterEqual(light_contrast, 3.0)
+                page.evaluate(
+                    "() => document.documentElement.setAttribute('data-theme', 'dark')"
+                )
 
                 if CAPTURE_SCREENSHOTS:
                     page.locator(
@@ -625,12 +694,61 @@ class TestChatTagsBrowserE2E(unittest.TestCase):
                     page.locator("#btn-chat-header-tags").click()
                     page.wait_for_selector("#chat-tag-editor-popover")
 
-                # Keyboard ArrowDown + Enter selects first suggestion ('architecture')
+                # Verify combobox ARIA wiring on .chat-tag-input and #chat-tag-suggestions-listbox (WCAG 4.1.2)
                 tag_input = page.locator("#chat-tag-editor-popover .chat-tag-input")
+                self.assertEqual(tag_input.get_attribute("role"), "combobox")
+                self.assertEqual(tag_input.get_attribute("aria-autocomplete"), "list")
+                self.assertEqual(
+                    tag_input.get_attribute("aria-controls"),
+                    "chat-tag-suggestions-listbox",
+                )
+                self.assertEqual(tag_input.get_attribute("aria-expanded"), "true")
+                self.assertIsNone(tag_input.get_attribute("aria-activedescendant"))
+                self.assertEqual(
+                    page.locator("#chat-tag-suggestions-listbox").get_attribute("role"),
+                    "listbox",
+                )
+
+                # ArrowDown / ArrowUp updates aria-activedescendant & option aria-selected
+                tag_input.press("ArrowDown")
+                self.assertEqual(
+                    tag_input.get_attribute("aria-activedescendant"),
+                    "chat-tag-suggestion-option-0",
+                )
+                self.assertEqual(
+                    page.locator("#chat-tag-suggestion-option-0").get_attribute(
+                        "aria-selected"
+                    ),
+                    "true",
+                )
+                tag_input.press("ArrowDown")
+                self.assertEqual(
+                    tag_input.get_attribute("aria-activedescendant"),
+                    "chat-tag-suggestion-option-1",
+                )
+                tag_input.press("ArrowUp")
+                self.assertEqual(
+                    tag_input.get_attribute("aria-activedescendant"),
+                    "chat-tag-suggestion-option-0",
+                )
+
+                # Typing an already-assigned tag ('rust') collapses suggestions & clears aria-activedescendant
+                tag_input.fill("rust")
+                self.assertEqual(tag_input.get_attribute("aria-expanded"), "false")
+                self.assertIsNone(tag_input.get_attribute("aria-activedescendant"))
+                tag_input.fill("")
+                self.assertEqual(tag_input.get_attribute("aria-expanded"), "true")
+
+                # Keyboard ArrowDown + Enter selects first suggestion ('architecture') & announces status
                 tag_input.press("ArrowDown")
                 tag_input.press("Enter")
                 self.assertEqual(
                     page.locator("#chat-header-tags-label").text_content(), "Tags (3)"
+                )
+                self.assertIsNone(tag_input.get_attribute("aria-activedescendant"))
+                page.wait_for_function(
+                    "() => (document.getElementById('hugur-a11y-live-polite')?.textContent || '').includes('Added tag architecture')",
+                    timeout=3000,
                 )
 
                 # Negative control: XSS tag input must sanitize & never inject <img>
@@ -639,12 +757,16 @@ class TestChatTagsBrowserE2E(unittest.TestCase):
                 injected_imgs = page.locator("#chat-tag-editor-popover img").count()
                 self.assertEqual(injected_imgs, 0)
 
-                # Remove the sanitized XSS tag pill
+                # Remove the sanitized XSS tag pill & verify live announcement
                 page.locator(
                     '#chat-tag-editor-popover .chat-tag-pill-remove[aria-label^="Remove img"]'
                 ).click()
                 self.assertEqual(
                     page.locator("#chat-header-tags-label").text_content(), "Tags (3)"
+                )
+                page.wait_for_function(
+                    "() => (document.getElementById('hugur-a11y-live-polite')?.textContent || '').includes('Removed tag img')",
+                    timeout=3000,
                 )
 
                 # Press Escape -> popover closes & focus returns to #btn-chat-header-tags
@@ -653,21 +775,72 @@ class TestChatTagsBrowserE2E(unittest.TestCase):
                 active_id = page.evaluate("() => document.activeElement?.id || ''")
                 self.assertEqual(active_id, "btn-chat-header-tags")
 
-                # 5. Open tag popover from sidebar row action button (.btn-tag-session)
+                # 5. Open tag popover from sidebar row action button (.btn-tag-session), edit tags, & verify Escape focus restoration
                 untagged_row = page.locator(
                     '.chat-history-item[data-session-id="ses_untagged"]'
                 )
                 untagged_row.hover()
                 untagged_row.locator(".btn-tag-session").click()
                 page.wait_for_selector("#chat-tag-editor-popover")
-                page.locator("#chat-tag-editor-popover .chat-tag-input").fill(
-                    "release-notes"
-                )
-                page.locator("#chat-tag-editor-popover .chat-tag-input").press("Enter")
+                row_tag_input = page.locator("#chat-tag-editor-popover .chat-tag-input")
+                row_tag_input.fill("release-notes")
+                row_tag_input.press("Enter")
                 untagged_row_tags = page.locator(
                     '.chat-history-item[data-session-id="ses_untagged"] .chat-history-item-tag'
                 ).all_text_contents()
                 self.assertEqual(untagged_row_tags, ["release-notes"])
+
+                # Escape after sidebar re-render must restore focus to the rebound .btn-tag-session (not BODY)
+                row_tag_input.press("Escape")
+                self.assertEqual(page.locator("#chat-tag-editor-popover").count(), 0)
+                focused_row_state = page.evaluate(
+                    """() => {
+                        const el = document.activeElement;
+                        const row = el?.closest?.('.chat-history-item');
+                        return {
+                            isTagBtn: Boolean(el?.classList?.contains('btn-tag-session')),
+                            sessionId: row?.dataset?.sessionId || '',
+                            expanded: el?.getAttribute?.('aria-expanded') || '',
+                        };
+                    }"""
+                )
+                self.assertEqual(
+                    focused_row_state,
+                    {
+                        "isTagBtn": True,
+                        "sessionId": "ses_untagged",
+                        "expanded": "false",
+                    },
+                )
+
+                # Edge case: when a tag edit filters the row out of the sidebar, Escape falls back to #btn-chat-header-tags (never BODY)
+                page.locator(
+                    '#chat-history-tag-filter-bar .chat-tag-filter-chip[data-tag-filter="release-notes"]'
+                ).click()
+                filtered_row = page.locator(
+                    '.chat-history-item[data-session-id="ses_untagged"]'
+                )
+                filtered_row.hover()
+                filtered_row.locator(".btn-tag-session").click()
+                page.wait_for_selector("#chat-tag-editor-popover")
+                page.locator(
+                    '#chat-tag-editor-popover .chat-tag-pill-remove[aria-label="Remove release-notes tag"]'
+                ).click()
+                self.assertEqual(
+                    page.locator(
+                        '.chat-history-item[data-session-id="ses_untagged"]'
+                    ).count(),
+                    0,
+                )
+                page.locator("#chat-tag-editor-popover .chat-tag-input").press("Escape")
+                self.assertEqual(page.locator("#chat-tag-editor-popover").count(), 0)
+                fallback_focus_id = page.evaluate(
+                    "() => document.activeElement?.id || ''"
+                )
+                self.assertIn(
+                    fallback_focus_id,
+                    {"btn-chat-header-tags", "chat-history-search"},
+                )
 
                 context.close()
             finally:

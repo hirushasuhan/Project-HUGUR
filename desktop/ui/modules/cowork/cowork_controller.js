@@ -94,7 +94,13 @@ export async function loadCoworkMemory() {
       items.forEach((item) => allEntries.push({ cat, ...item }));
     }
   }
-  if (memoryCount) memoryCount.textContent = `${allEntries.length} entries`;
+  if (memoryCount) memoryCount.textContent = formatMemoryEntryCount(allEntries.length);
+  if (typeof syncMemoryCountBadges === "function") {
+    syncMemoryCountBadges(allEntries.length);
+  }
+  if (data.memory_enabled !== undefined && typeof syncMemoryToggleUI === "function") {
+    syncMemoryToggleUI(Boolean(data.memory_enabled));
+  }
 
   if (allEntries.length > 0) {
     memoryList.innerHTML = allEntries.map((entry) => `
@@ -248,20 +254,35 @@ export async function loadCoworkTasks() {
         : "";
       const isActive = statusUpper === "RUNNING" || statusUpper === "STALLED_RECOVERING";
       const isPaused = statusUpper === "PAUSED";
+      const dispatchErr = _soloTaskDispatchErrors.get(String(t.task_id)) || "";
+      const wsRaw = String(t.workspace_dir || t.folder || "").trim();
+      const wsLabel = wsRaw ? wsRaw.split(/[\\/]/).filter(Boolean).pop() || wsRaw : "";
+      const metaParts = [`Checklist: ${completedCount}/${totalCount} completed`];
+      if (wsLabel) metaParts.push(`Workspace: ${escapeHtml(wsLabel)}`);
+      if (t.last_stall_reason) metaParts.push(`Last stall: ${escapeHtml(t.last_stall_reason)}`);
+      const errorBannerHtml = dispatchErr
+        ? `
+          <div class="cowork-task-error-banner" role="alert">
+            <span class="cowork-task-error-text">Auto-execution failed: ${escapeHtml(dispatchErr)}</span>
+            <button type="button" class="btn btn-secondary btn-xs btn-retry-task" data-id="${escapeHtml(t.task_id)}">Retry</button>
+          </div>
+        `
+        : "";
       return `
-        <div class="cowork-task-row">
-          <div>
-            <div class="flex-center-gap mb-1">
-              <span class="cowork-task-status-badge ${statusClass}">${escapeHtml(t.status)}</span>
+        <div class="cowork-task-row" data-task-id="${escapeHtml(t.task_id)}">
+          <div class="cowork-task-main">
+            <div class="cowork-task-title-line">
+              <span class="cowork-run-mode-tag">Solo Task</span>
+              <span class="cowork-task-status-badge ${statusClass}">${escapeHtml(statusUpper)}</span>
               <strong>${escapeHtml(t.title)}</strong>
               <span class="font-mono text-xs text-muted">#${escapeHtml(t.task_id)}</span>
               ${stallBadge}
               ${qualBadge}
             </div>
-            <div class="text-xs text-muted">${escapeHtml(t.goal)}</div>
-            <div class="text-xs font-mono" style="margin-top:4px;">Checklist: ${completedCount}/${totalCount} completed${t.last_stall_reason ? ` · Last stall: ${escapeHtml(t.last_stall_reason)}` : ""}</div>
+            <div class="text-xs font-mono text-muted">${metaParts.join(" &middot; ")}</div>
+            ${errorBannerHtml}
           </div>
-          <div class="flex-center-gap">
+          <div class="cowork-task-actions">
             <button type="button" class="btn btn-secondary btn-xs btn-graph-task" data-id="${escapeHtml(t.task_id)}" title="View Deep Thought Graph">Graph</button>
             <button type="button" class="btn btn-secondary btn-xs btn-handoff-task" data-id="${escapeHtml(t.task_id)}" title="Generate Cursor-style author handoff artifact">Handoff</button>
             ${isActive ? `
@@ -279,6 +300,17 @@ export async function loadCoworkTasks() {
         </div>
       `;
     }).join("");
+
+    tasksTable.querySelectorAll(".btn-retry-task").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const tid = btn.getAttribute("data-id");
+        if (!tid) return;
+        btn.disabled = true;
+        btn.textContent = "Retrying...";
+        const taskObj = _coworkTasksById.get(String(tid));
+        await triggerSoloTaskAutoRun(tid, taskObj?.title || "");
+      });
+    });
 
     tasksTable.querySelectorAll(".btn-package-cowork-skill").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -390,17 +422,9 @@ export async function loadCoworkTasks() {
       });
     });
   } else {
-    tasksTable.innerHTML = `
-      <div class="empty-state-box">
-        <svg class="empty-state-icon" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-          <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
-          <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
-        </svg>
-        <div class="empty-state-title">No Active Task Sessions</div>
-        <div class="empty-state-subtitle">Dispatch an autonomous agent workflow using &lsquo;New Task Session&rsquo; above.</div>
-      </div>
-    `;
+    tasksTable.innerHTML = "";
   }
+  updateActiveRunsSummary();
 }
 
 export async function loadCoworkData() {
@@ -408,14 +432,16 @@ export async function loadCoworkData() {
   const memoryList = document.getElementById("cowork-memory-list");
   const voiceBox = document.getElementById("cowork-voice-summary");
   const tasksTable = document.getElementById("cowork-tasks-table");
+  const supervisorRuns = document.getElementById("cowork-supervisor-runs");
 
-  if (!foldersList && !memoryList && !voiceBox && !tasksTable) return;
+  if (!foldersList && !memoryList && !voiceBox && !tasksTable && !supervisorRuns) return;
 
   await Promise.all([
     loadCoworkFolders(),
     loadCoworkMemory(),
     loadCoworkVoiceProfile(),
     loadCoworkTasks(),
+    loadSupervisorRuns(),
   ]);
 
   // 5. Refresh live Virtual Software Office floor state

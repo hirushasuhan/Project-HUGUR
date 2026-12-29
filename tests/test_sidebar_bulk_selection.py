@@ -22,6 +22,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -645,6 +648,352 @@ class TestSidebarBulkSelectionBrowser(unittest.TestCase):
             )
         finally:
             context.close()
+
+    def test_keyboard_focus_restoration_and_bulk_link_contrast(self) -> None:
+        context, page = self._open_seeded_page()
+        try:
+            # 1. Shift-click entry via enterChatSelectionMode preserves focus on row button
+            page.locator(
+                '.chat-history-item[data-session-id="sess_1"] .chat-history-select-btn'
+            ).click(modifiers=["Shift"])
+            active_info = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    return {
+                        tag: el?.tagName || '',
+                        className: el?.className || '',
+                        treeId: el?.dataset?.treeId || '',
+                        sessionId: el?.closest('.chat-history-item')?.dataset?.sessionId || '',
+                    };
+                }"""
+            )
+            self.assertEqual(active_info["tag"], "BUTTON")
+            self.assertEqual(active_info["treeId"], "sess_1")
+
+            # 2. Shift-click range selection via selectSessionRange preserves focus on target row button
+            page.locator(
+                '.chat-history-item[data-session-id="sess_3"] .chat-history-select-btn'
+            ).click(modifiers=["Shift"])
+            active_tree_id = page.evaluate(
+                "() => document.activeElement?.dataset?.treeId || ''"
+            )
+            self.assertEqual(active_tree_id, "sess_3")
+
+            # 3. Pressing Enter on .chat-history-select-btn in selection mode keeps focus on row button (not BODY)
+            page.keyboard.press("Enter")
+            self.assertEqual(
+                page.locator("#chat-bulk-count").inner_text(), "2 selected"
+            )
+            active_after_enter = page.evaluate(
+                """() => ({
+                    tag: document.activeElement?.tagName || '',
+                    treeId: document.activeElement?.dataset?.treeId || '',
+                })"""
+            )
+            self.assertEqual(active_after_enter["tag"], "BUTTON")
+            self.assertEqual(active_after_enter["treeId"], "sess_3")
+
+            # 4. Pressing Space on .chat-history-select-checkbox keeps focus on checkbox (not BODY)
+            cb_sess2 = page.locator(
+                '.chat-history-item[data-session-id="sess_2"] .chat-history-select-checkbox'
+            )
+            cb_sess2.focus()
+            page.keyboard.press("Space")
+            self.assertEqual(
+                page.locator(
+                    '.chat-history-item[data-session-id="sess_2"] .chat-history-select-checkbox'
+                ).get_attribute("aria-checked"),
+                "false",
+            )
+            active_after_cb_space = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    return {
+                        tag: el?.tagName || '',
+                        isCheckbox: Boolean(el?.classList?.contains('chat-history-select-checkbox')),
+                        sessionId: el?.closest('.chat-history-item')?.dataset?.sessionId || '',
+                    };
+                }"""
+            )
+            self.assertEqual(active_after_cb_space["tag"], "BUTTON")
+            self.assertTrue(active_after_cb_space["isCheckbox"])
+            self.assertEqual(active_after_cb_space["sessionId"], "sess_2")
+
+            # 5. Shift-clicking a checkbox keeps focus on that checkbox
+            page.locator(
+                '.chat-history-item[data-session-id="sess_4"] .chat-history-select-checkbox'
+            ).click(modifiers=["Shift"])
+            active_after_cb_shift = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    return {
+                        isCheckbox: Boolean(el?.classList?.contains('chat-history-select-checkbox')),
+                        sessionId: el?.closest('.chat-history-item')?.dataset?.sessionId || '',
+                    };
+                }"""
+            )
+            self.assertTrue(active_after_cb_shift["isCheckbox"])
+            self.assertEqual(active_after_cb_shift["sessionId"], "sess_4")
+
+            # 6. Special-character session ID works via CSS.escape without throwing
+            special_id = 'sess:special."quote"[1]'
+            page.evaluate(
+                """(sid) => {
+                    const now = new Date().toISOString();
+                    chatSessions.push({
+                        id: sid,
+                        title: 'Special Selector Session',
+                        folderId: null,
+                        pinned: false,
+                        messages: [{ role: 'user', content: 'Special' }],
+                        _messagesLoaded: true,
+                        createdAt: now,
+                        updatedAt: now,
+                    });
+                    renderChatHistorySidebar();
+                }""",
+                special_id,
+            )
+            page.evaluate(
+                """(sid) => {
+                    const cb = document.querySelector(
+                        `[data-session-id="${CSS.escape(sid)}"] .chat-history-select-checkbox`
+                    );
+                    cb?.focus();
+                }""",
+                special_id,
+            )
+            page.keyboard.press("Space")
+            active_special = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    return {
+                        isCheckbox: Boolean(el?.classList?.contains('chat-history-select-checkbox')),
+                        sessionId: el?.closest('.chat-history-item')?.dataset?.sessionId || '',
+                    };
+                }"""
+            )
+            self.assertTrue(active_special["isCheckbox"])
+            self.assertEqual(active_special["sessionId"], special_id)
+
+            # 7. Verify WCAG 2.2 SC 1.4.11 non-text contrast (>= 3.0:1) for .chat-bulk-link-btn in dark & light themes
+            contrast_script = """() => {
+                function parseRgb(str) {
+                    const m = String(str).match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+                    if (!m) return null;
+                    return [Number(m[1]), Number(m[2]), Number(m[3])];
+                }
+                function luminance(rgb) {
+                    const [r, g, b] = rgb.map((v) => {
+                        const s = v / 255;
+                        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+                    });
+                    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                }
+                function contrastRatio(c1, c2) {
+                    const l1 = luminance(c1);
+                    const l2 = luminance(c2);
+                    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                }
+                const bar = document.getElementById('chat-bulk-action-bar');
+                const barBg = parseRgb(getComputedStyle(bar).backgroundColor);
+                const results = {};
+                for (const id of ['btn-bulk-select-all', 'btn-bulk-cancel']) {
+                    const btn = document.getElementById(id);
+                    const borderRgb = parseRgb(getComputedStyle(btn).borderTopColor);
+                    results[id] = {
+                        borderRgb,
+                        barBg,
+                        ratio: Number(contrastRatio(borderRgb, barBg).toFixed(2)),
+                    };
+                }
+                return results;
+            }"""
+            dark_contrast = page.evaluate(contrast_script)
+            for btn_id, info in dark_contrast.items():
+                self.assertGreaterEqual(
+                    info["ratio"],
+                    3.0,
+                    f"Dark mode contrast for #{btn_id} below 3.0:1: {info}",
+                )
+            page.locator("#chat-history-sidebar").screenshot(
+                path="/tmp/sidebar_bulk_contrast_dark.png"
+            )
+
+            page.evaluate(
+                """() => {
+                    document.documentElement.setAttribute('data-theme', 'light');
+                    void document.documentElement.offsetHeight;
+                    document.getAnimations().forEach((a) => a.finish());
+                }"""
+            )
+            light_contrast = page.evaluate(contrast_script)
+            for btn_id, info in light_contrast.items():
+                self.assertGreaterEqual(
+                    info["ratio"],
+                    3.0,
+                    f"Light mode contrast for #{btn_id} below 3.0:1: {info}",
+                )
+            page.locator("#chat-history-sidebar").screenshot(
+                path="/tmp/sidebar_bulk_contrast_light.png"
+            )
+            page.evaluate(
+                """() => {
+                    document.documentElement.setAttribute('data-theme', 'dark');
+                    void document.documentElement.offsetHeight;
+                    document.getAnimations().forEach((a) => a.finish());
+                }"""
+            )
+
+            # 8. Exiting selection mode preserves normal single-click session switching
+            page.locator("#btn-bulk-cancel").click()
+            self.assertFalse(page.locator("#chat-bulk-action-bar").is_visible())
+            page.locator(
+                '.chat-history-item[data-session-id="sess_4"] .chat-history-select-btn'
+            ).click()
+            self.assertEqual(page.evaluate("() => activeSessionId"), "sess_4")
+            self.assertFalse(page.evaluate("() => chatSelectionMode"))
+        finally:
+            context.close()
+
+
+class TestSidebarSelectionFocusAndContrastUnit(unittest.TestCase):
+    """Unit tests for sidebar selection focus restoration and bulk link contrast."""
+
+    def test_selection_functions_restore_focus_in_node_vm(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is not installed in this environment")
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+const src = fs
+  .readFileSync(process.env.APP_JS, "utf8")
+  .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, "");
+function extractFunction(s, name) {
+  const re = new RegExp(`^function ${name}\\(`, "m");
+  const m = re.exec(s);
+  if (!m) throw new Error(`Function not found: ${name}`);
+  const start = m.index;
+  const endMatch = /\r?\n\}(?=\r?\n|$)/.exec(s.slice(start));
+  if (!endMatch) throw new Error(`Unclosed function: ${name}`);
+  return s.slice(start, start + endMatch.index + endMatch[0].length);
+}
+
+const bundle = [
+  "enterChatSelectionMode",
+  "toggleSessionSelected",
+  "selectSessionRange",
+].map((n) => extractFunction(src, n)).join("\n\n");
+
+const events = [];
+const knownTargets = new Set([
+  '[data-tree-type="chat"][data-tree-id="s1"]',
+  '[data-session-id="s2"] .chat-history-select-checkbox',
+  '[data-tree-type="chat"][data-tree-id="s3"]',
+]);
+
+const ctx = vm.createContext({
+  Set,
+  Array,
+  Math,
+  chatSelectionMode: false,
+  selectedSessionIds: new Set(),
+  selectionAnchorId: null,
+  editingSessionId: null,
+  closeAllChatExportMenus: () => {},
+  announceSelectionCount: () => events.push("announceSelectionCount"),
+  announceChatHistorySearchStatus: (msg) => events.push(`status:${msg}`),
+  getVisibleSidebarSessionIds: () => ["s1", "s2", "s3"],
+  renderChatHistorySidebar: () => events.push("render"),
+  chatHistoryList: {
+    querySelector: (sel) => {
+      events.push(`query:${sel}`);
+      if (!knownTargets.has(sel)) return null;
+      return { focus: () => events.push(`focus:${sel}`) };
+    },
+  },
+});
+vm.runInContext(bundle, ctx);
+
+ctx.enterChatSelectionMode({
+  initialSessionId: "s1",
+  restoreFocusSelector: '[data-tree-type="chat"][data-tree-id="s1"]',
+});
+ctx.toggleSessionSelected("s2", {
+  restoreFocusSelector: '[data-session-id="s2"] .chat-history-select-checkbox',
+});
+ctx.selectSessionRange("s3", {
+  restoreFocusSelector: '[data-tree-type="chat"][data-tree-id="s3"]',
+});
+// Negative control: filtered-out row does not throw
+ctx.toggleSessionSelected("s_removed", {
+  restoreFocusSelector: '[data-session-id="s_removed"] .chat-history-select-checkbox',
+});
+// Negative control: omitted selector does not query DOM
+const beforeOmitLen = events.length;
+ctx.enterChatSelectionMode({ initialSessionId: "s1", announce: false });
+const omitSlice = events.slice(beforeOmitLen);
+
+process.stdout.write(JSON.stringify({ events, omitSlice }));
+"""
+        env = os.environ.copy()
+        env["APP_JS"] = str(UI_DIR / "modules" / "chat" / "bulk_select.js")
+        proc = subprocess.run(
+            [node, "-e", harness],
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            env=env,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDERR: {proc.stderr}")
+        out = json.loads(proc.stdout)
+        events = out["events"]
+
+        for selector in (
+            '[data-tree-type="chat"][data-tree-id="s1"]',
+            '[data-session-id="s2"] .chat-history-select-checkbox',
+            '[data-tree-type="chat"][data-tree-id="s3"]',
+        ):
+            focus_idx = events.index(f"focus:{selector}")
+            self.assertGreater(
+                focus_idx,
+                events.index("render"),
+                f"Expected focus after render for {selector}",
+            )
+
+        self.assertIn(
+            'query:[data-session-id="s_removed"] .chat-history-select-checkbox',
+            events,
+        )
+        self.assertNotIn(
+            'focus:[data-session-id="s_removed"] .chat-history-select-checkbox',
+            events,
+        )
+        self.assertFalse(any(e.startswith("query:") for e in out["omitSlice"]))
+
+    def test_bulk_link_btn_uses_border_control_token_and_preserves_focus_ring(
+        self,
+    ) -> None:
+        from tests._ui_modules import read_all_views_css_source
+
+        views_css = read_all_views_css_source()
+        match = re.search(r"\.chat-bulk-link-btn\s*\{([^}]+)\}", views_css)
+        self.assertIsNotNone(match, "Missing .chat-bulk-link-btn rule in views.css")
+        block = match.group(1)
+        self.assertIn("border: 1px solid var(--border-control);", block)
+        self.assertNotIn("var(--border-subtle)", block)
+
+        focus_match = re.search(
+            r"\.chat-bulk-link-btn:focus-visible\s*\{([^}]+)\}", views_css
+        )
+        self.assertIsNotNone(
+            focus_match, "Missing .chat-bulk-link-btn:focus-visible rule in views.css"
+        )
+        self.assertIn("var(--focus-ring-color)", focus_match.group(1))
 
 
 if __name__ == "__main__":

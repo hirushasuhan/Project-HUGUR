@@ -355,6 +355,7 @@ export function setupSettings() {
 
   const resetModal = document.getElementById("settings-reset-confirm-modal");
   const resetScopeAppearance = document.getElementById("reset-scope-appearance");
+  const resetScopeTitleGeneration = document.getElementById("reset-scope-title-generation");
   const resetScopeAudio = document.getElementById("reset-scope-audio");
   const resetScopeLifecycle = document.getElementById("reset-scope-lifecycle");
   const btnCloseResetModal = document.getElementById("btn-close-settings-reset-modal");
@@ -365,6 +366,7 @@ export function setupSettings() {
     if (!btnConfirmResetModal) return;
     const anyChecked = Boolean(
       resetScopeAppearance?.checked ||
+      resetScopeTitleGeneration?.checked ||
       resetScopeAudio?.checked ||
       resetScopeLifecycle?.checked
     );
@@ -374,6 +376,7 @@ export function setupSettings() {
   function openSettingsResetModal() {
     if (!resetModal) return;
     if (resetScopeAppearance) resetScopeAppearance.checked = true;
+    if (resetScopeTitleGeneration) resetScopeTitleGeneration.checked = false;
     if (resetScopeAudio) resetScopeAudio.checked = false;
     if (resetScopeLifecycle) resetScopeLifecycle.checked = false;
     syncSettingsResetConfirmState();
@@ -393,7 +396,7 @@ export function setupSettings() {
 
   window._closeSettingsResetModal = closeSettingsResetModal;
 
-  [resetScopeAppearance, resetScopeAudio, resetScopeLifecycle].forEach((chk) => {
+  [resetScopeAppearance, resetScopeTitleGeneration, resetScopeAudio, resetScopeLifecycle].forEach((chk) => {
     chk?.addEventListener("change", syncSettingsResetConfirmState);
   });
 
@@ -406,6 +409,7 @@ export function setupSettings() {
 
   btnConfirmResetModal?.addEventListener("click", () => {
     const resetAppearance = Boolean(resetScopeAppearance?.checked);
+    const resetTitleGeneration = Boolean(resetScopeTitleGeneration?.checked);
     const resetAudio = Boolean(resetScopeAudio?.checked);
     const resetLifecycle = Boolean(resetScopeLifecycle?.checked);
     const resetGroups = [];
@@ -422,6 +426,12 @@ export function setupSettings() {
         localStorage.removeItem("pai_reduced_motion");
       } catch (_) {}
       resetGroups.push("Appearance & Developer Fonts");
+    }
+
+    if (resetTitleGeneration) {
+      if (typeof setAutoTitleEnabled === "function") setAutoTitleEnabled(true);
+      if (typeof setTitleGenerationModel === "function") setTitleGenerationModel("");
+      resetGroups.push("Title Generation");
     }
 
     if (resetAudio) {
@@ -445,8 +455,6 @@ export function setupSettings() {
       if (chkNotifyReset) chkNotifyReset.checked = true;
       const chkTempReset = document.getElementById("setting-temp-chat-default");
       if (chkTempReset) chkTempReset.checked = false;
-      if (typeof setAutoTitleEnabled === "function") setAutoTitleEnabled(true);
-      if (typeof setTitleGenerationModel === "function") setTitleGenerationModel("");
       resetGroups.push("Lifecycle & Chat Privacy");
     }
 
@@ -455,6 +463,9 @@ export function setupSettings() {
       showToast(`Reset ${resetGroups.join(", ")} to defaults`, "info", "Settings Reset");
     }
   });
+
+  // Settings Category Tabs & Cross-Category Search
+  setupSettingsCategoryNavigation();
 
   document.getElementById("setting-auto-generate-titles")?.addEventListener("change", (e) => {
     const enabled = Boolean(e.target && e.target.checked);
@@ -1066,12 +1077,186 @@ export function initRuntimeDiagnosticsConsole() {
 
 export function navigateToSettingsDiagnostics() {
   switchTab("settings");
+  if (typeof switchSettingsCategoryTab === "function") {
+    switchSettingsCategoryTab("updates");
+  }
   const card = document.getElementById("settings-system-health-card");
   if (card && typeof card.scrollIntoView === "function") {
     requestAnimationFrame(() => {
       card.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
+}
+
+const SETTINGS_ACTIVE_TAB_STORAGE_KEY = "pai_settings_active_tab";
+const SETTINGS_VALID_TABS = ["general", "voice", "integrations", "updates"];
+let _settingsTabsController = null;
+let _settingsActiveCategory = "general";
+
+function switchSettingsCategoryTab(categoryKey, opts = {}) {
+  const normalized = SETTINGS_VALID_TABS.includes(categoryKey) ? categoryKey : "general";
+  _settingsActiveCategory = normalized;
+  try {
+    sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, normalized);
+  } catch (_) {}
+
+  const searchInput = document.getElementById("settings-search-input");
+  if (searchInput && searchInput.value) {
+    searchInput.value = "";
+    applySettingsSearchFilter("");
+  }
+
+  if (_settingsTabsController) {
+    _settingsTabsController.sync(normalized);
+  } else {
+    document.querySelectorAll(".settings-category-tab").forEach((btn) => {
+      const isSelected = btn.getAttribute("data-settings-tab") === normalized;
+      btn.classList.toggle("active", isSelected);
+      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+      btn.setAttribute("tabindex", isSelected ? "0" : "-1");
+    });
+    document.querySelectorAll(".settings-tab-panel").forEach((panel) => {
+      const isSelected = panel.getAttribute("data-settings-panel") === normalized;
+      panel.classList.toggle("hidden", !isSelected);
+    });
+  }
+
+  if (opts.focus) {
+    document.getElementById(`settings-tab-${normalized}`)?.focus();
+  }
+  return normalized;
+}
+
+window.switchSettingsCategoryTab = switchSettingsCategoryTab;
+
+function applySettingsSearchFilter(rawQuery) {
+  const query = String(rawQuery || "").trim().toLowerCase();
+  const clearBtn = document.getElementById("btn-clear-settings-search");
+  const emptyState = document.getElementById("settings-search-empty");
+  const emptyTitle = document.getElementById("settings-search-empty-title");
+  const statusEl = document.getElementById("settings-search-status");
+  const panels = Array.from(document.querySelectorAll("#settings-content-pane .settings-tab-panel"));
+  const cards = Array.from(document.querySelectorAll("#settings-content-pane [data-settings-card]"));
+
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", !query);
+  }
+
+  if (!query) {
+    cards.forEach((card) => card.classList.remove("hidden"));
+    if (emptyState) emptyState.classList.add("hidden");
+    panels.forEach((panel) => {
+      const isSelected = panel.getAttribute("data-settings-panel") === _settingsActiveCategory;
+      panel.classList.toggle("hidden", !isSelected);
+    });
+    if (statusEl) statusEl.textContent = "";
+    return;
+  }
+
+  let matchCount = 0;
+  panels.forEach((panel) => {
+    const panelCards = Array.from(panel.querySelectorAll("[data-settings-card]"));
+    let panelHasMatch = false;
+    panelCards.forEach((card) => {
+      const haystack = (card.textContent || "").toLowerCase();
+      const matched = haystack.includes(query);
+      card.classList.toggle("hidden", !matched);
+      if (matched) {
+        panelHasMatch = true;
+        matchCount += 1;
+      }
+    });
+    panel.classList.toggle("hidden", !panelHasMatch);
+  });
+
+  if (emptyState) {
+    emptyState.classList.toggle("hidden", matchCount > 0);
+  }
+  if (emptyTitle && matchCount === 0) {
+    emptyTitle.textContent = `No settings match "${String(rawQuery || "").trim()}".`;
+  }
+  if (statusEl) {
+    statusEl.textContent = matchCount === 0
+      ? `No settings match ${String(rawQuery || "").trim()}.`
+      : `Showing ${matchCount} matching settings section${matchCount === 1 ? "" : "s"}.`;
+  }
+}
+
+function setupSettingsCategoryNavigation() {
+  const tablist = document.getElementById("settings-category-tabs");
+  if (!tablist || tablist._settingsNavWired) return;
+  tablist._settingsNavWired = true;
+
+  let savedTab = "general";
+  try {
+    const stored = sessionStorage.getItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY);
+    if (stored && SETTINGS_VALID_TABS.includes(stored)) {
+      savedTab = stored;
+    }
+  } catch (_) {}
+  _settingsActiveCategory = savedTab;
+
+  if (typeof AriaTabController !== "undefined" && AriaTabController && typeof AriaTabController.createTablist === "function") {
+    _settingsTabsController = AriaTabController.createTablist({
+      container: "#settings-category-tabs",
+      tabSelector: ".settings-category-tab",
+      idPrefix: "settings-tab",
+      label: "Settings categories",
+      orientation: "vertical",
+      getKey: (btn) => btn.getAttribute("data-settings-tab"),
+      getPanel: (key) => document.getElementById(`settings-panel-${key}`),
+      onSelect: (key) => {
+        _settingsActiveCategory = SETTINGS_VALID_TABS.includes(key) ? key : "general";
+        try {
+          sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, _settingsActiveCategory);
+        } catch (_) {}
+        const searchInput = document.getElementById("settings-search-input");
+        if (searchInput && searchInput.value) {
+          searchInput.value = "";
+          applySettingsSearchFilter("");
+        }
+      },
+    });
+    if (_settingsTabsController) {
+      _settingsTabsController.sync(savedTab);
+    }
+  } else {
+    document.querySelectorAll(".settings-category-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchSettingsCategoryTab(btn.getAttribute("data-settings-tab") || "general");
+      });
+    });
+    switchSettingsCategoryTab(savedTab);
+  }
+
+  const searchInput = document.getElementById("settings-search-input");
+  const clearBtn = document.getElementById("btn-clear-settings-search");
+  const resetEmptyBtn = document.getElementById("btn-reset-settings-search");
+
+  searchInput?.addEventListener("input", (e) => {
+    applySettingsSearchFilter(e.target ? e.target.value : "");
+  });
+  searchInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && searchInput.value) {
+      e.preventDefault();
+      searchInput.value = "";
+      applySettingsSearchFilter("");
+    }
+  });
+  clearBtn?.addEventListener("click", () => {
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.focus();
+    }
+    applySettingsSearchFilter("");
+  });
+  resetEmptyBtn?.addEventListener("click", () => {
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.focus();
+    }
+    applySettingsSearchFilter("");
+  });
 }
 
 // Server Health Heartbeat
@@ -1109,6 +1294,9 @@ export function applyHealthStatusPayload(data) {
       updateComposerPrivacyBar(isOnline, isFactcheck);
     }
   }
+  if (data.memory_enabled !== undefined && typeof syncMemoryToggleUI === "function") {
+    syncMemoryToggleUI(Boolean(data.memory_enabled));
+  }
   return bridgeOk;
 }
 
@@ -1127,7 +1315,7 @@ export async function checkServerHealth({ manual = false } = {}) {
 }
 
 
-registerCompatGlobals({ checkStartupPreflight, showPreflightModal, setColorMode, setMotionMode, setupSettings, applySettings, applyStoredSettings, _diagCreateCell, renderDiagnosticsTableError, renderSidecarsTable, renderRecentTracesTable, fetchRuntimeSidecars, fetchRuntimeTraces, retryRuntimeDiagnosticsPanel, refreshRuntimeDiagnostics, switchRuntimeDiagSubTab, setupSettingsHealthMenus, initRuntimeDiagnosticsConsole, navigateToSettingsDiagnostics, applyHealthStatusPayload, checkServerHealth, HUGUR_REPORT_ISSUE_URL }, "settings/preflight_runtime.js");
+registerCompatGlobals({ checkStartupPreflight, showPreflightModal, setColorMode, setMotionMode, setupSettings, applySettings, applyStoredSettings, _diagCreateCell, renderDiagnosticsTableError, renderSidecarsTable, renderRecentTracesTable, fetchRuntimeSidecars, fetchRuntimeTraces, retryRuntimeDiagnosticsPanel, refreshRuntimeDiagnostics, switchRuntimeDiagSubTab, setupSettingsHealthMenus, initRuntimeDiagnosticsConsole, navigateToSettingsDiagnostics, applyHealthStatusPayload, checkServerHealth, HUGUR_REPORT_ISSUE_URL, switchSettingsCategoryTab, applySettingsSearchFilter, setupSettingsCategoryNavigation, SETTINGS_ACTIVE_TAB_STORAGE_KEY, SETTINGS_VALID_TABS }, "settings/preflight_runtime.js");
 defineGlobalState("currentColorMode", () => currentColorMode, (__v) => { currentColorMode = __v; });
 defineGlobalState("currentMotionMode", () => currentMotionMode, (__v) => { currentMotionMode = __v; });
 defineGlobalState("_diagConsoleInitialized", () => _diagConsoleInitialized, (__v) => { _diagConsoleInitialized = __v; });
@@ -1135,3 +1323,5 @@ defineGlobalState("_diagActiveSubTab", () => _diagActiveSubTab, (__v) => { _diag
 defineGlobalState("_diagTabsController", () => _diagTabsController, (__v) => { _diagTabsController = __v; });
 defineGlobalState("_diagRequestInFlight", () => _diagRequestInFlight, (__v) => { _diagRequestInFlight = __v; });
 defineGlobalState("_settingsHealthMenusInitialized", () => _settingsHealthMenusInitialized, (__v) => { _settingsHealthMenusInitialized = __v; });
+defineGlobalState("_settingsTabsController", () => _settingsTabsController, (__v) => { _settingsTabsController = __v; });
+defineGlobalState("_settingsActiveCategory", () => _settingsActiveCategory, (__v) => { _settingsActiveCategory = __v; });
