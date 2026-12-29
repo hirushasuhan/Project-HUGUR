@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,16 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Canonical Package Roots, Inverted `research/`->`desktop/` Boundary & Single-Root `*._pth` (`B1`/`B6`/`B8`)
+
+- **Spoofing:** Dual-root `*._pth` (`..` and `..\research`) and scattered `sys.path.insert` mutations previously allowed modules to be imported under both bare and package-qualified names (or shadowed by CWD entries). Normalizing `packaging/build_payload.py` to emit a single payload root (`..`), defining canonical package roots in `pyproject.toml`, and removing production `sys.path` mutations eliminates dual-module aliasing while keeping `sys.dont_write_bytecode = True` in `desktop/desktop_launcher.py`.
+- **Tampering:** `research/linux_binary_resolver.py` preserves T53 root-ownership, non-world-writable, and resolved-root containment checks in pure stdlib without importing `desktop/linux_portal.py`; `tools/check_import_boundaries.py` uses stdlib `ast` to fail closed if `research/` imports `desktop` or if non-allowlisted production files mutate `sys.path`.
+- **Repudiation:** `tools/check_import_boundaries.py` reports exact file paths, line numbers, and violation categories (reverse imports, `sys.path` mutations, retired shim references) so boundary regressions are auditable.
+- **Information disclosure:** No new network endpoints, credentials, or secret stores are introduced; `pyproject.toml` pins `dependencies = []` to preserve the zero-third-party offline air-gap posture.
+- **Denial of service:** Retiring `research/desktop_launcher.py` and `research/apply_pending_update.py` removes recursive/stale shim indirection; `research/desktop_hook.py` launches `desktop/desktop_launcher.py` via `subprocess.Popen` (`shell=False`, `no_window_kwargs()`) with bounded fail-closed error handling if the desktop script is absent.
+- **Elevation of privilege:** `research/desktop_hook.py` rejects shell interpolation (`shell=False`) and resolves `desktop/desktop_launcher.py` relative to the repository/install root rather than `PATH` or untrusted caller input.
+Residual: `research/tests/_bootstrap.py` retains a centralized test-runner path helper for legacy `cd research` unittest invocations, and `desktop/bridge_server.py` retains its flat-install fallback (`_import_research_module`) for released slot layouts. Verified by `tools/test_check_import_boundaries.py`, `tools/test_build_payload.py`, and `research/tests/test_linux_integration.py`.
 
 ## 4. Feature-Change Sync Protocol
 

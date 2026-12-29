@@ -1,11 +1,11 @@
 # Release N+1 Freeze Checklist & Evaluation Window Guide
 
-## Post-beta.7 development pins (2026-12-28)
+## Post-beta.7 development pins (2026-12-29)
 
 These pins track the current development tree after the published beta.7 tag. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; published tags must not be moved.
 
 - `core/` tree ID: `ff0827a89c455fcf7bfd396b1482b25986535c6f`
-- `research/` tree ID: `8a2633480653bd6c8e1bd552f7bacd32776dffee`
+- `research/` tree ID: `3439028d9c8b37aff54d13378c11c9a162655ee7`
 - `pai-core.exe` SHA-256: `96871fa3af4b13dd42c2ba5d959b705d76fa7f77e3acf99121d5e0e0a69b9644`
 
 The development binary hash comes from the MSVC release artifact (`rust-core-release-91c563c46c9fed8b996e0a247b620308a8032536`) of [PR #445 post-merge master Windows CI run 52297034707](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/52297034707); its `core/` source tree ID matches this branch. Recheck the binary hash on the combined integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
