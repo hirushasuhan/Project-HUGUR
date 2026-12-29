@@ -22159,6 +22159,8 @@ function clearPendingDictationRecovery() {
   _pendingDictationRecovery = null;
 }
 
+let _audioNoticeRefreshInFlight = false;
+
 function openAudioSettings() {
   if (typeof switchTab === "function") {
     switchTab("settings");
@@ -22170,6 +22172,25 @@ function openAudioSettings() {
   const card = document.getElementById("audio-voice-settings-card");
   if (card && typeof card.scrollIntoView === "function") {
     card.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  const heading =
+    card && typeof card.querySelector === "function" ? card.querySelector("h3") : null;
+  const refreshBtn = document.getElementById("btn-refresh-audio-status");
+  const canFocusHeading = Boolean(
+    heading &&
+      typeof heading.focus === "function" &&
+      (typeof heading.hasAttribute !== "function" || heading.hasAttribute("tabindex"))
+  );
+  const focusTarget =
+    (canFocusHeading && heading) ||
+    (refreshBtn && !refreshBtn.disabled && typeof refreshBtn.focus === "function" && refreshBtn) ||
+    null;
+  if (focusTarget) {
+    try {
+      focusTarget.focus({ preventScroll: true });
+    } catch (_) {
+      focusTarget.focus();
+    }
   }
 }
 
@@ -22207,12 +22228,31 @@ function downloadPendingDictationAudio() {
   }, 1000);
 }
 
+function _isComposerAudioNoticeButtonEnabled(el) {
+  if (!el || el.disabled || typeof el.focus !== "function") return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") {
+    return false;
+  }
+  if (el.classList && typeof el.classList.contains === "function" && el.classList.contains("hidden")) {
+    return false;
+  }
+  return true;
+}
+
 function showComposerAudioNotice(message, tone = "warn", options = {}) {
   const box = document.getElementById("composer-audio-notice");
   const textEl = document.getElementById("composer-audio-notice-text");
   const actionsEl = document.getElementById("composer-audio-notice-actions");
   if (!box || !textEl) return;
-  textEl.textContent = String(message || "");
+
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadFocusInside = Boolean(
+    activeEl && typeof box.contains === "function" && box.contains(activeEl)
+  );
+  const activeId = hadFocusInside && activeEl.id ? String(activeEl.id) : "";
+
+  const text = String(message || "");
+  textEl.textContent = text;
   box.classList.toggle("is-info", tone === "info");
 
   if (actionsEl) {
@@ -22227,8 +22267,17 @@ function showComposerAudioNotice(message, tone = "warn", options = {}) {
         if (action.id) btn.id = action.id;
         btn.textContent = String(action.label);
         if (action.disabled) btn.disabled = true;
+        if (action.ariaDisabled) btn.setAttribute("aria-disabled", "true");
         if (typeof action.onClick === "function") {
-          btn.addEventListener("click", () => action.onClick(btn));
+          btn.addEventListener("click", () => {
+            if (
+              btn.disabled ||
+              (typeof btn.getAttribute === "function" && btn.getAttribute("aria-disabled") === "true")
+            ) {
+              return;
+            }
+            action.onClick(btn);
+          });
         }
         actionsEl.appendChild(btn);
       });
@@ -22239,11 +22288,65 @@ function showComposerAudioNotice(message, tone = "warn", options = {}) {
   }
 
   box.classList.remove("hidden");
+
+  if (text) {
+    if (tone === "info") {
+      _announceComposerAudioStatus(text, { force: true });
+    } else {
+      _announceComposerAudioAlert(text, { force: true });
+    }
+  }
+
+  if (hadFocusInside) {
+    let nextFocus = null;
+    if (activeId) {
+      const sameTarget = document.getElementById(activeId);
+      if (
+        sameTarget &&
+        typeof box.contains === "function" &&
+        box.contains(sameTarget) &&
+        _isComposerAudioNoticeButtonEnabled(sameTarget)
+      ) {
+        nextFocus = sameTarget;
+      }
+    }
+    if (
+      !nextFocus &&
+      actionsEl &&
+      (!actionsEl.classList || !actionsEl.classList.contains("hidden")) &&
+      typeof actionsEl.querySelectorAll === "function"
+    ) {
+      nextFocus =
+        Array.from(actionsEl.querySelectorAll("button")).find(
+          _isComposerAudioNoticeButtonEnabled
+        ) || null;
+    }
+    if (!nextFocus) {
+      const dismissBtn = document.getElementById("btn-dismiss-audio-notice");
+      if (
+        dismissBtn &&
+        typeof box.contains === "function" &&
+        box.contains(dismissBtn) &&
+        _isComposerAudioNoticeButtonEnabled(dismissBtn)
+      ) {
+        nextFocus = dismissBtn;
+      }
+    }
+    if (nextFocus) {
+      nextFocus.focus();
+    } else {
+      _restoreDictationFocus();
+    }
+  }
 }
 
 function hideComposerAudioNotice(options = {}) {
   const box = document.getElementById("composer-audio-notice");
   const actionsEl = document.getElementById("composer-audio-notice-actions");
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadFocusInside = Boolean(
+    box && activeEl && typeof box.contains === "function" && box.contains(activeEl)
+  );
   if (actionsEl) {
     actionsEl.innerHTML = "";
     actionsEl.classList.add("hidden");
@@ -22251,6 +22354,9 @@ function hideComposerAudioNotice(options = {}) {
   if (box) box.classList.add("hidden");
   if (options && options.clearRecovery) {
     clearPendingDictationRecovery();
+  }
+  if (hadFocusInside) {
+    _restoreDictationFocus();
   }
 }
 
@@ -22261,6 +22367,16 @@ function _announceComposerAudioStatus(message, opts) {
     typeof window.HugurA11y.announceStatus === "function"
   ) {
     window.HugurA11y.announceStatus(message, opts);
+  }
+}
+
+function _announceComposerAudioAlert(message, opts) {
+  if (
+    typeof window !== "undefined" &&
+    window.HugurA11y &&
+    typeof window.HugurA11y.announceAlert === "function"
+  ) {
+    window.HugurA11y.announceAlert(message, opts);
   }
 }
 
@@ -22564,7 +22680,7 @@ function _showDictationRecoveryNotice(reasonText, recovery) {
         id: "btn-audio-notice-retry",
         label: recovery?.retrying ? "Retrying..." : "Retry",
         variant: "primary",
-        disabled: Boolean(recovery?.retrying),
+        ariaDisabled: Boolean(recovery?.retrying),
         onClick: () => retryPendingDictation(),
       },
       {
@@ -22601,22 +22717,28 @@ function _showDictationPreflightNotice(reasonText) {
         label: "Refresh Status",
         variant: "secondary",
         onClick: async (btn) => {
+          if (_audioNoticeRefreshInFlight) return;
+          _audioNoticeRefreshInFlight = true;
           if (btn) {
-            btn.disabled = true;
+            btn.setAttribute("aria-disabled", "true");
             btn.textContent = "Checking...";
           }
-          const updated = await loadAudioRuntimeStatus();
-          if (updated && updated.stt && updated.stt.available) {
-            showComposerAudioNotice(
-              "Local speech-to-text is ready. Click the microphone button to start dictating.",
-              "info"
-            );
-          } else {
-            _showDictationPreflightNotice(
-              updated
-                ? "Local voice dictation is still unavailable. Install an offline speech-to-text runtime in Audio Settings."
-                : "Could not reach the local audio service. Reconnect the bridge and refresh status."
-            );
+          try {
+            const updated = await loadAudioRuntimeStatus();
+            if (updated && updated.stt && updated.stt.available) {
+              showComposerAudioNotice(
+                "Local speech-to-text is ready. Click the microphone button to start dictating.",
+                "info"
+              );
+            } else {
+              _showDictationPreflightNotice(
+                updated
+                  ? "Local voice dictation is still unavailable. Install an offline speech-to-text runtime in Audio Settings."
+                  : "Could not reach the local audio service. Reconnect the bridge and refresh status."
+              );
+            }
+          } finally {
+            _audioNoticeRefreshInFlight = false;
           }
         },
       },
@@ -22685,7 +22807,7 @@ async function retryPendingDictation() {
   recovery.retrying = true;
   const retryBtn = document.getElementById("btn-audio-notice-retry");
   if (retryBtn) {
-    retryBtn.disabled = true;
+    retryBtn.setAttribute("aria-disabled", "true");
     retryBtn.textContent = "Retrying...";
   }
   await _submitPendingDictation(recovery);
