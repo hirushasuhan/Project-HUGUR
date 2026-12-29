@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Fail-open sandbox boundary probes on crashed, timed-out, or partial reports (B6)
+- **Spoofing:** Prevents a crashed, timed-out, or truncated sandbox probe run from masquerading as a passing boundary check (`(True, ...)`) to `probe_system_boundary` (`research/sandbox.py`) or CI gates (`tools/ci_gate_runner.py`).
+- **Tampering:** Enforces `res.status == "ok"` and `res.exit_code == 0` before accepting `probe_report.txt`, rejects duplicate canary keys that could overwrite an earlier `LEAK` entry, requires every expected canary key (`_LINUX_PROBE_CANARIES` on Linux, `_WIN32_PROBE_CANARIES` on Windows) to be present with value `CONTAINED`, and rejects any extra key whose value is not `CONTAINED`.
+- **Repudiation:** Returns explicit diagnostic failure reasons containing `res.status`, `res.exit_code`, `res.stderr`, missing canary key names, or duplicate key names rather than silently succeeding on empty or partial reports.
+- **Information disclosure:** Prevents startup and CI callers from approving an unverified sandbox boundary where `read_outside` or `loopback_network` / `network` checks were never executed or were truncated before completion.
+- **Denial of service:** Probe timeouts (`status="timeout"`) and crashes (`status="crash"` / non-zero `exit_code`) now fail closed cleanly without hanging parent callers or misreporting a broken sandbox as healthy.
+- **Elevation of privilege:** Closes a fail-open validation gap in ADR-011 v2.1 boundary probes so a broken Bubblewrap or AppContainer/Job Object environment is not treated as isolated for subsequent untrusted code execution.
+Residual: boundary probes verify containment at probe time and operate as defense in depth alongside OS kernel isolation; on Windows, Step A positive control continues checking four unisolated keys while Step D enforces all five sandboxed canaries. Verified by `TestLinuxSandboxUnit` in `research/tests/test_sandbox_linux.py` and `TestWin32BoundaryProbeFailClosed` in `research/tests/test_sandbox_win32.py`.
 
 ## 4. Feature-Change Sync Protocol
 

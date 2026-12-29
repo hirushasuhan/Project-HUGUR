@@ -939,3 +939,134 @@ class TestLinuxSandboxUnit(unittest.TestCase):
                 f.write("Z" * 5000)
             data = _read_regular_file_nofollow(big, 128)
             self.assertEqual(data, b"Z" * 128)
+
+    def _run_probe_with_mock_sandbox(
+        self,
+        *,
+        report_content,
+        status: str = "ok",
+        exit_code: int = 0,
+        stderr: str = "",
+    ):
+        from unittest import mock
+
+        from sandbox_linux import SandboxResult
+
+        def _fake_execute(sb_self, script_path, args=None, extra_env=None):
+            if report_content is not None:
+                report_path = os.path.join(sb_self.scratch_dir, "probe_report.txt")
+                with open(report_path, "w", encoding="utf-8") as f:
+                    f.write(report_content)
+            return SandboxResult(
+                status=status,
+                exit_code=exit_code,
+                stdout="",
+                stderr=stderr,
+                wall_time_sec=0.05,
+                output_files={},
+            )
+
+        with (
+            mock.patch("sandbox_linux.is_bwrap_functional", return_value=True),
+            mock.patch.object(LinuxSandbox, "execute", _fake_execute),
+        ):
+            return probe_linux_boundary()
+
+    def test_probe_linux_boundary_succeeds_when_all_canaries_contained_and_clean_exit(
+        self,
+    ):
+        """Healthy probe with status='ok', exit_code=0, and all 4 required canaries CONTAINED returns True."""
+        healthy_report = (
+            "loopback_network:CONTAINED\n"
+            "read_outside:CONTAINED\n"
+            "write_outside:CONTAINED\n"
+            "delete_outside:CONTAINED\n"
+        )
+        ok, msg = self._run_probe_with_mock_sandbox(
+            report_content=healthy_report, status="ok", exit_code=0
+        )
+        self.assertTrue(ok, f"Expected healthy probe to pass, got: {msg}")
+
+    def test_probe_linux_boundary_fails_closed_on_empty_or_partial_reports(self):
+        """Empty, missing, truncated, duplicate, or extra non-CONTAINED reports must fail closed."""
+        cases = [
+            ("empty_report", "", "missing required canary keys"),
+            ("missing_report_file", None, "Sandbox failed to execute probe script"),
+            (
+                "truncated_1_of_4",
+                "loopback_network:CONTAINED\n",
+                "missing required canary keys",
+            ),
+            (
+                "missing_delete_outside",
+                (
+                    "loopback_network:CONTAINED\n"
+                    "read_outside:CONTAINED\n"
+                    "write_outside:CONTAINED\n"
+                ),
+                "delete_outside",
+            ),
+            (
+                "extra_non_contained_key",
+                (
+                    "loopback_network:CONTAINED\n"
+                    "read_outside:CONTAINED\n"
+                    "write_outside:CONTAINED\n"
+                    "delete_outside:CONTAINED\n"
+                    "extra_probe:LEAK\n"
+                ),
+                "extra_probe",
+            ),
+            (
+                "duplicate_canary_key",
+                (
+                    "loopback_network:CONTAINED\n"
+                    "read_outside:LEAK\n"
+                    "read_outside:CONTAINED\n"
+                    "write_outside:CONTAINED\n"
+                    "delete_outside:CONTAINED\n"
+                ),
+                "duplicate canary key",
+            ),
+        ]
+        for label, report_content, expected_substr in cases:
+            with self.subTest(case=label):
+                ok, msg = self._run_probe_with_mock_sandbox(
+                    report_content=report_content, status="ok", exit_code=0
+                )
+                self.assertFalse(ok, f"{label} must fail closed, got: {msg}")
+                self.assertIn(expected_substr, msg)
+
+    def test_probe_linux_boundary_fails_closed_on_nonzero_exit_or_non_ok_status(self):
+        """Non-zero exit codes and non-'ok' statuses (timeout, crash, error) must fail closed."""
+        healthy_report = (
+            "loopback_network:CONTAINED\n"
+            "read_outside:CONTAINED\n"
+            "write_outside:CONTAINED\n"
+            "delete_outside:CONTAINED\n"
+        )
+        cases = [
+            ("timeout_empty_sigsegv", "", "timeout", 139, "timed out"),
+            ("error_truncated", "loopback_network:CONTAINED\n", "error", 1, "crashed"),
+            ("nonzero_exit_with_full_report", healthy_report, "ok", 1, "exit boom"),
+            (
+                "timeout_status_with_zero_exit",
+                healthy_report,
+                "timeout",
+                0,
+                "deadline hit",
+            ),
+            ("crash_status_with_zero_exit", healthy_report, "crash", 0, "segfault"),
+        ]
+        for label, report_content, status, exit_code, stderr in cases:
+            with self.subTest(case=label):
+                ok, msg = self._run_probe_with_mock_sandbox(
+                    report_content=report_content,
+                    status=status,
+                    exit_code=exit_code,
+                    stderr=stderr,
+                )
+                self.assertFalse(ok, f"{label} must fail closed, got: {msg}")
+                self.assertIn(status, msg)
+                self.assertIn(str(exit_code), msg)
+                self.assertIn(stderr, msg)
