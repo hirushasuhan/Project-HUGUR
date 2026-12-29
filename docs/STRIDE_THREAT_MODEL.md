@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Sidecar startup lock contention & orphaned llama-server child process on stop-during-startup (B5)
+- **Spoofing:** No new external endpoint, authentication surface, or IPC channel is introduced; `llama-server` continues to bind exclusively to loopback under existing `B5` sidecar lifecycle controls.
+- **Tampering:** Splitting `_llama_startup_lock` from `_llama_lock` preserves strict `_llama_startup_lock` -> `_llama_lock` lock ordering and monotonic `_stop_generation` checks before and after `subprocess.Popen`, preventing stale startup attempts from publishing a stopped or mismatched process handle into `_llama_proc` / `_loaded_model_path`.
+- **Repudiation:** Startup aborts triggered by concurrent `stop_llama_server()` return an explicit `(False, "llama-server was stopped during startup.")` status and decrement `_starting_count` in `finally:` so callers and telemetry accurately observe aborted launches.
+- **Information disclosure:** No new telemetry fields, logs, or secrets are exposed; `get_llama_runtime_telemetry` reads only existing in-memory sidecar state under `_llama_lock` without stalling behind disk scans or Ollama eviction.
+- **Denial of service:** Moving GGUF discovery, bundle resolution, `memory_optimizer.prepare_memory_for_engine` Ollama HTTP eviction, runtime admission checks, `subprocess.Popen`, and `_terminate_llama_proc` outside `_llama_lock` eliminates multi-second stalls on live telemetry polling, user stop controls, active request tracking, and idle reaping, while serializing concurrent `ensure_llama_server` launches under `_llama_startup_lock` (at most one eviction and `Popen`) and immediately terminating any child spawned during a concurrent stop to prevent orphaned VRAM/RAM consumers.
+- **Elevation of privilege:** No new capabilities, binary search paths, or process flags are added; `resolve_gguf_bundle_for_load`, `check_runtime_admission`, and `no_window_kwargs` subprocess guards remain enforced before `subprocess.Popen`.
+Residual: concurrent `ensure_llama_server` callers still serialize on `_llama_startup_lock` while a startup is in progress, and `_terminate_llama_proc` waits up to 3 seconds on `proc.wait(timeout=3)` before escalating to `proc.kill()`. Verified by `research/tests/test_sidecars_and_image.py` (`test_telemetry_and_active_request_do_not_block_during_eviction`, `test_stop_during_eviction_returns_immediately_and_aborts_before_popen`, `test_stop_during_popen_terminates_spawned_process_without_orphan`, `test_concurrent_ensure_runs_eviction_and_popen_at_most_once`).
 
 ## 4. Feature-Change Sync Protocol
 
