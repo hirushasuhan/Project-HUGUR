@@ -1408,7 +1408,7 @@ class MCPClient:
         }
         res = self.transport.send_request("tools/call", params)
         raw_content = res.get("content", [])
-        content: List[Dict[str, Any]] = (
+        content: list[dict[str, Any]] = (
             raw_content if isinstance(raw_content, list) else []
         )
         is_error = bool(res.get("isError", False))

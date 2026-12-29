@@ -1261,3 +1261,7 @@ Whenever a feature is added or changed:
 ## Stitch Batch 3A Addendum (2026-12-29)
 
 Consolidated 38 CI-green Stitch PRs into `codex/stitch-batch-3a` (including queued threat-doc updates from #538, #540, #547, #551, #564, #569, #574, #575, #580, #585, #592, #593, #595, #600, #602, #605, #606, #609, #616); added 19 unique Threat Register row(s) (`T186`–`T204` where applicable) covering UI focus/keyboard safety, MCP secret-setup modal, Memory Manager controls, archive/delete lifecycle, and unified bridge route contracts. All new controls remain scoped honestly to their tested modules (`desktop/ui/`, `desktop/bridge_server.py`, `desktop/src-tauri/`).
+
+## Stitch Batch 3B Addendum (2026-12-29)
+
+Consolidated 28 verified Stitch PRs into `codex/stitch-batch-3b` (threat updates from #531, #558, #560, #561, #594, #598, #604, #608, #618); added 6 unique Threat Register row(s) covering preview drawer, Quick Connect key copy/rotation, Virtual Office pagination, MCP inline approval & secret/Tauri IPC guardrails, context overflow policy, CODEOWNERS/trust-root parity, core hex-decoder sharing, and CI drift gates. All controls stay honestly scoped to their tested modules.

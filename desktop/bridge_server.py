@@ -3134,7 +3134,7 @@ _skill_learner = _LazySingletonProxy(
 _office_control = _LazySingletonProxy(lambda: OfficeControlPlane())
 
 
-def _remove_office_agent(office_control: Any, role: str) -> Dict[str, Any]:
+def _remove_office_agent(office_control: Any, role: str) -> dict[str, Any]:
     """Remove a custom specialist role from the Virtual Office org chart."""
     slug = (role or "").strip().lower()
     valid_slug_re = _office_control_plane_mod.VALID_SLUG_RE
@@ -3158,7 +3158,7 @@ def _remove_office_agent(office_control: Any, role: str) -> Dict[str, Any]:
             "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
         }
     removed = roster.pop(slug)
-    reassigned_reports: List[str] = []
+    reassigned_reports: list[str] = []
     for other_role, cfg in roster.items():
         if cfg.get("reports_to") == slug:
             cfg["reports_to"] = "project_manager"

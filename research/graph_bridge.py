@@ -1015,7 +1015,7 @@ class WorkspaceGraphBridge:
         # Non-blocking delta persistence & compaction state
         self._persist_gen: int = 0
         self._persist_target_gen: int = 0
-        self._pending_partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None
+        self._pending_partition_to_write: tuple[str, dict[str, int]] | None = None
         self._delta_entries: int = 0
         self._delta_bytes: int = 0
         self._compact_thread: threading.Thread | None = None
@@ -2454,8 +2454,8 @@ class WorkspaceGraphBridge:
     def _schedule_background_compaction(
         self,
         *,
-        target_gen: Optional[int] = None,
-        partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None,
+        target_gen: int | None = None,
+        partition_to_write: tuple[str, dict[str, int]] | None = None,
     ) -> None:
         with self._lock:
             req_gen = self._persist_gen if target_gen is None else target_gen
