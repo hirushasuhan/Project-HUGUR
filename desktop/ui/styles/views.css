@@ -16380,7 +16380,7 @@
     transition: opacity 0.16s ease;
   }
   .preset-drawer-body.is-import-preview-open {
-    opacity: 0.55;
+    pointer-events: none;
   }
   .preset-import-preview {
     border: 1px solid var(--border-frost);

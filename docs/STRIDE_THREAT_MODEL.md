@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Preset JSON import drawer accessible-name mismatch, background form interaction, and keyboard/focus loss (B1)
+- **Spoofing:** Updating `#btn-preset-import-json` `aria-label` to `"Import JSON for assistant presets"` aligns the programmatic accessible name with the visible `"Import JSON"` label (WCAG 2.2 SC 2.5.3 / G208), preventing voice-control or screen-reader ambiguity over which control initiates preset import.
+- **Tampering:** Marking `#preset-editor-form` `inert` and `aria-hidden="true"` with `pointer-events: none` whenever `#preset-import-preview-panel` opens in `renderPresetImportPreview` (and clearing both in `closePresetImportPreview`) prevents accidental or background form edits/submissions while reviewing imported presets; untrusted preset names and warnings continue to render via `textContent` without `innerHTML` injection.
+- **Repudiation:** Synchronizing `#preset-import-summary` with `role="status"`, `aria-live="polite"`, `aria-atomic="true"`, and `window.HugurA11y.setStatusBanner` ensures assistive technologies receive the exact new/existing preset counts before confirming `POST /api/presets/import` without duplicate live-region announcements.
+- **Information disclosure:** No new HTTP routes, external network calls, or local storage fields are introduced; all preset import parsing and conflict-mode preview state remain strictly client-side until explicit user confirmation against the authenticated loopback bridge (`B1`).
+- **Denial of service:** Replacing `opacity: 0.55` with `pointer-events: none` on `.preset-drawer-body.is-import-preview-open` preserves >= 4.5:1 label contrast in dark and light themes (SC 1.4.3), attaching `window.HugurKeyboardMenu.createRovingRadiogroupController` to `#preset-conflict-mode-group` restores full Arrow/Home/End/Space keyboard operability (SC 2.1.1 / SC 4.1.2), and moving/restoring focus across open, `Escape`, cancel, and confirm (with `{ restoreFocus: false }` on drawer open/close and fallback to the active conflict radio when `actionableCount === 0`) prevents keyboard focus from dropping to `document.body` (SC 2.4.3).
+- **Elevation of privilege:** No new Tauri commands, bridge endpoints, or capability grants are added; preset import confirmation continues to require explicit user action and server-side validation on `POST /api/presets/import`.
+Residual: older WebView engines without full native `inert` support still rely on `pointer-events: none` and `aria-hidden="true"` to isolate `#preset-editor-form` while `#preset-import-preview-panel` is open. Verified by `tests/test_preset_import_drawer_a11y.py` and `research/tests/test_assistant_presets.py`.
 
 ## 4. Feature-Change Sync Protocol
 

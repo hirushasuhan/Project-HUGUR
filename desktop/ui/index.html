@@ -1667,7 +1667,7 @@
                 </button>
               </div>
               <div class="preset-drawer-header-actions">
-                <button type="button" id="btn-preset-import-json" class="btn-preset-header-action" title="Import JSON (HUGUR, Open WebUI, or LM Studio)" aria-label="Import assistant presets JSON">
+                <button type="button" id="btn-preset-import-json" class="btn-preset-header-action" title="Import JSON (HUGUR, Open WebUI, or LM Studio)" aria-label="Import JSON for assistant presets">
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                   <span>Import JSON</span>
                 </button>
@@ -1689,7 +1689,7 @@
               <section id="preset-import-preview-panel" class="preset-import-preview hidden" role="region" aria-label="Import assistant presets preview">
                 <div class="preset-import-preview-header">
                   <span class="preset-import-preview-title">Import Preview</span>
-                  <span id="preset-import-summary" class="preset-import-summary">0 new · 0 existing</span>
+                  <span id="preset-import-summary" class="preset-import-summary" role="status" aria-live="polite" aria-atomic="true">0 new · 0 existing</span>
                 </div>
                 <div id="preset-import-list" class="preset-import-list"></div>
                 <div id="preset-import-error" class="preset-editor-error hidden" role="alert"></div>
@@ -1697,9 +1697,9 @@
                   <div class="preset-import-conflict-row">
                     <span class="preset-import-conflict-label" id="preset-conflict-label">On conflict</span>
                     <div class="preset-conflict-segmented" id="preset-conflict-mode-group" role="radiogroup" aria-labelledby="preset-conflict-label">
-                      <button type="button" class="preset-conflict-option active" role="radio" aria-checked="true" data-conflict-mode="skip">Skip</button>
-                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" data-conflict-mode="overwrite">Overwrite</button>
-                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" data-conflict-mode="rename">Rename</button>
+                      <button type="button" class="preset-conflict-option active" role="radio" aria-checked="true" tabindex="0" data-conflict-mode="skip">Skip</button>
+                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" tabindex="-1" data-conflict-mode="overwrite">Overwrite</button>
+                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" tabindex="-1" data-conflict-mode="rename">Rename</button>
                     </div>
                   </div>
                   <div class="preset-import-actions">
