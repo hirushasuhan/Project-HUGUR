@@ -83,6 +83,7 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
         "tools/test_header_model_memory_popover_js.js",
         "explicit:desktop-frontend-test",
     ),
+    ("tools/test_chat_find_bar_js.js", "explicit:desktop-frontend-test"),
     (
         "tools/test_ui_eslint_gate.py",
         "explicit:desktop-frontend-test",
