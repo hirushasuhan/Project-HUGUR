@@ -15,7 +15,7 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 TOOLS_DIR = REPO_ROOT / "tools"
 
-import ci_gate_runner  # noqa: E402
+import _bootstrap  # noqa: E402, F401
 import local_rag  # noqa: E402
 import local_sidecars  # noqa: E402
 import mcp_apps_host  # noqa: E402
@@ -25,6 +25,7 @@ import safe_code_runner  # noqa: E402
 import terminal_executor  # noqa: E402
 
 from desktop import bridge_server, linux_portal, workspace_guard  # noqa: E402
+from tools import ci_gate_runner  # noqa: E402
 
 REMOVED_PRIVATE_HELPERS: Tuple[str, ...] = (
     "_FORBIDDEN_CSP_ORIGIN_CHARS",

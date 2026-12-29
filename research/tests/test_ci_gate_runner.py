@@ -21,7 +21,9 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
 
-import ci_gate_runner  # noqa: E402
+import _bootstrap  # noqa: E402, F401
+
+from tools import ci_gate_runner  # noqa: E402
 
 
 def _make_result(

@@ -1208,7 +1208,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
         detects commit or binary hash mismatch, and is removed upon archive/clear.
         """
 
-        import run_shadow_workload
+        from tools import run_shadow_workload
 
         manifest_dir = Path(self.tmpdir.name) / "manifest_test"
         manifest_dir.mkdir(parents=True, exist_ok=True)
@@ -1264,7 +1264,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
         or if effective_log does not match the canonical path ~/.pai/shadow_discrepancies.jsonl.
         """
 
-        import run_shadow_workload
+        from tools import run_shadow_workload
 
         base_clean = os.environ.copy()
         base_clean.pop("PAI_TELEMETRY_SOURCE", None)

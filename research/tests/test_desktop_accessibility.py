@@ -956,10 +956,12 @@ vm.runInContext(bundle, ctx);
                 [
                     sys.executable,
                     "-u",
-                    str(REPO_ROOT / "desktop" / "bridge_server.py"),
+                    "-m",
+                    "desktop.bridge_server",
                     "--port",
                     "0",
                 ],
+                cwd=str(REPO_ROOT),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

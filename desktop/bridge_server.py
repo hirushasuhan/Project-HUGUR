@@ -16584,7 +16584,7 @@ GITHUB_REPO_NAME = "Project-HUGUR"
 if (CURR_DIR / "research").is_dir():
     import apply_pending_update as _apu
 else:
-    from desktop import apply_pending_update as _apu
+    _apu = _import_desktop_module("apply_pending_update")
 
 _MAX_UPDATE_ZIP_BYTES = _apu._MAX_UNCOMPRESSED_ZIP_BYTES
 _STRICT_SEMVER_RE = _apu._STRICT_SEMVER_RE

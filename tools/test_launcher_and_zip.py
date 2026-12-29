@@ -397,7 +397,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         orig_pai_py = (inst / "research" / "pai.py").read_bytes()
         (inst / "research" / "pai.py").write_text(
-            "import test_probe_cwd\n", encoding="utf-8"
+            "from research import test_probe_cwd\n", encoding="utf-8"
         )
         self._update_manifest_entry_and_resign(inst, "research/pai.py")
 
@@ -463,7 +463,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         orig_pai_py = (inst / "research" / "pai.py").read_bytes()
         (inst / "research" / "pai.py").write_text(
-            "import test_probe_env\n", encoding="utf-8"
+            "from research import test_probe_env\n", encoding="utf-8"
         )
         self._update_manifest_entry_and_resign(inst, "research/pai.py")
 
@@ -1068,7 +1068,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             [
                 str(embed_py),
                 "-c",
-                "import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')",
+                "from research import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')",
             ],
             capture_output=True,
             text=True,
@@ -1087,7 +1087,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             [
                 str(embed_py),
                 "-c",
-                f"import sandbox_win32; sb = sandbox_win32.Win32Sandbox(); r = sb.execute(r'{script_test}'); print('EXIT:', r.exit_code); print('OUT:', r.stdout.strip())",
+                f"from research import sandbox_win32; sb = sandbox_win32.Win32Sandbox(); r = sb.execute(r'{script_test}'); print('EXIT:', r.exit_code); print('OUT:', r.stdout.strip())",
             ],
             capture_output=True,
             text=True,
