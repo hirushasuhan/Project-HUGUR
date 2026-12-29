@@ -5015,6 +5015,8 @@ async function attachUrlToChat(rawUrl) {
 function setupContextAutocomplete() {
   const popupEl = document.getElementById("context-mentions-popup");
   const listEl = document.getElementById("context-mentions-list");
+  const offlineNoticeEl = document.getElementById("context-mentions-offline-notice");
+  const emptyNoticeEl = document.getElementById("context-mentions-empty");
   if (!popupEl || !listEl || !chatInput) return;
 
   chatAutocompleteController.register("context", {
@@ -5023,6 +5025,15 @@ function setupContextAutocomplete() {
     optionIdPrefix: "context-option",
     onClose: () => {
       currentContextRange = null;
+      if (offlineNoticeEl) {
+        offlineNoticeEl.classList.add("hidden");
+        offlineNoticeEl.textContent = "";
+      }
+      if (emptyNoticeEl) {
+        emptyNoticeEl.classList.add("hidden");
+        emptyNoticeEl.textContent = "";
+      }
+      listEl.classList.remove("hidden");
     },
   });
 
@@ -5049,6 +5060,17 @@ function setupContextAutocomplete() {
   function applyContextOption(optionEl) {
     if (!optionEl) return;
     const actionType = optionEl.dataset.contextAction || "";
+    if (actionType === "enable-online") {
+      chatAutocompleteController.close("context", { restoreFocus: false });
+      currentContextRange = null;
+      const privacyBtn = document.getElementById("btn-composer-privacy-action");
+      if (privacyBtn && typeof privacyBtn.click === "function") {
+        privacyBtn.click();
+      } else if (typeof openOnlineConsentModal === "function") {
+        openOnlineConsentModal("internet");
+      }
+      return;
+    }
     if (actionType === "attach-url") {
       const targetUrl = optionEl.dataset.url || "";
       removeCurrentContextToken();
@@ -5102,6 +5124,14 @@ function setupContextAutocomplete() {
       : cols.filter((c) => String(c && c.name ? c.name : "").toLowerCase().includes(qLower));
 
     listEl.innerHTML = "";
+    if (offlineNoticeEl) {
+      offlineNoticeEl.classList.add("hidden");
+      offlineNoticeEl.textContent = "";
+    }
+    if (emptyNoticeEl) {
+      emptyNoticeEl.classList.add("hidden");
+      emptyNoticeEl.textContent = "";
+    }
     const optionEntries = [];
 
     if (isUrl) {
@@ -5127,37 +5157,44 @@ function setupContextAutocomplete() {
         optionEntries.push(urlEl);
         listEl.appendChild(urlEl);
       } else {
-        const noticeEl = document.createElement("div");
-        noticeEl.className = "context-offline-notice";
-        noticeEl.setAttribute("role", "status");
-        noticeEl.innerHTML = `
-          <span class="context-offline-notice-text">Internet access is disabled in Local-Only mode. Enable Online mode to fetch web pages.</span>
-          <button type="button" class="context-offline-action-btn" data-action="context-enable-online">Enable Online...</button>
-        `;
-        const enableBtn = noticeEl.querySelector("[data-action='context-enable-online']");
-        if (enableBtn) {
-          enableBtn.addEventListener("mousedown", (e) => {
-            e.preventDefault();
-          });
-          enableBtn.addEventListener("click", () => {
-            chatAutocompleteController.close("context", { restoreFocus: false });
-            const privacyBtn = document.getElementById("btn-composer-privacy-action");
-            if (privacyBtn && typeof privacyBtn.click === "function") {
-              privacyBtn.click();
-            } else if (typeof openOnlineConsentModal === "function") {
-              openOnlineConsentModal("internet");
-            }
-          });
+        if (offlineNoticeEl) {
+          offlineNoticeEl.textContent =
+            "Internet access is disabled in Local-Only mode. Enable Online mode to fetch web pages.";
+          offlineNoticeEl.classList.remove("hidden");
         }
-        listEl.appendChild(noticeEl);
+        const enableEl = document.createElement("div");
+        enableEl.setAttribute("role", "option");
+        enableEl.className = "slash-item context-item context-offline-option";
+        enableEl.dataset.contextAction = "enable-online";
+        enableEl.innerHTML = `
+          <div class="context-item-left">
+            <svg class="context-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="2" y1="12" x2="22" y2="12"></line>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+            <span class="context-item-name">Enable Online mode...</span>
+            <span class="context-item-url" title="${escapeHtml(normalizedUrl)}">Fetch ${escapeHtml(normalizedUrl)}</span>
+          </div>
+          <span class="context-item-badge">Online</span>
+        `;
+        optionEntries.push(enableEl);
+        listEl.appendChild(enableEl);
       }
     }
 
     if (matchedCols.length > 0) {
+      const groupEl = document.createElement("div");
+      groupEl.setAttribute("role", "group");
+      groupEl.setAttribute("aria-labelledby", "context-collections-group-label");
+      groupEl.className = "context-collections-group";
+
       const sectionLabel = document.createElement("div");
+      sectionLabel.id = "context-collections-group-label";
+      sectionLabel.setAttribute("role", "presentation");
       sectionLabel.className = "context-section-label";
       sectionLabel.textContent = "Saved Collections";
-      listEl.appendChild(sectionLabel);
+      groupEl.appendChild(sectionLabel);
 
       matchedCols.forEach((col) => {
         const isActive = activeIds.includes(col.id);
@@ -5180,16 +5217,17 @@ function setupContextAutocomplete() {
           ${isActive ? `<span class="context-active-badge">&#10003; Active</span>` : ""}
         `;
         optionEntries.push(rowEl);
-        listEl.appendChild(rowEl);
+        groupEl.appendChild(rowEl);
       });
-    } else if (!isUrl) {
-      const emptyEl = document.createElement("div");
-      emptyEl.className = "slash-item empty";
-      emptyEl.textContent = cols.length === 0
+      listEl.appendChild(groupEl);
+    } else if (!isUrl && emptyNoticeEl) {
+      emptyNoticeEl.textContent = cols.length === 0
         ? "No saved collections yet. Paste #https://... to attach a webpage."
         : "No matching collections. Type #https://... to attach a webpage.";
-      listEl.appendChild(emptyEl);
+      emptyNoticeEl.classList.remove("hidden");
     }
+
+    listEl.classList.toggle("hidden", optionEntries.length === 0);
 
     optionEntries.forEach((optEl, idx) => {
       optEl.id = chatAutocompleteController.getOptionId("context", idx);
@@ -5218,7 +5256,9 @@ function setupContextAutocomplete() {
     const totalMatches = optionEntries.length;
     if (isUrl && !online) {
       chatAutocompleteController.announce(
-        `Internet access disabled. ${matchedCols.length} saved ${matchedCols.length === 1 ? "collection" : "collections"} available.`
+        matchedCols.length > 0
+          ? `Internet access disabled. Enable Online option and ${matchedCols.length} saved ${matchedCols.length === 1 ? "collection" : "collections"} available.`
+          : "Internet access disabled. Enable Online option available."
       );
     } else if (totalMatches > 0) {
       chatAutocompleteController.announce(

@@ -186,6 +186,11 @@
   }
 
   /* Context Mentions (#) Floating Autocomplete Popup */
+  .context-collections-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
   .context-section-label {
     padding: 8px 10px 4px;
     font-family: var(--font-mono);
@@ -215,6 +220,12 @@
   .context-item.active .context-item-icon,
   .context-item[aria-selected="true"] .context-item-icon {
     color: var(--text-main);
+  }
+  .context-item.active .context-item-url,
+  .context-item[aria-selected="true"] .context-item-url,
+  .context-item.active .context-item-meta,
+  .context-item[aria-selected="true"] .context-item-meta {
+    color: var(--text-secondary);
   }
   .context-item-name {
     font-size: var(--text-sm);
@@ -266,42 +277,24 @@
   .context-offline-notice {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
+    margin: 6px 6px 0;
     padding: 8px 10px;
-    margin-bottom: 4px;
     border-radius: var(--radius-sm);
     background: var(--status-warn-bg);
     border: 1px solid var(--status-warn-border);
-    color: var(--text-main);
-  }
-  .context-offline-notice-text {
-    font-size: var(--text-xs);
     color: var(--text-secondary);
+    font-size: var(--text-xs);
     line-height: 1.4;
-    min-width: 0;
   }
-  .context-offline-action-btn {
+  .context-offline-option {
     min-height: var(--target-min-size);
-    padding: 4px 10px;
-    border-radius: var(--radius-xs);
-    border: 1px solid var(--border-strong);
-    background: var(--bg-card);
-    color: var(--text-main);
-    font-family: var(--font-mono);
-    font-size: var(--text-2xs);
-    font-weight: 500;
-    cursor: pointer;
-    white-space: nowrap;
-    flex-shrink: 0;
   }
-  .context-offline-action-btn:hover {
-    background: var(--bg-hover);
-    border-color: var(--border-glow);
-  }
-  .context-offline-action-btn:focus-visible {
-    outline: var(--focus-ring-width) solid var(--focus-ring-color);
-    outline-offset: var(--focus-ring-offset);
+  .context-empty-notice {
+    padding: 10px 12px;
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    line-height: 1.4;
   }
 
   /* ==========================================================================
