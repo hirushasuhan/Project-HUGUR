@@ -571,12 +571,27 @@
     const renderId = `hugur_mermaid_${++_mermaidSeq}`;
     let activeTheme = theme;
     try {
-      await _ensureMermaidLoaded();
+      let loadUnavailable = false;
+      if (!_getMermaid() && (typeof document === "undefined" || !document.head)) {
+        loadUnavailable = true;
+      } else {
+        await _ensureMermaidLoaded();
+      }
       if (wrapperEl.isConnected === false) return false;
       activeTheme = forceTheme || _getActiveTheme();
-      const mermaid = _ensureMermaidInitialized(activeTheme);
+      const mermaid = loadUnavailable ? null : _ensureMermaidInitialized(activeTheme);
       if (!mermaid) {
-        throw new Error("Mermaid renderer unavailable");
+        if (targetEl) {
+          targetEl.innerHTML = "";
+        }
+        if (errEl) {
+          errEl.textContent = "Diagram preview unavailable: Mermaid renderer unavailable. Showing raw source.";
+          errEl.classList.remove("hidden");
+        }
+        wrapperEl.setAttribute("data-mermaid-rendered", "unavailable");
+        wrapperEl.setAttribute("data-mermaid-theme", activeTheme);
+        _setMermaidView(wrapperEl, "source");
+        return false;
       }
       const rendered = await mermaid.render(renderId, source);
       const svgMarkup = typeof rendered === "string" ? rendered : rendered && rendered.svg ? rendered.svg : "";

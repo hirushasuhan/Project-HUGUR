@@ -12,156 +12,9 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
-const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8").replace(/\r\n/g, "\n");
-
-function extractBalancedBlock(source, marker, openChar = "{", closeChar = "}") {
-  const start = source.indexOf(marker);
-  assert.notEqual(start, -1, `Could not find ${marker} in ${APP_JS_PATH}`);
-  let searchFrom = start + marker.length;
-  // If extracting a function declaration (marker ends with '('), skip past balanced parameter list first
-  if (marker.endsWith("(")) {
-    let parenDepth = 1;
-    let pInSingle = false;
-    let pInDouble = false;
-    let pInTemplate = false;
-    let pEsc = false;
-    for (let j = searchFrom; j < source.length; j += 1) {
-      const ch = source[j];
-      if (pInSingle) {
-        if (pEsc) pEsc = false;
-        else if (ch === "\\") pEsc = true;
-        else if (ch === "'") pInSingle = false;
-        continue;
-      }
-      if (pInDouble) {
-        if (pEsc) pEsc = false;
-        else if (ch === "\\") pEsc = true;
-        else if (ch === '"') pInDouble = false;
-        continue;
-      }
-      if (pInTemplate) {
-        if (pEsc) pEsc = false;
-        else if (ch === "\\") pEsc = true;
-        else if (ch === "`") pInTemplate = false;
-        continue;
-      }
-      if (ch === "'") pInSingle = true;
-      else if (ch === '"') pInDouble = true;
-      else if (ch === "`") pInTemplate = true;
-      else if (ch === "(") parenDepth += 1;
-      else if (ch === ")") {
-        parenDepth -= 1;
-        if (parenDepth === 0) {
-          searchFrom = j + 1;
-          break;
-        }
-      }
-    }
-  }
-  const braceStart = source.indexOf(openChar, searchFrom);
-  assert.notEqual(braceStart, -1, `Could not find opening '${openChar}' for ${marker}`);
-
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let inTemplate = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-  let escaped = false;
-
-  for (let i = braceStart; i < source.length; i += 1) {
-    const ch = source[i];
-    const next = source[i + 1];
-
-    if (inLineComment) {
-      if (ch === "\n") inLineComment = false;
-      continue;
-    }
-    if (inBlockComment) {
-      if (ch === "*" && next === "/") {
-        inBlockComment = false;
-        i += 1;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (inDouble) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inTemplate) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === "`") inTemplate = false;
-      continue;
-    }
-
-    if (ch === "/" && next === "/") {
-      inLineComment = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      inBlockComment = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "`") {
-      inTemplate = true;
-      continue;
-    }
-    if (ch === openChar) {
-      depth += 1;
-    } else if (ch === closeChar) {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(start, i + 1);
-      }
-    }
-  }
-  assert.fail(`Unterminated block for ${marker}`);
-}
-
-function extractConstDeclaration(source, constName) {
-  const marker = `const ${constName} =`;
-  const block = extractBalancedBlock(source, marker, "{", "}");
-  const endIdx = source.indexOf(block) + block.length;
-  const tail = source.slice(endIdx, endIdx + 8);
-  if (tail.startsWith(")();")) return block + ")();";
-  if (tail.startsWith(";")) return block + ";";
-  return block + ";";
-}
-
-function extractOfficeFallbackPoller(source) {
-  const marker = "const _officeFallbackPoller = (() => {";
-  const start = source.indexOf(marker);
-  assert.notEqual(start, -1, `Could not find ${marker} in ${APP_JS_PATH}`);
-  const endMarker = "const _updateFallbackPoller =";
-  const end = source.indexOf(endMarker, start);
-  assert.notEqual(end, -1, `Could not find ${endMarker} after ${marker}`);
-  return source.slice(start, end).trim();
-}
+const { describe, test } = require("node:test");
+const { createBridgePollerStore } = require("../desktop/ui/assets/modules/bridge_poller_store.js");
+const { parseCaseArg } = require("./dom_mock_helper");
 
 function createFakeClock() {
   let now = 0;
@@ -259,25 +112,9 @@ function buildCoreSandbox({ fetchImpl, hiddenInitial = false, checkServerHealthI
   let hidden = hiddenInitial;
   const popoverStates = [];
 
-  const bridgeStoreSrc = extractConstDeclaration(APP_JS_SRC, "BridgeConnectionStore");
-  const fetchBridgeSrc = extractBalancedBlock(APP_JS_SRC, "async function fetchBridgeJson(");
-  const pollerSrc = extractBalancedBlock(APP_JS_SRC, "function createBoundedPoller(");
-
-  const sandbox = {
+  const host = {
     console: { warn: () => {}, error: () => {}, log: () => {} },
     API_BASE: "http://127.0.0.1:8765",
-    AbortController,
-    Promise,
-    Map,
-    Set,
-    Math,
-    Number,
-    Boolean,
-    String,
-    Object,
-    Array,
-    JSON,
-    encodeURIComponent,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     fetch: fetchImpl || (async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })),
@@ -287,22 +124,15 @@ function buildCoreSandbox({ fetchImpl, hiddenInitial = false, checkServerHealthI
     document: {
       getElementById: (id) => elements[id] || null,
     },
-    window: {},
   };
-  sandbox.window = sandbox;
+  host.window = host;
 
-  vm.createContext(sandbox);
-  vm.runInContext(
-    `
-    ${bridgeStoreSrc}
-    window.BridgeConnectionStore = BridgeConnectionStore;
-    ${fetchBridgeSrc}
-    window.fetchBridgeJson = fetchBridgeJson;
-    ${pollerSrc}
-    window.createBoundedPoller = createBoundedPoller;
-    `,
-    sandbox
-  );
+  const mod = createBridgePollerStore(host);
+  const sandbox = {
+    BridgeConnectionStore: mod.BridgeConnectionStore,
+    fetchBridgeJson: mod.fetchBridgeJson,
+    createBoundedPoller: mod.createBoundedPoller,
+  };
 
   return {
     sandbox,
@@ -317,19 +147,6 @@ function buildOfficeFallbackSandbox({ fetchImpl, hiddenInitial = false, sseConne
   const clock = createFakeClock();
   let hidden = hiddenInitial;
 
-  const bridgeStoreSrc = extractConstDeclaration(APP_JS_SRC, "BridgeConnectionStore");
-  const fetchBridgeSrc = extractBalancedBlock(APP_JS_SRC, "async function fetchBridgeJson(");
-  const pollerSrc = extractBalancedBlock(APP_JS_SRC, "function createBoundedPoller(");
-  const officePollerSrc = extractOfficeFallbackPoller(APP_JS_SRC);
-  const stopFgSrc = extractBalancedBlock(APP_JS_SRC, "function stopForegroundFallbackPollers(");
-  const stopAllSrc = extractBalancedBlock(APP_JS_SRC, "function stopAllFallbackPollers(");
-  const syncFallbackSrc = extractBalancedBlock(APP_JS_SRC, "function syncFallbackPollers(");
-  const handleOfficeErrSrc = extractBalancedBlock(APP_JS_SRC, "function handleOfficePollingError(");
-  const mergeDeltaSrc = extractBalancedBlock(APP_JS_SRC, "function mergeOfficeDeltaIntoState(");
-  const updateDelivSrc = extractBalancedBlock(APP_JS_SRC, "function updateCurrentDeliverablesFromSnap(");
-  const applyOfficeSrc = extractBalancedBlock(APP_JS_SRC, "function applyOfficeStatusSnapshot(");
-  const ensureOfficeSrc = extractBalancedBlock(APP_JS_SRC, "function ensureOfficePolling(");
-
   const stubPoller = () => ({ start() {}, stop() {}, isRunning() { return false; } });
 
   const renderCalls = [];
@@ -341,28 +158,15 @@ function buildOfficeFallbackSandbox({ fetchImpl, hiddenInitial = false, sseConne
   const btnRunTeam = { disabled: true };
   const teamActivityFeed = { innerHTML: "" };
 
-  const sandbox = {
+  const host = {
     console: { warn: () => {}, error: () => {}, log: () => {} },
     API_BASE: "http://127.0.0.1:8765",
-    AbortController,
-    Promise,
-    Map,
-    Set,
-    Math,
-    Number,
-    Boolean,
-    String,
-    Object,
-    Array,
-    JSON,
-    encodeURIComponent,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     fetch: fetchImpl,
     isAppWindowHidden: () => hidden,
     checkServerHealth: async () => true,
     document: { getElementById: () => null },
-    window: {},
     _healthFallbackPoller: stubPoller(),
     _memoryFallbackPoller: stubPoller(),
     _updateFallbackPoller: stubPoller(),
@@ -393,39 +197,24 @@ function buildOfficeFallbackSandbox({ fetchImpl, hiddenInitial = false, sseConne
     renderDeliverableTab: (tab) => deliverableTabCalls.push(tab),
     loadCoworkData: () => {},
   };
-  sandbox.window = sandbox;
+  host.window = host;
 
-  vm.createContext(sandbox);
-  vm.runInContext(
-    `
-    ${bridgeStoreSrc}
-    ${fetchBridgeSrc}
-    ${pollerSrc}
-    ${officePollerSrc}
-    ${stopFgSrc}
-    ${stopAllSrc}
-    ${syncFallbackSrc}
-    ${handleOfficeErrSrc}
-    ${mergeDeltaSrc}
-    ${updateDelivSrc}
-    ${applyOfficeSrc}
-    ${ensureOfficeSrc}
-    window._officeFallbackPoller = _officeFallbackPoller;
-    window.syncFallbackPollers = syncFallbackPollers;
-    window.ensureOfficePolling = ensureOfficePolling;
-    window.applyOfficeStatusSnapshot = applyOfficeStatusSnapshot;
-    window.getOfficeRuntimeState = () => ({
-      sseConnected: _sseConnected,
-      activeOfficeSubscription: _activeOfficeSubscription,
-      activeOfficeRunId: _activeOfficeRunId,
-      lastOfficeState: _lastOfficeState,
-      lastOfficeControlSnapshot: _lastOfficeControlSnapshot,
-      lastOfficeSeq: _lastOfficeSeq,
-    });
-    window.setSseConnected = (v) => { _sseConnected = Boolean(v); };
-    `,
-    sandbox
-  );
+  const mod = createBridgePollerStore(host);
+  const sandbox = {
+    _officeFallbackPoller: mod._officeFallbackPoller,
+    syncFallbackPollers: mod.syncFallbackPollers,
+    ensureOfficePolling: mod.ensureOfficePolling,
+    applyOfficeStatusSnapshot: mod.applyOfficeStatusSnapshot,
+    getOfficeRuntimeState: () => ({
+      sseConnected: host._sseConnected,
+      activeOfficeSubscription: host._activeOfficeSubscription,
+      activeOfficeRunId: host._activeOfficeRunId,
+      lastOfficeState: host._lastOfficeState,
+      lastOfficeControlSnapshot: host._lastOfficeControlSnapshot,
+      lastOfficeSeq: host._lastOfficeSeq,
+    }),
+    setSseConnected: (v) => { host._sseConnected = Boolean(v); },
+  };
 
   return {
     sandbox,
@@ -961,20 +750,19 @@ const CASES = {
   office_sse_fallback_with_267_262_ui: testOfficeSseFallbackWith267And262Ui,
 };
 
-async function main() {
-  const args = process.argv.slice(2);
-  const caseFlagIdx = args.indexOf("--case");
-  const selected = caseFlagIdx !== -1 ? [args[caseFlagIdx + 1]] : Object.keys(CASES);
-
-  for (const name of selected) {
-    const fn = CASES[name];
-    assert.ok(fn, `Unknown test case: ${name}`);
-    await fn();
-    console.log(`PASS ${name}`);
-  }
+const selectedCase = parseCaseArg();
+if (selectedCase && !Object.prototype.hasOwnProperty.call(CASES, selectedCase)) {
+  console.error(`Unknown test case: ${selectedCase}`);
+  process.exit(2);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
+const selectedNames = selectedCase ? [selectedCase] : Object.keys(CASES);
+
+describe("BridgeConnectionStore & createBoundedPoller UMD module", () => {
+  for (const name of selectedNames) {
+    test(name, async () => {
+      await CASES[name]();
+      console.log(`PASS ${name}`);
+    });
+  }
 });

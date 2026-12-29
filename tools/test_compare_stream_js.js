@@ -14,103 +14,11 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
+const { describe, test } = require("node:test");
 const path = require("node:path");
-const vm = require("node:vm");
-
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
-const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
-
-function extractFunctionSource(source, fnName) {
-  const markers = [`async function ${fnName}(`, `function ${fnName}(`];
-  let start = -1;
-  for (const marker of markers) {
-    start = source.indexOf(marker);
-    if (start !== -1) break;
-  }
-  assert.notEqual(start, -1, `Could not find function ${fnName} in ${APP_JS_PATH}`);
-  const braceStart = source.indexOf("{", start);
-  assert.notEqual(braceStart, -1, `Could not find opening brace for ${fnName}`);
-
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let inTemplate = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-  let escaped = false;
-
-  for (let i = braceStart; i < source.length; i += 1) {
-    const ch = source[i];
-    const next = source[i + 1];
-
-    if (inLineComment) {
-      if (ch === "\n") inLineComment = false;
-      continue;
-    }
-    if (inBlockComment) {
-      if (ch === "*" && next === "/") {
-        inBlockComment = false;
-        i += 1;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === "'") inSingle = false;
-      continue;
-    }
-    if (inDouble) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inTemplate) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === "`") inTemplate = false;
-      continue;
-    }
-
-    if (ch === "/" && next === "/") {
-      inLineComment = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      inBlockComment = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "`") {
-      inTemplate = true;
-      continue;
-    }
-    if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(start, i + 1);
-      }
-    }
-  }
-  assert.fail(`Unterminated function body for ${fnName}`);
-}
-
-const DISPATCH_COMPARE_SRC = extractFunctionSource(APP_JS_SRC, "dispatchCompareChatRequest");
-const STREAM_COMPARE_SRC = extractFunctionSource(APP_JS_SRC, "streamCompareColumnJob");
+const { createCompareMode } = require("../desktop/ui/assets/modules/compare_mode.js");
+const { consumeSseStream } = require("../desktop/ui/sse_stream.js");
+const { createMockElement } = require("./dom_mock_helper.js");
 
 function makeSseResponse(chunks) {
   const encoder = new TextEncoder();
@@ -291,13 +199,13 @@ function createHarness(options = {}) {
       }
       throw new Error(`Unexpected fetch: ${url}`);
     },
+    consumeSseStream,
   };
 
-  vm.runInNewContext(
-    `${DISPATCH_COMPARE_SRC}\n${STREAM_COMPARE_SRC}`,
-    sandbox,
-    { filename: APP_JS_PATH }
-  );
+  const compareApi = createCompareMode(sandbox);
+  sandbox.dispatchCompareChatRequest = compareApi.dispatchCompareChatRequest;
+  sandbox.streamCompareColumnJob = compareApi.streamCompareColumnJob;
+  sandbox._getCompareColumnDom = compareApi._getCompareColumnDom;
 
   return {
     sandbox,
@@ -317,19 +225,12 @@ function toPlain(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-async function runTest(name, fn) {
-  try {
-    await fn();
-    console.log(`PASS: ${name}`);
-  } catch (err) {
-    console.error(`FAIL: ${name}`);
-    throw err;
+describe("desktop/ui/assets/modules/compare_mode.js request submission and SSE streaming", () => {
+  function runTest(name, fn) {
+    test(name, fn);
   }
-}
-
-async function main() {
   // 1. Background done event isolates active session UI/state while persisting target session
-  await runTest("background compare done keeps active session DAG/history isolated and persists target session", async () => {
+  runTest("background compare done keeps active session DAG/history isolated and persists target session", async () => {
     const sessionBDag = {
       sessionId: "session-B",
       activeTopicId: "topic-B",
@@ -383,7 +284,7 @@ async function main() {
   });
 
   // 2. Active-session done event still updates activeDagState, branches drawer, and chatHistory
-  await runTest("active-session compare done updates activeDagState, branches drawer, and chatHistory", async () => {
+  runTest("active-session compare done updates activeDagState, branches drawer, and chatHistory", async () => {
     const donePayload = {
       result: {
         response: "Active answer",
@@ -429,7 +330,7 @@ async function main() {
   });
 
   // 3. Premature EOF removes task from activeChatJobs and transitions column to error
-  await runTest("premature SSE EOF cleans up activeChatJobs and marks column as error", async () => {
+  runTest("premature SSE EOF cleans up activeChatJobs and marks column as error", async () => {
     const h = createHarness({
       activeSessionId: "session-A",
       fetchImpl: async () =>
@@ -456,7 +357,7 @@ async function main() {
   });
 
   // 4. Aborted stream closing at EOF marks column as aborted rather than error
-  await runTest("SSE EOF after abortController.abort() marks column as aborted and cleans up job", async () => {
+  runTest("SSE EOF after abortController.abort() marks column as aborted and cleans up job", async () => {
     const abortController = new AbortController();
     const h = createHarness({
       activeSessionId: "session-A",
@@ -484,7 +385,7 @@ async function main() {
   });
 
   // 5. Final SSE block without trailing blank line is flushed on EOF before !finished check
-  await runTest("final SSE done event without trailing blank line is flushed on EOF", async () => {
+  runTest("final SSE done event without trailing blank line is flushed on EOF", async () => {
     const donePayload = {
       result: {
         response: "Flushed final response",
@@ -514,7 +415,7 @@ async function main() {
   });
 
   // 6. Compare submit payload includes response_format, preset_id, and preset overrides
-  await runTest("dispatchCompareChatRequest sends response_format, preset_id, and preset parameter overrides", async () => {
+  runTest("dispatchCompareChatRequest sends response_format, preset_id, and preset parameter overrides", async () => {
     const responseFormat = {
       type: "json_schema",
       json_schema: { name: "summary", schema: { type: "object" } },
@@ -575,7 +476,7 @@ async function main() {
   });
 
   // 7. Explicit non-default session params are preserved over preset defaults
-  await runTest("dispatchCompareChatRequest preserves explicit non-default session params over preset overrides", async () => {
+  runTest("dispatchCompareChatRequest preserves explicit non-default session params over preset overrides", async () => {
     const h = createHarness({
       activeSessionId: "session-A",
       activePresetId: "preset-coder",
@@ -618,7 +519,7 @@ async function main() {
   });
 
   // 8. Structured output validation blocks compare submit before creating card or posting
-  await runTest("dispatchCompareChatRequest aborts before card creation and fetch when structured output is invalid", async () => {
+  runTest("dispatchCompareChatRequest aborts before card creation and fetch when structured output is invalid", async () => {
     let guardCalled = 0;
     const h = createHarness({
       activeSessionId: "session-A",
@@ -640,10 +541,4 @@ async function main() {
     assert.equal(h.getRenderSidebarCount(), 1);
   });
 
-  console.log("ALL COMPARE STREAM TESTS PASSED");
-}
-
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
 });

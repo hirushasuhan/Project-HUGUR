@@ -13,26 +13,11 @@
  *     blocked cloud option activation, and bridge-offline memory unavailable fallback)
  */
 
+const { describe, it, after } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
-const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
-const MARKDOWN_CORE_PATH = path.join(REPO_ROOT, "desktop", "ui", "markdown_core.js");
-const MARKDOWN_CORE_SRC = fs.readFileSync(MARKDOWN_CORE_PATH, "utf8");
-const KEYBOARD_MENU_HELPER_PATH = path.join(REPO_ROOT, "desktop", "ui", "keyboard_menu_helper.js");
-const KEYBOARD_MENU_HELPER_SRC = fs.readFileSync(KEYBOARD_MENU_HELPER_PATH, "utf8");
-
-function extractSlice(src, startMarker, endMarker) {
-  const startIdx = src.indexOf(startMarker);
-  assert.notEqual(startIdx, -1, `Could not find start marker: ${startMarker}`);
-  const endIdx = endMarker ? src.indexOf(endMarker, startIdx + startMarker.length) : src.length;
-  assert.notEqual(endIdx, -1, `Could not find end marker: ${endMarker}`);
-  return src.slice(startIdx, endIdx);
-}
+const { createHeaderModelPopover } = require("../desktop/ui/assets/modules/header_model_popover.js");
+const HugurMarkdownCore = require("../desktop/ui/markdown_core.js");
+const HugurKeyboardMenu = require("../desktop/ui/keyboard_menu_helper.js");
 
 class FakeClassList {
   constructor(el) {
@@ -462,18 +447,6 @@ function createHarness(fetchImpl, options = {}) {
     return fetchImpl(url, opts);
   };
 
-  const escapeHtmlSrc = extractSlice(APP_JS_SRC, "function escapeHtml(text) {", "\n}\n") + "\n}\n";
-  const dropdownSrc = extractSlice(
-    APP_JS_SRC,
-    "function getNavigableCustomModelItems() {",
-    "\nasync function switchModel("
-  );
-  const memorySrc = extractSlice(
-    APP_JS_SRC,
-    "let _latestMemoryStatus = null;",
-    "\n// ============================================================================"
-  );
-
   const sandbox = {
     console,
     URL,
@@ -483,18 +456,6 @@ function createHarness(fetchImpl, options = {}) {
         this.type = type;
       }
     },
-    Set,
-    Array,
-    Object,
-    String,
-    Number,
-    Boolean,
-    Promise,
-    Math,
-    JSON,
-    encodeURIComponent,
-    setTimeout,
-    clearTimeout,
     innerWidth: 1280,
     innerHeight: 800,
     document: doc,
@@ -509,9 +470,13 @@ function createHarness(fetchImpl, options = {}) {
     showToast: (msg, type, title) => toasts.push({ msg, type, title }),
     updateChatPlaceholderForActiveModel: () => {},
     updateVirtualModelsBarActive: () => {},
+    HugurMarkdownCore,
+    HugurKeyboardMenu: options.loadKeyboardMenuHelper ? HugurKeyboardMenu : undefined,
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+
+  const api = createHeaderModelPopover(sandbox);
 
   // Bind headerModelSelect change handler mirroring setupNavigation()
   selectEl.addEventListener("change", async (e) => {
@@ -525,27 +490,11 @@ function createHarness(fetchImpl, options = {}) {
     const data = await res.json();
     if (data && data.success) {
       sandbox.activeModel = selected;
-      sandbox.updateTriggerLabel(selected);
+      api.updateTriggerLabel(selected);
     }
   });
 
-  vm.createContext(sandbox);
-  vm.runInContext(MARKDOWN_CORE_SRC, sandbox, { filename: MARKDOWN_CORE_PATH });
-  if (options.loadKeyboardMenuHelper) {
-    vm.runInContext(KEYBOARD_MENU_HELPER_SRC, sandbox, { filename: KEYBOARD_MENU_HELPER_PATH });
-  }
-  vm.runInContext(
-    `${escapeHtmlSrc}\n${dropdownSrc}\n${memorySrc}\n` +
-      `this.__exports = { setupCustomModelDropdown, setupMemoryOptimizer, populateModelSelectors, ` +
-      `openCustomModelMenu, closeCustomModelMenu, updateTriggerLabel, applyMemoryStatusPayload, ` +
-      `pollHeaderMemoryStatus, refreshMemoryOptimizerPill, refreshModelFitMatrix, applyHardwareResourceProfile, ` +
-      `runSharedMemoryOptimization, getActiveModel: () => activeModel, setActiveModel: (m) => { activeModel = m; }, ` +
-      `setAvailableModels: (m) => { availableModels = m; } };`,
-    sandbox,
-    { filename: APP_JS_PATH }
-  );
-
-  return { doc, sandbox, api: sandbox.__exports, toasts, switchCalls, fetchCalls };
+  return { doc, sandbox, api, toasts, switchCalls, fetchCalls };
 }
 
 async function flushMicrotasks() {
@@ -554,11 +503,17 @@ async function flushMicrotasks() {
   }
 }
 
-async function runTests() {
+describe("Header Model & Memory Popover (HugurHeaderModelPopover)", () => {
+  after(() => {
+    console.log(
+      "PASS: header model & memory popover behavioral tests (keyboard, active-model, memory, offline/no-model fallback, menuitem roles & keyboard wiring)"
+    );
+  });
+
   // -------------------------------------------------------------------------
   // 1. Keyboard selection + Active-model update + Memory popover
   // -------------------------------------------------------------------------
-  {
+  it("supports keyboard selection, active-model update, and memory popover hydration", async () => {
     let optimizeCount = 0;
     const h = createHarness(async (url, opts) => {
       if (url.includes("/api/system/memory_status")) {
@@ -717,12 +672,12 @@ async function runTests() {
     };
     await h.api.pollHeaderMemoryStatus();
     assert.equal(workbenchHookCalls, 1, "pollHeaderMemoryStatus must notify __hugurOnMemoryStatus coexistence hook");
-  }
+  });
 
   // -------------------------------------------------------------------------
   // 2. Offline / No-Model Fallback + Bridge-Offline Memory Fallback
   // -------------------------------------------------------------------------
-  {
+  it("handles offline air-gap, no-model fallback, and bridge-offline memory fallback", async () => {
     const h = createHarness(async (url) => {
       if (url.includes("/api/system/memory_status")) {
         throw new Error("ECONNREFUSED");
@@ -772,12 +727,12 @@ async function runTests() {
     assert.equal(h.doc.getElementById("popover-mem-ram-val").textContent, "Unavailable (bridge offline)");
     assert.equal(h.doc.getElementById("popover-mem-ram-badge").textContent, "Offline");
     assert.equal(h.doc.getElementById("cmd-trigger-mem").textContent, "RAM --");
-  }
+  });
 
   // -------------------------------------------------------------------------
   // 3. ARIA menuitem roles & HugurKeyboardMenu keyboard wiring for menu action buttons
   // -------------------------------------------------------------------------
-  {
+  it("enforces ARIA menuitem roles and HugurKeyboardMenu keyboard wiring", async () => {
     const h = createHarness(
       async (url) => {
         if (url.includes("/api/system/memory_status")) {
@@ -924,12 +879,5 @@ async function runTests() {
     modelsCol.dispatchEvent({ type: "keydown", key: " " });
     assert.equal(menu.classList.contains("hidden"), true, "Space on #cmd-compare-done-btn must close popover");
     assert.equal(h.doc.activeElement, trigger, "Closing via #cmd-compare-done-btn must restore focus to trigger");
-  }
-
-  console.log("PASS: header model & memory popover behavioral tests (keyboard, active-model, memory, offline/no-model fallback, menuitem roles & keyboard wiring)");
-}
-
-runTests().catch((err) => {
-  console.error("FAIL:", err);
-  process.exit(1);
+  });
 });

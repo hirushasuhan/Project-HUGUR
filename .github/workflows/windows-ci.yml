@@ -497,14 +497,12 @@ jobs:
       - name: Run Root JavaScript Test Suites (Zero Skips)
         run: |
           python -c "
-          import shutil, subprocess, sys
-          from tools.ci_gate_runner import discover_root_js_test_files
-          files = [str(p) for p in discover_root_js_test_files()]
+          import sys
+          from tools.ci_gate_runner import discover_root_js_test_files, run_js_suite
+          files = discover_root_js_test_files()
           if not files:
-              sys.exit('FATAL: 0 root JS test files discovered under tests/')
-          print(f'Discovered {len(files)} root JS test file(s):', files)
-          node_bin = shutil.which('node') or 'node'
-          sys.exit(subprocess.call([node_bin, '--test', *files]))
+              sys.exit('FATAL: 0 root JS test files discovered under tests/ or tools/')
+          sys.exit(run_js_suite(test_files=files, node_flags=('--test', '--test-reporter=tap')))
           "
 
       - name: Run Terminal & Desktop Security Regression Suite (Zero Skips)
@@ -750,14 +748,12 @@ jobs:
       - name: Run Root JavaScript Test Suites on Linux (Zero Skips)
         run: |
           python -c "
-          import shutil, subprocess, sys
-          from tools.ci_gate_runner import discover_root_js_test_files
-          files = [str(p) for p in discover_root_js_test_files()]
+          import sys
+          from tools.ci_gate_runner import discover_root_js_test_files, run_js_suite
+          files = discover_root_js_test_files()
           if not files:
-              sys.exit('FATAL: 0 root JS test files discovered under tests/')
-          print(f'Discovered {len(files)} root JS test file(s):', files)
-          node_bin = shutil.which('node') or 'node'
-          sys.exit(subprocess.call([node_bin, '--test', *files]))
+              sys.exit('FATAL: 0 root JS test files discovered under tests/ or tools/')
+          sys.exit(run_js_suite(test_files=files, node_flags=('--test', '--test-reporter=tap')))
           "
 
       - name: Run Terminal & Desktop Security Regression Suite on Linux (Zero Skips)

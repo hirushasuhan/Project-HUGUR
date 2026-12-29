@@ -9,23 +9,18 @@
  */
 
 const assert = require("node:assert/strict");
+const { describe, test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { createVirtualOfficeUi } = require("../desktop/ui/assets/modules/virtual_office_ui.js");
+const { parseCaseArg } = require("./dom_mock_helper");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
+const VIRTUAL_OFFICE_MODULE_PATH = path.join(REPO_ROOT, "desktop", "ui", "assets", "modules", "virtual_office_ui.js");
 const A11Y_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "a11y_live.js");
-const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
+const VIRTUAL_OFFICE_MODULE_SRC = fs.readFileSync(VIRTUAL_OFFICE_MODULE_PATH, "utf8");
 const A11Y_JS_SRC = fs.readFileSync(A11Y_JS_PATH, "utf8");
-
-function sliceBetween(src, startMarker, endMarker) {
-  const startIdx = src.indexOf(startMarker);
-  assert.notEqual(startIdx, -1, `Could not find start marker: ${startMarker}`);
-  const endIdx = src.indexOf(endMarker, startIdx);
-  assert.notEqual(endIdx, -1, `Could not find end marker: ${endMarker}`);
-  return src.slice(startIdx, endIdx);
-}
 
 function unescapeAttr(val) {
   return String(val || "")
@@ -643,32 +638,16 @@ function buildHarness(options = {}) {
     vm.runInNewContext(A11Y_JS_SRC, sandbox, { filename: "desktop/ui/a11y_live.js" });
   }
 
-  let controlSlice = sliceBetween(
-    APP_JS_SRC,
-    "function _focusAdjacentOfficeControl(",
-    "const paraEl = document.getElementById(\"office-para-list\");"
-  ) + "\n}\n";
-  let stageSlice = sliceBetween(
-    APP_JS_SRC,
-    "function _syncOfficeProgressBar(",
-    "function stopOfficePolling()"
-  );
-  let agencySlice = sliceBetween(
-    APP_JS_SRC,
-    "function patchAgencyDirectoryCard(",
-    "let mcpVerifiedCatalog = [];"
-  );
-
-  if (typeof options.mutateControlSlice === "function") {
-    controlSlice = options.mutateControlSlice(controlSlice);
-  }
-  if (typeof options.mutateAgencySlice === "function") {
-    agencySlice = options.mutateAgencySlice(agencySlice);
+  let uiFactory = createVirtualOfficeUi;
+  if (typeof options.mutateModuleSource === "function") {
+    const mutatedSrc = options.mutateModuleSource(VIRTUAL_OFFICE_MODULE_SRC);
+    const modCtx = { module: { exports: {} }, exports: {}, globalThis: {} };
+    vm.runInNewContext(mutatedSrc, modCtx, { filename: "desktop/ui/assets/modules/virtual_office_ui.js#mutated" });
+    uiFactory = modCtx.module.exports.createVirtualOfficeUi;
   }
 
-  vm.runInNewContext(controlSlice, sandbox, { filename: "desktop/ui/app.js#office-control" });
-  vm.runInNewContext(stageSlice, sandbox, { filename: "desktop/ui/app.js#office-stage" });
-  vm.runInNewContext(agencySlice, sandbox, { filename: "desktop/ui/app.js#agency-directory" });
+  const ui = uiFactory(sandbox);
+  Object.assign(sandbox, ui);
 
   return {
     sandbox,
@@ -952,10 +931,10 @@ const TEST_CASES = {
   async negative_control_destructive_dom_breaks_focus_and_hostile_text_safe() {
     // Negative control 1: reverting ticket row patch to rowEl.replaceWith(nextEl) MUST fail focus check
     const brokenTicketEnv = buildHarness({
-      mutateControlSlice(src) {
+      mutateModuleSource(src) {
         const mutated = src.replace(
           "const patchRes = patchOfficeTicketRow(rowEl, tk);",
-          "const tmp2 = document.createElement('div'); tmp2.innerHTML = buildOfficeTicketRowHtml(tk).trim(); rowEl.replaceWith(tmp2.firstElementChild); const patchRes = { removedFocusedRunBtn: false };"
+          "const tmp2 = h.document.createElement('div'); tmp2.innerHTML = buildOfficeTicketRowHtml(tk).trim(); rowEl.replaceWith(tmp2.firstElementChild); const patchRes = { removedFocusedRunBtn: false };"
         );
         assert.notEqual(mutated, src, "Negative control mutation must modify ticket patch site");
         return mutated;
@@ -969,10 +948,11 @@ const TEST_CASES = {
 
     // Negative control 2: reverting renderAgencyDirectory to grid.innerHTML = "" MUST fail focus check
     const brokenAgencyEnv = buildHarness({
-      mutateAgencySlice(src) {
+      mutateModuleSource(src) {
+        const target = "const existingById = new Map();\n  Array.from(grid.children).forEach((child) => {";
         const mutated = src.replace(
-          "const existingById = new Map();",
-          'grid.innerHTML = ""; const existingById = new Map();'
+          target,
+          'grid.innerHTML = ""; ' + target
         );
         assert.notEqual(mutated, src, "Negative control mutation must modify agency directory reconciliation");
         return mutated;
@@ -1006,27 +986,19 @@ const TEST_CASES = {
   },
 };
 
-async function main() {
-  const args = process.argv.slice(2);
-  let selected = Object.keys(TEST_CASES);
-  const caseIdx = args.indexOf("--case");
-  if (caseIdx !== -1 && args[caseIdx + 1]) {
-    const name = args[caseIdx + 1];
-    if (!Object.prototype.hasOwnProperty.call(TEST_CASES, name)) {
-      console.error(`Unknown test case: ${name}`);
-      process.exit(2);
-    }
-    selected = [name];
-  }
-
-  for (const name of selected) {
-    await TEST_CASES[name]();
-    console.log(`PASS ${name}`);
-  }
-  console.log(`OK (${selected.length} test cases)`);
+const selectedCase = parseCaseArg();
+if (selectedCase && !Object.prototype.hasOwnProperty.call(TEST_CASES, selectedCase)) {
+  console.error(`Unknown test case: ${selectedCase}`);
+  process.exit(2);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
+const selectedNames = selectedCase ? [selectedCase] : Object.keys(TEST_CASES);
+
+describe("Virtual Office & Agency Directory UI UMD module accessibility", () => {
+  for (const name of selectedNames) {
+    test(name, async () => {
+      await TEST_CASES[name]();
+      console.log(`PASS ${name}`);
+    });
+  }
 });

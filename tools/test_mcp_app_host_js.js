@@ -11,6 +11,7 @@
  */
 
 const assert = require("node:assert/strict");
+const { describe, test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -522,8 +523,9 @@ runTest("HugurArtifactPreviewHost._injectCspMetaTokenizer and DOMParser throw fa
   assert.equal(fbMetas[0].content, previewWithThrowingDom._DEFAULT_CSP_POLICY);
 });
 
-(async () => {
-  const fetchCalls = [];
+describe("desktop/ui/mcp_app_host.js and csp_sanitizer.js behavioral CSP tests", () => {
+  test("MCP App Host confirmation modal, builtin panes, and raw JSON disclosure", async () => {
+    const fetchCalls = [];
   let loadDoctorCalls = 0;
   let applyDoctorPayload = null;
 
@@ -1055,8 +1057,7 @@ runTest("HugurArtifactPreviewHost._injectCspMetaTokenizer and DOMParser throw fa
   passed += 1;
   console.log("ok - T145: all MCP raw JSON disclosure paths emit accessible scroll-region attributes");
 
-  console.log(`\nSUCCESS: ${passed} JavaScript MCP App Host CSP tests passed.`);
-})().catch((err) => {
-  console.error(err);
-  process.exit(1);
+    assert.ok(passed >= 37, `Expected >= 37 MCP App Host assertions, got ${passed}`);
+    console.log(`\nSUCCESS: ${passed} JavaScript MCP App Host CSP tests passed.`);
+  });
 });

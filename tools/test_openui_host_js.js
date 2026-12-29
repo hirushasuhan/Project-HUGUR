@@ -11,6 +11,7 @@
  */
 
 const assert = require("node:assert/strict");
+const { describe, test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -215,8 +216,9 @@ function loadOpenUIHost(opts = {}) {
   return { host: sandbox.HugurOpenUIHost, sandbox, createdAssets, alerts, head, scheduledTimers };
 }
 
-(async () => {
-  let passed = 0;
+describe("desktop/ui/openui_host.js behavioral and accessibility tests", () => {
+  test("OpenUI host loading skeleton, error fallback, retry recovery, timeout, and accessible Select overrides", async () => {
+    let passed = 0;
 
   // Test 1: Pending load renders monochrome skeleton + loading state, then failure renders plain-language error fallback with Retry and collapsed source/diagnostics disclosure
   const { host, sandbox, createdAssets, alerts } = loadOpenUIHost({ useFakeTimers: true });
@@ -425,8 +427,7 @@ function loadOpenUIHost(opts = {}) {
   passed += 1;
   console.log("ok - openui_theme.css maps .openui-select-trigger border to --openui-border-interactive (--border-control) and preserves :disabled");
 
-  console.log(`\nSUCCESS: ${passed} JavaScript OpenUI Host tests passed.`);
-})().catch((err) => {
-  console.error(err);
-  process.exit(1);
+    assert.equal(passed, 5, "Expected all 5 OpenUI host test assertions to complete");
+    console.log(`\nSUCCESS: ${passed} JavaScript OpenUI Host tests passed.`);
+  });
 });

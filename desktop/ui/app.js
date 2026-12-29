@@ -55392,3 +55392,19 @@ function setupPromptsDrawer() {
   // Initial load so saved prompts appear in slash autocomplete immediately
   loadPromptTemplates();
 }
+
+// Expose loaded zero-bundler UMD feature modules for browser runtime & diagnostics.
+if (typeof window !== "undefined") {
+  window.HugurModules = Object.freeze({
+    compareMode: window.HugurCompareMode || null,
+    chatImport: window.HugurChatImport || null,
+    chatDag: window.HugurChatDag || null,
+    sseConsumers: window.HugurSseConsumers || null,
+    toastManager: window.HugurToastManager || null,
+    chatFindBar: window.HugurChatFindBar || null,
+    headerModelPopover: window.HugurHeaderModelPopover || null,
+    bridgePollerStore: window.HugurBridgePollerStore || null,
+    dictationAudio: window.HugurDictationAudio || null,
+    virtualOfficeUi: window.HugurVirtualOfficeUi || null,
+  });
+}

@@ -1,137 +1,26 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
+const require = createRequire(import.meta.url);
+const chatDag = require("../desktop/ui/assets/modules/chat_dag.js");
+const { createMockElement: _createDomMockElement } = require("../tools/dom_mock_helper.js");
 
-/**
- * Extract a top-level function declaration by name from desktop/ui/app.js
- * using a brace-balanced scanner that skips strings, template literals, and comments.
- */
-function extractFunctionSource(source, signaturePrefix) {
-  const startIdx = source.indexOf(signaturePrefix);
-  assert.notEqual(startIdx, -1, `Could not find "${signaturePrefix}" in desktop/ui/app.js`);
-
-  const paramStart = source.indexOf("(", startIdx);
-  assert.notEqual(paramStart, -1, `Could not find parameter list for "${signaturePrefix}"`);
-
-  let paramDepth = 0;
-  let paramEnd = -1;
-  for (let i = paramStart; i < source.length; i++) {
-    if (source[i] === "(") paramDepth++;
-    else if (source[i] === ")") {
-      paramDepth--;
-      if (paramDepth === 0) {
-        paramEnd = i;
-        break;
-      }
-    }
-  }
-  assert.notEqual(paramEnd, -1, `Could not find end of parameter list for "${signaturePrefix}"`);
-
-  const braceStart = source.indexOf("{", paramEnd);
-  assert.notEqual(braceStart, -1, `Could not find opening brace for "${signaturePrefix}"`);
-
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let inTemplate = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-  let escaped = false;
-
-  for (let i = braceStart; i < source.length; i++) {
-    const ch = source[i];
-    const next = source[i + 1];
-
-    if (inLineComment) {
-      if (ch === "\n") inLineComment = false;
-      continue;
-    }
-    if (inBlockComment) {
-      if (ch === "*" && next === "/") {
-        inBlockComment = false;
-        i++;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (!escaped && ch === "'") inSingle = false;
-      escaped = !escaped && ch === "\\";
-      continue;
-    }
-    if (inDouble) {
-      if (!escaped && ch === '"') inDouble = false;
-      escaped = !escaped && ch === "\\";
-      continue;
-    }
-    if (inTemplate) {
-      if (!escaped && ch === "`") inTemplate = false;
-      escaped = !escaped && ch === "\\";
-      continue;
-    }
-
-    if (ch === "/" && next === "/") {
-      inLineComment = true;
-      i++;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      inBlockComment = true;
-      i++;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      escaped = false;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      escaped = false;
-      continue;
-    }
-    if (ch === "`") {
-      inTemplate = true;
-      escaped = false;
-      continue;
-    }
-
-    if (ch === "{") {
-      depth++;
-    } else if (ch === "}") {
-      depth--;
-      if (depth === 0) {
-        return source.slice(startIdx, i + 1);
-      }
-    }
-  }
-
-  throw new Error(`Unterminated function body for "${signaturePrefix}"`);
+function createMockElement(opts = {}) {
+  return createTestElement(opts);
 }
 
-function createMockElement({ id = "", attrs = {}, dataset = {} } = {}) {
-  const attrMap = new Map(Object.entries(attrs));
-  return {
-    id,
-    dataset: { ...dataset },
-    getAttribute(name) {
-      return attrMap.has(name) ? attrMap.get(name) : null;
-    },
-    setAttribute(name, value) {
-      attrMap.set(name, String(value));
-    },
-  };
+function createTestElement({ id = "", attrs = {}, dataset = {} } = {}) {
+  const el = _createDomMockElement("div", { id, attrs });
+  for (const [k, v] of Object.entries(dataset)) {
+    el.dataset[k] = v;
+  }
+  return el;
 }
 
 /**
- * Isolated vm harness loading real hasPersistedBackendDagContext, dispatchChatRequest,
- * and regeneratePrompt from desktop/ui/app.js.
+ * Isolated harness loading real hasPersistedBackendDagContext, dispatchChatRequest,
+ * and regeneratePrompt from desktop/ui/assets/modules/chat_dag.js.
  */
 function createRegenerateHarness({
   activeSessionId = "sess-1",
@@ -141,11 +30,6 @@ function createRegenerateHarness({
   assistantElements = [],
   lastSentPrompt = "",
 } = {}) {
-  const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
-  const fnHasDag = extractFunctionSource(appSrc, "function hasPersistedBackendDagContext(");
-  const fnDispatch = extractFunctionSource(appSrc, "async function dispatchChatRequest(");
-  const fnRegen = extractFunctionSource(appSrc, "function regeneratePrompt(");
-
   const submittedRequests = [];
   const toasts = [];
   const resetCalls = [];
@@ -171,19 +55,8 @@ function createRegenerateHarness({
   };
 
   let msgIdCounter = 1;
-  const sandbox = {
+  const host = {
     console,
-    Date,
-    AbortController,
-    Map,
-    Set,
-    Array,
-    Object,
-    String,
-    Number,
-    Boolean,
-    JSON,
-    Promise,
     API_BASE: "http://127.0.0.1:8765",
     MAX_FALLBACK_CHAT_HISTORY_MESSAGES: 20,
     DEFAULT_CHAT_INFERENCE_PARAMS: { temperature: 0.3, top_p: 0.9, max_tokens: null },
@@ -261,12 +134,6 @@ function createRegenerateHarness({
     },
   };
 
-  sandbox.window = sandbox;
-  sandbox.globalThis = sandbox;
-
-  const combinedCode = `${fnHasDag}\n\n${fnDispatch}\n\n${fnRegen}\n`;
-  vm.runInNewContext(combinedCode, sandbox, { filename: "desktop/ui/app.js#regenerate-harness" });
-
   async function flushMicrotasks(rounds = 8) {
     for (let i = 0; i < rounds; i++) {
       await Promise.resolve();
@@ -274,9 +141,11 @@ function createRegenerateHarness({
   }
 
   return {
-    regeneratePrompt: sandbox.regeneratePrompt,
-    dispatchChatRequest: sandbox.dispatchChatRequest,
-    hasPersistedBackendDagContext: sandbox.hasPersistedBackendDagContext,
+    regeneratePrompt: (promptOrTarget, targetOpts) => chatDag.regeneratePrompt(promptOrTarget, targetOpts, host),
+    dispatchChatRequest: (promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, options) =>
+      chatDag.dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam, options, host),
+    hasPersistedBackendDagContext: (targetSessionId, dagOptions) =>
+      chatDag.hasPersistedBackendDagContext(targetSessionId, dagOptions, host),
     submittedRequests,
     toasts,
     resetCalls,

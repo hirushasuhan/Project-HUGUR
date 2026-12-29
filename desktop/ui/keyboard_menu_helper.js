@@ -55,11 +55,18 @@
       return all.filter((el) => el.closest('[role="menu"]') === submenuEl);
     }
 
+    function _doc() {
+      return (trigger && (trigger.ownerDocument || trigger._doc)) ||
+        (menu && (menu.ownerDocument || menu._doc)) ||
+        (typeof document !== "undefined" ? document : null);
+    }
+
     function getSubmenuForTrigger(triggerEl) {
       if (!triggerEl) return null;
       const controlsId = triggerEl.getAttribute("aria-controls");
       if (controlsId) {
-        const controlled = document.getElementById(controlsId);
+        const d = _doc();
+        const controlled = d ? d.getElementById(controlsId) : null;
         if (controlled) return controlled;
       }
       const container = triggerEl.closest(submenuContainerSelector);
@@ -186,7 +193,8 @@
     function handleMenuKeydown(e) {
       if (!isMenuOpen()) return;
 
-      const activeEl = document.activeElement;
+      const d = _doc();
+      const activeEl = d ? d.activeElement : null;
       const currentMenu = activeEl?.closest('[role="menu"]') || menu;
       const isInSubmenu = currentMenu !== menu;
       const items = isInSubmenu ? getSubmenuItems(currentMenu) : getTopLevelItems();
@@ -602,10 +610,16 @@
     };
   }
 
-  global.HugurKeyboardMenu = {
+  const api = {
     createCompositeMenuController,
     createRovingTablistController,
     createRovingRadiogroupController,
     createRovingListboxController,
   };
-})(window);
+  if (global) {
+    global.HugurKeyboardMenu = api;
+  }
+  if (typeof module === "object" && module.exports) {
+    module.exports = api;
+  }
+})(typeof window !== "undefined" ? window : typeof globalThis !== "undefined" ? globalThis : this);

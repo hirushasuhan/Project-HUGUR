@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Extracted desktop UI UMD module supply-chain, DOM injection, and silent CI skip regressions (B1/B8)
+- **Spoofing:** All 10 extracted UMD modules (`desktop/ui/assets/modules/*.js`) are loaded exclusively via relative local `<script src="assets/modules/...">` tags in `desktop/ui/index.html` under the WebView CSP (`script-src 'self'`), preventing remote CDN or cross-origin script spoofing.
+- **Tampering:** Extracted modules contain zero `eval`/`new Function` calls, preserve existing HTML escaping (`escapeHtml`) and `textContent`-only ARIA/live-region sinks, and are covered by direct Node 22 unit tests and negative-control mutation tests (`tools/test_virtual_office_a11y_js.js`, `tools/test_a11y_live_js.js`).
+- **Repudiation:** `tools/ci_gate_runner.py` (`run_js_suite`, `parse_node_tap_summary`) parses Node 22 TAP summary counters (`# tests`, `# pass`, `# fail`, `# skipped`, `# cancelled`, `# todo`) and emits explicit fail-closed diagnostics on any non-zero failure, skip, cancellation, or floor violation across all 16 JS suites.
+- **Information disclosure:** No new network endpoints, external CDN links, telemetry, or runtime npm dependencies are added; all modules execute strictly offline inside the local WebView or Node 22 test process.
+- **Denial of service:** Eliminates brittle `app.js` string-slicing test regressions (repairing previously failing compare-stream and rich-render suites) and prevents silent CI test skipping in `.github/workflows/desktop-ci.yml` and `.github/workflows/windows-ci.yml`.
+- **Elevation of privilege:** No new Tauri commands, bridge routes, filesystem permissions, or workflow permissions are introduced; `desktop/ui/assets/modules/*.js` remains within the existing `B1` WebView trust boundary and `desktop/ui/` parity invariants.
+Residual: `window.Hugur*` globals remain mutable within the same-origin WebView context if an attacker already achieved script execution inside the WebView (`B1`). Verified by `python3 tools/ci_gate_runner.py js-suite` and `tools/test_ci_gate_workflow.py`.
 
 ## 4. Feature-Change Sync Protocol
 

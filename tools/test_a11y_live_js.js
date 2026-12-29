@@ -17,9 +17,11 @@
  */
 
 const assert = require("node:assert/strict");
+const { describe, test } = require("node:test");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { parseCaseArg } = require("./dom_mock_helper");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const A11Y_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "a11y_live.js");
@@ -673,24 +675,19 @@ const TEST_CASES = {
   },
 };
 
-function main() {
-  const args = process.argv.slice(2);
-  let selected = Object.keys(TEST_CASES);
-  const caseIdx = args.indexOf("--case");
-  if (caseIdx !== -1 && args[caseIdx + 1]) {
-    const name = args[caseIdx + 1];
-    if (!Object.prototype.hasOwnProperty.call(TEST_CASES, name)) {
-      console.error(`Unknown test case: ${name}`);
-      process.exit(2);
-    }
-    selected = [name];
-  }
-
-  for (const name of selected) {
-    TEST_CASES[name]();
-    console.log(`PASS ${name}`);
-  }
-  console.log(`OK (${selected.length} test cases)`);
+const selectedCase = parseCaseArg();
+if (selectedCase && !Object.prototype.hasOwnProperty.call(TEST_CASES, selectedCase)) {
+  console.error(`Unknown test case: ${selectedCase}`);
+  process.exit(2);
 }
 
-main();
+const selectedNames = selectedCase ? [selectedCase] : Object.keys(TEST_CASES);
+
+describe("desktop/ui/a11y_live.js ARIA live announcer and progressbar helpers", () => {
+  for (const name of selectedNames) {
+    test(name, () => {
+      TEST_CASES[name]();
+      console.log(`PASS ${name}`);
+    });
+  }
+});

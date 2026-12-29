@@ -3,13 +3,20 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
+const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const SSE_STREAM_PATH = path.join(REPO_ROOT, "desktop", "ui", "sse_stream.js");
+const SSE_CONSUMERS_PATH = path.join(REPO_ROOT, "desktop", "ui", "assets", "modules", "sse_consumers.js");
+const COMPARE_MODE_PATH = path.join(REPO_ROOT, "desktop", "ui", "assets", "modules", "compare_mode.js");
 const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const INDEX_HTML_PATH = path.join(REPO_ROOT, "desktop", "ui", "index.html");
+
+const sseStreamMod = require("../desktop/ui/sse_stream.js");
+const sseConsumers = require("../desktop/ui/assets/modules/sse_consumers.js");
 
 function loadSseModule(overrideCode) {
   const sandbox = {
@@ -66,16 +73,6 @@ function makeChunkedBody(chunks, { includeCancel = true, cancelThrows = false, o
     wasCancelled: () => cancelled,
     readCount: () => reads,
   };
-}
-
-function extractFunction(src, name) {
-  const re = new RegExp(`^(?:async\\s+)?function\\s+${name}\\s*\\(`, "m");
-  const m = re.exec(src);
-  if (!m) throw new Error(`Missing function: ${name}`);
-  const start = m.index;
-  const endMatch = /\r?\n\}(?=\r?\n|$)/.exec(src.slice(start));
-  if (!endMatch) throw new Error(`Unclosed function: ${name}`);
-  return src.slice(start, start + endMatch.index + endMatch[0].length);
 }
 
 describe("desktop/ui/sse_stream.js shared SSE parser", () => {
@@ -258,10 +255,6 @@ describe("desktop/ui/sse_stream.js shared SSE parser", () => {
 
 describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
   it("connectRuntimeTelemetryStream handles CRLF and LF frames identically", async () => {
-    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
-    const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
-    const fnSrc = extractFunction(appSrc, "connectRuntimeTelemetryStream");
-
     const payloads = [];
     let frameIndex = 0;
     const frames = [
@@ -269,15 +262,9 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
       'event: telemetry\ndata: {"state":"IDLE","vram_used_mb":1024}\n\n',
     ];
 
-    const sandbox = {
+    const host = {
       API_BASE: "http://127.0.0.1:8765",
-      AbortController,
-      TextDecoder,
-      TextEncoder,
-      Promise,
-      Object,
-      JSON,
-      Error,
+      consumeSseStream: sseStreamMod.consumeSseStream,
       _runtimeSsePaused: false,
       _runtimeSseController: null,
       _runtimeSseConnected: false,
@@ -298,14 +285,9 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
         };
       },
     };
-    sandbox.window = sandbox;
-    sandbox.globalThis = sandbox;
-    vm.createContext(sandbox);
-    vm.runInContext(sseSrc, sandbox);
-    vm.runInContext(fnSrc, sandbox);
 
-    await sandbox.connectRuntimeTelemetryStream();
-    await sandbox.connectRuntimeTelemetryStream();
+    await sseConsumers.connectRuntimeTelemetryStream(host);
+    await sseConsumers.connectRuntimeTelemetryStream(host);
 
     assert.equal(payloads.length, 2);
     assert.deepEqual(
@@ -319,27 +301,15 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
   });
 
   it("startModelDownload handles data: and ' data:  ' frames and EOF tail flushing", async () => {
-    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
-    const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
-    const fnSrc = extractFunction(appSrc, "startModelDownload");
-
     const successes = [];
     const failures = [];
     const uiUpdates = [];
 
-    const sandbox = {
+    const host = {
       API_BASE: "http://127.0.0.1:8765",
-      AbortController,
-      TextDecoder,
-      TextEncoder,
-      Promise,
-      Date,
-      Math,
-      JSON,
-      Error,
+      consumeSseStream: sseStreamMod.consumeSseStream,
       console,
       document: { getElementById: () => null },
-      window: null,
       btnPullModel: null,
       latestRecommendedModels: [],
       activeDownloadAbortController: null,
@@ -348,8 +318,6 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
       activeDownloadBytes: "",
       activeDownloadSpeed: "",
       isDownloadPaused: false,
-      lastSpeedSampleTime: 0,
-      lastSpeedSampleBytes: 0,
       escapeHtml: (s) => String(s),
       syncDownloadUI: (pct, msg) => uiUpdates.push({ pct, msg }),
       renderRecommendedModels: () => {},
@@ -364,14 +332,8 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
         ]).body,
       }),
     };
-    sandbox.window = sandbox;
-    sandbox.globalThis = sandbox;
-    vm.createContext(sandbox);
-    vm.runInContext(sseSrc, sandbox);
-    vm.runInContext(fnSrc, sandbox);
 
-    sandbox.startModelDownload({ tag: "test-model" }, "");
-    await new Promise((r) => setTimeout(r, 30));
+    await sseConsumers.startModelDownload({ tag: "test-model" }, "", host);
 
     assert.deepEqual(failures, []);
     assert.deepEqual(successes, ["test-model"]);
@@ -379,24 +341,10 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
   });
 
   it("startDeveloperLogStream preserves JSON log ingestion and skips keepalive comments", async () => {
-    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
-    const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
-    const fnSrc = extractFunction(appSrc, "startDeveloperLogStream");
-
     const entries = [];
-    const sandbox = {
+    const host = {
       API_BASE: "http://127.0.0.1:8765",
-      AbortController,
-      TextDecoder,
-      TextEncoder,
-      Promise,
-      JSON,
-      Number,
-      Math,
-      Array,
-      String,
-      Error,
-      encodeURIComponent,
+      consumeSseStream: sseStreamMod.consumeSseStream,
       setTimeout: () => 1,
       clearTimeout: () => {},
       stopDeveloperLogStream: () => {},
@@ -425,13 +373,8 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
         };
       },
     };
-    sandbox.window = sandbox;
-    sandbox.globalThis = sandbox;
-    vm.createContext(sandbox);
-    vm.runInContext(sseSrc, sandbox);
-    vm.runInContext(fnSrc, sandbox);
 
-    await sandbox.startDeveloperLogStream();
+    await sseConsumers.startDeveloperLogStream(host);
 
     assert.deepEqual(entries, [
       { id: 1, level: "INFO", message: "boot" },
@@ -450,30 +393,26 @@ describe("static audit of desktop/ui/app.js, desktop/ui/sse_stream.js, and deskt
     assert.ok(sseIdx < appIdx, "sse_stream.js must be loaded before app.js");
   });
 
-  it("desktop/ui/app.js has 0 inline getReader() calls and delegates all six SSE consumers to consumeSseStream", () => {
+  it("desktop/ui/app.js and extracted SSE modules have 0 inline getReader() calls and delegate to consumeSseStream", () => {
     const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
-    const getReaderMatches = appSrc.match(/\.getReader\s*\(/g) || [];
-    assert.equal(
-      getReaderMatches.length,
-      0,
-      `Expected 0 inline getReader() calls in app.js, found ${getReaderMatches.length}`
-    );
+    const consumersSrc = fs.readFileSync(SSE_CONSUMERS_PATH, "utf8");
+    const compareSrc = fs.readFileSync(COMPARE_MODE_PATH, "utf8");
 
-    const consumers = [
-      "connectStatusStream",
-      "streamChatJobUntilComplete",
-      "startModelDownload",
-      "startDeveloperLogStream",
-      "connectRuntimeTelemetryStream",
-      "streamCompareColumnJob",
-    ];
-
-    for (const fnName of consumers) {
-      const fnSrc = extractFunction(appSrc, fnName);
+    for (const [label, src] of [
+      ["desktop/ui/app.js", appSrc],
+      ["desktop/ui/assets/modules/sse_consumers.js", consumersSrc],
+      ["desktop/ui/assets/modules/compare_mode.js", compareSrc],
+    ]) {
+      const getReaderMatches = src.match(/\.getReader\s*\(/g) || [];
+      assert.equal(
+        getReaderMatches.length,
+        0,
+        `Expected 0 inline getReader() calls in ${label}, found ${getReaderMatches.length}`
+      );
       assert.match(
-        fnSrc,
-        /\bconsumeSseStream\s*\(/,
-        `${fnName} must delegate SSE stream reading to consumeSseStream`
+        src,
+        /\bconsumeSseStream\b/,
+        `${label} must delegate SSE stream reading to consumeSseStream`
       );
     }
   });

@@ -8,26 +8,9 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
-const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
-
-function extractAudioSection(source) {
-  const startMarker = "const DEFAULT_AUDIO_SETTINGS = Object.freeze({";
-  const endMarker = "function initLocalVoiceDictation(";
-  const startIdx = source.indexOf(startMarker);
-  const endIdx = source.indexOf(endMarker);
-  if (startIdx < 0 || endIdx < 0 || endIdx <= startIdx) {
-    throw new Error("Could not locate composer audio / dictation section in desktop/ui/app.js");
-  }
-  return source.slice(startIdx, endIdx);
-}
-
-const AUDIO_SECTION_SRC = extractAudioSection(APP_JS_SRC);
+const { describe, test } = require("node:test");
+const { createDictationAudio } = require("../desktop/ui/assets/modules/dictation_audio.js");
+const { parseCaseArg } = require("./dom_mock_helper");
 
 function createMockAudioEnv(options = {}) {
   const byId = new Map();
@@ -344,7 +327,7 @@ function createMockAudioEnv(options = {}) {
       },
     }));
 
-  const context = vm.createContext({
+  const host = {
     window: fakeWindow,
     document: doc,
     navigator: {
@@ -382,31 +365,20 @@ function createMockAudioEnv(options = {}) {
     cancelAnimationFrame: () => {},
     API_BASE: "http://127.0.0.1:8765",
     chatInput: chatInputEl,
-    _activeReadAloud: null,
-    _dictationState: null,
     stripMarkdownForSpeech: (text) => String(text || "").trim(),
     getAudioSettings: () => ({ ttsVoice: "piper:default", ttsSpeed: 1.0, sttModel: "base", autoRead: false }),
     formatAudioSpeedLabel: (rate) => `${rate}x`,
     showToast: (msg, level, title) => toasts.push({ msg, level, title }),
+    onComposerAudioNotice: (message, tone) => notices.push({ message, tone }),
     fetch: (...args) => fetchImpl(...args),
-  });
+  };
 
-  vm.runInContext(AUDIO_SECTION_SRC, context, { filename: "app.js#audio-section" });
+  const context = createDictationAudio(host);
   const initialAudioCaps =
     options.audioCapabilitiesCache !== undefined
       ? options.audioCapabilitiesCache
       : { stt: { available: true }, tts: { available: true } };
-  vm.runInContext(
-    `_audioCapabilitiesCache = ${JSON.stringify(initialAudioCaps)};`,
-    context
-  );
-
-  // Wrap showComposerAudioNotice to record calls while preserving DOM update
-  const origShowNotice = context.showComposerAudioNotice;
-  context.showComposerAudioNotice = (message, tone) => {
-    notices.push({ message, tone });
-    return origShowNotice(message, tone);
-  };
+  context.setAudioCapabilitiesCache(initialAudioCaps);
 
   return {
     context,
@@ -661,27 +633,19 @@ const CASES = {
   negative_controls: caseNegativeControls,
 };
 
-async function main() {
-  const args = process.argv.slice(2);
-  const caseIdx = args.indexOf("--case");
-  if (caseIdx >= 0 && args[caseIdx + 1]) {
-    const name = args[caseIdx + 1];
-    if (!CASES[name]) {
-      console.error(`Unknown test case: ${name}`);
-      process.exit(2);
-    }
-    await CASES[name]();
-    console.log(`PASS ${name}`);
-    return;
-  }
-
-  for (const [name, fn] of Object.entries(CASES)) {
-    await fn();
-    console.log(`PASS ${name}`);
-  }
+const selectedCase = parseCaseArg();
+if (selectedCase && !Object.prototype.hasOwnProperty.call(CASES, selectedCase)) {
+  console.error(`Unknown test case: ${selectedCase}`);
+  process.exit(2);
 }
 
-main().catch((err) => {
-  console.error(err && err.stack ? err.stack : String(err));
-  process.exit(1);
+const selectedNames = selectedCase ? [selectedCase] : Object.keys(CASES);
+
+describe("Dictation & Read Aloud Audio UMD module accessibility", () => {
+  for (const name of selectedNames) {
+    test(name, async () => {
+      await CASES[name]();
+      console.log(`PASS ${name}`);
+    });
+  }
 });

@@ -31,6 +31,9 @@ import ast
 import faulthandler
 import importlib.util
 import os
+import re
+import shutil
+import subprocess
 import sys
 import unittest
 from collections.abc import Iterator, Sequence
@@ -64,6 +67,10 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
     "root-unit-suite": {
         "win32": 120,
         "linux": 120,
+    },
+    "js-suite": {
+        "win32": 100,
+        "linux": 100,
     },
 }
 
@@ -129,6 +136,7 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "differential": 600,
     "browser-suite": 600,
     "root-unit-suite": 600,
+    "js-suite": 300,
 }
 
 DIFFERENTIAL_MODULES: tuple[str, ...] = (
@@ -288,21 +296,157 @@ def discover_root_unit_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
 
 
 def discover_root_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Discover all Node.js .mjs test modules under root tests/."""
-    root_tests_dir = repo_root / "tests"
-    if not root_tests_dir.is_dir():
-        return []
+    """Discover all Node.js test modules under root tests/ (test_*.mjs) and tools/ (test_*_js.js)."""
     discovered: list[Path] = []
-    for candidate in sorted(root_tests_dir.rglob("test_*.mjs")):
-        rel_parts = candidate.relative_to(root_tests_dir).parts
-        if (
-            "__pycache__" in rel_parts
-            or "node_modules" in rel_parts
-            or "e2e_security" in rel_parts
-        ):
-            continue
-        discovered.append(candidate)
+    seen: set[Path] = set()
+
+    root_tests_dir = repo_root / "tests"
+    if root_tests_dir.is_dir():
+        for candidate in sorted(root_tests_dir.rglob("test_*.mjs")):
+            rel_parts = candidate.relative_to(root_tests_dir).parts
+            if (
+                "__pycache__" in rel_parts
+                or "node_modules" in rel_parts
+                or "e2e_security" in rel_parts
+            ):
+                continue
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                discovered.append(candidate)
+
+    tools_dir = repo_root / "tools"
+    if tools_dir.is_dir():
+        for candidate in sorted(tools_dir.glob("test_*_js.js")):
+            resolved = candidate.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                discovered.append(candidate)
+
     return discovered
+
+
+_NODE_TAP_COUNTER_RE = re.compile(
+    r"^#\s+(tests|suites|pass|fail|cancelled|skipped|todo)\s+(\d+)\s*$",
+    re.MULTILINE,
+)
+
+
+def parse_node_tap_summary(tap_output: str) -> dict[str, int]:
+    """Parse summary counters from `node --test --test-reporter=tap` output."""
+    counts: dict[str, int] = {}
+    for match in _NODE_TAP_COUNTER_RE.finditer(tap_output or ""):
+        counts[match.group(1)] = int(match.group(2))
+    return counts
+
+
+def run_js_suite(
+    *,
+    platform_name: str = "auto",
+    min_tests: int | None = None,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+    test_files: Sequence[Path] | None = None,
+    node_flags: Sequence[str] = ("--test", "--test-reporter=tap"),
+) -> int:
+    """Execute discovered Node.js test suites with strict zero-skip and floor enforcement."""
+    plat = normalize_platform(platform_name)
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS["js-suite"].get(plat, 100)
+    )
+    timeout = (
+        timeout_seconds
+        if timeout_seconds is not None
+        else DEFAULT_TIMEOUT_SECONDS["js-suite"]
+    )
+    files = (
+        list(test_files)
+        if test_files is not None
+        else discover_root_js_test_files(repo_root)
+    )
+    if not files:
+        print(
+            "FATAL: 0 JS test files discovered under tests/ or tools/.",
+            file=sys.stderr,
+        )
+        return 1
+
+    rel_display = []
+    for p in files:
+        try:
+            rel_display.append(p.resolve().relative_to(repo_root.resolve()).as_posix())
+        except ValueError:
+            rel_display.append(str(p))
+    print(f"Discovered {len(files)} JS test suite(s): {rel_display}")
+
+    node_bin = shutil.which("node") or "node"
+    cmd = [node_bin, *node_flags, *[str(p) for p in files]]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout if timeout and timeout > 0 else None,
+        )
+    except subprocess.TimeoutExpired:
+        print(
+            f"FATAL: JS test suite timed out after {timeout}s.",
+            file=sys.stderr,
+        )
+        return 1
+    except OSError as exc:
+        print(
+            f"FATAL: Failed to invoke Node.js test runner ({node_bin}): {exc}",
+            file=sys.stderr,
+        )
+        return 1
+
+    if proc.stdout:
+        sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+
+    summary = parse_node_tap_summary(proc.stdout or "")
+    total = summary.get("tests", 0)
+    passed = summary.get("pass", 0)
+    failed = summary.get("fail", 0)
+    skipped = summary.get("skipped", 0)
+    cancelled = summary.get("cancelled", 0)
+    todo = summary.get("todo", 0)
+
+    errors: list[str] = []
+    if proc.returncode != 0:
+        errors.append(f"node --test exited with status {proc.returncode}")
+    if "tests" not in summary:
+        errors.append("missing TAP '# tests <N>' summary line")
+    if total < max(1, floor):
+        errors.append(f"executed {total} test(s), below minimum floor {max(1, floor)}")
+    if failed > 0:
+        errors.append(f"{failed} failed test(s)")
+    if skipped > 0:
+        errors.append(f"{skipped} skipped test(s) (zero skips required)")
+    if cancelled > 0:
+        errors.append(f"{cancelled} cancelled test(s)")
+    if todo > 0:
+        errors.append(f"{todo} todo test(s)")
+
+    if errors:
+        print(
+            f"FAIL: JS test suite ({plat}) failed: {'; '.join(errors)}.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        f"PASS: JS test suite ({plat}) passed "
+        f"({passed}/{total} tests, 0 failures, 0 skips across {len(files)} file(s))."
+    )
+    return 0
 
 
 def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> str:
@@ -974,6 +1118,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "differential",
             "browser-suite",
             "root-unit-suite",
+            "js-suite",
         ),
         help="CI gate mode to execute.",
     )
@@ -1055,6 +1200,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             platform_name=args.platform,
             min_tests=args.min_tests,
             verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "js-suite":
+        return run_js_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
             timeout_seconds=args.timeout_seconds,
         )
 

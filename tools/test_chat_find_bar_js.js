@@ -15,22 +15,15 @@
  *  8. Command Palette Saved Chat selection hands off active query to openChatFindBar()
  */
 
+const { describe, it, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const vm = require("node:vm");
+const { createChatFindBar } = require("../desktop/ui/assets/modules/chat_find_bar.js");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
-
-function extractSlice(src, startMarker, endMarker) {
-  const startIdx = src.indexOf(startMarker);
-  assert.notEqual(startIdx, -1, `Could not find start marker: ${startMarker}`);
-  const endIdx = endMarker ? src.indexOf(endMarker, startIdx + startMarker.length) : src.length;
-  assert.notEqual(endIdx, -1, `Could not find end marker: ${endMarker}`);
-  return src.slice(startIdx, endIdx);
-}
 
 class FakeClassList {
   constructor(el) {
@@ -415,20 +408,13 @@ function createHarness() {
   const switchedSessions = [];
   let stopGenCalls = 0;
 
-  const context = {
+  const host = {
     document,
     window: {
       innerWidth: 1440,
       addEventListener() {},
     },
     MutationObserver: FakeMutationObserver,
-    Set,
-    Array,
-    Math,
-    Number,
-    String,
-    Boolean,
-    Object,
     setTimeout(fn, ms) {
       const id = timerIdSeq++;
       pendingTimers.push({ id, fn, ms, cleared: false });
@@ -467,7 +453,7 @@ function createHarness() {
     },
     switchChatSession: async (id) => {
       switchedSessions.push(id);
-      context.activeSessionId = id;
+      host.activeSessionId = id;
     },
     getChatDraft: () => "",
     hasChatDraft: () => false,
@@ -477,19 +463,8 @@ function createHarness() {
     activeModel: "auto",
   };
 
-  const findSlice = extractSlice(
-    APP_JS_SRC,
-    "// === IN-CHAT FIND BAR START ===",
-    "// === IN-CHAT FIND BAR END ==="
-  );
-  const escapeSlice = extractSlice(
-    APP_JS_SRC,
-    "function isElementVisibleOverlay(el) {",
-    "function closeTopmostGenericModal() {"
-  );
-
-  vm.createContext(context);
-  vm.runInContext(findSlice + "\n" + escapeSlice, context);
+  const findBarApi = createChatFindBar(host);
+  const context = Object.assign(host, findBarApi);
 
   return {
     document,
@@ -525,8 +500,13 @@ function addMessage(document, messagesList, buildFn) {
   return body;
 }
 
+describe("In-Chat Find Bar (HugurChatFindBar)", () => {
+after(() => {
+  console.log("PASS: test_chat_find_bar_js (all in-chat find bar behavioral tests passed)");
+});
+
 // --- Test 1: Matching, X of Y, navigation, wrap-around, scrollIntoView, and 0 of 0 ---
-{
+it("supports matching, X of Y counting, navigation, wrap-around, scrollIntoView, and 0 of 0", () => {
   const h = createHarness();
   const { document, context, elements } = h;
   const p1 = addMessage(document, elements.messagesList, (body) => {
@@ -605,10 +585,10 @@ function addMessage(document, messagesList, buildFn) {
   assert.equal(p1.childNodes.length, 1, "Expected merged single text node after normalize()");
   assert.equal(p1.textContent, "Should we add a simple Retry loop?");
   assert.equal(document.activeElement, elements.chatInput);
-}
+});
 
 // --- Test 2: Negative controls (skipped tags/widgets, shadowRoot, XSS literal, regex chars, max-match cap) ---
-{
+it("enforces negative controls (skipped tags, shadowRoot, XSS literal, regex chars, max-match cap)", () => {
   const h = createHarness();
   const { document, context, elements } = h;
   addMessage(document, elements.messagesList, (body) => {
@@ -656,10 +636,10 @@ function addMessage(document, messagesList, buildFn) {
   const capped = context.applyChatFindHighlights("a");
   assert.equal(capped, 2000, "Expected CHAT_FIND_MAX_MATCHES cap of 2000");
   assert.equal(spamBody.querySelectorAll("mark.chat-find-match").length <= 2000, true);
-}
+});
 
 // --- Test 3: Debounced re-indexing during streaming ---
-{
+it("debounces re-indexing during streaming updates", () => {
   const h = createHarness();
   const { document, context, elements, pendingTimers, observers } = h;
   const body = addMessage(document, elements.messagesList, (b) => {
@@ -683,10 +663,10 @@ function addMessage(document, messagesList, buildFn) {
   // Flush debounce timer -> count updates without yanking scroll
   pendingTimers[0].fn();
   assert.equal(elements.findCount.textContent, "1 of 2");
-}
+});
 
 // --- Test 4: Ctrl+Shift+F expands collapsed sidebar and focuses #chat-history-search ---
-{
+it("Ctrl+Shift+F expands collapsed sidebar and focuses #chat-history-search", () => {
   const h = createHarness();
   const { document, context, elements } = h;
   context.currentTab = "projects";
@@ -697,10 +677,10 @@ function addMessage(document, messagesList, buildFn) {
   assert.equal(elements.sidebar.inert, false);
   assert.equal(document.activeElement, elements.sidebarSearch);
   assert.equal(elements.sidebarSearch.selectCount, 1);
-}
+});
 
 // --- Test 5: Source-level verification of Ctrl+F tab guard, Escape precedence, loadSessionMessages cleanup, and Command Palette handoff ---
-{
+it("preserves Ctrl+F tab guard, keyboard shortcuts, session switch cleanup, and Command Palette handoff in app.js", () => {
   assert.ok(
     APP_JS_SRC.includes('if (currentTab === "chat" && typeof openChatFindBar === "function")'),
     "Ctrl+F must be scoped to currentTab === 'chat' so Projects editor is not hijacked"
@@ -724,6 +704,5 @@ function addMessage(document, messagesList, buildFn) {
       paletteSlice.includes("openChatFindBar(String(rawQuery || \"\").trim())"),
     "Command Palette Saved Chat selection must hand off body-matched search queries to openChatFindBar while preserving #chat-input focus for title-only matches"
   );
-}
-
-console.log("PASS: test_chat_find_bar_js (all in-chat find bar behavioral tests passed)");
+});
+});

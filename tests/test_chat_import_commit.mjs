@@ -1,118 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import vm from "node:vm";
-import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
-
-const APP_JS_SOURCE = fs.readFileSync(APP_JS_PATH, "utf8");
-
-/**
- * Extracts a top-level function declaration by exact signature prefix using brace matching.
- */
-function extractFunctionSource(source, signaturePrefix) {
-  const start = source.indexOf(signaturePrefix);
-  assert.notEqual(start, -1, `Could not locate '${signaturePrefix}' in desktop/ui/app.js`);
-  const braceStart = source.indexOf("{", start);
-  assert.notEqual(braceStart, -1, `Could not locate opening brace for '${signaturePrefix}'`);
-
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let inTemplate = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-  let escaped = false;
-
-  for (let i = braceStart; i < source.length; i++) {
-    const ch = source[i];
-    const next = source[i + 1];
-
-    if (inLineComment) {
-      if (ch === "\n") inLineComment = false;
-      continue;
-    }
-    if (inBlockComment) {
-      if (ch === "*" && next === "/") {
-        inBlockComment = false;
-        i++;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === "'") {
-        inSingle = false;
-      }
-      continue;
-    }
-    if (inDouble) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
-      continue;
-    }
-    if (inTemplate) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === "`") {
-        inTemplate = false;
-      }
-      continue;
-    }
-
-    if (ch === "/" && next === "/") {
-      inLineComment = true;
-      i++;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      inBlockComment = true;
-      i++;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "`") {
-      inTemplate = true;
-      continue;
-    }
-    if (ch === "{") {
-      depth++;
-    } else if (ch === "}") {
-      depth--;
-      if (depth === 0) {
-        return source.slice(start, i + 1);
-      }
-    }
-  }
-  throw new Error(`Unterminated function body for '${signaturePrefix}'`);
-}
-
-const EXTRACTED_CODE = [
-  extractFunctionSource(APP_JS_SOURCE, "function sanitizeImportSessionId("),
-  extractFunctionSource(APP_JS_SOURCE, "function allocateClientUniqueSessionId("),
-  extractFunctionSource(APP_JS_SOURCE, "async function commitChatImport("),
-].join("\n\n");
+const require = createRequire(import.meta.url);
+const chatImport = require("../desktop/ui/assets/modules/chat_import.js");
 
 function makeImportItem({
   id,
@@ -167,19 +58,12 @@ function createCommitHarness({
 
   const chatSessions = existingSessions.map((s) => ({ ...s }));
 
-  const sandbox = {
+  const host = {
     API_BASE: "http://127.0.0.1:8765",
     chatImportState,
     chatSessions,
     activeSessionId,
     console: { debug() {}, warn() {}, error() {} },
-    Date,
-    Map,
-    Set,
-    Array,
-    JSON,
-    Math,
-    String,
     fetch: fetchImpl,
     ensureChatHistoryReady: async () => {},
     renderChatImportModal: () => {
@@ -202,7 +86,7 @@ function createCommitHarness({
     },
     switchChatSession: async (id) => {
       switchedIds.push(id);
-      sandbox.activeSessionId = id;
+      host.activeSessionId = id;
     },
     fetchAndHydrateSessionDag: async (id) => {
       hydratedIds.push(id);
@@ -212,12 +96,8 @@ function createCommitHarness({
     },
   };
 
-  vm.runInNewContext(EXTRACTED_CODE, sandbox, {
-    filename: "desktop/ui/app.js#commitChatImport",
-  });
-
   return {
-    commitChatImport: sandbox.commitChatImport,
+    commitChatImport: () => chatImport.commitChatImport(host),
     chatImportState,
     chatSessions,
     persistedBatches,

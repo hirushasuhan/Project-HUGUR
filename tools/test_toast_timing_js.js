@@ -3,129 +3,12 @@
 
 /**
  * Executable JavaScript behavioral tests for showToast timing and persistence
- * in desktop/ui/app.js (WCAG 2.2 SC 2.2.1 Techniques G4 and G198).
+ * in desktop/ui/assets/modules/toast_manager.js (WCAG 2.2 SC 2.2.1 Techniques G4 and G198).
  */
 
+const { describe, it, after } = require("node:test");
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
-
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
-const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
-
-function extractFunctionSource(source, fnName) {
-  const marker = `function ${fnName}(`;
-  const start = source.indexOf(marker);
-  assert.notEqual(start, -1, `Could not find ${marker} in ${APP_JS_PATH}`);
-  const braceStart = source.indexOf("{", start);
-  assert.notEqual(braceStart, -1, `Could not find opening brace for ${fnName}`);
-
-  let depth = 0;
-  let inSingle = false;
-  let inDouble = false;
-  let inTemplate = false;
-  let inLineComment = false;
-  let inBlockComment = false;
-  let escaped = false;
-
-  for (let i = braceStart; i < source.length; i += 1) {
-    const ch = source[i];
-    const next = source[i + 1];
-
-    if (inLineComment) {
-      if (ch === "\n") inLineComment = false;
-      continue;
-    }
-    if (inBlockComment) {
-      if (ch === "*" && next === "/") {
-        inBlockComment = false;
-        i += 1;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === "'") {
-        inSingle = false;
-      }
-      continue;
-    }
-    if (inDouble) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
-      continue;
-    }
-    if (inTemplate) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === "`") {
-        inTemplate = false;
-      }
-      continue;
-    }
-
-    if (ch === "/" && next === "/") {
-      inLineComment = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      inBlockComment = true;
-      i += 1;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      continue;
-    }
-    if (ch === "`") {
-      inTemplate = true;
-      continue;
-    }
-    if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
-      if (depth === 0) {
-        return source.slice(start, i + 1);
-      }
-    }
-  }
-  assert.fail(`Unterminated function body for ${fnName}`);
-}
-
-function extractToastSystemSource(source) {
-  const startMarker = "// Toast Notification System";
-  const endMarker = "// 1. Navigation & Global Controls";
-  const start = source.indexOf(startMarker);
-  assert.notEqual(start, -1, `Could not find ${startMarker} in ${APP_JS_PATH}`);
-  const end = source.indexOf(endMarker, start);
-  assert.notEqual(end, -1, `Could not find ${endMarker} after ${startMarker} in ${APP_JS_PATH}`);
-  return source.slice(start, end);
-}
-
-const ACCESSIBLE_HELPER_SRC = [
-  "_markSvgDecorativeHtml",
-  "_assertSafeA11yAttrName",
-  "renderAccessibleIconButtonHtml",
-].map((name) => extractFunctionSource(APP_JS_SRC, name)).join("\n");
-const SHOW_TOAST_SRC = extractToastSystemSource(APP_JS_SRC);
+const { createToastManager } = require("../desktop/ui/assets/modules/toast_manager.js");
 
 function createMockElement(tagName) {
   const listeners = new Map();
@@ -274,16 +157,8 @@ function createHarness(options = {}) {
         },
       };
 
-  const sandbox = {
+  const host = {
     console,
-    Map,
-    Set,
-    Math,
-    Number,
-    String,
-    Boolean,
-    Object,
-    Array,
     Date: fakeDate,
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
@@ -304,11 +179,11 @@ function createHarness(options = {}) {
     },
   };
 
-  vm.runInNewContext(`${ACCESSIBLE_HELPER_SRC}\n${SHOW_TOAST_SRC}`, sandbox, { filename: APP_JS_PATH });
-  assert.equal(typeof sandbox.showToast, "function", "showToast must be defined");
+  const manager = createToastManager(host);
+  assert.equal(typeof manager.showToast, "function", "showToast must be defined");
 
   return {
-    showToast: sandbox.showToast,
+    showToast: manager.showToast,
     appendedToasts,
     timers,
     clearedIds,
@@ -319,14 +194,15 @@ function createHarness(options = {}) {
 }
 
 function runTest(name, fn) {
-  try {
+  it(name, () => {
     fn();
-    console.log(`PASS: ${name}`);
-  } catch (err) {
-    console.error(`FAIL: ${name}`);
-    throw err;
-  }
+  });
 }
+
+describe("Toast notification timing and persistence (HugurToastManager)", () => {
+after(() => {
+  console.log("ALL TOAST TIMING TESTS PASSED");
+});
 
 // 1. Default 4000 ms auto-dismiss for info, success, and warning
 runTest("info, success, and warning toasts auto-dismiss after 4000 ms by default", () => {
@@ -625,5 +501,4 @@ runTest("persistent error toasts are deduplicated and bounded at MAX_VISIBLE_TOA
   assert.equal(h.appendedToasts[3].isConnected, true, "newest persistent error must remain connected");
   assert.equal(h.timers.size, 0, "persistent error toasts must remain without auto-dismiss timers");
 });
-
-console.log("ALL TOAST TIMING TESTS PASSED");
+});
