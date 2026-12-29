@@ -703,44 +703,37 @@ def find_browser_app_executable() -> Optional[str]:
     return None
 
 
+def _close_bridge_server(server_instance: Optional[ThreadingHTTPServer]) -> None:
+    """Best-effort shutdown and socket close for an in-process bridge server."""
+    if server_instance is None:
+        return
+    try:
+        server_instance.shutdown()
+    except Exception:
+        pass
+    try:
+        server_instance.server_close()
+    except Exception:
+        pass
+
+
 def launch_desktop_app(wait_for_exit: bool = False) -> Tuple[bool, str]:
     """Launch HUGUR Studio exclusively in native desktop application mode."""
-    ok_server, server_instance, actual_port, token = start_bridge_server()
-    if not ok_server:
-        return False, "Could not start local desktop bridge server."
-
-    bridge_url = f"http://127.0.0.1:{actual_port}"
-    app_url = f"{bridge_url}/#token={token}" if token else bridge_url
-
     flags = 0
     if sys.platform == "win32":
         flags = 0x00000200  # CREATE_NEW_PROCESS_GROUP
 
-    # 1. Prefer True Native Tauri Desktop Executable
+    # 1. Prefer True Native Tauri Desktop Executable (spawns its own bridge server)
     native_exe = find_native_desktop_executable()
     if native_exe:
         try:
             proc = subprocess.Popen([native_exe], creationflags=flags)
             msg = f"HUGUR Studio Desktop opened in native application mode ({os.path.basename(native_exe)})."
-            if wait_for_exit:
-                if proc is not None and proc.poll() is None:
-                    try:
-                        proc.wait()
-                    except Exception:
-                        pass
-                    if server_instance is not None:
-                        try:
-                            server_instance.shutdown()
-                            server_instance.server_close()
-                        except Exception:
-                            pass
-                elif server_instance is not None:
-                    try:
-                        while True:
-                            time.sleep(1)
-                    except KeyboardInterrupt:
-                        server_instance.shutdown()
-                        server_instance.server_close()
+            if wait_for_exit and proc is not None and proc.poll() is None:
+                try:
+                    proc.wait()
+                except Exception:
+                    pass
             return True, msg
         except Exception:
             pass
@@ -759,6 +752,14 @@ def launch_desktop_app(wait_for_exit: bool = False) -> Tuple[bool, str]:
         Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HUGUR" / profile_name
     )
     profile_dir.mkdir(parents=True, exist_ok=True)
+
+    ok_server, server_instance, actual_port, token = start_bridge_server()
+    if not ok_server:
+        _close_bridge_server(server_instance)
+        return False, "Could not start local desktop bridge server."
+
+    bridge_url = f"http://127.0.0.1:{actual_port}"
+    app_url = f"{bridge_url}/#token={token}" if token else bridge_url
 
     # Standalone Application Window arguments (No browser tabs, no URL bar, no browser controls)
     app_args = [
@@ -780,14 +781,11 @@ def launch_desktop_app(wait_for_exit: bool = False) -> Tuple[bool, str]:
         "--disable-blink-features=AutomationControlled",
     ]
 
-    flags = 0
-    if sys.platform == "win32":
-        flags = 0x00000200  # CREATE_NEW_PROCESS_GROUP
-
     try:
         proc = subprocess.Popen(app_args, creationflags=flags)
         msg = f"HUGUR Studio Desktop opened in native standalone app mode ({os.path.basename(browser_exe)})."
     except Exception as exc:
+        _close_bridge_server(server_instance)
         return False, f"Failed to launch standalone app: {exc}"
 
     if wait_for_exit:
@@ -796,19 +794,16 @@ def launch_desktop_app(wait_for_exit: bool = False) -> Tuple[bool, str]:
                 proc.wait()
             except Exception:
                 pass
-            if server_instance is not None:
-                try:
-                    server_instance.shutdown()
-                    server_instance.server_close()
-                except Exception:
-                    pass
+            finally:
+                _close_bridge_server(server_instance)
         elif server_instance is not None:
             try:
                 while True:
                     time.sleep(1)
             except KeyboardInterrupt:
-                server_instance.shutdown()
-                server_instance.server_close()
+                pass
+            finally:
+                _close_bridge_server(server_instance)
 
     return True, msg
 
