@@ -23,11 +23,19 @@ import tempfile
 import textwrap
 import unittest
 import urllib.request
+from collections.abc import Sequence
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from tools import check_trust_root  # noqa: E402
+
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
 DESKTOP_WORKFLOW_PATH = WORKFLOWS_DIR / "desktop-ci.yml"
@@ -203,7 +211,11 @@ def extract_pre_commit_hook_block(pre_commit_text: str, hook_id: str) -> str | N
     return match.group("body") if match else None
 
 
-def find_pre_commit_static_guard_violations(pre_commit_text: str) -> list[str]:
+def find_pre_commit_static_guard_violations(
+    pre_commit_text: str,
+    *,
+    protected_trust_root_files: Sequence[str] | None = None,
+) -> list[str]:
     """Verify required CI static guard hooks exist with strict configuration."""
     violations: list[str] = []
 
@@ -231,9 +243,10 @@ def find_pre_commit_static_guard_violations(pre_commit_text: str) -> list[str]:
             )
 
     trust_root_body = extract_pre_commit_hook_block(pre_commit_text, "check-trust-root")
-    expected_trust_root_files = (
-        r"files: ^(research/(trust\.json|updater\.py)"
-        r"|docs/CONSTITUTION\.md|\.github/CODEOWNERS|tools/check_trust_root\.py)$"
+    required_trust_root_entries = (
+        check_trust_root.PROTECTED_TRUST_ROOT_FILES
+        if protected_trust_root_files is None
+        else protected_trust_root_files
     )
     if trust_root_body is None:
         violations.append("check-trust-root hook missing from .pre-commit-config.yaml")
@@ -246,10 +259,50 @@ def find_pre_commit_static_guard_violations(pre_commit_text: str) -> list[str]:
             violations.append("check-trust-root must use `language: system`")
         if "pass_filenames: false" not in trust_root_body:
             violations.append("check-trust-root must set `pass_filenames: false`")
-        if expected_trust_root_files not in trust_root_body:
+        files_match = re.search(
+            r"^\s+files:\s*(.+?)\s*$", trust_root_body, flags=re.MULTILINE
+        )
+        if files_match is None:
             violations.append(
-                "check-trust-root must define the expected trust-root `files:` filter"
+                "check-trust-root must define a `files:` regex covering PROTECTED_TRUST_ROOT_FILES"
             )
+        else:
+            raw_files_pattern = files_match.group(1).strip()
+            if (
+                raw_files_pattern.startswith("'")
+                and raw_files_pattern.endswith("'")
+                and len(raw_files_pattern) >= 2
+            ) or (
+                raw_files_pattern.startswith('"')
+                and raw_files_pattern.endswith('"')
+                and len(raw_files_pattern) >= 2
+            ):
+                raw_files_pattern = raw_files_pattern[1:-1]
+            try:
+                files_re = re.compile(raw_files_pattern)
+            except re.error as exc:
+                violations.append(
+                    f"check-trust-root defines an invalid `files:` regex: {exc}"
+                )
+            else:
+                unmatched_entries: list[str] = []
+                for raw_entry in required_trust_root_entries:
+                    norm = raw_entry.strip().replace("\\", "/").lstrip("/")
+                    if not norm:
+                        continue
+                    probe_path = (
+                        f"{norm.rstrip('/')}/__trust_root_probe__"
+                        if norm.endswith("/")
+                        else norm
+                    )
+                    if not files_re.search(probe_path):
+                        unmatched_entries.append(norm)
+                if unmatched_entries:
+                    violations.append(
+                        "check-trust-root `files:` regex does not match "
+                        "PROTECTED_TRUST_ROOT_FILES entries: "
+                        + ", ".join(unmatched_entries)
+                    )
 
     stylelint_body = extract_pre_commit_hook_block(pre_commit_text, "ui-stylelint")
     expected_stylelint_files = (
@@ -423,6 +476,7 @@ class TestCiGateWorkflow(unittest.TestCase):
     def test_windows_ci_runs_ci_gate_and_drift_unit_tests(self) -> None:
         self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
         self.assertIn("tools/test_check_ruleset_drift.py", self.workflow_text)
+        self.assertIn("tools/test_ci_gate_runner_timeout.py", self.workflow_text)
 
     def test_pull_request_trigger_includes_label_events(self) -> None:
         m = re.search(
@@ -496,6 +550,32 @@ class TestCiGateWorkflow(unittest.TestCase):
             [],
             "Pre-commit static guard parity check failed",
         )
+
+        # Positive control: check-trust-root matches all PROTECTED_TRUST_ROOT_FILES
+        # entries while skipping unrelated files so local commits stay fast.
+        trust_root_body = extract_pre_commit_hook_block(
+            pre_commit_text, "check-trust-root"
+        )
+        self.assertIsNotNone(trust_root_body)
+        assert trust_root_body is not None
+        trust_files_match = re.search(
+            r"^\s+files:\s*(.+?)\s*$", trust_root_body, flags=re.MULTILINE
+        )
+        self.assertIsNotNone(trust_files_match)
+        assert trust_files_match is not None
+        trust_files_re = re.compile(trust_files_match.group(1).strip())
+        for unrelated in (
+            "README.md",
+            "research/hugur.py",
+            "desktop/ui/app.js",
+            "tools/test_ci_gate_workflow.py",
+            ".github/workflows_extra/foo.yml",
+        ):
+            with self.subTest(unrelated_file=unrelated):
+                self.assertIsNone(
+                    trust_files_re.search(unrelated),
+                    f"check-trust-root must skip unrelated file {unrelated!r}",
+                )
 
         # Negative control: ui-stylelint hook fails closed with setup guidance when
         # tools/stylelint/node_modules/ is not installed.
@@ -595,6 +675,39 @@ class TestCiGateWorkflow(unittest.TestCase):
             self.assertTrue(
                 any("npx --yes" in v for v in violations),
                 f"Floating npx --yes must trigger a violation; got {violations}",
+            )
+
+        with self.subTest(case="unmatched_protected_trust_root_entry_rejected"):
+            extended_protected = (
+                *check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+                "tools/check_future_unmatched_gate.py",
+            )
+            violations = find_pre_commit_static_guard_violations(
+                pre_commit_text,
+                protected_trust_root_files=extended_protected,
+            )
+            self.assertTrue(
+                any("tools/check_future_unmatched_gate.py" in v for v in violations),
+                f"Unmatched PROTECTED_TRUST_ROOT_FILES entry must trigger a violation; got {violations}",
+            )
+
+        with self.subTest(case="legacy_five_file_trust_root_regex_rejected"):
+            legacy_regex = (
+                r"^(research/(trust\.json|updater\.py)"
+                r"|docs/CONSTITUTION\.md|\.github/CODEOWNERS|tools/check_trust_root\.py)$"
+            )
+            mutated = re.sub(
+                r"(^\s*- id:\s*check-trust-root\s*\n(?:        .*\n?)*?^\s+files:\s*).*$",
+                lambda m: f"{m.group(1)}{legacy_regex}",
+                pre_commit_text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            self.assertNotEqual(mutated, pre_commit_text)
+            violations = find_pre_commit_static_guard_violations(mutated)
+            self.assertTrue(
+                any("research/ed25519_ref.py" in v for v in violations),
+                f"Narrowed check-trust-root regex must trigger a violation; got {violations}",
             )
 
     def test_live_network_step_remains_informational(self) -> None:
@@ -1603,6 +1716,289 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         self.assertIn("desktop/rich_bundle", agents_text)
         self.assertIn("git diff --exit-code -- desktop/ui/assets/vendor", agents_text)
 
+    def test_desktop_frontend_builds_openui_bundle_and_checks_drift(self) -> None:
+        frontend_block = extract_job_block(
+            self.workflow_text, "desktop-frontend-and-config"
+        )
+        # Preserve bounded timeout and fail-closed enforcement (no continue-on-error).
+        self.assertIn("timeout-minutes: 15", frontend_block)
+        self.assertNotIn("continue-on-error: true", frontend_block)
+
+        # OpenUI install, build, and drift check must run before Playwright tests.
+        install_idx = frontend_block.find("Install OpenUI Bundle Dependencies")
+        build_idx = frontend_block.find("Build OpenUI Bundle")
+        drift_idx = frontend_block.find(
+            "Verify OpenUI Bundle Assets & Spec Are Up To Date"
+        )
+        playwright_idx = frontend_block.find(
+            "Run Desktop UI Playwright Browser Test Suite"
+        )
+        self.assertGreater(install_idx, -1)
+        self.assertGreater(build_idx, install_idx)
+        self.assertGreater(drift_idx, build_idx)
+        self.assertGreater(playwright_idx, drift_idx)
+
+        self.assertIn("working-directory: desktop/openui_bundle", frontend_block)
+        self.assertIn(
+            "git diff --exit-code -- desktop/ui/assets/openui research/openui_spec.json",
+            frontend_block,
+        )
+        self.assertIn(
+            "git ls-files --others --exclude-standard -- desktop/ui/assets/openui research/openui_spec.json",
+            frontend_block,
+        )
+
+        # Execute the exact extracted drift script against clean, modified, and untracked repos.
+        drift_script = self._extract_step_run_script(
+            frontend_block, "Verify OpenUI Bundle Assets & Spec Are Up To Date"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            openui_dir = repo / "desktop" / "ui" / "assets" / "openui"
+            openui_dir.mkdir(parents=True)
+            (openui_dir / "openui-bundle.min.js").write_text(
+                "window.OpenUI={};\n", encoding="utf-8"
+            )
+            (openui_dir / "openui-styles.css").write_text(
+                ".openui{}\n", encoding="utf-8"
+            )
+            research_dir = repo / "research"
+            research_dir.mkdir(parents=True)
+            (research_dir / "openui_spec.json").write_text(
+                '{"components":{}}\n', encoding="utf-8"
+            )
+
+            def _git(*git_args: str) -> None:
+                subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "initial openui assets and spec")
+
+            # Positive control: clean OpenUI assets and spec pass.
+            proc_clean = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_clean.returncode,
+                0,
+                f"Clean OpenUI assets should pass: stdout={proc_clean.stdout!r} stderr={proc_clean.stderr!r}",
+            )
+
+            # Negative control 1: modified tracked OpenUI bundle fails closed.
+            (openui_dir / "openui-bundle.min.js").write_text(
+                "window.OpenUI={stale:true};\n", encoding="utf-8"
+            )
+            proc_dirty_bundle = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_bundle.returncode,
+                0,
+                "Modified OpenUI bundle must fail the drift check",
+            )
+            _git("checkout", "--", "desktop/ui/assets/openui/openui-bundle.min.js")
+
+            # Negative control 2: modified tracked research/openui_spec.json fails closed.
+            (research_dir / "openui_spec.json").write_text(
+                '{"components":{"BarChart":{}}}\n', encoding="utf-8"
+            )
+            proc_dirty_spec = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_spec.returncode,
+                0,
+                "Modified research/openui_spec.json must fail the drift check",
+            )
+            _git("checkout", "--", "research/openui_spec.json")
+
+            # Negative control 3: untracked file under desktop/ui/assets/openui fails closed.
+            (openui_dir / "unexpected-openui.js").write_text(
+                "console.log('extra');\n", encoding="utf-8"
+            )
+            proc_untracked = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_untracked.returncode,
+                0,
+                "Untracked OpenUI file must fail the drift check",
+            )
+            self.assertIn("unexpected-openui.js", proc_untracked.stdout)
+
+    def test_release_and_agents_openui_drift_parity(self) -> None:
+        release_text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+        build_release_block = extract_job_block(release_text, "build-and-release")
+        self.assertNotIn("continue-on-error: true", build_release_block)
+
+        openui_build_idx = build_release_block.find("Build OpenUI Bundle & Spec")
+        rich_build_idx = build_release_block.find("Build Rich Bundle Vendor Assets")
+        drift_idx = build_release_block.find(
+            "Verify OpenUI & Rich Bundle Assets Are Up To Date"
+        )
+        pins_idx = build_release_block.find("Verify Release Core Freeze Pins")
+        pkg_idx = build_release_block.find("python tools/package_release.py")
+        self.assertGreater(openui_build_idx, -1)
+        self.assertGreater(rich_build_idx, openui_build_idx)
+        self.assertGreater(drift_idx, rich_build_idx)
+        self.assertGreater(pins_idx, drift_idx)
+        self.assertGreater(pkg_idx, pins_idx)
+
+        # Execute the exact extracted release drift script against clean, modified, and untracked repos.
+        release_drift_script = self._extract_step_run_script(
+            build_release_block, "Verify OpenUI & Rich Bundle Assets Are Up To Date"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            openui_dir = repo / "desktop" / "ui" / "assets" / "openui"
+            vendor_dir = repo / "desktop" / "ui" / "assets" / "vendor"
+            research_dir = repo / "research"
+            openui_dir.mkdir(parents=True)
+            vendor_dir.mkdir(parents=True)
+            research_dir.mkdir(parents=True)
+            (openui_dir / "openui-bundle.min.js").write_text(
+                "window.OpenUI={};\n", encoding="utf-8"
+            )
+            (vendor_dir / "hljs.min.js").write_text(
+                "window.hljs={};\n", encoding="utf-8"
+            )
+            (research_dir / "openui_spec.json").write_text(
+                '{"components":{}}\n', encoding="utf-8"
+            )
+
+            def _git(*git_args: str) -> None:
+                subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "initial release assets and spec")
+
+            # Positive control: clean repo passes.
+            proc_clean = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_clean.returncode,
+                0,
+                f"Clean release assets should pass: stdout={proc_clean.stdout!r} stderr={proc_clean.stderr!r}",
+            )
+
+            # Negative control 1: modified OpenUI bundle fails closed.
+            (openui_dir / "openui-bundle.min.js").write_text(
+                "window.OpenUI={stale:true};\n", encoding="utf-8"
+            )
+            proc_dirty_openui = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_openui.returncode,
+                0,
+                "Modified OpenUI bundle must fail release drift check",
+            )
+            _git("checkout", "--", "desktop/ui/assets/openui/openui-bundle.min.js")
+
+            # Negative control 2: modified research/openui_spec.json fails closed.
+            (research_dir / "openui_spec.json").write_text(
+                '{"components":{"BarChart":{}}}\n', encoding="utf-8"
+            )
+            proc_dirty_spec = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_spec.returncode,
+                0,
+                "Modified research/openui_spec.json must fail release drift check",
+            )
+            _git("checkout", "--", "research/openui_spec.json")
+
+            # Negative control 3: modified vendor asset fails closed.
+            (vendor_dir / "hljs.min.js").write_text(
+                "window.hljs={stale:true};\n", encoding="utf-8"
+            )
+            proc_dirty_vendor = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_vendor.returncode,
+                0,
+                "Modified vendor asset must fail release drift check",
+            )
+            _git("checkout", "--", "desktop/ui/assets/vendor/hljs.min.js")
+
+            # Negative control 4: untracked file under desktop/ui/assets/openui fails closed.
+            (openui_dir / "unexpected-release.js").write_text(
+                "console.log('extra');\n", encoding="utf-8"
+            )
+            proc_untracked = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_untracked.returncode,
+                0,
+                "Untracked OpenUI file must fail release drift check",
+            )
+            self.assertIn("unexpected-release.js", proc_untracked.stderr)
+
+        agents_text = AGENTS_PATH.read_text(encoding="utf-8")
+        self.assertIn("desktop/openui_bundle", agents_text)
+        self.assertIn(
+            "git diff --exit-code -- desktop/ui/assets/vendor desktop/ui/assets/openui research/openui_spec.json",
+            agents_text,
+        )
+
 
 class TestDesktopCiPathFilter(unittest.TestCase):
     """Tests for tools/detect_desktop_ci_changes.py manifest & AST path filtering."""
@@ -1674,6 +2070,7 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tests/test_desktop_modal_a11y.py",
             "tests/test_desktop_context_menu_a11y.py",
             "tools/test_header_model_memory_popover_js.js",
+            "tools/test_chat_find_bar_js.js",
         )
         for path in audited_paths:
             with self.subTest(path=path):
@@ -1731,6 +2128,17 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 )
                 self.assertFalse(res.fail_open)
 
+    def test_chat_find_bar_js_triggers_desktop_ci(self) -> None:
+        res = self.helper.evaluate_changed_files(
+            ["tools/test_chat_find_bar_js.js"], rules=self.rules
+        )
+        self.assertTrue(res.desktop)
+        self.assertFalse(res.fail_open)
+        self.assertEqual(
+            res.matches,
+            (("tools/test_chat_find_bar_js.js", "explicit:desktop-frontend-test"),),
+        )
+
     def test_path_normalization_windows_and_dot_slash(self) -> None:
         variants = (
             r"research\cloud_ai.py",
@@ -1738,6 +2146,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             r".\docs\CONSTITUTION.md",
             "././VERSION",
             r"core\src\main.rs",
+            "./tools/test_chat_find_bar_js.js",
+            r"tools\test_chat_find_bar_js.js",
         )
         for path in variants:
             with self.subTest(path=path):
@@ -2919,6 +3329,404 @@ class TestCIGateRunnerNewSuiteModes(unittest.TestCase):
             "::error title=test_build_payload skipped test_bad_skip::unrelated missing dep",
             stdout,
         )
+
+
+USES_KEY_RE = re.compile(r"^\s*(?:-\s+)?uses\s*:\s*(?P<value>.+?)\s*$")
+PINNED_ACTION_REF_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
+TOP_LEVEL_PERMISSIONS_RE = re.compile(r"^permissions\s*:\s*(?P<inline>.*?)\s*$")
+PERMISSION_ENTRY_RE = re.compile(r"^\s+[A-Za-z0-9_-]+\s*:\s*\S+")
+PIP_INSTALL_SEGMENT_RE = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+    r"(?:(?:python3?|py)\s+-m\s+pip|pip3?)\b"
+    r"(?:\s+-[^\s]+)*\s+install(?:\s|$)"
+)
+REQUIRE_HASHES_FLAG_RE = re.compile(r"(?:^|\s)--require-hashes(?:\s|$)")
+
+
+def _iter_workflow_run_blocks(workflow_text: str) -> list[list[tuple[int, str]]]:
+    """Return a list of ``run:`` blocks as ``[(line_number, text), ...]`` entries."""
+    blocks: list[list[tuple[int, str]]] = []
+    lines = workflow_text.splitlines()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        run_match = RUN_KEY_RE.match(line)
+        if run_match:
+            key_indent = len(run_match.group("prefix"))
+            value = run_match.group("value")
+            block_entries: list[tuple[int, str]] = []
+
+            if not BLOCK_SCALAR_HEADER_RE.match(value.strip()):
+                if value.strip():
+                    block_entries.append((idx + 1, value))
+
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip():
+                    block_entries.append((idx + 1, ""))
+                    idx += 1
+                    continue
+                if _line_indent(next_line) > key_indent:
+                    block_entries.append((idx + 1, next_line))
+                    idx += 1
+                    continue
+                break
+
+            if block_entries:
+                blocks.append(block_entries)
+            continue
+
+        other_block = ANY_BLOCK_SCALAR_KEY_RE.match(line)
+        if other_block:
+            key_indent = len(other_block.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        idx += 1
+
+    return blocks
+
+
+def find_unpinned_workflow_actions(workflow_text: str) -> list[str]:
+    """Return violations for any non-local ``uses:`` line not pinned to a 40-char SHA.
+
+    Local reusable workflows/actions (``uses: ./...``) are allowed without a SHA.
+    Skips YAML block scalar bodies (including ``run:`` scripts) and comments.
+    """
+    violations: list[str] = []
+    lines = workflow_text.splitlines()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        run_match = RUN_KEY_RE.match(line)
+        if run_match:
+            key_indent = len(run_match.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        other_block = ANY_BLOCK_SCALAR_KEY_RE.match(line)
+        if other_block:
+            key_indent = len(other_block.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        uses_match = USES_KEY_RE.match(line)
+        if uses_match:
+            raw_val = uses_match.group("value").split("#", 1)[0].strip()
+            if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in "'\"":
+                raw_val = raw_val[1:-1].strip()
+            if not raw_val.startswith("./") and not PINNED_ACTION_REF_RE.fullmatch(
+                raw_val
+            ):
+                violations.append(
+                    f"line {idx + 1}: unpinned action reference {raw_val!r} "
+                    "(must pin to a 40-character lowercase commit SHA)"
+                )
+
+        idx += 1
+
+    return violations
+
+
+def find_missing_top_level_permissions(workflow_text: str) -> list[str]:
+    """Return violations if a workflow omits an explicit top-level ``permissions:`` block."""
+    lines = workflow_text.splitlines()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        other_block = ANY_BLOCK_SCALAR_KEY_RE.match(line)
+        if other_block:
+            key_indent = len(other_block.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        perm_match = TOP_LEVEL_PERMISSIONS_RE.match(line)
+        if perm_match:
+            inline = perm_match.group("inline").split("#", 1)[0].strip()
+            if inline == "{}":
+                return []
+            if inline:
+                return [
+                    f"line {idx + 1}: top-level permissions must be an explicit mapping or '{{}}', got {inline!r}"
+                ]
+            has_entry = False
+            scan = idx + 1
+            while scan < total:
+                next_line = lines[scan]
+                if not next_line.strip() or next_line.lstrip(" ").startswith("#"):
+                    scan += 1
+                    continue
+                if _line_indent(next_line) == 0:
+                    break
+                if PERMISSION_ENTRY_RE.match(next_line):
+                    has_entry = True
+                scan += 1
+            if not has_entry:
+                return [f"line {idx + 1}: top-level permissions: block has no entries"]
+            return []
+
+        idx += 1
+
+    return ["missing explicit top-level permissions: block"]
+
+
+def find_unpinned_pip_installs(workflow_text: str) -> list[str]:
+    """Return violations for any ``pip install`` command in ``run:`` blocks lacking ``--require-hashes``."""
+    violations: list[str] = []
+    for block_entries in _iter_workflow_run_blocks(workflow_text):
+        logical_lines: list[tuple[int, str]] = []
+        buf_line_no: int | None = None
+        buf_parts: list[str] = []
+
+        for line_no, raw_text in block_entries:
+            stripped = raw_text.strip()
+            if not buf_parts:
+                if not stripped or stripped.startswith("#"):
+                    continue
+                buf_line_no = line_no
+            if stripped.endswith("\\"):
+                buf_parts.append(stripped[:-1].rstrip())
+            else:
+                buf_parts.append(stripped)
+                assert buf_line_no is not None
+                logical_lines.append((buf_line_no, " ".join(buf_parts)))
+                buf_line_no = None
+                buf_parts = []
+
+        if buf_parts and buf_line_no is not None:
+            logical_lines.append((buf_line_no, " ".join(buf_parts)))
+
+        for line_no, logical_cmd in logical_lines:
+            for segment in re.split(r"(?:&&|\|\||;)", logical_cmd):
+                seg = segment.strip()
+                if not seg or seg.startswith("#"):
+                    continue
+                if PIP_INSTALL_SEGMENT_RE.match(
+                    seg
+                ) and not REQUIRE_HASHES_FLAG_RE.search(seg):
+                    violations.append(
+                        f"line {line_no}: pip install command missing --require-hashes: {seg!r}"
+                    )
+
+    return violations
+
+
+class TestWorkflowSupplyChainHardening(unittest.TestCase):
+    def test_all_workflows_pin_third_party_actions_to_40_char_shas(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_files, f"No workflow files found in {WORKFLOWS_DIR}")
+        for wf_path in workflow_files:
+            with self.subTest(workflow=wf_path.name):
+                text = wf_path.read_text(encoding="utf-8")
+                violations = find_unpinned_workflow_actions(text)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"{wf_path.name} has unpinned third-party actions: {violations}",
+                )
+
+    def test_action_pinning_validator_negative_controls(self) -> None:
+        sample = textwrap.dedent(
+            """\
+            name: Sample
+            on: push
+            permissions:
+              contents: read
+            jobs:
+              reusable-caller:
+                uses: ./.github/workflows/desktop-build-reusable.yml
+              build:
+                runs-on: ubuntu-latest
+                timeout-minutes: 10
+                steps:
+                  - name: Pinned action with version comment
+                    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                  - name: Mutable major tag v7
+                    uses: actions/setup-node@v7
+                  - name: Mutable major tag v8
+                    uses: actions/download-artifact@v8
+                  - name: Mutable branch ref
+                    uses: actions/setup-python@main
+                  - name: Short SHA ref
+                    uses: actions/upload-artifact@cf430e0
+                  - name: Run script mentioning uses is ignored
+                    run: |
+                      echo "uses: actions/checkout@v7"
+            """
+        )
+        violations = find_unpinned_workflow_actions(sample)
+        self.assertEqual(len(violations), 4, f"Unexpected violations: {violations}")
+        self.assertTrue(any("actions/setup-node@v7" in v for v in violations))
+        self.assertTrue(any("actions/download-artifact@v8" in v for v in violations))
+        self.assertTrue(any("actions/setup-python@main" in v for v in violations))
+        self.assertTrue(any("actions/upload-artifact@cf430e0" in v for v in violations))
+        self.assertFalse(any("desktop-build-reusable.yml" in v for v in violations))
+        self.assertFalse(any("actions/checkout@3d3c42e5" in v for v in violations))
+
+    def test_all_workflows_declare_top_level_permissions(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_files, f"No workflow files found in {WORKFLOWS_DIR}")
+        for wf_path in workflow_files:
+            with self.subTest(workflow=wf_path.name):
+                text = wf_path.read_text(encoding="utf-8")
+                violations = find_missing_top_level_permissions(text)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"{wf_path.name} has top-level permissions violations: {violations}",
+                )
+
+    def test_top_level_permissions_validator_negative_controls(self) -> None:
+        missing_perms = textwrap.dedent(
+            """\
+            name: Missing Top-Level Permissions
+            on: workflow_call
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                permissions:
+                  contents: read
+                steps:
+                  - run: echo ok
+            """
+        )
+        self.assertTrue(find_missing_top_level_permissions(missing_perms))
+
+        empty_perms = textwrap.dedent(
+            """\
+            name: Empty Permissions Block
+            on: push
+            permissions:
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo ok
+            """
+        )
+        self.assertTrue(find_missing_top_level_permissions(empty_perms))
+
+        valid_mapping = textwrap.dedent(
+            """\
+            name: Valid Mapping Permissions
+            on: workflow_call
+            permissions:
+              contents: read
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo ok
+            """
+        )
+        self.assertEqual(find_missing_top_level_permissions(valid_mapping), [])
+
+        valid_empty_dict = textwrap.dedent(
+            """\
+            name: Valid Empty Dict Permissions
+            on: push
+            permissions: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo ok
+            """
+        )
+        self.assertEqual(find_missing_top_level_permissions(valid_empty_dict), [])
+
+    def test_all_workflows_use_require_hashes_for_pip_install(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_files, f"No workflow files found in {WORKFLOWS_DIR}")
+        for wf_path in workflow_files:
+            with self.subTest(workflow=wf_path.name):
+                text = wf_path.read_text(encoding="utf-8")
+                violations = find_unpinned_pip_installs(text)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"{wf_path.name} has unpinned pip install commands: {violations}",
+                )
+
+    def test_pip_install_validator_negative_controls(self) -> None:
+        sample = textwrap.dedent(
+            """\
+            name: Pip Install Check
+            on: push
+            permissions:
+              contents: read
+            jobs:
+              test:
+                runs-on: ubuntu-latest
+                timeout-minutes: 10
+                steps:
+                  - name: Valid hash-pinned install
+                    run: |
+                      pip install --require-hashes -r research/requirements-ci.txt
+                      python -m pip install \\
+                        --require-hashes \\
+                        -r desktop/requirements-playwright.txt
+                      # pip install comment-is-ignored
+                      echo "Install with pip install foo"
+                  - name: Unpinned pip upgrade and playwright
+                    run: |
+                      python -m pip install --upgrade pip
+                      pip install playwright
+                  - name: Unpinned chained install
+                    run: pip install --require-hashes -r ok.txt && pip3 install ruff==0.17.6
+            """
+        )
+        violations = find_unpinned_pip_installs(sample)
+        self.assertEqual(len(violations), 3, f"Unexpected violations: {violations}")
+        self.assertTrue(any("--upgrade pip" in v for v in violations))
+        self.assertTrue(any("pip install playwright" in v for v in violations))
+        self.assertTrue(any("pip3 install ruff==0.17.6" in v for v in violations))
 
 
 if __name__ == "__main__":
