@@ -197,6 +197,122 @@ class TestUILayoutRegressions(unittest.TestCase):
         finally:
             page.close()
 
+    def test_settings_health_header_reflows_without_overflow_at_narrow_viewports(
+        self,
+    ) -> None:
+        page = self._open_page(1280, 768)
+        try:
+            page.evaluate(
+                """() => {
+                    if (typeof switchTab === 'function') {
+                        switchTab('settings');
+                    } else {
+                        document.querySelectorAll('.view-section').forEach(v => v.classList.remove('active'));
+                        document.querySelector('#view-settings')?.classList.add('active');
+                    }
+                }"""
+            )
+            page.wait_for_selector("#settings-system-health-card")
+
+            for vw, vh in ((320, 800), (390, 844), (1024, 768), (1280, 768)):
+                page.set_viewport_size({"width": vw, "height": vh})
+                page.wait_for_timeout(120)
+                metrics = page.evaluate(
+                    """() => {
+                        const header = document.querySelector('#settings-system-health-card .settings-health-header');
+                        const title = header.querySelector('h3.card-title');
+                        const btnIds = [
+                            'btn-export-diagnostics-menu',
+                            'btn-refresh-diagnostics',
+                            'btn-health-tools-menu',
+                        ];
+                        const hr = header.getBoundingClientRect();
+                        const tr = title.getBoundingClientRect();
+                        const buttons = btnIds.map(id => {
+                            const el = document.getElementById(id);
+                            const r = el.getBoundingClientRect();
+                            return {
+                                id,
+                                left: r.left,
+                                right: r.right,
+                                top: r.top,
+                                bottom: r.bottom,
+                                width: r.width,
+                                height: r.height,
+                            };
+                        });
+                        let buttonsNoOverlap = true;
+                        for (let i = 0; i < buttons.length; i++) {
+                            for (let j = i + 1; j < buttons.length; j++) {
+                                const xOv = buttons[i].left < buttons[j].right - 0.5 && buttons[j].left < buttons[i].right - 0.5;
+                                const yOv = buttons[i].top < buttons[j].bottom - 0.5 && buttons[j].top < buttons[i].bottom - 0.5;
+                                if (xOv && yOv) buttonsNoOverlap = false;
+                            }
+                        }
+                        return {
+                            vw: window.innerWidth,
+                            headerW: Math.round(hr.width),
+                            headerSW: header.scrollWidth,
+                            titleW: tr.width,
+                            titleInViewport: tr.left >= -1 && tr.right <= window.innerWidth + 1,
+                            buttons,
+                            buttonsInViewport: buttons.every(
+                                b => b.left >= -1 && b.right <= window.innerWidth + 1 && b.width >= 24 && b.height >= 24
+                            ),
+                            buttonsNoOverlap,
+                        };
+                    }"""
+                )
+                self.assertLessEqual(
+                    metrics["headerSW"],
+                    metrics["headerW"] + 1,
+                    f"vw={vw}: {metrics}",
+                )
+                self.assertGreater(metrics["titleW"], 0, f"vw={vw}: {metrics}")
+                self.assertTrue(metrics["titleInViewport"], f"vw={vw}: {metrics}")
+                self.assertTrue(metrics["buttonsInViewport"], f"vw={vw}: {metrics}")
+                self.assertTrue(metrics["buttonsNoOverlap"], f"vw={vw}: {metrics}")
+
+            # At 320px and 390px, opening both dropdowns keeps them inside viewport width
+            for vw, vh in ((320, 800), (390, 844)):
+                page.set_viewport_size({"width": vw, "height": vh})
+                page.wait_for_timeout(120)
+                for trigger_id, menu_id in (
+                    ("btn-export-diagnostics-menu", "settings-export-diagnostics-menu"),
+                    ("btn-health-tools-menu", "settings-health-tools-menu"),
+                ):
+                    page.click(f"#{trigger_id}")
+                    page.wait_for_timeout(100)
+                    menu_metrics = page.evaluate(
+                        """(menuId) => {
+                            const menu = document.getElementById(menuId);
+                            const r = menu.getBoundingClientRect();
+                            return {
+                                hidden: menu.classList.contains('hidden'),
+                                left: r.left,
+                                right: r.right,
+                                width: r.width,
+                                vw: window.innerWidth,
+                            };
+                        }""",
+                        menu_id,
+                    )
+                    self.assertFalse(
+                        menu_metrics["hidden"], f"vw={vw} {menu_id}: {menu_metrics}"
+                    )
+                    self.assertGreaterEqual(
+                        menu_metrics["left"], -1, f"vw={vw} {menu_id}: {menu_metrics}"
+                    )
+                    self.assertLessEqual(
+                        menu_metrics["right"],
+                        menu_metrics["vw"] + 1,
+                        f"vw={vw} {menu_id}: {menu_metrics}",
+                    )
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(80)
+        finally:
+            page.close()
+
 
 if __name__ == "__main__":
     unittest.main()
