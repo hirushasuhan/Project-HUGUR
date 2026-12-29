@@ -4928,13 +4928,16 @@ async function attachUrlToChat(rawUrl) {
   if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
 
   try {
+    const targetSid = (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session";
+    const isEphemeralUrl = typeof isTemporarySession === "function" ? isTemporarySession(targetSid) : false;
     const res = await fetch(`${API_BASE}/api/chat/attach_url`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: abortController ? abortController.signal : undefined,
       body: JSON.stringify({
         url: normalizedUrl,
-        session_id: (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session",
+        session_id: targetSid,
+        ephemeral: isEphemeralUrl,
         model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
       }),
     });

@@ -21440,6 +21440,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 active_ctx = 16384
 
             try:
+                is_ephemeral = _is_ephemeral_request(body)
+                if is_ephemeral and session_id:
+                    ephemeral_policy.register_ephemeral_session(session_id)
                 vault = get_attachment_vault()
                 meta = vault.save_attachment(
                     session_id=session_id,
@@ -21448,6 +21451,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     declared_mime="text/plain",
                     context_window=active_ctx,
                     source="url",
+                    ephemeral=is_ephemeral,
                 )
                 resp_payload: Dict[str, Any] = {
                     "success": True,
@@ -21477,9 +21481,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "preview_url": meta["preview_url"],
                     "preview": meta["preview"],
                     "source": "url",
-                    "vault_saved": True,
+                    "vault_saved": bool(meta.get("vault_saved", not is_ephemeral)),
+                    "ephemeral": is_ephemeral,
+                    "storage": meta.get(
+                        "storage", "memory" if is_ephemeral else "disk"
+                    ),
                 }
-                if int(meta.get("char_count") or 0) > get_rag_char_budget():
+                if (
+                    not is_ephemeral
+                    and int(meta.get("char_count") or 0) > get_rag_char_budget()
+                ):
                     try:
                         doc_text = (
                             vault.load_document_text(
