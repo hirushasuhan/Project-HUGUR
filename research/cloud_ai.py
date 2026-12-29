@@ -59,7 +59,9 @@ try:
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
     from net_guard import (
-        GuardedRedirect,
+        NoRedirect as _NoRedirect,  # noqa: F401
+    )
+    from net_guard import (
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -67,9 +69,6 @@ try:
         is_forbidden_loopback_port,
         is_loopback_url,
         validate_url,
-    )
-    from net_guard import (
-        NoRedirect as _NoRedirect,  # noqa: F401
     )
     from net_guard import (
         read_bounded as _read_bounded,
@@ -85,7 +84,6 @@ except ImportError:
         write_secret_file,
     )
     from research.net_guard import (
-        GuardedRedirect,
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -116,14 +114,6 @@ _IPV4_THIS_HOST_NET = ipaddress.ip_network("0.0.0.0/8")
 _CLOUDFLARE_ACCOUNT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 _ENDPOINT_PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
 _OFFLINE_MODE_ERROR = "Internet access is disabled in settings (Offline Mode active)."
-
-
-class _GuardedRedirect(GuardedRedirect):
-    """Validates redirect targets with net_guard and strips credentials cross-origin."""
-
-    def _validate_target(self, url: str) -> list[str] | None:
-        self._validator = validate_url
-        return super()._validate_target(url)
 
 
 def _guarded_urlopen(

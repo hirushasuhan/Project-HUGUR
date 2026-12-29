@@ -14274,52 +14274,6 @@ def _open_native_folder_dialog_result(
     return platform_ops.FolderDialogResult(cancelled=True)
 
 
-def _read_zip_member_bounded(
-    z,
-    member_name: str,
-    max_bytes: int,
-    chunk_size: int = 65536,
-) -> bytes:
-    """Read a ZIP member via bounded chunked streaming so spoofed file_size headers cannot bypass caps."""
-    if max_bytes < 0:
-        raise ValueError(
-            f"Uncompressed ZIP budget exhausted before reading '{member_name}'"
-        )
-    info = z.getinfo(member_name)
-    if info.file_size > max_bytes:
-        raise ValueError(
-            f"Uncompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
-        )
-
-    chunks = []
-    total = 0
-    with z.open(member_name, "r") as src:
-        while True:
-            chunk = src.read(chunk_size)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError(
-                    f"Decompressed ZIP entry '{member_name}' exceeds {max_bytes} byte cap"
-                )
-            chunks.append(chunk)
-    return b"".join(chunks)
-
-
-def _image_mime_type(ext: str) -> str:
-    clean = (ext or "").lower().lstrip(".")
-    mapping = {
-        "png": "image/png",
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "webp": "image/webp",
-        "gif": "image/gif",
-        "bmp": "image/bmp",
-    }
-    return mapping.get(clean, "application/octet-stream")
-
-
 def _extract_image_dimensions(raw_bytes: bytes, ext: str) -> tuple[int, int] | None:
     """Best-effort pure-Python header parser for PNG/JPEG/GIF/BMP/WebP dimensions."""
     import struct

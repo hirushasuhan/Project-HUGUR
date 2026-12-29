@@ -668,19 +668,6 @@ def _decode_pdf_utf16be_bytes(raw_b: bytes) -> str:
     return raw_b.decode("latin-1", errors="replace")
 
 
-def _decode_pdf_str(raw_s: bytes) -> str:
-    """Decode a PDF literal string into readable text without emitting raw octal or NUL garbage."""
-    decoded = _decode_pdf_literal_bytes(raw_s)
-    if not decoded:
-        return ""
-    if decoded.startswith(b"\xfe\xff"):
-        return decoded[2:].decode("utf-16-be", errors="replace")
-    if _looks_like_binary_cid_bytes(decoded):
-        return ""
-    text = decoded.decode("utf-8", errors="replace")
-    return text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
-
-
 def _looks_like_binary_cid_bytes(data: bytes) -> bool:
     """Return True when raw bytes look like unmapped 2-byte CID glyph indices rather than ASCII/UTF-8 text."""
     if not data:
