@@ -31350,20 +31350,7 @@ function renderMcpVerifiedRegistry() {
     if (btnAdd && !isAdded) {
       btnAdd.addEventListener("click", async () => {
         if (item.requires_secret_ref) {
-          // Pre-fill form so user can enter a vaulted secret cleanly
-          if (mcpNameInput) mcpNameInput.value = item.name || "";
-          if (mcpTransportSelect) mcpTransportSelect.value = item.transport || "stdio";
-          if (mcpCmdInput) mcpCmdInput.value = item.command || "";
-          if (mcpDescInput) mcpDescInput.value = item.description || "";
-          const tsEl = document.getElementById("mcp-toolsets-input");
-          const roEl = document.getElementById("mcp-readonly-check");
-          const ldEl = document.getElementById("mcp-lockdown-check");
-          const secEl = document.getElementById("mcp-secret-input");
-          if (tsEl) tsEl.value = Array.isArray(item.toolsets) ? item.toolsets.join(",") : "";
-          if (roEl) roEl.checked = !!item.supports_read_only;
-          if (ldEl) ldEl.checked = item.supports_lockdown !== false;
-          secEl?.focus();
-          showToast(`Loaded "${item.title}". Enter ${item.secret_env_var || "API token"} above (saved in Local Secret Vault) and click Save & Connect.`, "info");
+          openMcpRegistrySecretModal(item, btnAdd);
           return;
         }
         const ok = await showPaiConfirm({
@@ -31462,17 +31449,28 @@ let _mcpLastValidJsonSnapshot = "";
 let _mcpSelectedServerName = "";
 let _mcpExpandedToolKeys = new Set();
 let _mcpDetectedSecrets = [];
+let _mcpVaultRefsSet = new Set();
 let _mcpVaultStorageMeta = {
   storage_mode: "local_file_permissions",
   storage_summary: "Stored locally with owner-only file permissions. Never written into mcp.json.",
 };
 let _mcpSecretModalState = {
+  mode: "vault",
+  registryItem: null,
+  hasExistingRef: false,
   selectionStart: 0,
   selectionEnd: 0,
   placement: "cursor",
   canInsert: true,
   previousFocus: null,
 };
+let _openMcpRegistrySecretModalHandler = null;
+
+function openMcpRegistrySecretModal(item, triggerBtn = null) {
+  if (typeof _openMcpRegistrySecretModalHandler === "function") {
+    _openMcpRegistrySecretModalHandler(item, triggerBtn);
+  }
+}
 
 function getMcpVaultStoragePhrase() {
   if (_mcpVaultStorageMeta.storage_mode === "windows_dpapi") {
@@ -31647,34 +31645,77 @@ function insertMcpVaultPlaceholder(jsonText, selectionStart, selectionEnd, place
 
 function closeMcpSecretModal() {
   const modal = document.getElementById("mcp-secret-modal");
+  const titleEl = document.getElementById("mcp-secret-modal-title");
+  const tierEl = document.getElementById("mcp-secret-modal-tier");
+  const summaryEl = document.getElementById("mcp-secret-server-summary");
+  const cmdEl = document.getElementById("mcp-secret-server-cmd");
+  const pillsEl = document.getElementById("mcp-secret-guardrail-pills");
+  const reuseRow = document.getElementById("mcp-secret-reuse-row");
+  const reuseCheck = document.getElementById("mcp-secret-reuse-existing");
+  const valLabel = document.getElementById("mcp-secret-value-label");
+  const placementField = document.getElementById("mcp-secret-placement-field");
   const refInput = document.getElementById("mcp-secret-ref-input");
   const valInput = document.getElementById("mcp-secret-value-input");
   const toggleBtn = document.getElementById("btn-toggle-mcp-secret-visibility");
   const errEl = document.getElementById("mcp-secret-modal-error");
   const saveBtn = document.getElementById("btn-save-mcp-secret-modal");
 
+  if (titleEl) {
+    titleEl.textContent = "Add Secret to Local Vault";
+  }
+  if (tierEl) {
+    tierEl.textContent = "";
+    tierEl.className = "mcp-tier-badge hidden";
+  }
+  if (summaryEl) {
+    summaryEl.classList.add("hidden");
+  }
+  if (cmdEl) {
+    cmdEl.textContent = "";
+  }
+  if (pillsEl) {
+    pillsEl.replaceChildren();
+  }
+  if (reuseRow) {
+    reuseRow.classList.add("hidden");
+  }
+  if (reuseCheck) {
+    reuseCheck.checked = false;
+  }
+  if (valLabel) {
+    valLabel.textContent = "Secret Value";
+    valLabel.classList.remove("mcp-secret-label-mono");
+  }
+  if (placementField) {
+    placementField.classList.remove("hidden");
+  }
   if (valInput) {
     valInput.value = "";
     valInput.type = "password";
   }
   if (refInput) {
     refInput.value = "";
+    refInput.readOnly = false;
   }
   if (toggleBtn) {
     toggleBtn.setAttribute("aria-pressed", "false");
     toggleBtn.setAttribute("aria-label", "Show secret value");
   }
   if (errEl) {
-    errEl.textContent = "";
+    errEl.replaceChildren();
     errEl.classList.add("hidden");
   }
   if (saveBtn) {
     saveBtn.disabled = false;
+    saveBtn.textContent = "Save & Insert";
   }
   if (modal) {
     modal.classList.add("hidden");
   }
   const prev = _mcpSecretModalState.previousFocus;
+  _mcpSecretModalState.mode = "vault";
+  _mcpSecretModalState.registryItem = null;
+  _mcpSecretModalState.hasExistingRef = false;
   _mcpSecretModalState.previousFocus = null;
   if (prev && prev.isConnected && typeof prev.focus === "function") {
     try { prev.focus(); } catch (_) {}
@@ -32277,6 +32318,9 @@ async function loadMcpServers(preserveEditorText = false) {
   if (cfgRes.ok && cfgRes.data && cfgRes.data.success) {
     const cfgData = cfgRes.data;
     updateMcpVaultStorageCopy(cfgData);
+    if (Array.isArray(cfgData.vault_refs)) {
+      _mcpVaultRefsSet = new Set(cfgData.vault_refs.map((r) => String(r || "").trim()).filter(Boolean));
+    }
     const srvList = cfgData.servers || [];
     _mcpStudioServers = srvList;
     srvList.forEach((s) => {
@@ -32469,6 +32513,16 @@ function setupMcpForm() {
 
   const mcpSecretModal = document.getElementById("mcp-secret-modal");
   const mcpSecretForm = document.getElementById("mcp-secret-modal-form");
+  const mcpSecretModalTitle = document.getElementById("mcp-secret-modal-title");
+  const mcpSecretModalTier = document.getElementById("mcp-secret-modal-tier");
+  const mcpSecretServerSummary = document.getElementById("mcp-secret-server-summary");
+  const mcpSecretServerCmd = document.getElementById("mcp-secret-server-cmd");
+  const mcpSecretGuardrailPills = document.getElementById("mcp-secret-guardrail-pills");
+  const mcpSecretReuseRow = document.getElementById("mcp-secret-reuse-row");
+  const mcpSecretReuseCheck = document.getElementById("mcp-secret-reuse-existing");
+  const mcpSecretReuseLabel = document.getElementById("mcp-secret-reuse-label");
+  const mcpSecretValueLabel = document.getElementById("mcp-secret-value-label");
+  const mcpSecretPlacementField = document.getElementById("mcp-secret-placement-field");
   const mcpSecretRefInput = document.getElementById("mcp-secret-ref-input");
   const mcpSecretValueInput = document.getElementById("mcp-secret-value-input");
   const mcpSecretPlaceholderCode = document.getElementById("mcp-secret-placeholder-code");
@@ -32501,7 +32555,7 @@ function setupMcpForm() {
       btnMcpPlaceCopy.classList.toggle("active", resolved === "copy");
       btnMcpPlaceCopy.setAttribute("aria-checked", resolved === "copy" ? "true" : "false");
     }
-    if (btnSaveMcpSecretModal) {
+    if (btnSaveMcpSecretModal && _mcpSecretModalState.mode !== "registry") {
       btnSaveMcpSecretModal.textContent = resolved === "cursor" ? "Save & Insert" : "Save & Copy";
     }
     if (mcpSecretPlacementRadioController) {
@@ -32509,13 +32563,36 @@ function setupMcpForm() {
     }
   };
 
-  const showMcpSecretError = (msg) => {
+  const showMcpSecretError = (msg, { allowRetry = false } = {}) => {
     if (!mcpSecretModalError) return;
+    mcpSecretModalError.replaceChildren();
     if (msg) {
-      mcpSecretModalError.textContent = msg;
+      if (allowRetry) {
+        const row = document.createElement("div");
+        row.className = "mcp-secret-error-row";
+        const msgSpan = document.createElement("span");
+        msgSpan.className = "mcp-secret-error-msg";
+        msgSpan.textContent = msg;
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "btn btn-secondary btn-xs mcp-secret-error-retry";
+        retryBtn.id = "btn-retry-mcp-secret-modal";
+        retryBtn.textContent = "Retry";
+        retryBtn.addEventListener("click", () => {
+          if (mcpSecretForm && typeof mcpSecretForm.requestSubmit === "function") {
+            mcpSecretForm.requestSubmit();
+          } else if (mcpSecretForm) {
+            mcpSecretForm.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+          }
+        });
+        row.appendChild(msgSpan);
+        row.appendChild(retryBtn);
+        mcpSecretModalError.appendChild(row);
+      } else {
+        mcpSecretModalError.textContent = msg;
+      }
       mcpSecretModalError.classList.remove("hidden");
     } else {
-      mcpSecretModalError.textContent = "";
       mcpSecretModalError.classList.add("hidden");
     }
   };
@@ -32527,6 +32604,9 @@ function setupMcpForm() {
     const analysis = analyzeMcpJsonInsertionPoint(mcpJsonEditor.value || "", selStart, selEnd);
 
     _mcpSecretModalState = {
+      mode: "vault",
+      registryItem: null,
+      hasExistingRef: false,
       selectionStart: selStart,
       selectionEnd: selEnd,
       placement: analysis.canInsert ? "cursor" : "copy",
@@ -32534,7 +32614,25 @@ function setupMcpForm() {
       previousFocus: document.activeElement,
     };
 
-    if (mcpSecretRefInput) mcpSecretRefInput.value = "";
+    if (mcpSecretModalTitle) mcpSecretModalTitle.textContent = "Add Secret to Local Vault";
+    if (mcpSecretModalTier) {
+      mcpSecretModalTier.textContent = "";
+      mcpSecretModalTier.className = "mcp-tier-badge hidden";
+    }
+    if (mcpSecretServerSummary) mcpSecretServerSummary.classList.add("hidden");
+    if (mcpSecretServerCmd) mcpSecretServerCmd.textContent = "";
+    if (mcpSecretGuardrailPills) mcpSecretGuardrailPills.replaceChildren();
+    if (mcpSecretReuseRow) mcpSecretReuseRow.classList.add("hidden");
+    if (mcpSecretReuseCheck) mcpSecretReuseCheck.checked = false;
+    if (mcpSecretValueLabel) {
+      mcpSecretValueLabel.textContent = "Secret Value";
+      mcpSecretValueLabel.classList.remove("mcp-secret-label-mono");
+    }
+    if (mcpSecretPlacementField) mcpSecretPlacementField.classList.remove("hidden");
+    if (mcpSecretRefInput) {
+      mcpSecretRefInput.value = "";
+      mcpSecretRefInput.readOnly = false;
+    }
     if (mcpSecretValueInput) {
       mcpSecretValueInput.value = "";
       mcpSecretValueInput.type = "password";
@@ -32569,6 +32667,99 @@ function setupMcpForm() {
     }, 10);
   };
 
+  _openMcpRegistrySecretModalHandler = (item, triggerBtn = null) => {
+    if (!mcpSecretModal || !item) return;
+    const cleanRef = sanitizeMcpVaultRef(item.requires_secret_ref || "");
+    const hasExisting = Boolean(cleanRef && _mcpVaultRefsSet.has(cleanRef));
+    const tierText = String(item.trust_tier || "Verified").trim() || "Verified";
+    const tierClass = tierText.toLowerCase().replace(/[^a-z0-9_-]/g, "") || "verified";
+    const envVar = String(item.secret_env_var || "").trim();
+
+    _mcpSecretModalState = {
+      mode: "registry",
+      registryItem: item,
+      hasExistingRef: hasExisting,
+      selectionStart: 0,
+      selectionEnd: 0,
+      placement: "copy",
+      canInsert: false,
+      previousFocus: triggerBtn || document.activeElement,
+    };
+
+    if (mcpSecretModalTitle) {
+      mcpSecretModalTitle.textContent = `Connect ${item.title || item.name || "MCP Server"}`;
+    }
+    if (mcpSecretModalTier) {
+      mcpSecretModalTier.textContent = tierText;
+      mcpSecretModalTier.className = `mcp-tier-badge ${tierClass}`;
+    }
+    if (mcpSecretServerCmd) {
+      mcpSecretServerCmd.textContent = String(item.command || item.remote_url || "");
+    }
+    if (mcpSecretGuardrailPills) {
+      mcpSecretGuardrailPills.replaceChildren();
+      if (item.supports_read_only) {
+        const roPill = document.createElement("span");
+        roPill.className = "mcp-secret-guardrail-pill";
+        roPill.textContent = "Read-Only";
+        mcpSecretGuardrailPills.appendChild(roPill);
+      }
+      if (item.supports_lockdown !== false) {
+        const ldPill = document.createElement("span");
+        ldPill.className = "mcp-secret-guardrail-pill";
+        ldPill.textContent = "Lockdown Guard";
+        mcpSecretGuardrailPills.appendChild(ldPill);
+      }
+    }
+    if (mcpSecretServerSummary) {
+      mcpSecretServerSummary.classList.remove("hidden");
+    }
+    if (mcpSecretRefInput) {
+      mcpSecretRefInput.value = cleanRef;
+      mcpSecretRefInput.readOnly = true;
+    }
+    if (mcpSecretReuseRow && mcpSecretReuseCheck && mcpSecretReuseLabel) {
+      if (hasExisting) {
+        mcpSecretReuseCheck.checked = true;
+        mcpSecretReuseLabel.textContent = `Reuse existing vaulted secret (${cleanRef}) — leave token empty to keep current value`;
+        mcpSecretReuseRow.classList.remove("hidden");
+      } else {
+        mcpSecretReuseCheck.checked = false;
+        mcpSecretReuseRow.classList.add("hidden");
+      }
+    }
+    if (mcpSecretValueLabel) {
+      mcpSecretValueLabel.textContent = envVar || "Secret Value";
+      mcpSecretValueLabel.classList.toggle("mcp-secret-label-mono", Boolean(envVar));
+    }
+    if (mcpSecretValueInput) {
+      mcpSecretValueInput.value = "";
+      mcpSecretValueInput.type = "password";
+    }
+    if (btnToggleMcpSecretVis) {
+      btnToggleMcpSecretVis.setAttribute("aria-pressed", "false");
+      btnToggleMcpSecretVis.setAttribute("aria-label", "Show secret value");
+    }
+    if (mcpSecretPlacementField) {
+      mcpSecretPlacementField.classList.add("hidden");
+    }
+    if (btnSaveMcpSecretModal) {
+      btnSaveMcpSecretModal.disabled = false;
+      btnSaveMcpSecretModal.textContent = "Vault & Add Server";
+    }
+
+    showMcpSecretError("");
+    updateMcpSecretPlaceholderPreview();
+    updateMcpVaultStorageCopy();
+
+    mcpSecretModal.classList.remove("hidden");
+    setTimeout(() => {
+      if (mcpSecretValueInput && !mcpSecretModal.classList.contains("hidden")) {
+        mcpSecretValueInput.focus();
+      }
+    }, 10);
+  };
+
   if (mcpSecretRefInput) {
     mcpSecretRefInput.addEventListener("input", () => {
       updateMcpSecretPlaceholderPreview();
@@ -32576,7 +32767,17 @@ function setupMcpForm() {
     });
   }
   if (mcpSecretValueInput) {
-    mcpSecretValueInput.addEventListener("input", () => showMcpSecretError(""));
+    mcpSecretValueInput.addEventListener("input", () => {
+      if (mcpSecretReuseCheck && mcpSecretReuseCheck.checked && mcpSecretValueInput.value.trim()) {
+        mcpSecretReuseCheck.checked = false;
+      }
+      showMcpSecretError("");
+    });
+  }
+  if (mcpSecretReuseCheck) {
+    mcpSecretReuseCheck.addEventListener("change", () => {
+      showMcpSecretError("");
+    });
   }
   if (btnToggleMcpSecretVis && mcpSecretValueInput) {
     btnToggleMcpSecretVis.addEventListener("click", () => {
@@ -32619,6 +32820,7 @@ function setupMcpForm() {
   if (mcpSecretForm) {
     mcpSecretForm.addEventListener("submit", async (ev) => {
       ev.preventDefault();
+      const isRegistryMode = _mcpSecretModalState.mode === "registry" && _mcpSecretModalState.registryItem;
       const cleanRef = sanitizeMcpVaultRef(mcpSecretRefInput?.value || "");
       const secretVal = (mcpSecretValueInput?.value || "").trim();
       if (!cleanRef) {
@@ -32626,6 +32828,76 @@ function setupMcpForm() {
         mcpSecretRefInput?.focus();
         return;
       }
+
+      if (isRegistryMode) {
+        const item = _mcpSecretModalState.registryItem;
+        const reuseExisting = Boolean(
+          _mcpSecretModalState.hasExistingRef && mcpSecretReuseCheck && mcpSecretReuseCheck.checked
+        );
+        const envLabel = String(item.secret_env_var || "API token").trim();
+        if (!secretVal && !reuseExisting) {
+          showMcpSecretError(`Paste your ${envLabel} value to store in Local Secret Vault.`);
+          mcpSecretValueInput?.focus();
+          return;
+        }
+        if (btnSaveMcpSecretModal) {
+          btnSaveMcpSecretModal.disabled = true;
+          btnSaveMcpSecretModal.textContent = "Vaulting...";
+        }
+        showMcpSecretError("");
+        try {
+          const res = await fetch(`${API_BASE}/api/mcp/save`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: item.name,
+              transport: item.transport || "stdio",
+              command: item.command || item.remote_url || "",
+              description: item.description || "",
+              credential_ref: cleanRef,
+              secret_value: secretVal || "",
+              secret_env_var: item.secret_env_var || "",
+              toolsets: Array.isArray(item.toolsets) ? item.toolsets : [],
+              read_only: !!item.supports_read_only,
+              lockdown_mode: item.supports_lockdown !== false,
+              confirm: true,
+            }),
+          });
+          const d = await res.json().catch(() => ({}));
+          if (!res.ok || !d.success) {
+            const errMsg = d.error || `Failed to save MCP server (HTTP ${res.status}).`;
+            showMcpSecretError(errMsg, { allowRetry: true });
+            if (btnSaveMcpSecretModal) {
+              btnSaveMcpSecretModal.disabled = false;
+              btnSaveMcpSecretModal.textContent = "Vault & Add Server";
+            }
+            return;
+          }
+          _mcpVaultRefsSet.add(cleanRef);
+          if (item.name) {
+            mcpInstalledNamesSet.add(String(item.name).toLowerCase());
+          }
+          closeMcpSecretModal();
+          showToast(
+            reuseExisting && !secretVal
+              ? `Added "${item.title || item.name}" using existing Local Secret Vault reference \${VAULT:${cleanRef}}.`
+              : `Vaulted secret and added "${item.title || item.name}"! Click Connect whenever ready.`,
+            "success",
+            "Local Secret Vault"
+          );
+          renderMcpVerifiedRegistry();
+          await loadMcpServers(false);
+        } catch (err) {
+          const errMsg = (err && err.message) ? err.message : "Local bridge is unreachable.";
+          showMcpSecretError(`Could not reach HUGUR bridge: ${errMsg}`, { allowRetry: true });
+          if (btnSaveMcpSecretModal) {
+            btnSaveMcpSecretModal.disabled = false;
+            btnSaveMcpSecretModal.textContent = "Vault & Add Server";
+          }
+        }
+        return;
+      }
+
       if (!secretVal) {
         showMcpSecretError("Paste a secret value to store in Local Secret Vault.");
         mcpSecretValueInput?.focus();
@@ -32639,12 +32911,13 @@ function setupMcpForm() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ref: cleanRef, value: secretVal }),
         });
-        const d = await res.json();
-        if (!d.success) {
-          showMcpSecretError(d.error || "Failed to store secret in Local Secret Vault.");
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok || !d.success) {
+          showMcpSecretError(d.error || "Failed to store secret in Local Secret Vault.", { allowRetry: true });
           if (btnSaveMcpSecretModal) btnSaveMcpSecretModal.disabled = false;
           return;
         }
+        _mcpVaultRefsSet.add(d.ref || cleanRef);
         updateMcpVaultStorageCopy(d);
         const placeholder = d.placeholder || `\${VAULT:${d.ref || cleanRef}}`;
         const shouldInsert = _mcpSecretModalState.placement === "cursor" && _mcpSecretModalState.canInsert;
@@ -32690,7 +32963,7 @@ function setupMcpForm() {
           "Local Secret Vault"
         );
       } catch (err) {
-        showMcpSecretError(`Vault error: ${err.message}`);
+        showMcpSecretError(`Vault error: ${err.message}`, { allowRetry: true });
         if (btnSaveMcpSecretModal) btnSaveMcpSecretModal.disabled = false;
       }
     });

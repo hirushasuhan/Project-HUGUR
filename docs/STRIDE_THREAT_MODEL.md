@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Guided secret-setup modal for Verified MCP Registry installs: secret exposure, unconfirmed registration & DOM injection (`desktop/ui/index.html`, `desktop/ui/app.js`, `desktop/ui/styles/components.css`, B1 / B5 / B6)
+- **Spoofing:** Displays the registry entry's server title, trust tier badge, command, and guardrail pills (`Read-Only`, `Lockdown Guard`) inside `#mcp-secret-modal` before submission so users confirm the exact server identity and capability posture prior to vaulting credentials.
+- **Tampering:** Renders all registry metadata, vault reference names, guardrail pills, and bridge error messages strictly via `textContent` (`openMcpRegistrySecretModal`, `showMcpSecretError`), locks the registry vault reference input as `readOnly`, and requires explicit user confirmation (`confirm: true`) on `POST /api/mcp/save`.
+- **Repudiation:** Keeps the modal open on validation, network, or bridge errors (`400`/`403`/`500`), re-enables the submit button, and renders an actionable `role="alert"` error message with an inline `Retry` control instead of failing silently with an unhandled `ReferenceError`.
+- **Information disclosure:** Masks token inputs by default (`type="password"`) with an explicit show/hide toggle, clears input values and resets masking on `closeMcpSecretModal()`, never logs secret values to browser console output, and persists only `${VAULT:<ref>}` placeholders in `mcp.json` while scoping stored secrets in Local Secret Vault via `/api/mcp/save`.
+- **Denial of service:** Removes undeclared legacy form references (`mcpNameInput`, `mcpTransportSelect`, `mcpCmdInput`, `mcpDescInput`) that previously threw an unhandled `ReferenceError` blocking all secret-backed registry installs (`github-mcp`, `firecrawl-web`, `tavily-search`), and disables the submit button while a bridge request is in flight.
+- **Elevation of privilege:** Preserves the capability firewall confirmation gate (`confirm: true`) and server-scoped vault binding in `POST /api/mcp/save` (`validate_server_vault_scopes`), preventing silent server registration or cross-server vault reference hijacking when reusing existing vault references.
+Residual: authenticated local callers holding `X-PAI-Token` can still invoke `POST /api/mcp/save` directly on loopback `B1`, and pasted tokens reside in the modal's DOM input value in renderer memory until submitted or cancelled (`B1`/`B5`). Verified by `tests/test_mcp_registry_secret_modal.py`, `tests/test_mcp_studio_guardrails.py`, and `tests/test_desktop_modal_a11y.py`.
 
 ## 4. Feature-Change Sync Protocol
 
