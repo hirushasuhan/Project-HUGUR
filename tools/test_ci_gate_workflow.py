@@ -475,6 +475,7 @@ class TestCiGateWorkflow(unittest.TestCase):
     def test_windows_ci_runs_ci_gate_and_drift_unit_tests(self) -> None:
         self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
         self.assertIn("tools/test_check_ruleset_drift.py", self.workflow_text)
+        self.assertIn("tools/test_ci_gate_runner_timeout.py", self.workflow_text)
 
     def test_pull_request_trigger_includes_label_events(self) -> None:
         m = re.search(
