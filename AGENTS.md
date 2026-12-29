@@ -72,6 +72,7 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
 python tools/check_subprocess_win32.py               # AST guard enforcing research/subprocess_win32.no_window_kwargs (matches CI python-lint)
+python -m unittest tools/test_ruff_typing_gate.py tools/test_check_subprocess_win32.py -v  # Companion unit tests for Ruff typing gate & Win32 subprocess lint guard (matches CI python-lint)
 pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-codeowners-parity, check-trust-root, ui-stylelint, check-unsafe-isolation, validate-tauri-config, and core/ + desktop/src-tauri/ Rust hooks
 ```
 
@@ -143,12 +144,9 @@ python tools/publish_release.py --version <ver> --dry-run  # Local pre-release g
 python tools/check_pins.py                           # Core/research tree & binary pin audit
 python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
 python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
-python -m unittest tools/test_docs_supported_exts.py -v
-python -m unittest tools/test_make_catalog_input.py -v
-python -m unittest tools/test_save_unit_test_evidence.py -v
-python -m unittest tools/test_sign_catalog.py -v
-python -m unittest tools/test_check_pins.py -v
-python -m unittest tools/test_check_n_plus_1.py -v
+python tools/ci_gate_runner.py tools-suite           # Auto-discovered general tools/test_*.py suites with zero skips (matches CI python-research & linux-portability)
+python -m unittest tools/test_ruff_typing_gate.py -v # Ruff PEP 585/604 typing lint gate negative/positive controls (requires ruff; matches CI python-lint)
+python -m unittest tools/test_check_subprocess_win32.py -v  # Win32 subprocess lint guard unit tests (matches CI python-lint)
 python -m unittest tests/e2e_security/test_harness_smoke.py -v
 python tools/verify_release_archive.py --version <version> --dist-dir dist  # Release zip & manifest verification gate
 python -m unittest discover -s tools -p "test_release_packaging.py" -v      # Release packaging & verifier negative controls

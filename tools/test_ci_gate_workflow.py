@@ -2269,6 +2269,79 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
                 self.assertIn("discover_root_js_test_files", block)
                 self.assertIn("'--test'", block)
 
+    @staticmethod
+    def _uncovered_tools_test_files(
+        tools_dir: Path,
+        *,
+        discovered_files: list[Path],
+        workflow_texts: list[str],
+    ) -> list[str]:
+        discovered_names = {p.name for p in discovered_files}
+        combined_workflows = "\n".join(workflow_texts)
+        uncovered: list[str] = []
+        for candidate in sorted(tools_dir.glob("test_*.py")):
+            if candidate.name in discovered_names:
+                continue
+            stem = candidate.stem
+            if (
+                f"tools/{candidate.name}" in combined_workflows
+                or f"tools.{stem}" in combined_workflows
+                or f"'{stem}'" in combined_workflows
+                or f'"{stem}"' in combined_workflows
+            ):
+                continue
+            uncovered.append(candidate.name)
+        return uncovered
+
+    def test_all_tools_python_test_suites_are_wired_in_ci_workflows(self) -> None:
+        tools_dir = REPO_ROOT / "tools"
+        if str(tools_dir) not in sys.path:
+            sys.path.insert(0, str(tools_dir))
+        import ci_gate_runner
+
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        for job_id in ("python-research", "linux-portability"):
+            with self.subTest(job_id=job_id):
+                block = extract_job_block(wf_text, job_id)
+                self.assertIn("python tools/ci_gate_runner.py tools-suite", block)
+                self.assertIn("tests.e2e_security.test_harness_smoke", block)
+
+        py_lint_block = extract_job_block(wf_text, "python-lint")
+        self.assertIn("tools.test_ruff_typing_gate", py_lint_block)
+        self.assertIn("tools.test_check_subprocess_win32", py_lint_block)
+        self.assertIn("len(result.skipped) > 0", py_lint_block)
+
+        discovered_files = ci_gate_runner.discover_tools_test_files(repo_root=REPO_ROOT)
+        self.assertGreater(len(discovered_files), 0)
+        workflow_texts = [
+            p.read_text(encoding="utf-8") for p in sorted(WORKFLOWS_DIR.glob("*.yml"))
+        ]
+        uncovered = self._uncovered_tools_test_files(
+            tools_dir,
+            discovered_files=discovered_files,
+            workflow_texts=workflow_texts,
+        )
+        self.assertEqual(
+            uncovered,
+            [],
+            f"tools/test_*.py suite(s) neither discovered by tools-suite nor referenced in .github/workflows/*.yml: {uncovered}",
+        )
+
+        # Negative control: an unwired tools/test_*.py file must fail parity check.
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_tools = Path(tmp) / "tools"
+            tmp_tools.mkdir(parents=True)
+            orphan = tmp_tools / "test_unwired_orphan_guard.py"
+            orphan.write_text("import unittest\n", encoding="utf-8")
+            self.assertEqual(
+                self._uncovered_tools_test_files(
+                    tmp_tools,
+                    discovered_files=[],
+                    workflow_texts=workflow_texts,
+                ),
+                ["test_unwired_orphan_guard.py"],
+            )
+
     def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
         self.assertTrue(
             DRIFT_WORKFLOW_PATH.is_file(),

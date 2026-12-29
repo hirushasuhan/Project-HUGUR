@@ -747,6 +747,11 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             for test_file in root_unit_files:
                 mod = ci_gate_runner._load_root_unit_test_module(test_file)
                 root_unit_count += loader.loadTestsFromModule(mod).countTestCases()
+            tools_files = ci_gate_runner.discover_tools_test_files()
+            tools_count = 0
+            for test_file in tools_files:
+                mod = ci_gate_runner._load_tools_test_module(test_file)
+                tools_count += loader.loadTestsFromModule(mod).countTestCases()
         finally:
             os.chdir(orig_cwd)
             for mod_name in list(sys.modules):
@@ -773,6 +778,10 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             "root-unit-suite": {
                 "win32": root_unit_count,
                 "linux": root_unit_count,
+            },
+            "tools-suite": {
+                "win32": tools_count,
+                "linux": tools_count,
             },
         }
 
@@ -1045,6 +1054,123 @@ class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
         ):
             rc_empty = ci_gate_runner.main(
                 ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_empty, 0)
+
+
+class TestToolsSuiteDiscoveryAndGate(unittest.TestCase):
+    def test_discover_tools_test_files_finds_general_suites_and_excludes_specialized(
+        self,
+    ):
+        tools_files = ci_gate_runner.discover_tools_test_files()
+        tools_names = {p.name for p in tools_files}
+
+        expected_general = {
+            "test_ci_gate_runner_timeout.py",
+            "test_release_gates.py",
+            "test_release_packaging.py",
+            "test_stitch_sync.py",
+            "test_check_subprocess_win32.py",
+            "test_ci_gate_workflow.py",
+            "test_docs_supported_exts.py",
+            "test_check_pins.py",
+            "test_check_n_plus_1.py",
+        }
+        self.assertTrue(
+            expected_general.issubset(tools_names),
+            f"Missing expected tools suites: {expected_general - tools_names}",
+        )
+
+        # Job-specialized suites must be excluded from tools-suite discovery.
+        for excluded in ci_gate_runner.TOOLS_SUITE_EXCLUDED_FILES:
+            self.assertNotIn(
+                excluded,
+                tools_names,
+                f"Specialized suite {excluded} must not be discovered by tools-suite",
+            )
+
+    def test_tools_suite_enforces_zero_skips_and_floor(self):
+        tools_floor = ci_gate_runner.DEFAULT_MIN_TESTS["tools-suite"]["linux"]
+        sub_floor = tools_floor - 1
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_tools_test_module",
+                return_value=types.ModuleType("dummy_tools_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(tests_run=tools_floor),
+            ),
+        ):
+            rc = ci_gate_runner.main(
+                ["tools-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertEqual(rc, 0)
+
+        # Sub-floor (< tools_floor) fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_tools_test_module",
+                return_value=types.ModuleType("dummy_tools_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(tests_run=sub_floor),
+            ),
+        ):
+            rc_floor = ci_gate_runner.main(
+                ["tools-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_floor, 0)
+
+        # Any skip fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_tools_test_module",
+                return_value=types.ModuleType("dummy_tools_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner,
+                "run",
+                return_value=_make_result(
+                    tests_run=tools_floor,
+                    skipped=[("test_tools_suite", "skipped unexpectedly")],
+                ),
+            ),
+        ):
+            rc_skip = ci_gate_runner.main(
+                ["tools-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_skip, 0)
+
+        # Zero discovered files fails closed.
+        with mock.patch.object(
+            ci_gate_runner,
+            "discover_tools_test_files",
+            return_value=[],
+        ):
+            rc_empty = ci_gate_runner.main(
+                ["tools-suite", "--platform", "linux", "--verbosity", "0"]
             )
         self.assertNotEqual(rc_empty, 0)
 

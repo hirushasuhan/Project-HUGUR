@@ -82,6 +82,26 @@ jobs:
         run: |
           python tools/check_subprocess_win32.py
 
+      - name: Run Ruff Typing Gate & Win32 Subprocess Lint Unit Tests (Zero Skips)
+        run: |
+          python -c "
+          import sys, unittest
+          modules = [
+              'tools.test_ruff_typing_gate',
+              'tools.test_check_subprocess_win32',
+          ]
+          loader = unittest.TestLoader()
+          suite = unittest.TestSuite(loader.loadTestsFromName(m) for m in modules)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
+              for test, tb in result.failures + result.errors:
+                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
+                  print(f'::error title=python_lint_tests {test}::{msg}')
+              for test, reason in result.skipped:
+                  print(f'::error title=python_lint_tests skipped {test}::{reason}')
+              sys.exit(f'FATAL: python-lint unit tests failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+          "
+
   release-preflight:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -532,29 +552,24 @@ jobs:
         run: |
           python tools/test_shadow_ba_gate.py
 
-      - name: Run Omitted Tooling, Pin & E2E Security Suites (Zero Skips)
+      - name: Run Tools Test Suite (Auto-Discovered, Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py tools-suite
+
+      - name: Run E2E Security Harness Smoke Suite (Zero Skips)
         run: |
           python -c "
           import sys, unittest
-          modules = [
-              'tools.test_docs_supported_exts',
-              'tools.test_make_catalog_input',
-              'tools.test_save_unit_test_evidence',
-              'tools.test_sign_catalog',
-              'tools.test_check_pins',
-              'tools.test_check_n_plus_1',
-              'tests.e2e_security.test_harness_smoke',
-          ]
           loader = unittest.TestLoader()
-          suite = unittest.TestSuite(loader.loadTestsFromName(m) for m in modules)
+          suite = loader.loadTestsFromName('tests.e2e_security.test_harness_smoke')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
               for test, tb in result.failures + result.errors:
                   msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=tooling_security_suites {test}::{msg}')
+                  print(f'::error title=e2e_security_smoke {test}::{msg}')
               for test, reason in result.skipped:
-                  print(f'::error title=tooling_security_suites skipped {test}::{reason}')
-              sys.exit(f'FATAL: tooling & security suites failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+                  print(f'::error title=e2e_security_smoke skipped {test}::{reason}')
+              sys.exit(f'FATAL: e2e security smoke suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
       - name: Verify Telemetry
@@ -812,29 +827,24 @@ jobs:
           python tools/test_rust_verifier_e2e.py -v
           python tools/test_build_payload.py -v
 
-      - name: Run Omitted Tooling, Pin & E2E Security Suites on Linux (Zero Skips)
+      - name: Run Tools Test Suite on Linux (Auto-Discovered, Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py tools-suite
+
+      - name: Run E2E Security Harness Smoke Suite on Linux (Zero Skips)
         run: |
           python -c "
           import sys, unittest
-          modules = [
-              'tools.test_docs_supported_exts',
-              'tools.test_make_catalog_input',
-              'tools.test_save_unit_test_evidence',
-              'tools.test_sign_catalog',
-              'tools.test_check_pins',
-              'tools.test_check_n_plus_1',
-              'tests.e2e_security.test_harness_smoke',
-          ]
           loader = unittest.TestLoader()
-          suite = unittest.TestSuite(loader.loadTestsFromName(m) for m in modules)
+          suite = loader.loadTestsFromName('tests.e2e_security.test_harness_smoke')
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
               for test, tb in result.failures + result.errors:
                   msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=tooling_security_suites {test}::{msg}')
+                  print(f'::error title=e2e_security_smoke {test}::{msg}')
               for test, reason in result.skipped:
-                  print(f'::error title=tooling_security_suites skipped {test}::{reason}')
-              sys.exit(f'FATAL: tooling & security suites failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
+                  print(f'::error title=e2e_security_smoke skipped {test}::{reason}')
+              sys.exit(f'FATAL: e2e security smoke suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
 
   packaging-ci:

@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across six gate modes:
+structured pass (0) and fail (1) exit codes across seven gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -22,6 +22,10 @@ structured pass (0) and fail (1) exit codes across six gate modes:
 - root-unit-suite: Discovers all non-Playwright Python unit test modules under
   root `tests/` (excluding `tests/e2e_security/`), loads them by file path,
   enforces zero skips, and enforces a minimum test floor (`>= 120`).
+- tools-suite: Discovers all general Python unit test modules under `tools/`
+  (excluding job-specialized suites that require dedicated toolchains or build
+  artifacts), loads them by file path, enforces zero skips, and enforces a
+  minimum test floor (`>= 240`).
 """
 
 from __future__ import annotations
@@ -42,6 +46,20 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 TESTS_DIR = RESEARCH_DIR / "tests"
 ROOT_TESTS_DIR = REPO_ROOT / "tests"
+TOOLS_DIR = REPO_ROOT / "tools"
+
+# Job-specialized tools/ test suites that require dedicated toolchains or
+# pre-built binaries/artifacts and therefore run in their own CI jobs.
+TOOLS_SUITE_EXCLUDED_FILES: frozenset[str] = frozenset(
+    {
+        "test_ui_stylelint_gate.py",
+        "test_ruff_typing_gate.py",
+        "test_rust_verifier_e2e.py",
+        "test_build_payload.py",
+        "test_launcher_and_zip.py",
+        "test_installer_p5.py",
+    }
+)
 
 # Default minimum test floors per gate mode and platform.
 DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
@@ -64,6 +82,10 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
     "root-unit-suite": {
         "win32": 120,
         "linux": 120,
+    },
+    "tools-suite": {
+        "win32": 240,
+        "linux": 240,
     },
 }
 
@@ -129,6 +151,7 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "differential": 600,
     "browser-suite": 600,
     "root-unit-suite": 600,
+    "tools-suite": 600,
 }
 
 DIFFERENTIAL_MODULES: tuple[str, ...] = (
@@ -305,6 +328,19 @@ def discover_root_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     return discovered
 
 
+def discover_tools_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all general Python test modules under tools/, excluding specialized job suites."""
+    tools_dir = repo_root / "tools"
+    if not tools_dir.is_dir():
+        return []
+    discovered: list[Path] = []
+    for candidate in sorted(tools_dir.glob("test_*.py")):
+        if candidate.name in TOOLS_SUITE_EXCLUDED_FILES:
+            continue
+        discovered.append(candidate)
+    return discovered
+
+
 def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> str:
     """Compute a deterministic module name for a discovered browser test file."""
     research_tests = repo_root / "research" / "tests"
@@ -335,6 +371,19 @@ def _load_root_unit_test_module(
     test_file: Path, repo_root: Path = REPO_ROOT
 ) -> ModuleType:
     """Load a discovered root unit test file by path to avoid tests/ vs research/tests/ shadowing."""
+    rel = test_file.relative_to(repo_root)
+    mod_name = ".".join(rel.with_suffix("").parts)
+    spec = importlib.util.spec_from_file_location(mod_name, test_file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not create module spec for {test_file}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_tools_test_module(test_file: Path, repo_root: Path = REPO_ROOT) -> ModuleType:
+    """Load a discovered tools/ test file by path under the tools.* module namespace."""
     rel = test_file.relative_to(repo_root)
     mod_name = ".".join(rel.with_suffix("").parts)
     spec = importlib.util.spec_from_file_location(mod_name, test_file)
@@ -958,11 +1007,92 @@ def run_root_unit_suite(
     return 0 if passed else 1
 
 
+def run_tools_suite(
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers and runs all general Python test modules under tools/ with zero skips."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["tools-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS["tools-suite"].get(plat, 240)
+    )
+    test_files = discover_tools_test_files(repo_root=repo_root)
+    if not test_files:
+        print(
+            "FATAL: tools-suite discovered 0 Python test modules under tools/",
+            file=sys.stderr,
+        )
+        return 1
+
+    ensure_research_paths()
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(repo_root))
+        print(f"=== DISCOVERED {len(test_files)} TOOLS TEST MODULE(S) ===")
+        for tf in test_files:
+            try:
+                rel_display = tf.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_display = str(tf)
+            print(f"  - {rel_display}")
+
+        loader = unittest.TestLoader()
+        suites: list[unittest.TestSuite] = []
+        for tf in test_files:
+            mod = _load_tools_test_module(tf, repo_root=repo_root)
+            suites.append(loader.loadTestsFromModule(mod))
+
+        all_suite = unittest.TestSuite(suites)
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(all_suite)
+    except Exception as exc:
+        print(
+            f"FATAL: Failed to discover or execute tools test suite: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+
+    gate_label = f"Tools test suite ({plat})"
+    passed, msg = validate_test_result(
+        result,
+        gate_label=gate_label,
+        min_tests=max(1, floor),
+        allow_any_skips=False,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
-            "(sandbox-probe, sandbox-suite, full-suite, differential, browser-suite, root-unit-suite)."
+            "(sandbox-probe, sandbox-suite, full-suite, differential, "
+            "browser-suite, root-unit-suite, tools-suite)."
         )
     )
     parser.add_argument(
@@ -974,6 +1104,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "differential",
             "browser-suite",
             "root-unit-suite",
+            "tools-suite",
         ),
         help="CI gate mode to execute.",
     )
@@ -1008,7 +1139,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
             "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
-            "browser-suite=600, root-unit-suite=600)."
+            "browser-suite=600, root-unit-suite=600, tools-suite=600)."
         ),
     )
     return parser
@@ -1052,6 +1183,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.mode == "root-unit-suite":
         return run_root_unit_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "tools-suite":
+        return run_tools_suite(
             platform_name=args.platform,
             min_tests=args.min_tests,
             verbosity=args.verbosity,
