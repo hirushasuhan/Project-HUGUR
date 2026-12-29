@@ -16,11 +16,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping, Optional, Tuple
+from typing import Any
 
 
-def no_window_kwargs(kwargs: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def no_window_kwargs(kwargs: dict[str, Any] | None = None) -> dict[str, Any]:
     """Lazily delegate to ``research.subprocess_win32.no_window_kwargs``.
 
     Deferred import keeps cold startup of ``desktop.bridge_server`` free of
@@ -36,21 +37,21 @@ def no_window_kwargs(kwargs: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 _log = logging.getLogger("hugur.platform_ops")
 
-_LINUX_DIALOG_DIRS: Tuple[str, ...] = ("/usr/bin", "/usr/local/bin", "/bin")
+_LINUX_DIALOG_DIRS: tuple[str, ...] = ("/usr/bin", "/usr/local/bin", "/bin")
 
 
 @dataclass(frozen=True)
 class FolderDialogResult:
     """Structured result for native OS folder picker dialogs."""
 
-    path: Optional[str] = None
+    path: str | None = None
     cancelled: bool = False
     unavailable: bool = False
-    error_code: Optional[str] = None
-    message: Optional[str] = None
+    error_code: str | None = None
+    message: str | None = None
 
 
-def get_platform_os(platform_name: Optional[str] = None) -> str:
+def get_platform_os(platform_name: str | None = None) -> str:
     """Return normalized OS identifier: 'windows', 'linux', 'darwin', or 'unknown'."""
     plat = (platform_name if platform_name is not None else sys.platform).lower()
     if plat == "win32":
@@ -62,7 +63,7 @@ def get_platform_os(platform_name: Optional[str] = None) -> str:
     return "unknown"
 
 
-def get_default_storage_root(platform_name: Optional[str] = None) -> str:
+def get_default_storage_root(platform_name: str | None = None) -> str:
     """Return default system storage root ('C:\\\\' on Windows, '/' on Linux/POSIX)."""
     plat = (platform_name if platform_name is not None else sys.platform).lower()
     if plat == "win32":
@@ -70,7 +71,7 @@ def get_default_storage_root(platform_name: Optional[str] = None) -> str:
     return "/"
 
 
-def has_linux_display(env: Optional[Mapping[str, str]] = None) -> bool:
+def has_linux_display(env: Mapping[str, str] | None = None) -> bool:
     """Return True when a Linux graphical session (X11 or Wayland) is available."""
     source = env if env is not None else os.environ
     return bool(
@@ -91,7 +92,7 @@ def _get_linux_portal():
         return linux_portal
 
 
-def _resolve_linux_dialog_binary(name: str) -> Optional[str]:
+def _resolve_linux_dialog_binary(name: str) -> str | None:
     """Resolve a Linux desktop dialog helper via desktop.linux_portal's T53 verifier."""
     linux_portal = _get_linux_portal()
     resolved = linux_portal._resolve_trusted_linux_binary(
@@ -195,7 +196,7 @@ def _run_tkinter_folder_dialog(
 def _open_windows_folder_dialog(
     title: str,
     initial_path: str = "",
-    picker_exe_resolver: Optional[Callable[[], Optional[str]]] = None,
+    picker_exe_resolver: Callable[[], str | None] | None = None,
 ) -> FolderDialogResult:
     """Open native Windows folder picker (Win32 IFileOpenDialog -> PowerShell -> tkinter)."""
     # 1. Primary: Native Modern Windows Explorer Dialog (IFileOpenDialog with FOS_PICKFOLDERS)
@@ -325,7 +326,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
 def _open_linux_folder_dialog(
     title: str,
     initial_path: str = "",
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str] | None = None,
 ) -> FolderDialogResult:
     """Open native Linux folder picker via desktop.linux_portal (XDG Portal -> zenity -> kdialog -> tkinter)."""
     if not has_linux_display(env):
@@ -357,7 +358,7 @@ def _open_linux_folder_dialog(
 def open_native_folder_dialog(
     title: str = "Select Project Workspace Folder",
     initial_path: str = "",
-    picker_exe_resolver: Optional[Callable[[], Optional[str]]] = None,
+    picker_exe_resolver: Callable[[], str | None] | None = None,
 ) -> FolderDialogResult:
     """Open OS-native folder picker dialog and return structured result."""
     if sys.platform == "win32":
@@ -414,7 +415,7 @@ def stop_ollama_for_storage_switch(
     host: str = "127.0.0.1",
     port: int = 11434,
     port_release_timeout: float = 5.0,
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Stop Ollama cleanly before respawning with a new OLLAMA_MODELS path.
 
     Preserves ADR-014 process ownership rules on Linux: only HUGUR-managed
