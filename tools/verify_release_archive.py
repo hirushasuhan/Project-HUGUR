@@ -19,9 +19,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import sys
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -33,15 +35,26 @@ if hasattr(sys.stderr, "reconfigure"):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = Path(__file__).resolve().parent
 
-from tools.check_release_version import SEMVER_REGEX  # noqa: E402
-from tools.release_manifest import (  # noqa: E402
-    ARTIFACT_MANIFEST_REL,
-    HEX64_RE,
-    flatten_required_paths,
-    load_release_artifact_manifest,
-    parse_sha256sums,
-    sha256_file,
-)
+if __package__:
+    from .check_release_version import SEMVER_REGEX
+    from .release_manifest import (
+        ARTIFACT_MANIFEST_REL,
+        HEX64_RE,
+        flatten_required_paths,
+        load_release_artifact_manifest,
+        parse_sha256sums,
+        sha256_file,
+    )
+else:
+    from check_release_version import SEMVER_REGEX  # type: ignore[no-redef]
+    from release_manifest import (  # type: ignore[no-redef]
+        ARTIFACT_MANIFEST_REL,
+        HEX64_RE,
+        flatten_required_paths,
+        load_release_artifact_manifest,
+        parse_sha256sums,
+        sha256_file,
+    )
 
 DEFAULT_ARTIFACT_MANIFEST = REPO_ROOT / ARTIFACT_MANIFEST_REL
 VALID_RELEASE_CHANNELS = frozenset({"stable", "beta"})
@@ -65,6 +78,23 @@ def _sha256_file(filepath: Path) -> str:
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest().lower()
+
+
+def _load_ed25519_verify() -> Callable[[bytes, bytes, bytes], bool]:
+    try:
+        from research.ed25519_ref import verify
+
+        return verify
+    except ImportError:
+        ed25519_path = REPO_ROOT / "research" / "ed25519_ref.py"
+        spec = importlib.util.spec_from_file_location("hugur_ed25519_ref", ed25519_path)
+        if spec is None or spec.loader is None:
+            raise ImportError(
+                f"Unable to load research/ed25519_ref.py from {ed25519_path}"
+            ) from None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.verify
 
 
 def _load_artifact_manifest(manifest_path: Path) -> tuple[list[str], list[str]]:
@@ -196,7 +226,7 @@ def _verify_single_archive(
             errors.append(f"{label}: missing required manifest.sig")
         if signature_info is not None:
             signature = zf.read(signature_info)
-            from research.ed25519_ref import verify
+            verify = _load_ed25519_verify()
 
             if len(signature) != 64 or not any(
                 verify(public_key, inner_raw, signature)

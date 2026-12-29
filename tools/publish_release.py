@@ -34,9 +34,14 @@ if hasattr(sys.stderr, "reconfigure"):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = Path(__file__).resolve().parent
 
-from tools.check_release_version import verify_release_versions  # noqa: E402
-from tools.check_secrets import audit_repository_secrets  # noqa: E402
-from tools.check_trust_root import verify_trust_root  # noqa: E402
+if __package__:
+    from .check_release_version import verify_release_versions
+    from .check_secrets import audit_repository_secrets
+    from .check_trust_root import verify_trust_root
+else:
+    from check_release_version import verify_release_versions  # type: ignore[no-redef]
+    from check_secrets import audit_repository_secrets  # type: ignore[no-redef]
+    from check_trust_root import verify_trust_root  # type: ignore[no-redef]
 
 SEMVER_REGEX = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"
