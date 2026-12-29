@@ -448,7 +448,7 @@ function createHarness(opts = {}) {
     getChatFindElements: () => ({ list: messagesList }),
     updateChatFindUi: () => {},
     setActiveChatFindMatch: () => null,
-    chatFindState: { query: "", matches: [], activeIndex: -1, isMutating: false },
+    chatFindState: { query: "", matches: [], activeIndex: -1, isMutating: false, bodyOrder: [], matchesByBody: new Map() },
     CHAT_FIND_MAX_MATCHES: 500,
     collectChatFindTextNodes: (body) => {
       const txt = body._slotEl ? body._slotEl.textContent : body.textContent;
@@ -496,8 +496,9 @@ function createHarness(opts = {}) {
   const streamingSlice = extractSlice(APP_SRC, "let _streamingMarkdownClient = null;", "function resetStreamingContainerState(");
   const historySlice = extractSlice(APP_SRC, "function renderAssistantSessionRecord(", "async function switchChatSession(");
   const updateFn = extractFunction(APP_SRC, "updateAssistantMessage");
+  const findHighlightFn = extractFunction(APP_SRC, "highlightChatFindBody");
   const findFn = extractFunction(APP_SRC, "applyChatFindHighlights");
-  vm.runInContext([streamingSlice, historySlice, updateFn, findFn].join("\n\n"), sandbox);
+  vm.runInContext([streamingSlice, historySlice, updateFn, findHighlightFn, findFn].join("\n\n"), sandbox);
 
   return {
     sandbox,
