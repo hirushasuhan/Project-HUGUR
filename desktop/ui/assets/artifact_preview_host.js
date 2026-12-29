@@ -1074,6 +1074,7 @@ html, body {
       const btn = document.getElementById("btn-toggle-preview-drawer");
       if (!drawer) return;
 
+      const wasOpen = Boolean(this._isOpen || !drawer.classList.contains("collapsed"));
       const hadFocus = drawer.contains(document.activeElement);
       this._isOpen = false;
       this._isFullscreen = false;
@@ -1092,6 +1093,14 @@ html, body {
       if (btnFs) {
         btnFs.setAttribute("aria-pressed", "false");
         btnFs.textContent = "Fullscreen";
+      }
+
+      if (
+        wasOpen &&
+        global.RightDrawerCoordinator &&
+        typeof global.RightDrawerCoordinator.afterClose === "function"
+      ) {
+        global.RightDrawerCoordinator.afterClose("artifact-preview");
       }
 
       if (options.restoreFocus || hadFocus) {
