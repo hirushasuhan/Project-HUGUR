@@ -1711,6 +1711,10 @@
               <form id="preset-editor-form" class="preset-drawer-body" novalidate>
                 <input type="hidden" id="preset-field-id" value="" />
                 <input type="hidden" id="preset-field-source-agency-id" value="" />
+                <div id="preset-cloned-draft-banner" class="preset-cloned-draft-banner hidden" role="status" aria-live="polite">
+                  <span id="preset-cloned-draft-text" class="preset-cloned-draft-text"></span>
+                  <button type="button" id="btn-preset-revert-clone" class="btn-preset-revert-clone">Revert</button>
+                </div>
                 <div class="preset-field-group">
                   <label class="preset-field-label" for="preset-field-name">Preset Name</label>
                   <input type="text" id="preset-field-name" class="preset-input" maxlength="80" placeholder="e.g. Security Auditor" autocomplete="off" required />
@@ -1759,13 +1763,19 @@
               </div>
               
                 <div class="preset-field-group">
-                  <span class="preset-field-label">RAG Collections</span>
+                  <div class="preset-field-label-row">
+                    <span class="preset-field-label">RAG Collections</span>
+                    <span id="preset-collections-sync-status" class="preset-checklist-sync-status hidden" aria-live="polite">Syncing...</span>
+                  </div>
                   <div id="preset-collections-list" class="preset-checklist-box" role="group" aria-label="RAG Collections">
                     <div class="preset-checklist-empty">No RAG collections created yet.</div>
                   </div>
                 </div>
                 <div class="preset-field-group">
-                  <span class="preset-field-label">MCP Server Allowlist</span>
+                  <div class="preset-field-label-row">
+                    <span class="preset-field-label">MCP Server Allowlist</span>
+                    <span id="preset-mcp-sync-status" class="preset-checklist-sync-status hidden" aria-live="polite">Syncing...</span>
+                  </div>
                   <div id="preset-mcp-list" class="preset-checklist-box" role="group" aria-label="MCP Server Allowlist">
                     <div class="preset-checklist-empty">No MCP servers configured.</div>
                   </div>

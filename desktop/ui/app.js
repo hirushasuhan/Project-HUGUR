@@ -8150,6 +8150,143 @@ let activePresetId = localStorage.getItem(ACTIVE_PRESET_STORAGE_KEY) || "";
 let presetMcpServersCache = [];
 let _presetDrawerReturnFocusEl = null;
 let _presetWarningDismissedForKey = "";
+let _presetDrawerOpenToken = 0;
+let _presetPreCloneSnapshot = null;
+let _presetChecklistBaseline = { collections: [], mcp: [] };
+const _presetChecklistUserEdits = {
+  collections: new Map(),
+  mcp: new Map(),
+};
+
+const PRESET_REASONING_EFFORT_LABELS = Object.freeze({
+  auto: "Auto",
+  off: "Off",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+});
+
+function _setPresetDrawerEditMode(isEdit) {
+  const titleEl = document.getElementById("preset-editor-title");
+  if (titleEl) {
+    titleEl.textContent = isEdit ? "Edit Assistant Preset" : "New Assistant Preset";
+  }
+  const delBtn = document.getElementById("btn-preset-delete");
+  const dupBtn = document.getElementById("btn-preset-duplicate");
+  const expSingleBtn = document.getElementById("btn-preset-export-single");
+  if (delBtn) delBtn.classList.toggle("hidden", !isEdit);
+  if (dupBtn) dupBtn.classList.toggle("hidden", !isEdit);
+  if (expSingleBtn) expSingleBtn.classList.toggle("hidden", !isEdit);
+}
+
+function _setPresetChecklistSyncing(isSyncing) {
+  const colStatus = document.getElementById("preset-collections-sync-status");
+  const mcpStatus = document.getElementById("preset-mcp-sync-status");
+  if (colStatus) colStatus.classList.toggle("hidden", !isSyncing);
+  if (mcpStatus) mcpStatus.classList.toggle("hidden", !isSyncing);
+}
+
+function _computeMergedChecklistSelection(baselineItems, userEditsMap) {
+  const merged = new Set(Array.isArray(baselineItems) ? baselineItems : []);
+  if (userEditsMap instanceof Map) {
+    userEditsMap.forEach((isChecked, value) => {
+      if (isChecked) {
+        merged.add(value);
+      } else {
+        merged.delete(value);
+      }
+    });
+  }
+  return Array.from(merged);
+}
+
+function _clearPresetClonedDraftBanner() {
+  _presetPreCloneSnapshot = null;
+  const banner = document.getElementById("preset-cloned-draft-banner");
+  const textEl = document.getElementById("preset-cloned-draft-text");
+  if (banner) banner.classList.add("hidden");
+  if (textEl) {
+    textEl.textContent = "";
+    textEl.removeAttribute("title");
+  }
+}
+
+function _showPresetClonedDraftBanner(originalName) {
+  const banner = document.getElementById("preset-cloned-draft-banner");
+  const textEl = document.getElementById("preset-cloned-draft-text");
+  if (!banner || !textEl) return;
+  const cleanName = String(originalName || "").trim();
+  const msg = cleanName
+    ? `Cloned as new draft. '${cleanName}' was not modified.`
+    : "Cloned as new draft. Original preset was not modified.";
+  textEl.textContent = msg;
+  textEl.title = msg;
+  banner.classList.remove("hidden");
+}
+
+function _capturePresetFormSnapshot() {
+  return {
+    id: (document.getElementById("preset-field-id")?.value || "").trim(),
+    source_agency_id: document.getElementById("preset-field-source-agency-id")?.value || "",
+    name: document.getElementById("preset-field-name")?.value || "",
+    description: document.getElementById("preset-field-description")?.value || "",
+    base_model: document.getElementById("preset-field-model")?.value || "auto",
+    system_prompt: document.getElementById("preset-field-system-prompt")?.value || "",
+    temperature: document.getElementById("preset-field-temperature")?.value ?? "0.3",
+    top_p: document.getElementById("preset-field-top-p")?.value ?? "0.9",
+    max_tokens: document.getElementById("preset-field-max-tokens")?.value || "",
+    reasoning_effort: normalizeReasoningEffort(document.getElementById("preset-field-reasoning-effort")?.value),
+    collection_ids: Array.from(
+      document.querySelectorAll('#preset-collections-list input[name="preset_collection_ids"]:checked')
+    ).map((el) => el.value),
+    mcp_server_names: Array.from(
+      document.querySelectorAll('#preset-mcp-list input[name="preset_mcp_server_names"]:checked')
+    ).map((el) => el.value),
+  };
+}
+
+function revertPresetClonedDraft() {
+  const snap = _presetPreCloneSnapshot;
+  if (!snap) {
+    _clearPresetClonedDraftBanner();
+    return;
+  }
+  const idInput = document.getElementById("preset-field-id");
+  const agencyInput = document.getElementById("preset-field-source-agency-id");
+  const nameInput = document.getElementById("preset-field-name");
+  const descInput = document.getElementById("preset-field-description");
+  const promptInput = document.getElementById("preset-field-system-prompt");
+  const tempInput = document.getElementById("preset-field-temperature");
+  const topPInput = document.getElementById("preset-field-top-p");
+  const maxTokInput = document.getElementById("preset-field-max-tokens");
+  const reasoningSelect = document.getElementById("preset-field-reasoning-effort");
+
+  if (idInput) idInput.value = snap.id;
+  if (agencyInput) agencyInput.value = snap.source_agency_id;
+  if (nameInput) nameInput.value = snap.name;
+  if (descInput) descInput.value = snap.description;
+  if (promptInput) promptInput.value = snap.system_prompt;
+  if (tempInput) tempInput.value = snap.temperature;
+  if (topPInput) topPInput.value = snap.top_p;
+  if (maxTokInput) maxTokInput.value = snap.max_tokens;
+  if (reasoningSelect) reasoningSelect.value = normalizeReasoningEffort(snap.reasoning_effort);
+
+  populatePresetModelSelect(snap.base_model || "auto");
+  _presetChecklistBaseline = {
+    collections: [...snap.collection_ids],
+    mcp: [...snap.mcp_server_names],
+  };
+  _presetChecklistUserEdits.collections.clear();
+  _presetChecklistUserEdits.mcp.clear();
+  renderPresetCollectionsChecklist(snap.collection_ids);
+  renderPresetMcpChecklist(snap.mcp_server_names);
+
+  _setPresetDrawerEditMode(Boolean(snap.id));
+  _clearPresetClonedDraftBanner();
+  if (nameInput && typeof nameInput.focus === "function") {
+    nameInput.focus();
+  }
+}
 
 function getActivePresetObject() {
   if (!activePresetId) return null;
@@ -8558,11 +8695,13 @@ async function openPresetEditorDrawer(preset = null, options = {}) {
     closeCustomModelMenu({ restoreFocus: false });
   }
 
+  const openToken = ++_presetDrawerOpenToken;
+  _clearPresetClonedDraftBanner();
+  _presetChecklistUserEdits.collections.clear();
+  _presetChecklistUserEdits.mcp.clear();
+
   const isEdit = Boolean(preset && preset.id);
-  const titleEl = document.getElementById("preset-editor-title");
-  if (titleEl) {
-    titleEl.textContent = isEdit ? "Edit Assistant Preset" : "New Assistant Preset";
-  }
+  _setPresetDrawerEditMode(isEdit);
 
   const errEl = document.getElementById("preset-editor-error");
   if (errEl) {
@@ -8585,9 +8724,6 @@ async function openPresetEditorDrawer(preset = null, options = {}) {
   const topPInput = document.getElementById("preset-field-top-p");
   const maxTokInput = document.getElementById("preset-field-max-tokens");
   const reasoningSelect = document.getElementById("preset-field-reasoning-effort");
-  const delBtn = document.getElementById("btn-preset-delete");
-  const dupBtn = document.getElementById("btn-preset-duplicate");
-  const expSingleBtn = document.getElementById("btn-preset-export-single");
 
   if (idInput) idInput.value = isEdit ? preset.id : "";
   if (agencyInput) agencyInput.value = String(data.source_agency_id || "");
@@ -8598,14 +8734,16 @@ async function openPresetEditorDrawer(preset = null, options = {}) {
   if (topPInput) topPInput.value = data.top_p !== undefined && data.top_p !== null ? String(data.top_p) : "0.9";
   if (maxTokInput) maxTokInput.value = data.max_tokens !== undefined && data.max_tokens !== null ? String(data.max_tokens) : "";
   if (reasoningSelect) reasoningSelect.value = normalizeReasoningEffort(data.reasoning_effort);
-  if (delBtn) delBtn.classList.toggle("hidden", !isEdit);
-  if (dupBtn) dupBtn.classList.toggle("hidden", !isEdit);
-  if (expSingleBtn) expSingleBtn.classList.toggle("hidden", !isEdit);
   closePresetImportPreview();
 
+  _presetChecklistBaseline = {
+    collections: Array.isArray(data.collection_ids) ? [...data.collection_ids] : [],
+    mcp: Array.isArray(data.mcp_server_names) ? [...data.mcp_server_names] : [],
+  };
+
   populatePresetModelSelect(data.base_model || "auto");
-  renderPresetCollectionsChecklist(data.collection_ids || []);
-  renderPresetMcpChecklist(data.mcp_server_names || []);
+  renderPresetCollectionsChecklist(_presetChecklistBaseline.collections);
+  renderPresetMcpChecklist(_presetChecklistBaseline.mcp);
 
   drawer.classList.remove("collapsed");
   drawer.removeAttribute("inert");
@@ -8614,14 +8752,25 @@ async function openPresetEditorDrawer(preset = null, options = {}) {
   if (headerNewBtn) headerNewBtn.setAttribute("aria-expanded", "true");
 
   // Refresh collections & MCP servers asynchronously so checklists are always fresh
+  _setPresetChecklistSyncing(true);
   Promise.all([
     fetchRagCollections().catch(() => {}),
     fetchPresetMcpServers().catch(() => {}),
   ]).then(() => {
-    if (!drawer.classList.contains("collapsed")) {
-      renderPresetCollectionsChecklist(data.collection_ids || []);
-      renderPresetMcpChecklist(data.mcp_server_names || []);
+    if (openToken !== _presetDrawerOpenToken || drawer.classList.contains("collapsed")) {
+      return;
     }
+    _setPresetChecklistSyncing(false);
+    const mergedCollections = _computeMergedChecklistSelection(
+      _presetChecklistBaseline.collections,
+      _presetChecklistUserEdits.collections
+    );
+    const mergedMcps = _computeMergedChecklistSelection(
+      _presetChecklistBaseline.mcp,
+      _presetChecklistUserEdits.mcp
+    );
+    renderPresetCollectionsChecklist(mergedCollections);
+    renderPresetMcpChecklist(mergedMcps);
   });
 
   if (nameInput && typeof nameInput.focus === "function") {
@@ -8632,6 +8781,9 @@ async function openPresetEditorDrawer(preset = null, options = {}) {
 function closePresetEditorDrawer(options = {}) {
   const drawer = document.getElementById("preset-editor-drawer");
   if (!drawer) return;
+  _presetDrawerOpenToken += 1;
+  _setPresetChecklistSyncing(false);
+  _clearPresetClonedDraftBanner();
   const hadFocusInside = drawer.contains(document.activeElement);
   drawer.classList.add("collapsed");
   drawer.setAttribute("inert", "");
@@ -8834,10 +8986,22 @@ async function cloneAgencyRoleIntoPresetDrawer(agentId, options = {}) {
       switchTab("chat");
     }
     if (options.fillInPlace) {
+      const idInput = document.getElementById("preset-field-id");
       const nameInput = document.getElementById("preset-field-name");
       const descInput = document.getElementById("preset-field-description");
       const promptInput = document.getElementById("preset-field-system-prompt");
       const agencyInput = document.getElementById("preset-field-source-agency-id");
+      const existingEditId = (idInput?.value || "").trim();
+      if (existingEditId) {
+        _presetPreCloneSnapshot = _capturePresetFormSnapshot();
+        const savedPreset = Array.isArray(assistantPresets)
+          ? assistantPresets.find((p) => p && p.id === existingEditId)
+          : null;
+        const originalLabel = savedPreset?.name || _presetPreCloneSnapshot.name || "";
+        if (idInput) idInput.value = "";
+        _setPresetDrawerEditMode(false);
+        _showPresetClonedDraftBanner(originalLabel);
+      }
       if (nameInput) nameInput.value = String(ag.name || "").slice(0, 80);
       if (descInput) descInput.value = String(ag.description || "").slice(0, 500);
       if (promptInput) promptInput.value = String(ag.system_prompt || ag.prompt || ag.description || "").slice(0, 8000);
@@ -9069,6 +9233,14 @@ function _mapSinglePresetImportEntry(entry) {
     }
   }
 
+  const rawReasoningEffort = firstPresent(
+    entry.reasoning_effort,
+    params.reasoning_effort,
+    infParams.reasoning_effort,
+    opFields["llm.prediction.reasoningEffort"]
+  );
+  const reasoning_effort = normalizeReasoningEffort(rawReasoningEffort);
+
   const colSet = new Set();
   if (Array.isArray(entry.collection_ids)) {
     entry.collection_ids.forEach((c) => {
@@ -9099,6 +9271,7 @@ function _mapSinglePresetImportEntry(entry) {
     temperature,
     top_p,
     max_tokens,
+    reasoning_effort,
     collection_ids: Array.from(colSet),
     mcp_server_names: Array.from(mcpSet),
     source_agency_id: String(entry.source_agency_id || "").trim().slice(0, 120),
@@ -9282,6 +9455,18 @@ function renderPresetImportPreview() {
     topRow.appendChild(badge);
     row.appendChild(topRow);
 
+    const reasoningEffort = normalizeReasoningEffort(item.reasoning_effort);
+    if (reasoningEffort !== "auto") {
+      const metaRow = document.createElement("div");
+      metaRow.className = "preset-import-row-meta";
+      const reasoningTag = document.createElement("span");
+      reasoningTag.className = "preset-import-meta-tag";
+      const effortLabel = PRESET_REASONING_EFFORT_LABELS[reasoningEffort] || reasoningEffort;
+      reasoningTag.textContent = `Reasoning: ${effortLabel}`;
+      metaRow.appendChild(reasoningTag);
+      row.appendChild(metaRow);
+    }
+
     const warnings = _computePresetImportWarnings(item);
     warnings.forEach((msg) => {
       const warnDiv = document.createElement("div");
@@ -9416,6 +9601,19 @@ function initAssistantPresets() {
     document.getElementById("chat-preset-warning-banner")?.classList.add("hidden");
   });
   document.getElementById("preset-editor-form")?.addEventListener("submit", savePresetFromEditor);
+  document.getElementById("btn-preset-revert-clone")?.addEventListener("click", revertPresetClonedDraft);
+  document.getElementById("preset-collections-list")?.addEventListener("change", (e) => {
+    const input = e.target;
+    if (input && input.matches && input.matches('input[type="checkbox"][name="preset_collection_ids"]')) {
+      _presetChecklistUserEdits.collections.set(input.value, Boolean(input.checked));
+    }
+  });
+  document.getElementById("preset-mcp-list")?.addEventListener("change", (e) => {
+    const input = e.target;
+    if (input && input.matches && input.matches('input[type="checkbox"][name="preset_mcp_server_names"]')) {
+      _presetChecklistUserEdits.mcp.set(input.value, Boolean(input.checked));
+    }
+  });
   document.getElementById("btn-preset-delete")?.addEventListener("click", deletePresetFromEditor);
   document.getElementById("btn-preset-duplicate")?.addEventListener("click", duplicatePresetFromEditor);
   document.getElementById("btn-preset-export-single")?.addEventListener("click", () => {
