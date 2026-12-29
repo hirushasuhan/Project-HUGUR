@@ -295,21 +295,23 @@ def parse_csv_series(
             )
 
     # Check date sorting (Finding 2)
-    is_datetime_series = all(dt is not None for dt in parsed_dts)
+    non_null_dts: List[datetime] = [dt for dt in parsed_dts if dt is not None]
+    is_datetime_series = len(non_null_dts) == len(parsed_dts)
     if is_datetime_series:
         is_sorted = all(
-            parsed_dts[i] <= parsed_dts[i + 1] for i in range(len(parsed_dts) - 1)
+            non_null_dts[i] <= non_null_dts[i + 1] for i in range(len(non_null_dts) - 1)
         )
         if not is_sorted:
             warnings.append(
                 "Timestamps were unsorted; series has been chronologically sorted."
             )
-            paired = sorted(zip(parsed_dts, dates, values), key=lambda x: x[0])
-            parsed_dts = [p[0] for p in paired]
+            paired = sorted(zip(non_null_dts, dates, values), key=lambda x: x[0])
+            non_null_dts = [p[0] for p in paired]
+            parsed_dts = list(non_null_dts)
             dates = [p[1] for p in paired]
             values = [p[2] for p in paired]
 
-        valid_dts = [dt for dt in parsed_dts if dt is not None]
+        valid_dts = non_null_dts
         if len(valid_dts) >= 2:
             all_deltas = [
                 (valid_dts[i + 1] - valid_dts[i]).days
@@ -571,6 +573,7 @@ def run_forecast_pipeline(
     naive_test_preds = forecast_naive(train_history, h_test)
     naive_mae, naive_rmse, _ = evaluate_metrics(test_actuals, naive_test_preds)
 
+    best_meta: Tuple[Any, ...]
     if selected_type == "holt":
         best_preds, h_alpha, h_beta = forecast_holt(train_history, h_test)
         best_name = f"Holt Linear Trend (alpha={h_alpha:.2f}, beta={h_beta:.2f})"
@@ -600,22 +603,23 @@ def run_forecast_pipeline(
     # 6. Residual Variance Across Rolling Origins & Holdout (Finding 5)
     residuals: List[float] = []
     # Holdout residuals
-    for a, p in zip(test_actuals, best_preds):
-        residuals.append(a - p)
+    for a, pred in zip(test_actuals, best_preds):
+        residuals.append(a - pred)
     # Rolling origin residuals for selected method
     for orig_idx in range(num_origins):
         cutoff = len(train_history) - (num_origins - orig_idx) * h_val
         v_train = train_history[:cutoff]
         v_val = train_history[cutoff : cutoff + h_val]
+        val_preds: List[float]
         if best_meta[0] == "holt":
-            p = forecast_holt(v_train, h_val)[0]
+            val_preds = forecast_holt(v_train, h_val)[0]
         elif best_meta[0] == "ses":
-            p = forecast_ses(v_train, h_val)[0]
+            val_preds = forecast_ses(v_train, h_val)[0]
         elif best_meta[0] == "snaive" and season_cand:
-            p = forecast_seasonal_naive(v_train, h_val, season_cand)
+            val_preds = forecast_seasonal_naive(v_train, h_val, season_cand)
         else:
-            p = forecast_naive(v_train, h_val)
-        for a, pred_val in zip(v_val, p):
+            val_preds = forecast_naive(v_train, h_val)
+        for a, pred_val in zip(v_val, val_preds):
             residuals.append(a - pred_val)
 
     res_sample_size = len(residuals)

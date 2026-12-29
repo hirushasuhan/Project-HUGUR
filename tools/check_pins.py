@@ -16,10 +16,14 @@ Prints a clear PASS / FAIL tabular summary and exits with code 0 on full consist
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+PINNED_RUFF_VERSION = "0.17.6"
+PINNED_MYPY_VERSION = "2.4.1"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -80,6 +84,79 @@ def parse_freeze_checklist_pins(checklist_path: Path) -> dict[str, str]:
         pins["binary_sha256"] = m_bin.group(1).lower()
 
     return pins
+
+
+def check_dev_tool_pins(repo_root: Path = REPO_ROOT) -> tuple[bool, list[str]]:
+    """Verifies pinned ruff and mypy versions across CI, pre-commit, and ratchet config."""
+    lines: list[str] = []
+    all_ok = True
+
+    ci_path = repo_root / ".github" / "workflows" / "windows-ci.yml"
+    pre_commit_path = repo_root / ".pre-commit-config.yaml"
+    baseline_path = repo_root / "tools" / "mypy_baseline.json"
+
+    ci_text = ci_path.read_text(encoding="utf-8") if ci_path.is_file() else ""
+    pre_commit_text = (
+        pre_commit_path.read_text(encoding="utf-8") if pre_commit_path.is_file() else ""
+    )
+
+    ci_ruff_match = re.search(r"\bruff==([0-9]+\.[0-9]+\.[0-9]+)\b", ci_text)
+    ci_mypy_match = re.search(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+)\b", ci_text)
+    pc_ruff_match = re.search(
+        r"ruff-pre-commit\s*\n\s*rev:\s*v?([0-9]+\.[0-9]+\.[0-9]+)", pre_commit_text
+    )
+    pc_mypy_match = re.search(
+        r"check-mypy-ratchet[\s\S]*?mypy==([0-9]+\.[0-9]+\.[0-9]+)", pre_commit_text
+    )
+
+    baseline_mypy: str | None = None
+    if baseline_path.is_file():
+        try:
+            baseline_mypy = str(
+                json.loads(baseline_path.read_text(encoding="utf-8")).get(
+                    "mypy_version", ""
+                )
+            ).strip()
+        except Exception:
+            baseline_mypy = None
+
+    checks = [
+        (
+            ".github/workflows/windows-ci.yml (ruff)",
+            ci_ruff_match.group(1) if ci_ruff_match else None,
+            PINNED_RUFF_VERSION,
+        ),
+        (
+            ".pre-commit-config.yaml (ruff)",
+            pc_ruff_match.group(1) if pc_ruff_match else None,
+            PINNED_RUFF_VERSION,
+        ),
+        (
+            ".github/workflows/windows-ci.yml (mypy)",
+            ci_mypy_match.group(1) if ci_mypy_match else None,
+            PINNED_MYPY_VERSION,
+        ),
+        (
+            ".pre-commit-config.yaml (mypy)",
+            pc_mypy_match.group(1) if pc_mypy_match else None,
+            PINNED_MYPY_VERSION,
+        ),
+        (
+            "tools/mypy_baseline.json (mypy)",
+            baseline_mypy,
+            PINNED_MYPY_VERSION,
+        ),
+    ]
+
+    for label, actual, expected in checks:
+        matched = actual == expected
+        if not matched:
+            all_ok = False
+        tag = "MATCH" if matched else "MISMATCH"
+        lines.append(f"   [{tag:8}] {label:40}: {actual} (expected {expected})")
+
+    header = f"5. PYTHON LINT TOOL VERSION PINS: {'PASS' if all_ok else 'FAIL'}"
+    return all_ok, [header, *lines, ""]
 
 
 def check_pin_consistency(
@@ -208,6 +285,12 @@ def check_pin_consistency(
             f"   [NOTE    ] {f'file ({ext_name})':30}: native extension not found in core/target/release"
         )
     lines.append("")
+
+    # 5. Python Lint Tool Version Pins (ruff & mypy)
+    tools_ok, tools_lines = check_dev_tool_pins(REPO_ROOT)
+    if not tools_ok:
+        all_ok = False
+    lines.extend(tools_lines)
 
     lines.append("=" * 80)
     lines.append(f"OVERALL PIN AUDIT VERDICT: {'PASS' if all_ok else 'FAIL'}")

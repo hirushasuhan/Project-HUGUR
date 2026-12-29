@@ -1498,7 +1498,7 @@ def resolve_vault_placeholders_in_env(
             raise ValueError("MCP env keys and values must be strings.")
         if VAULT_PLACEHOLDER_SEARCH_RE.search(v):
 
-            def _sub_ref(match: re.Match[str]) -> str:
+            def _sub_ref(match: re.Match[str], _key: str = k) -> str:
                 ref = match.group(1)
                 resolved = vault.get_secret(
                     ref,
@@ -1509,7 +1509,7 @@ def resolve_vault_placeholders_in_env(
                 )
                 if resolved is None:
                     raise ValueError(
-                        f"Vault secret '{ref}' not found for environment variable '{k}'."
+                        f"Vault secret '{ref}' not found for environment variable '{_key}'."
                     )
                 return resolved
 
@@ -1540,7 +1540,7 @@ def resolve_vault_placeholders_in_headers(
             raise ValueError("MCP header keys and values must be strings.")
         if VAULT_PLACEHOLDER_SEARCH_RE.search(v):
 
-            def _sub_ref(match: re.Match[str]) -> str:
+            def _sub_ref(match: re.Match[str], _key: str = k) -> str:
                 ref = match.group(1)
                 resolved = vault.get_secret(
                     ref,
@@ -1551,7 +1551,7 @@ def resolve_vault_placeholders_in_headers(
                 )
                 if resolved is None:
                     raise ValueError(
-                        f"Vault secret '{ref}' not found for header '{k}'."
+                        f"Vault secret '{ref}' not found for header '{_key}'."
                     )
                 return resolved
 

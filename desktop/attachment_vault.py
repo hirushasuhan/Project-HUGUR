@@ -18,14 +18,19 @@ import os
 import re
 import shutil
 import stat
+import sys
 import threading
 import time
 import uuid
-import xml.etree.ElementTree as ET
 import zipfile
 import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_REPO_ROOT_FOR_XML = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT_FOR_XML not in sys.path:
+    sys.path.insert(0, _REPO_ROOT_FOR_XML)
+from research.safe_xml import UnsafeXMLError, safe_fromstring  # noqa: E402
 
 _log = logging.getLogger(__name__)
 
@@ -429,7 +434,7 @@ def _resolve_xlsx_sheet_names(
             rel_bytes = _read_zip_member_bounded(
                 z, "xl/_rels/workbook.xml.rels", max_meta_bytes
             )
-            rtree = ET.fromstring(rel_bytes)
+            rtree = safe_fromstring(rel_bytes, max_bytes=max_meta_bytes)
             for rel in rtree.iter():
                 if rel.tag.endswith("Relationship"):
                     rid = rel.attrib.get("Id", "")
@@ -441,7 +446,7 @@ def _resolve_xlsx_sheet_names(
                         rels[rid] = full_target
         if "xl/workbook.xml" in z.namelist():
             wb_bytes = _read_zip_member_bounded(z, "xl/workbook.xml", max_meta_bytes)
-            wtree = ET.fromstring(wb_bytes)
+            wtree = safe_fromstring(wb_bytes, max_bytes=max_meta_bytes)
             for sh in wtree.iter():
                 if sh.tag.endswith("sheet"):
                     name = sh.attrib.get("name", "").strip()
@@ -452,6 +457,8 @@ def _resolve_xlsx_sheet_names(
                             break
                     if name and rid and rid in rels:
                         mapping[rels[rid]] = name
+    except (UnsafeXMLError, VaultSecurityError):
+        raise
     except Exception:
         pass
     return mapping
@@ -479,7 +486,7 @@ def _parse_xlsx_structured(
                 z, "xl/sharedStrings.xml", remaining_budget
             )
             remaining_budget -= len(ss_bytes)
-            stree = ET.fromstring(ss_bytes)
+            stree = safe_fromstring(ss_bytes, max_bytes=max_decomp_bytes)
             for si in stree.iter():
                 if si.tag.endswith("si"):
                     item_text = "".join(
@@ -510,7 +517,7 @@ def _parse_xlsx_structured(
             sheet_bytes = _read_zip_member_bounded(z, sheet_path, remaining_budget)
             remaining_budget -= len(sheet_bytes)
             parsed_sheets += 1
-            stree = ET.fromstring(sheet_bytes)
+            stree = safe_fromstring(sheet_bytes, max_bytes=max_decomp_bytes)
             sheet_rows: List[str] = []
             for row in stree.iter():
                 if row.tag.endswith("row"):
@@ -1033,6 +1040,7 @@ def _tokenize_pdf_content_stream(
 
     i = 0
     n = len(content)
+    item: Tuple[str, Any]
     while i < n:
         ch = content[i]
         # Whitespace
@@ -1538,7 +1546,7 @@ def _parse_docx_structured(
         if "word/document.xml" not in z.namelist():
             return "", []
         xml_content = _read_zip_member_bounded(z, "word/document.xml", max_decomp_bytes)
-        tree = ET.fromstring(xml_content)
+        tree = safe_fromstring(xml_content, max_bytes=max_decomp_bytes)
         paragraphs: List[str] = []
         for elem in tree.iter():
             if elem.tag.endswith("p"):
@@ -1795,7 +1803,7 @@ def score_and_select_chunks(
                 + list(range(min(top_k, len(chunks))))
             )
         )
-        selected = []
+        selected: List[Dict[str, Any]] = []
         used_tokens = 0
         for idx in indices:
             ch = chunks[idx]

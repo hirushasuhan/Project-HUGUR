@@ -2361,7 +2361,7 @@ class TextHumanizer:
 
         for nom_rx, nom_rep in NOMINALIZATION_PATTERNS:
             if nom_rx.search(s):
-                s = nom_rx.sub(lambda m: _match_case(m.group(0), nom_rep), s)
+                s = nom_rx.sub(lambda m, _rep=nom_rep: _match_case(m.group(0), _rep), s)
 
         if strength in ("balanced", "strong"):
             m_roam = re.match(
@@ -2483,7 +2483,7 @@ class TextHumanizer:
                 else:
                     acad_rep, cas_rep = AI_BUZZWORD_REPLACEMENTS[phrase]
                     pick = acad_rep if tone in ("academic", "technical") else cas_rep
-                s = pat.sub(lambda m: _match_case(m.group(0), pick), s)
+                s = pat.sub(lambda m, _pick=pick: _match_case(m.group(0), _pick), s)
                 s_lower = s.lower()
 
         for cjk_k, cjk_v in CJK_AI_REPLACEMENTS.items():
@@ -2494,7 +2494,9 @@ class TextHumanizer:
             s_lower = s.lower()
             for full_form, short_form, rx_c in _CONTRACTION_PATTERNS:
                 if full_form in s_lower and rx_c.search(s):
-                    s = rx_c.sub(lambda m: _match_case(m.group(0), short_form), s)
+                    s = rx_c.sub(
+                        lambda m, _short=short_form: _match_case(m.group(0), _short), s
+                    )
                     s_lower = s.lower()
 
         _an_to_a_exc = ("hour", "honest", "honor", "honour", "heir")

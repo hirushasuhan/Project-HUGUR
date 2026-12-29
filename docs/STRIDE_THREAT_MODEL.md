@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### 3.x Stdlib Safe XML Boundary, `/api/update/check` `force` Handling & Mypy/Ruff Static Gate (T185, `B1`/`B2`/`B3`/`B8`, 2026-12-29)
+- **Spoofing:** No new external identity or authentication mechanism is added; `GET`/`POST /api/update/check` continues to require `X-PAI-Token` and `_WORKSPACE_FREE_POLICY` on `B1`.
+- **Tampering:** Centralizes all 7 untrusted XML parsing call sites (`desktop/attachment_vault.py`, `desktop/bridge_server.py`, `research/sandbox_policy.py`) behind `research/safe_xml.py::safe_fromstring`, rejecting `DOCTYPE`/`ENTITY` declarations across UTF-8, UTF-16/UTF-32 BOM, and null-padded payloads; Ruff `S314` blocks future direct `ET.fromstring` calls in CI.
+- **Repudiation:** `safe_fromstring` raises typed `UnsafeXMLError` with explicit `reason` (`size_limit` or `doctype_or_entity`), and `tools/check_mypy_ratchet.py` emits per-file error counts and exact failing lines on regression.
+- **Information disclosure:** Blocking `DOCTYPE`/`ENTITY` declarations before Expat parsing mitigates XXE-style external entity references in uploaded `.docx`/`.xlsx` archives, `.wsb` sandbox configs, and GitHub Atom release feeds; no secrets or network endpoints are added.
+- **Denial of service:** Enforces explicit `max_bytes` caps inside `safe_fromstring` alongside ZIP member decompression bounds, and rejects entity-expansion declarations before parsing; `force=true` on `/api/update/check` clears stale `cached_update_info` without bypassing offline-mode or URL-validation guards.
+- **Elevation of privilege:** Pinned `ruff==0.17.6` and `mypy==2.4.1` checks in `.github/workflows/windows-ci.yml` (`python-lint`), `.pre-commit-config.yaml`, and `tools/check_pins.py` prevent silent type regressions and bug patterns (`B015`, `B023`, `B033`, `S314`) from entering production code without weakening `trust-root-guard`.
+Residual: Python stdlib Expat remains the underlying parser without third-party `defusedxml` (defense in depth relies on `safe_fromstring` byte caps and declaration blocking); legacy modules tracked in `tools/mypy_baseline.json` retain ratcheted baseline counts until incrementally cleaned up. Verified by `tests/test_safe_xml_and_update_force.py` and `tools/test_mypy_ratchet.py`.
 
 ## 4. Feature-Change Sync Protocol
 

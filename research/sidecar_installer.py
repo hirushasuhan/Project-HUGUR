@@ -756,12 +756,12 @@ def provision_runtime_and_model(
         if not fname or not furl:
             continue
 
-        def _cum_cb(msg: str, comp: int, tot: int) -> None:
+        def _cum_cb(msg: str, comp: int, tot: int, _prior: int = prior_bytes) -> None:
             if not progress_cb:
                 return
-            cum_comp = prior_bytes + int(comp)
+            cum_comp = _prior + int(comp)
             cum_tot = (
-                max(est_bundle_bytes, prior_bytes + int(tot or comp))
+                max(est_bundle_bytes, _prior + int(tot or comp))
                 if len(files) > 1
                 else max(int(tot), int(comp))
             )
