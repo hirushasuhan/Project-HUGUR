@@ -213,10 +213,12 @@ class TestBridgeChatArchivingAPI(unittest.TestCase):
             self.assertEqual(body["cancelled_jobs"], 1)
             self.assertTrue(ev_abort.is_set())
 
-            # Verify messages preserved on disk
+            # Verify existing messages and cancelled partial reply are preserved on disk
             saved = json.loads(sess_path.read_text(encoding="utf-8"))
             self.assertTrue(saved["archived"])
-            self.assertEqual(len(saved["messages"]), 2)
+            self.assertEqual(len(saved["messages"]), 4)
+            self.assertEqual(saved["messages"][-1]["text"], "partial reply")
+            self.assertTrue(saved["messages"][-1].get("aborted"))
 
             # Toggle back to active by omitting `archived`
             code, body = _http_request(
