@@ -102,7 +102,6 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
         (
             "research/ed25519_ref.py",
             "research/updater.py",
-            "research/apply_pending_update.py",
             "research/sign_release.py",
             "research/trust.json",
             "desktop/apply_pending_update.py",
