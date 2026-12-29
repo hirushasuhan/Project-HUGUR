@@ -682,6 +682,272 @@ class TestChatArchivingBrowserE2E(unittest.TestCase):
         finally:
             context.close()
 
+    def test_modal_focus_preservation_and_border_contrast_dark_light(self) -> None:
+        context, page = self._open_seeded_page()
+        try:
+            # Seed 3 archived chats so we can test middle-row, last-row, and empty-list focus transitions
+            page.evaluate(
+                """async () => {
+                    const now = Date.now();
+                    chatSessions.push({
+                        id: "s_arch_3",
+                        title: "Zeta Archival Checkpoint",
+                        createdAt: new Date(now - 86400000 * 14).toISOString(),
+                        updatedAt: new Date(now - 86400000 * 13).toISOString(),
+                        pinned: false,
+                        titleEdited: true,
+                        archived: true,
+                        archivedAt: new Date(now - 86400000 * 12).toISOString(),
+                        folderId: null,
+                        messages: [{ role: "user", text: "Third archived thread" }],
+                        _messagesLoaded: true,
+                    });
+                    chatHistoryStore.markDirty("s_arch_3");
+                    await chatHistoryStore.flushDirty();
+                    renderChatHistorySidebar();
+                }"""
+            )
+            page.locator("#btn-open-archived-chats").click()
+            page.wait_for_selector("#archived-chats-modal:not(.hidden)")
+            self.assertEqual(
+                page.locator("#archived-chats-list .archived-chat-row").count(), 3
+            )
+
+            # Verify >= 3:1 non-text border contrast (WCAG 2.2 SC 1.4.11) in dark and light modes
+            for theme in ("dark", "light"):
+                ratios = page.evaluate(
+                    """(theme) => {
+                        document.documentElement.setAttribute("data-theme", theme);
+                        for (const anim of document.getAnimations()) {
+                            anim.finish();
+                        }
+                        const parseRgb = (cssColor) => {
+                            const m = cssColor.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+                            return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+                        };
+                        const relLum = ([r, g, b]) => {
+                            const lin = [r, g, b].map((c) => {
+                                const s = c / 255;
+                                return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+                            });
+                            return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+                        };
+                        const contrast = (c1, c2) => {
+                            const l1 = relLum(parseRgb(c1));
+                            const l2 = relLum(parseRgb(c2));
+                            return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                        };
+                        const toolbarBg = getComputedStyle(
+                            document.querySelector(".archived-chats-toolbar")
+                        ).backgroundColor;
+                        const bodyBg = getComputedStyle(
+                            document.querySelector(".archived-chats-modal-body")
+                        ).backgroundColor;
+                        const checks = [
+                            [".archived-chats-search-input", toolbarBg],
+                            [".archived-chats-sort-select", toolbarBg],
+                            [".btn-archived-restore", bodyBg],
+                            [".btn-archived-icon", bodyBg],
+                        ];
+                        const out = {};
+                        for (const [sel, bg] of checks) {
+                            const el = document.querySelector(sel);
+                            const borderCol = getComputedStyle(el).borderTopColor;
+                            out[sel] = contrast(borderCol, bg);
+                        }
+                        return out;
+                    }""",
+                    theme,
+                )
+                for sel, ratio in ratios.items():
+                    self.assertGreaterEqual(
+                        ratio,
+                        3.0,
+                        f"{sel} border contrast in {theme} mode was {ratio:.2f}:1 (< 3.0:1)",
+                    )
+
+            # Typing in search and changing sort must keep focus uninterrupted
+            search_input = page.locator("#archived-chats-search")
+            search_input.focus()
+            page.keyboard.type("SQLite")
+            self.assertEqual(
+                page.evaluate("document.activeElement && document.activeElement.id"),
+                "archived-chats-search",
+            )
+            page.fill("#archived-chats-search", "")
+
+            sort_select = page.locator("#archived-chats-sort")
+            sort_select.focus()
+            sort_select.select_option("title_asc")
+            self.assertEqual(
+                page.evaluate("document.activeElement && document.activeElement.id"),
+                "archived-chats-sort",
+            )
+            sort_select.select_option("archivedAt_desc")
+
+            # Order is now [s_arch_1, s_arch_2, s_arch_3].
+            # Focus middle row (s_arch_2) restore button and press Enter -> clamps to s_arch_3 restore button.
+            middle_restore = page.locator(
+                "#archived-chats-list .archived-chat-row[data-session-id='s_arch_2'] .btn-archived-restore"
+            )
+            middle_restore.focus()
+            page.keyboard.press("Enter")
+            page.wait_for_function(
+                "document.querySelectorAll('#archived-chats-list .archived-chat-row').length === 2"
+            )
+            active_after_middle = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    const row = el && el.closest ? el.closest('.archived-chat-row') : null;
+                    return {
+                        tag: el ? el.tagName : null,
+                        inModal: Boolean(el && document.getElementById('archived-chats-modal').contains(el)),
+                        isRestore: Boolean(el && el.classList.contains('btn-archived-restore')),
+                        sessionId: row ? row.dataset.sessionId : null,
+                    };
+                }"""
+            )
+            self.assertTrue(active_after_middle["inModal"])
+            self.assertTrue(active_after_middle["isRestore"])
+            self.assertEqual(active_after_middle["sessionId"], "s_arch_3")
+
+            # Press Enter again on last row (s_arch_3) -> clamps to new last row (s_arch_1) restore button.
+            page.keyboard.press("Enter")
+            page.wait_for_function(
+                "document.querySelectorAll('#archived-chats-list .archived-chat-row').length === 1"
+            )
+            active_after_last = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    const row = el && el.closest ? el.closest('.archived-chat-row') : null;
+                    return {
+                        inModal: Boolean(el && document.getElementById('archived-chats-modal').contains(el)),
+                        isRestore: Boolean(el && el.classList.contains('btn-archived-restore')),
+                        sessionId: row ? row.dataset.sessionId : null,
+                    };
+                }"""
+            )
+            self.assertTrue(active_after_last["inModal"])
+            self.assertTrue(active_after_last["isRestore"])
+            self.assertEqual(active_after_last["sessionId"], "s_arch_1")
+
+            # Press Enter on sole remaining row (s_arch_1) -> moves focus to #archived-chats-search
+            page.keyboard.press("Enter")
+            page.wait_for_function(
+                "document.querySelectorAll('#archived-chats-list .archived-chat-row').length === 0"
+            )
+            self.assertEqual(
+                page.evaluate("document.activeElement && document.activeElement.id"),
+                "archived-chats-search",
+            )
+
+            # Re-archive two sessions and invoke #btn-unarchive-all-chats via keyboard Enter
+            page.evaluate(
+                """async () => {
+                    for (const sid of ["s_arch_1", "s_arch_2"]) {
+                        const s = chatSessions.find(item => item.id === sid);
+                        if (s) {
+                            s.archived = true;
+                            s.archivedAt = new Date().toISOString();
+                            chatHistoryStore.markDirty(sid);
+                        }
+                    }
+                    await chatHistoryStore.flushDirty();
+                    renderArchivedChatsModal();
+                }"""
+            )
+            page.wait_for_function(
+                "document.querySelectorAll('#archived-chats-list .archived-chat-row').length === 2"
+            )
+            unarchive_all_btn = page.locator("#btn-unarchive-all-chats")
+            unarchive_all_btn.focus()
+            page.keyboard.press("Enter")
+            page.wait_for_function(
+                "document.getElementById('btn-unarchive-all-chats').disabled === true"
+            )
+            self.assertEqual(
+                page.evaluate("document.activeElement && document.activeElement.id"),
+                "archived-chats-search",
+            )
+
+            # Fallback to #btn-close-archived-chats-modal if #archived-chats-search is disabled
+            page.evaluate(
+                """async () => {
+                    const s = chatSessions.find(item => item.id === "s_arch_1");
+                    s.archived = true;
+                    s.archivedAt = new Date().toISOString();
+                    chatHistoryStore.markDirty("s_arch_1");
+                    await chatHistoryStore.flushDirty();
+                    renderArchivedChatsModal();
+                    document.getElementById("archived-chats-search").disabled = true;
+                }"""
+            )
+            page.locator(
+                "#archived-chats-list .archived-chat-row[data-session-id='s_arch_1'] .btn-archived-restore"
+            ).focus()
+            page.keyboard.press("Enter")
+            page.wait_for_function(
+                "document.querySelectorAll('#archived-chats-list .archived-chat-row').length === 0"
+            )
+            self.assertEqual(
+                page.evaluate("document.activeElement && document.activeElement.id"),
+                "btn-close-archived-chats-modal",
+            )
+        finally:
+            context.close()
+
+
+class TestArchivedChatsControlBorderContracts(unittest.TestCase):
+    """CSS contract assertions for WCAG 2.2 SC 1.4.11 control border tokens."""
+
+    def test_archived_chats_controls_use_border_control_and_border_glow(self) -> None:
+        views_css = (UI_DIR / "styles" / "views.css").read_text(encoding="utf-8")
+
+        def _extract_rule(selector: str) -> str:
+            import re
+
+            m = re.search(
+                rf"{re.escape(selector)}\s*\{{([^}}]*)\}}",
+                views_css,
+                flags=re.DOTALL,
+            )
+            self.assertIsNotNone(m, f"CSS rule not found for {selector}")
+            return m.group(1)
+
+        for selector in (
+            ".archived-chats-search-input",
+            ".archived-chats-sort-select",
+            ".btn-archived-restore",
+            ".btn-archived-icon",
+        ):
+            body = _extract_rule(selector)
+            self.assertIn(
+                "border: 1px solid var(--border-control);",
+                body,
+                f"{selector} must use var(--border-control) for >= 3:1 border contrast",
+            )
+            self.assertNotIn(
+                "var(--border-frost)",
+                body,
+                f"{selector} must not regress to low-contrast var(--border-frost)",
+            )
+            self.assertIn(
+                "border-color: var(--border-glow);",
+                _extract_rule(f"{selector}:hover"),
+                f"{selector}:hover must use var(--border-glow)",
+            )
+            self.assertIn(
+                "border-color: var(--border-glow);",
+                _extract_rule(f"{selector}:focus-visible"),
+                f"{selector}:focus-visible must use var(--border-glow)",
+            )
+
+        self.assertIn(
+            "border-color: var(--status-danger-border);",
+            _extract_rule(".btn-archived-icon.btn-archived-delete:hover"),
+            ".btn-archived-icon.btn-archived-delete:hover must keep var(--status-danger-border)",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
