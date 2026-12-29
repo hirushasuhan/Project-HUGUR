@@ -35,6 +35,10 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["sandbox-suite"], 600)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["full-suite"], 1200)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["differential"], 600)
+        self.assertEqual(
+            ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["tools-unit-suite"], 600
+        )
+        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["js-suite"], 300)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["browser-suite"], 600)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["root-unit-suite"], 600)
 
@@ -209,6 +213,16 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
                 ci_gate_runner.run_differential(
                     platform_name="linux", timeout_seconds=-3
                 ),
+                1,
+            )
+            self.assertEqual(
+                ci_gate_runner.run_tools_unit_suite(
+                    platform_name="linux", timeout_seconds=-2
+                ),
+                1,
+            )
+            self.assertEqual(
+                ci_gate_runner.run_js_suite(platform_name="linux", timeout_seconds=-4),
                 1,
             )
             self.assertEqual(
