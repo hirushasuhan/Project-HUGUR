@@ -505,6 +505,224 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
             other_srv.shutdown()
             other_srv.server_close()
 
+    def test_route_guard_blocks_cross_port_subresources_without_blocking_navigation(
+        self,
+    ) -> None:
+        from unittest.mock import patch
+
+        registered_routes: list[tuple[str, object]] = []
+        subresource_aborts: list[str] = []
+
+        fake_page = MagicMock()
+        fake_page.url = "http://127.0.0.1:8080/"
+        fake_page.title.return_value = "LocalDevOK"
+        fake_page.evaluate.return_value = {"btns": 1, "activeCanvas": False}
+
+        def _fake_goto(url, **_kwargs):
+            # Simulate a cross-port subresource firing during an otherwise valid navigation
+            _, guard = registered_routes[0]
+            sub_route = MagicMock()
+            sub_route.request.url = "http://127.0.0.1:9090/canary-subresource"
+            sub_route.request.method = "GET"
+            sub_route.request.is_navigation_request.return_value = False
+            sub_route.abort.side_effect = lambda code: subresource_aborts.append(code)
+            guard(sub_route)
+            sub_route.fetch.assert_not_called()
+            sub_route.fulfill.assert_not_called()
+            return MagicMock(status=200)
+
+        fake_page.goto.side_effect = _fake_goto
+        fake_page.route.side_effect = lambda pattern, handler: registered_routes.append(
+            (pattern, handler)
+        )
+
+        fake_browser = MagicMock()
+        fake_browser.new_page.return_value = fake_page
+
+        fake_pw = MagicMock()
+        fake_pw.chromium.launch.return_value = fake_browser
+        fake_cm = MagicMock()
+        fake_cm.__enter__.return_value = fake_pw
+        fake_cm.__exit__.return_value = False
+        fake_pw_mod = MagicMock(sync_playwright=MagicMock(return_value=fake_cm))
+
+        with patch.dict(sys.modules, {"playwright.sync_api": fake_pw_mod}):
+            rep = webapp_verifier.verify_live_webapp(
+                "http://127.0.0.1:8080/", timeout_sec=5.0
+            )
+
+        # Blocked subresource must not misclassify a valid page load as blocked navigation
+        self.assertTrue(rep.ok)
+        self.assertEqual(rep.engine, "playwright")
+        self.assertEqual(subresource_aborts, ["blockedbyclient"])
+
+        route_guard = registered_routes[0][1]
+
+        # Cross-origin host (localhost vs 127.0.0.1) subresource is also aborted
+        host_aborts: list[str] = []
+        host_route = MagicMock()
+        host_route.request.url = "http://localhost:8080/api/data"
+        host_route.request.method = "POST"
+        host_route.request.is_navigation_request.return_value = False
+        host_route.abort.side_effect = lambda code: host_aborts.append(code)
+        route_guard(host_route)
+        self.assertEqual(host_aborts, ["blockedbyclient"])
+        host_route.fetch.assert_not_called()
+
+        # Cross-port redirect from a same-origin subresource is blocked against target_origin
+        redir_aborts: list[str] = []
+        redir_route = MagicMock()
+        redir_route.request.url = "http://127.0.0.1:8080/redir-asset"
+        redir_route.request.method = "GET"
+        redir_route.request.is_navigation_request.return_value = False
+        redir_route.fetch.return_value = MagicMock(
+            status=302, headers={"location": "http://127.0.0.1:9090/secret"}
+        )
+        redir_route.abort.side_effect = lambda code: redir_aborts.append(code)
+        route_guard(redir_route)
+        self.assertEqual(redir_aborts, ["blockedbyclient"])
+        redir_route.fulfill.assert_not_called()
+
+        # Same-origin subresource still fetches and fulfills cleanly
+        same_route = MagicMock()
+        same_route.request.url = "http://127.0.0.1:8080/app.js"
+        same_route.request.method = "GET"
+        same_route.request.is_navigation_request.return_value = False
+        same_resp = MagicMock(status=200, headers={})
+        same_route.fetch.return_value = same_resp
+        route_guard(same_route)
+        same_route.abort.assert_not_called()
+        same_route.fulfill.assert_called_once_with(response=same_resp)
+
+    def test_verify_webapp_blocks_cross_port_subresources_and_local_openai_port(
+        self,
+    ) -> None:
+        import json
+        import os
+        import threading
+        import types
+        import urllib.error
+        import urllib.request
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest.mock import patch
+
+        from desktop import bridge_server
+
+        class _TestHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = os.name != "nt"
+
+        other_hits: list[tuple[str, str, str]] = []
+        same_origin_hits: list[str] = []
+
+        class _OtherPortHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                other_hits.append(("GET", self.path, ""))
+                body = b"secret-other-service"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length") or "0")
+                raw = self.rfile.read(length).decode("utf-8", errors="replace")
+                other_hits.append(("POST", self.path, raw))
+                body = b"ok"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        other_srv = _TestHTTPServer(("127.0.0.1", 0), _OtherPortHandler)
+        other_port = other_srv.server_address[1]
+        threading.Thread(target=other_srv.serve_forever, daemon=True).start()
+
+        class _DevAppHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                if self.path == "/same-origin.js":
+                    same_origin_hits.append(self.path)
+                    body = b'document.title = "SameOriginLoaded";'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/javascript")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                html = (
+                    "<!doctype html><html><head><title>Initial</title></head><body>"
+                    '<script src="/same-origin.js"></script>'
+                    f'<img src="http://127.0.0.1:{other_port}/canary-subresource">'
+                    f'<script>fetch("http://127.0.0.1:{other_port}/canary-fetch", '
+                    '{method: "POST", body: "inert-marker"}).catch(() => {});</script>'
+                    "</body></html>"
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+
+            def log_message(self, *args) -> None:
+                pass
+
+        dev_srv = _TestHTTPServer(("127.0.0.1", 0), _DevAppHandler)
+        dev_port = dev_srv.server_address[1]
+        threading.Thread(target=dev_srv.serve_forever, daemon=True).start()
+
+        bridge_srv = _TestHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        bridge_port = bridge_srv.server_address[1]
+        threading.Thread(target=bridge_srv.serve_forever, daemon=True).start()
+
+        no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        def _post_verify(url: str) -> tuple[int, dict]:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{bridge_port}/api/desktop/verify_webapp",
+                data=json.dumps({"url": url, "timeout_sec": 8.0}).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": bridge_server.PAI_BRIDGE_TOKEN,
+                },
+                method="POST",
+            )
+            try:
+                with no_proxy_opener.open(req, timeout=15) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        try:
+            # 1. Cross-port <img> and POST fetch() subresources produce zero hits on other_srv
+            code, payload = _post_verify(f"http://127.0.0.1:{dev_port}/")
+            self.assertEqual(code, 200)
+            self.assertEqual(other_hits, [])
+            if payload["report"]["engine"] == "playwright":
+                self.assertIn("/same-origin.js", same_origin_hits)
+                self.assertEqual(payload["report"]["title"], "SameOriginLoaded")
+
+            # 2. Active local OpenAI server bound port is excluded from verification targets
+            fake_openai = types.SimpleNamespace(is_running=True, _bound_port=other_port)
+            with patch.object(bridge_server, "_openai_local_server", fake_openai):
+                code_oai, payload_oai = _post_verify(
+                    f"http://127.0.0.1:{other_port}/v1/models"
+                )
+            self.assertEqual(code_oai, 400)
+            self.assertFalse(payload_oai["success"])
+            self.assertEqual(payload_oai["report"]["engine"], "blocked")
+            self.assertEqual(other_hits, [])
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            dev_srv.shutdown()
+            dev_srv.server_close()
+            other_srv.shutdown()
+            other_srv.server_close()
+
     def test_orchestrator_aborts_on_repeated_zero_delta_clicks(self) -> None:
         ctrl = MagicMock()
         ctrl.is_available.return_value = True

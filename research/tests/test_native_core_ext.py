@@ -10,6 +10,7 @@ caching, and `rust_item.sha256` reuse.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -22,15 +23,27 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
+import ed25519_ref
 import ingest
 import pai_core_bridge
 import pai_core_ext
+import updater
+import value_codec
+
+
+def _is_rust_core_required() -> bool:
+    for key in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE"):
+        val = (os.environ.get(key) or "").strip().lower()
+        if val in ("1", "true", "yes", "on"):
+            return True
+    return False
 
 
 class TestNativeCoreExt(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         pai_core_bridge.reset_core_binary_cache()
+        required = _is_rust_core_required()
         try:
             cls.bin_path = pai_core_bridge.find_core_binary()
             cls.ext = pai_core_ext.load_native_ext(
@@ -38,30 +51,26 @@ class TestNativeCoreExt(unittest.TestCase):
                 vectors_hash_fn=pai_core_bridge.compute_repo_vectors_hash,
             )
         except Exception as exc:
+            if required:
+                raise RuntimeError(
+                    f"Rust core required but pai-core or native extension unavailable: {exc}"
+                ) from exc
             raise unittest.SkipTest(f"pai-core or native extension unavailable: {exc}")
         if cls.ext is None:
-            raise unittest.SkipTest(
-                "pai_core_ext shared library not built; run `cargo build --release` in core/"
-            )
+            msg = "pai_core_ext shared library not built; run `cargo build --release` in core/"
+            if required:
+                raise RuntimeError(f"Rust core required but {msg}")
+            raise unittest.SkipTest(msg)
 
     def setUp(self):
-        self._orig_use = pai_core_bridge.PAI_USE_RUST_CORE
-        self._orig_shadow = pai_core_bridge.PAI_SHADOW_COMPARE
-        self._orig_env_shadow = {
-            k: os.environ.pop(k, None)
-            for k in ("PAI_SHADOW_COMPARE", "HUGUR_SHADOW_COMPARE")
-        }
-        pai_core_bridge.PAI_USE_RUST_CORE = True
-        pai_core_bridge.PAI_SHADOW_COMPARE = False
+        self.enterContext(
+            pai_core_bridge.scoped_bridge_flags(
+                use_rust_core=True,
+                shadow_compare=False,
+            )
+        )
 
     def tearDown(self):
-        pai_core_bridge.PAI_USE_RUST_CORE = self._orig_use
-        pai_core_bridge.PAI_SHADOW_COMPARE = self._orig_shadow
-        for k, v in self._orig_env_shadow.items():
-            if v is not None:
-                os.environ[k] = v
-            else:
-                os.environ.pop(k, None)
         for key in (
             "PAI_CORE_EXT",
             "HUGUR_CORE_EXT",
@@ -82,7 +91,10 @@ class TestNativeCoreExt(unittest.TestCase):
         def _forbid_subprocess(*args, **kwargs):
             raise AssertionError(f"Unexpected OS subprocess spawned: {args!r}")
 
-        with mock.patch("subprocess.run", side_effect=_forbid_subprocess):
+        with (
+            mock.patch("subprocess.run", side_effect=_forbid_subprocess),
+            mock.patch("subprocess.Popen", side_effect=_forbid_subprocess),
+        ):
             # 1. handshake & get_ingest_limits
             hs = pai_core_bridge.call_core_bridge("handshake")
             self.assertEqual(hs["protocol_version"], 1)
@@ -130,9 +142,17 @@ class TestNativeCoreExt(unittest.TestCase):
                 ingest.wrap_untrusted_envelope("body", header="hdr", nonce="abcd1234"),
             )
 
-            # 3. Codec, verdict frame, example extraction, ed25519
+            # 3. Codec (decode_envelope_json & decode_value), verdict frame, example extraction, ed25519
             dec = pai_core_bridge.decode_envelope_json('{"t":"int","v":42}')
             self.assertEqual(dec, 42)
+            dec_val = pai_core_bridge.call_core_bridge(
+                "decode_value", envelope={"t": "int", "v": 42}
+            )
+            self.assertEqual(dec_val, {"t": "int", "v": 42})
+            with self.assertRaises(value_codec.CodecError):
+                pai_core_bridge.call_core_bridge(
+                    "decode_value", envelope={"t": "bogus_tag", "v": 1}
+                )
             v_res = pai_core_bridge.verify_verdict_frame(
                 comb_out="no frame",
                 parent_nonce="n1",
@@ -156,7 +176,7 @@ class TestNativeCoreExt(unittest.TestCase):
                 )
             )
 
-            # 4. ingest_file and ingest_folder
+            # 4. ingest_file, ingest_folder, and verify_release (18/18 bridge ops in-process)
             with tempfile.TemporaryDirectory(prefix="pai_native_ext_") as tmp_dir:
                 f_path = os.path.join(tmp_dir, "hello.txt")
                 with open(f_path, "w", encoding="utf-8") as f:
@@ -166,6 +186,53 @@ class TestNativeCoreExt(unittest.TestCase):
                 self.assertIsNone(rej)
                 report = pai_core_bridge.ingest_folder(tmp_dir)
                 self.assertEqual(report.total_files, 1)
+
+                # verify_release (offline test-only Ed25519 keypair)
+                rel_dir = os.path.join(tmp_dir, "release_v1")
+                os.makedirs(rel_dir, exist_ok=True)
+                with open(os.path.join(rel_dir, "pai_core.bin"), "wb") as f:
+                    f.write(b"native-ext-release-payload")
+                test_seed = bytes(range(32))
+                test_pub = ed25519_ref.secret_to_public(test_seed)
+                const_sha = hashlib.sha256(b"1. Privacy first.\n").hexdigest()
+                manifest = updater.build_manifest(
+                    rel_dir, "pai-core", "0.3.0", const_sha
+                )
+                with open(os.path.join(rel_dir, updater.MANIFEST), "wb") as f:
+                    f.write(manifest)
+                with open(os.path.join(rel_dir, updater.SIGNATURE), "wb") as f:
+                    f.write(ed25519_ref.sign(test_seed, manifest))
+                trust_json = json.dumps(
+                    {
+                        "constitution_sha256": const_sha,
+                        "keys": [
+                            {
+                                "id": "test-rel-1",
+                                "public_hex": test_pub.hex(),
+                                "revoked": False,
+                            }
+                        ],
+                    }
+                )
+                verified = pai_core_bridge.verify_release(
+                    rel_dir,
+                    trust_json,
+                    expected_product="pai-core",
+                    check_rollback=False,
+                )
+                self.assertEqual(verified["version"], "0.3.0")
+                self.assertEqual(verified["key_id"], "test-rel-1")
+
+                # Negative control: tampered payload fails closed in-process
+                with open(os.path.join(rel_dir, "pai_core.bin"), "wb") as f:
+                    f.write(b"tampered-payload")
+                with self.assertRaises(updater.UpdateRejected):
+                    pai_core_bridge.verify_release(
+                        rel_dir,
+                        trust_json,
+                        expected_product="pai-core",
+                        check_rollback=False,
+                    )
 
     def test_embedded_nul_and_unicode_parity(self):
         """Verifies ctypes length-prefixed slices handle embedded NUL bytes and unicode identically."""
@@ -272,27 +339,29 @@ class TestNativeCoreExt(unittest.TestCase):
 
     def test_ingest_file_shadow_reuses_rust_item_sha256(self):
         """Requirement 4: ingest_file shadow telemetry reuses rust_item.sha256 without re-reading file for digest."""
-        pai_core_bridge.PAI_SHADOW_COMPARE = True
-        with tempfile.TemporaryDirectory(prefix="pai_sha_reuse_") as tmp_dir:
-            f_path = os.path.join(tmp_dir, "doc.txt")
-            with open(f_path, "w", encoding="utf-8") as f:
-                f.write("reuse sha256 test payload\n")
-            expected_sha = hashlib.sha256(Path(f_path).read_bytes()).hexdigest()
+        with pai_core_bridge.scoped_bridge_flags(
+            use_rust_core=True, shadow_compare=True
+        ):
+            with tempfile.TemporaryDirectory(prefix="pai_sha_reuse_") as tmp_dir:
+                f_path = os.path.join(tmp_dir, "doc.txt")
+                with open(f_path, "w", encoding="utf-8") as f:
+                    f.write("reuse sha256 test payload\n")
+                expected_sha = hashlib.sha256(Path(f_path).read_bytes()).hexdigest()
 
-            recorded = {}
+                recorded = {}
 
-            def _capture(op, content_digest=None):
-                recorded["op"] = op
-                recorded["content_digest"] = content_digest
+                def _capture(op, content_digest=None):
+                    recorded["op"] = op
+                    recorded["content_digest"] = content_digest
 
-            with mock.patch.object(
-                pai_core_bridge, "record_shadow_comparison", side_effect=_capture
-            ):
-                item, rej = pai_core_bridge.ingest_file(f_path)
-            self.assertIsNotNone(item)
-            self.assertIsNone(rej)
-            self.assertEqual(recorded.get("op"), "ingest_file")
-            self.assertEqual(recorded.get("content_digest"), expected_sha)
+                with mock.patch.object(
+                    pai_core_bridge, "record_shadow_comparison", side_effect=_capture
+                ):
+                    item, rej = pai_core_bridge.ingest_file(f_path)
+                self.assertIsNotNone(item)
+                self.assertIsNone(rej)
+                self.assertEqual(recorded.get("op"), "ingest_file")
+                self.assertEqual(recorded.get("content_digest"), expected_sha)
 
     def test_lightweight_primitives_latency_under_50us(self):
         """Verifies lightweight primitives execute well below 1 ms/call in-process (typically < 0.05 ms/call)."""
@@ -307,6 +376,38 @@ class TestNativeCoreExt(unittest.TestCase):
             1.0,
             f"Expected sub-millisecond in-process latency, got {avg_ms:.4f} ms/call",
         )
+
+    def test_negative_control_require_rust_core_fails_instead_of_skipping(self):
+        """When PAI_REQUIRE_RUST_CORE=1 or HUGUR_REQUIRE_RUST_CORE=1, missing/invalid ext must fail, not skip."""
+        orig_bin = TestNativeCoreExt.bin_path
+        orig_ext = TestNativeCoreExt.ext
+        try:
+            for env_key in ("PAI_REQUIRE_RUST_CORE", "HUGUR_REQUIRE_RUST_CORE"):
+                os.environ.pop("PAI_REQUIRE_RUST_CORE", None)
+                os.environ.pop("HUGUR_REQUIRE_RUST_CORE", None)
+                os.environ[env_key] = "1"
+
+                # Case 1: load_native_ext returns None (shared library missing)
+                with mock.patch.object(
+                    pai_core_ext, "load_native_ext", return_value=None
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        TestNativeCoreExt.setUpClass()
+                    self.assertIn("Rust core required", str(ctx.exception))
+
+                # Case 2: load_native_ext raises NativeExtensionError (invalid/corrupt library)
+                with mock.patch.object(
+                    pai_core_ext,
+                    "load_native_ext",
+                    side_effect=pai_core_ext.NativeExtensionError("corrupt library"),
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        TestNativeCoreExt.setUpClass()
+                    self.assertIn("Rust core required", str(ctx.exception))
+        finally:
+            TestNativeCoreExt.bin_path = orig_bin
+            TestNativeCoreExt.ext = orig_ext
+            pai_core_bridge.reset_core_binary_cache()
 
 
 if __name__ == "__main__":

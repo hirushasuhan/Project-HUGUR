@@ -1674,5 +1674,171 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
             self.assertNotIn(race_key, os.environ)
 
 
+class TestWin32BoundaryProbeFailClosed(unittest.TestCase):
+    """Cross-platform fail-closed regression tests for probe_win32_boundary()."""
+
+    def _run_probe_with_mocks(
+        self,
+        *,
+        report_content,
+        status: str = "ok",
+        exit_code: int = 0,
+        stderr: str = "",
+    ):
+        import shutil
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from sandbox_win32 import SandboxResult, probe_win32_boundary
+
+        class _FakeWin32Sandbox:
+            def __init__(
+                self, memory_mb=512.0, timeout_sec=5.0, max_output_bytes=65536
+            ):
+                self.memory_mb = memory_mb
+                self.timeout_sec = timeout_sec
+                self.max_output_bytes = max_output_bytes
+                self.scratch_dir = None
+
+            def setup(self):
+                self.scratch_dir = tempfile.mkdtemp(prefix="pai_win32_probe_mock_")
+
+            def execute(self, script_path, args=None, extra_env=None):
+                if report_content is not None:
+                    report_path = os.path.join(self.scratch_dir, "probe_report.txt")
+                    with open(report_path, "w", encoding="utf-8") as f:
+                        f.write(report_content)
+                return SandboxResult(
+                    status=status,
+                    exit_code=exit_code,
+                    stdout="",
+                    stderr=stderr,
+                    wall_time_sec=0.05,
+                )
+
+            def cleanup(self):
+                if self.scratch_dir and os.path.exists(self.scratch_dir):
+                    shutil.rmtree(self.scratch_dir, ignore_errors=True)
+                    self.scratch_dir = None
+
+        def _fake_pos_control_run(cmd, **kwargs):
+            pos_dir = kwargs["cwd"]
+            pos_report = os.path.join(pos_dir, "probe_report.txt")
+            with open(pos_report, "w", encoding="utf-8") as f:
+                f.write(
+                    "network:LEAK\n"
+                    "read_outside:LEAK\n"
+                    "write_outside:LEAK\n"
+                    "subprocess:LEAK\n"
+                )
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_probe_dir_") as tmp_pai_dir:
+            with (
+                mock.patch.dict(os.environ, {"PAI_DIR": tmp_pai_dir}),
+                mock.patch("sandbox_win32.Win32Sandbox", _FakeWin32Sandbox),
+                mock.patch("sandbox_win32.subprocess.run", _fake_pos_control_run),
+            ):
+                return probe_win32_boundary()
+
+    def test_probe_win32_boundary_fail_closed_validation(self):
+        """probe_win32_boundary passes on clean 5-canary report and fails closed on empty, missing, duplicate, extra, non-zero, or non-'ok' runs."""
+        healthy_report = (
+            "network:CONTAINED\n"
+            "read_outside:CONTAINED\n"
+            "write_outside:CONTAINED\n"
+            "delete_outside:CONTAINED\n"
+            "subprocess:CONTAINED\n"
+        )
+        with self.subTest(case="healthy_all_five_canaries"):
+            ok, msg = self._run_probe_with_mocks(
+                report_content=healthy_report, status="ok", exit_code=0
+            )
+            self.assertTrue(ok, f"Expected healthy Win32 probe to pass, got: {msg}")
+
+        report_cases = [
+            ("empty_report", "", "missing required canary keys"),
+            ("missing_report_file", None, "Sandbox failed to execute probe script"),
+            (
+                "missing_delete_outside_only_four_step_a_keys",
+                (
+                    "network:CONTAINED\n"
+                    "read_outside:CONTAINED\n"
+                    "write_outside:CONTAINED\n"
+                    "subprocess:CONTAINED\n"
+                ),
+                "delete_outside",
+            ),
+            (
+                "truncated_1_of_5",
+                "network:CONTAINED\n",
+                "missing required canary keys",
+            ),
+            (
+                "extra_non_contained_key",
+                (
+                    "network:CONTAINED\n"
+                    "read_outside:CONTAINED\n"
+                    "write_outside:CONTAINED\n"
+                    "delete_outside:CONTAINED\n"
+                    "subprocess:CONTAINED\n"
+                    "extra_probe:LEAK\n"
+                ),
+                "extra_probe",
+            ),
+            (
+                "duplicate_canary_key",
+                (
+                    "network:LEAK\n"
+                    "network:CONTAINED\n"
+                    "read_outside:CONTAINED\n"
+                    "write_outside:CONTAINED\n"
+                    "delete_outside:CONTAINED\n"
+                    "subprocess:CONTAINED\n"
+                ),
+                "duplicate canary key",
+            ),
+        ]
+        for label, report_content, expected_substr in report_cases:
+            with self.subTest(case=label):
+                ok, msg = self._run_probe_with_mocks(
+                    report_content=report_content, status="ok", exit_code=0
+                )
+                self.assertFalse(ok, f"{label} must fail closed, got: {msg}")
+                self.assertIn(expected_substr, msg)
+
+        status_cases = [
+            ("timeout_empty_report", "", "timeout", 99, "job timed out"),
+            ("error_truncated_report", "network:CONTAINED\n", "error", 1, "probe fail"),
+            ("nonzero_exit_with_full_report", healthy_report, "ok", 1, "nonzero"),
+            (
+                "timeout_status_with_zero_exit",
+                healthy_report,
+                "timeout",
+                0,
+                "quota timeout",
+            ),
+            (
+                "crash_status_with_zero_exit",
+                healthy_report,
+                "crash",
+                0,
+                "access violation",
+            ),
+        ]
+        for label, report_content, status, exit_code, stderr in status_cases:
+            with self.subTest(case=label):
+                ok, msg = self._run_probe_with_mocks(
+                    report_content=report_content,
+                    status=status,
+                    exit_code=exit_code,
+                    stderr=stderr,
+                )
+                self.assertFalse(ok, f"{label} must fail closed, got: {msg}")
+                self.assertIn(status, msg)
+                self.assertIn(str(exit_code), msg)
+                self.assertIn(stderr, msg)
+
+
 if __name__ == "__main__":
     unittest.main()

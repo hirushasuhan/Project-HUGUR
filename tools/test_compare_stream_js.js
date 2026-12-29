@@ -20,7 +20,9 @@ const vm = require("node:vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
+const SSE_STREAM_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "sse_stream.js");
 const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
+const SSE_STREAM_JS_SRC = fs.readFileSync(SSE_STREAM_JS_PATH, "utf8");
 
 function extractFunctionSource(source, fnName) {
   const markers = [`async function ${fnName}(`, `function ${fnName}(`];
@@ -30,7 +32,22 @@ function extractFunctionSource(source, fnName) {
     if (start !== -1) break;
   }
   assert.notEqual(start, -1, `Could not find function ${fnName} in ${APP_JS_PATH}`);
-  const braceStart = source.indexOf("{", start);
+  const parenStart = source.indexOf("(", start);
+  assert.notEqual(parenStart, -1, `Could not find opening paren for ${fnName}`);
+  let parenDepth = 0;
+  let parenEnd = -1;
+  for (let i = parenStart; i < source.length; i += 1) {
+    if (source[i] === "(") parenDepth += 1;
+    else if (source[i] === ")") {
+      parenDepth -= 1;
+      if (parenDepth === 0) {
+        parenEnd = i;
+        break;
+      }
+    }
+  }
+  assert.notEqual(parenEnd, -1, `Could not find closing paren for ${fnName}`);
+  const braceStart = source.indexOf("{", parenEnd);
   assert.notEqual(braceStart, -1, `Could not find opening brace for ${fnName}`);
 
   let depth = 0;
@@ -109,6 +126,7 @@ function extractFunctionSource(source, fnName) {
   assert.fail(`Unterminated function body for ${fnName}`);
 }
 
+const BUILD_CHAT_SUBMIT_PAYLOAD_SRC = extractFunctionSource(APP_JS_SRC, "buildChatSubmitPayload");
 const DISPATCH_COMPARE_SRC = extractFunctionSource(APP_JS_SRC, "dispatchCompareChatRequest");
 const STREAM_COMPARE_SRC = extractFunctionSource(APP_JS_SRC, "streamCompareColumnJob");
 
@@ -202,6 +220,15 @@ function createHarness(options = {}) {
     TextDecoder,
     AbortController,
     encodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame(cb) {
+      return setTimeout(() => cb(Date.now()), 0);
+    },
+    cancelAnimationFrame(id) {
+      clearTimeout(id);
+    },
+    _renderCompareColumnStreamTick() {},
     API_BASE: "http://127.0.0.1:8765",
     COMPARE_MAX_MODELS: 4,
     DEFAULT_CHAT_INFERENCE_PARAMS: defaultInferenceParams,
@@ -267,6 +294,23 @@ function createHarness(options = {}) {
     renderBranchesDrawer() {
       renderBranchesCount += 1;
     },
+    _getCompareColumnDom(cardEl, colIdx) {
+      if (!cardEl || !cardEl._compareState) return null;
+      const col = cardEl._compareState.columns[colIdx];
+      if (!col) return null;
+      if (col._dom && col._dom.colEl) return col._dom;
+      if (typeof cardEl.querySelector !== "function") return null;
+      const colEl = cardEl.querySelector(`.compare-column[data-col-index="${colIdx}"]`);
+      if (!colEl) return null;
+      const dom = {
+        colEl,
+        telEl: colEl.querySelector(".compare-col-telemetry"),
+        actionsEl: colEl.querySelector(".compare-col-actions"),
+        bodyEl: colEl.querySelector(".compare-col-body"),
+      };
+      col._dom = dom;
+      return dom;
+    },
     _applyCompareColumnUiState(cardEl, colIdx) {
       uiStateCalls.push({
         cardId: cardEl._compareState.cardId,
@@ -293,8 +337,12 @@ function createHarness(options = {}) {
     },
   };
 
-  vm.runInNewContext(
-    `${DISPATCH_COMPARE_SRC}\n${STREAM_COMPARE_SRC}`,
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(SSE_STREAM_JS_SRC, sandbox, { filename: SSE_STREAM_JS_PATH });
+  vm.runInContext(
+    `${BUILD_CHAT_SUBMIT_PAYLOAD_SRC}\n${DISPATCH_COMPARE_SRC}\n${STREAM_COMPARE_SRC}`,
     sandbox,
     { filename: APP_JS_PATH }
   );

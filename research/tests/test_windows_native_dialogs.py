@@ -239,11 +239,11 @@ class TestWindowsNativeFolderDialog(unittest.TestCase):
             for prefix in (_UTF8_BOM, b""):
                 captured: dict[str, str] = {}
 
-                def _fake_run(cmd, *args, **kwargs):
+                def _fake_run(cmd, *args, _captured=captured, _prefix=prefix, **kwargs):
                     self.assertEqual(cmd[0], fake_picker)
                     out_txt = cmd[2]
-                    captured["out_txt"] = out_txt
-                    Path(out_txt).write_bytes(prefix + target_dir.encode("utf-8"))
+                    _captured["out_txt"] = out_txt
+                    Path(out_txt).write_bytes(_prefix + target_dir.encode("utf-8"))
                     return _make_completed(returncode=0)
 
                 with (

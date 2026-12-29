@@ -1383,6 +1383,563 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             self.assertTrue(res["passages"])
             self.assertEqual(res["passages"][0]["filename"], "alpha.txt")
 
+    def test_new_db_scopes_chunks_au_trigger_to_text_and_heading(self):
+        """Fresh LocalRAGStore defines chunks_au scoped to text and heading columns."""
+        fresh_path = Path(self._tmpdir.name) / "fresh_trigger" / "rag.db"
+        LocalRAGStore(db_path=fresh_path)
+        conn = sqlite3.connect(str(fresh_path))
+        try:
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_au'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        normalized = " ".join(str(row[0] or "").split()).lower()
+        self.assertIn("after update of text, heading on chunks", normalized)
+
+    def test_legacy_chunks_au_trigger_migrates_idempotently_and_preserves_search(self):
+        """Legacy DB with unscoped chunks_au migrates idempotently without bumping schema_version on reopen."""
+        legacy_path = Path(self._tmpdir.name) / "legacy_au" / "rag.db"
+        legacy_path.parent.mkdir(parents=True, exist_ok=True)
+
+        conn = sqlite3.connect(str(legacy_path))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE collections (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE documents (
+                    id TEXT PRIMARY KEY,
+                    collection_id TEXT REFERENCES collections(id) ON DELETE CASCADE,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    filename TEXT NOT NULL,
+                    file_type TEXT NOT NULL DEFAULT 'txt',
+                    content_hash TEXT NOT NULL,
+                    char_count INTEGER NOT NULL DEFAULT 0,
+                    chunk_count INTEGER NOT NULL DEFAULT 0,
+                    embedding_model TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    chunk_index INTEGER NOT NULL,
+                    heading TEXT NOT NULL DEFAULT '',
+                    text TEXT NOT NULL,
+                    char_start INTEGER NOT NULL DEFAULT 0,
+                    char_end INTEGER NOT NULL DEFAULT 0,
+                    token_est INTEGER NOT NULL DEFAULT 1,
+                    embedding BLOB,
+                    embedding_dim INTEGER NOT NULL DEFAULT 0,
+                    embedding_norm REAL NOT NULL DEFAULT 0.0,
+                    embedding_model TEXT NOT NULL DEFAULT ''
+                );
+                CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                    text, heading, content='chunks', content_rowid='id', tokenize='porter unicode61'
+                );
+                CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+                    INSERT INTO chunks_fts(rowid, text, heading) VALUES (new.id, new.text, new.heading);
+                END;
+                CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, text, heading)
+                    VALUES ('delete', old.id, old.text, old.heading);
+                END;
+                CREATE TRIGGER chunks_au AFTER UPDATE ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, text, heading)
+                    VALUES ('delete', old.id, old.text, old.heading);
+                    INSERT INTO chunks_fts(rowid, text, heading)
+                    VALUES (new.id, new.text, new.heading);
+                END;
+                """
+            )
+            conn.execute(
+                "INSERT INTO collections(id, name, description, created_at, updated_at) "
+                "VALUES ('col_au', 'LegacyAU', '', 1.0, 1.0)"
+            )
+            conn.execute(
+                """
+                INSERT INTO documents(
+                    id, collection_id, session_id, filename, file_type, content_hash,
+                    char_count, chunk_count, embedding_model, created_at, updated_at
+                ) VALUES ('doc_au', 'col_au', '', 'runbook.md', 'md', 'hash_au', 120, 1, '', 1.0, 1.0)
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO chunks(
+                    doc_id, chunk_index, heading, text, char_start, char_end, token_est
+                ) VALUES ('doc_au', 0, 'Failover', 'Quorum heartbeat timeout triggers leader election.', 0, 48, 8)
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # First open migrates the legacy unscoped trigger
+        store_first = LocalRAGStore(db_path=legacy_path)
+        conn = sqlite3.connect(str(legacy_path))
+        try:
+            sql_first = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_au'"
+            ).fetchone()[0]
+            schema_ver_first = conn.execute("PRAGMA schema_version").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn(
+            "after update of text, heading on chunks",
+            " ".join(str(sql_first or "").split()).lower(),
+        )
+        res_first = store_first.retrieve(
+            query="quorum heartbeat",
+            collection_ids=["col_au"],
+            top_k=2,
+            embed_fn=None,
+        )
+        self.assertEqual(len(res_first["passages"]), 1)
+        self.assertEqual(res_first["passages"][0]["filename"], "runbook.md")
+
+        # Second open is a no-op: trigger remains scoped and schema_version does not increment
+        store_second = LocalRAGStore(db_path=legacy_path)
+        conn = sqlite3.connect(str(legacy_path))
+        try:
+            sql_second = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_au'"
+            ).fetchone()[0]
+            schema_ver_second = conn.execute("PRAGMA schema_version").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn(
+            "after update of text, heading on chunks",
+            " ".join(str(sql_second or "").split()).lower(),
+        )
+        self.assertEqual(schema_ver_second, schema_ver_first)
+
+        res_second = store_second.retrieve(
+            query="quorum heartbeat",
+            collection_ids=["col_au"],
+            top_k=2,
+            embed_fn=None,
+        )
+        self.assertEqual(len(res_second["passages"]), 1)
+        self.assertEqual(res_second["passages"][0]["filename"], "runbook.md")
+
+    def test_embedding_backfill_skips_chunks_fts_rewrite(self):
+        """Embedding backfill updates only documents, chunks, and collections without firing chunks_au."""
+        col = self.store.create_collection("BackfillNoFtsRewrite")
+        sections = [
+            f"# Section {i}\nDetailed telemetry note {i} covering local storage and latency budgets.\n"
+            for i in range(12)
+        ]
+        text = "\n".join(sections)
+        first = self.store.index_document(
+            filename="telemetry.md",
+            text=text,
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+            chunk_size=140,
+            chunk_overlap=20,
+        )
+        chunk_count = first["chunk_count"]
+        self.assertGreaterEqual(chunk_count, 4)
+
+        orig_connect = self.store._connect
+        backfill_total_changes: list[int] = []
+
+        class _ChangeTrackingConn:
+            def __init__(self, inner: sqlite3.Connection) -> None:
+                self._inner = inner
+                self._is_backfill_write = False
+
+            def execute(self, sql: str, *args, **kwargs):
+                if sql.lstrip().upper().startswith("UPDATE DOCUMENTS"):
+                    self._is_backfill_write = True
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def executemany(self, *args, **kwargs):
+                return self._inner.executemany(*args, **kwargs)
+
+            def commit(self):
+                res = self._inner.commit()
+                if self._is_backfill_write:
+                    backfill_total_changes.append(self._inner.total_changes)
+                return res
+
+            def close(self):
+                return self._inner.close()
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+        with mock.patch.object(
+            self.store,
+            "_connect",
+            side_effect=lambda: _ChangeTrackingConn(orig_connect()),
+        ):
+            second = self.store.index_document(
+                filename="telemetry.md",
+                text=text,
+                file_type="md",
+                collection_id=col["id"],
+                embed_fn=lambda texts: (
+                    [[0.8, 0.2, 0.0, 0.0] for _ in texts],
+                    "nomic-embed-text",
+                ),
+                chunk_size=140,
+                chunk_overlap=20,
+            )
+
+        self.assertTrue(second.get("backfilled"))
+        self.assertEqual(len(backfill_total_changes), 1)
+        # Expect exactly 1 documents row + chunk_count chunks rows + 1 collections row (no FTS5 shadow mutations)
+        expected_changes = 1 + chunk_count + 1
+        self.assertEqual(backfill_total_changes[0], expected_changes)
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+        finally:
+            conn.close()
+
+    def test_chunks_au_updates_fts_on_text_and_heading_edits(self):
+        """Updating chunks.text or chunks.heading still updates chunks_fts and passes integrity-check."""
+        col = self.store.create_collection("TriggerSyncEdits")
+        doc = self.store.index_document(
+            filename="guide.md",
+            text="# InitialHeading\nOriginal alpha content about legacy storage.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            chunk_id = conn.execute(
+                "SELECT id FROM chunks WHERE doc_id = ?", (doc["id"],)
+            ).fetchone()[0]
+
+            # Update text column and verify FTS5 tracks the edit
+            conn.execute(
+                "UPDATE chunks SET text = ? WHERE id = ?",
+                ("Updated zephryx content about modern indexing.", chunk_id),
+            )
+            conn.commit()
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+            old_text_fts = conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"Original" "alpha"',),
+            ).fetchall()
+            new_text_fts = conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"zephryx" "indexing"',),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual(old_text_fts, [])
+        self.assertEqual([row[0] for row in new_text_fts], [chunk_id])
+        new_text_res = self.store.retrieve(
+            query="zephryx modern indexing",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=None,
+        )
+        self.assertEqual(len(new_text_res["passages"]), 1)
+        self.assertIn("zephryx", new_text_res["passages"][0]["text"])
+
+        # Update heading column and verify FTS5 tracks the edit
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "UPDATE chunks SET heading = ? WHERE id = ?",
+                ("QuasarHeading", chunk_id),
+            )
+            conn.commit()
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+            old_heading_fts = conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"InitialHeading"',),
+            ).fetchall()
+            new_heading_fts = conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"QuasarHeading"',),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual(old_heading_fts, [])
+        self.assertEqual([row[0] for row in new_heading_fts], [chunk_id])
+        new_heading_res = self.store.retrieve(
+            query="QuasarHeading",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=None,
+        )
+        self.assertEqual(len(new_heading_res["passages"]), 1)
+        self.assertEqual(new_heading_res["passages"][0]["heading"], "QuasarHeading")
+
+    def test_concurrent_reads_do_not_block_or_acquire_lock_during_active_retrieve(self):
+        """Concurrent list_collections, get_collection, get_document, and retrieve never block on self._lock."""
+        col_a = self.store.create_collection("Alpha Docs", "Primary collection")
+        col_b = self.store.create_collection("Beta Docs", "Secondary collection")
+
+        def mock_embed(texts: list[str]):
+            return [[0.9, 0.1, 0.0, 0.0] for _ in texts], "concurrent-embed"
+
+        doc_a = self.store.index_document(
+            filename="alpha.md",
+            text="# Alpha\nSQLite WAL allows concurrent readers without blocking on a write lock.",
+            collection_id=col_a["id"],
+            embed_fn=mock_embed,
+        )
+        self.store.index_document(
+            filename="beta.md",
+            text="# Beta\nIndependent collection document for metadata read verification.",
+            collection_id=col_b["id"],
+            embed_fn=mock_embed,
+        )
+
+        in_scan = threading.Event()
+        release_scan = threading.Event()
+        orig_connect = self.store._connect
+        pause_armed = threading.Event()
+        pause_armed.set()
+
+        class _PausingCursor:
+            def __init__(self, inner: sqlite3.Cursor) -> None:
+                self._inner = inner
+                self._paused = False
+
+            def fetchmany(self, size: int = 1):
+                if not self._paused:
+                    self._paused = True
+                    in_scan.set()
+                    if not release_scan.wait(timeout=5.0):
+                        raise TimeoutError(
+                            "Timed out waiting to release mid-scan barrier"
+                        )
+                return self._inner.fetchmany(size)
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def __setattr__(self, name: str, value):
+                if name in ("_inner", "_paused"):
+                    object.__setattr__(self, name, value)
+                else:
+                    setattr(self._inner, name, value)
+
+        class _PausingConnection:
+            def __init__(self, inner: sqlite3.Connection) -> None:
+                self._inner = inner
+
+            def cursor(self, *args, **kwargs):
+                return _PausingCursor(self._inner.cursor(*args, **kwargs))
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+        def maybe_pausing_connect():
+            conn = orig_connect()
+            if pause_armed.is_set():
+                pause_armed.clear()
+                return _PausingConnection(conn)
+            return conn
+
+        first_res: dict[str, object] = {}
+        first_err: list[BaseException] = []
+
+        def run_paused_retrieve():
+            try:
+                first_res["value"] = self.store.retrieve(
+                    query="SQLite WAL concurrent readers",
+                    collection_ids=[col_a["id"]],
+                    top_k=2,
+                    embed_fn=mock_embed,
+                )
+            except BaseException as exc:
+                first_err.append(exc)
+
+        with mock.patch.object(
+            self.store, "_connect", side_effect=maybe_pausing_connect
+        ):
+            t_scan = threading.Thread(target=run_paused_retrieve)
+            t_scan.start()
+            try:
+                self.assertTrue(
+                    in_scan.wait(timeout=5.0),
+                    "First retrieve() did not reach vector scan fetchmany() in time",
+                )
+
+                # Hold self._lock in the main thread while retrieve() is paused mid-scan.
+                # If retrieve() held self._lock, acquire(blocking=False) would fail here.
+                got_lock = self.store._lock.acquire(blocking=False)
+                self.assertTrue(
+                    got_lock,
+                    "retrieve() must not hold self._lock while scanning SQLite WAL rows",
+                )
+                try:
+                    results: dict[str, object] = {}
+                    errors: dict[str, BaseException] = {}
+
+                    def _run_op(name: str, fn):
+                        try:
+                            results[name] = fn()
+                        except BaseException as exc:
+                            errors[name] = exc
+
+                    workers = [
+                        threading.Thread(
+                            target=_run_op,
+                            args=("list_collections", self.store.list_collections),
+                        ),
+                        threading.Thread(
+                            target=_run_op,
+                            args=(
+                                "get_collection",
+                                lambda: self.store.get_collection(col_a["id"]),
+                            ),
+                        ),
+                        threading.Thread(
+                            target=_run_op,
+                            args=(
+                                "get_document",
+                                lambda: self.store.get_document(doc_a["id"]),
+                            ),
+                        ),
+                        threading.Thread(
+                            target=_run_op,
+                            args=(
+                                "concurrent_retrieve",
+                                lambda: self.store.retrieve(
+                                    query="SQLite WAL concurrent readers",
+                                    collection_ids=[col_a["id"]],
+                                    top_k=2,
+                                    embed_fn=mock_embed,
+                                ),
+                            ),
+                        ),
+                    ]
+                    for w in workers:
+                        w.start()
+                    for w in workers:
+                        w.join(timeout=3.0)
+                        self.assertFalse(
+                            w.is_alive(),
+                            "Concurrent read thread blocked while retrieve() was mid-scan and self._lock was held",
+                        )
+                finally:
+                    self.store._lock.release()
+            finally:
+                release_scan.set()
+                t_scan.join(timeout=5.0)
+
+        self.assertEqual(first_err, [])
+        self.assertEqual(errors, {})
+        self.assertEqual(len(results["list_collections"]), 2)  # type: ignore[arg-type]
+        got_col = results["get_collection"]
+        self.assertIsNotNone(got_col)
+        self.assertEqual(got_col["id"], col_a["id"])  # type: ignore[index]
+        self.assertEqual(got_col["file_count"], 1)  # type: ignore[index]
+        got_doc = results["get_document"]
+        self.assertIsNotNone(got_doc)
+        self.assertEqual(got_doc["id"], doc_a["id"])  # type: ignore[index]
+        self.assertEqual(
+            results["concurrent_retrieve"]["retrieval_mode"],  # type: ignore[index]
+            "vector",
+        )
+        self.assertEqual(first_res["value"]["retrieval_mode"], "vector")  # type: ignore[index]
+
+    def test_get_collection_uses_scoped_queries_and_wal_read_transactions(self):
+        """get_collection() runs scoped SQL queries without list_collections(); WAL is set once in _init_schema()."""
+        col_1 = self.store.create_collection("Scoped One", "First")
+        col_2 = self.store.create_collection("Scoped Two", "Second")
+        doc_1 = self.store.index_document(
+            filename="one.md",
+            text="# One\nDocument inside collection one.",
+            collection_id=col_1["id"],
+        )
+        self.store.index_document(
+            filename="two.md",
+            text="# Two\nDocument inside collection two.",
+            collection_id=col_2["id"],
+        )
+
+        # Verify database is in WAL mode from _init_schema()
+        check_conn = sqlite3.connect(str(self.db_path))
+        try:
+            journal_mode = check_conn.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            check_conn.close()
+        self.assertEqual(str(journal_mode).lower(), "wal")
+
+        self.assertIsNone(self.store.get_collection(""))
+        self.assertIsNone(self.store.get_collection("col_nonexistent"))
+
+        expected_col_1 = next(
+            c for c in self.store.list_collections() if c["id"] == col_1["id"]
+        )
+
+        traced_sql: list[str] = []
+        orig_connect = self.store._connect
+
+        def traced_connect():
+            conn = orig_connect()
+            conn.set_trace_callback(traced_sql.append)
+            return conn
+
+        with (
+            mock.patch.object(
+                self.store,
+                "list_collections",
+                side_effect=AssertionError(
+                    "get_collection must not call list_collections"
+                ),
+            ),
+            mock.patch.object(self.store, "_connect", side_effect=traced_connect),
+        ):
+            fetched = self.store.get_collection(col_1["id"])
+
+        self.assertEqual(fetched, expected_col_1)
+        self.assertEqual([d["id"] for d in fetched["documents"]], [doc_1["id"]])  # type: ignore[index]
+        self.assertTrue(
+            any(sql.strip().upper().startswith("BEGIN") for sql in traced_sql),
+            f"Expected explicit BEGIN read transaction in get_collection(), saw: {traced_sql}",
+        )
+        self.assertFalse(
+            any("journal_mode" in sql.lower() for sql in traced_sql),
+            f"_connect() must not execute PRAGMA journal_mode on reads, saw: {traced_sql}",
+        )
+
+        # Verify list_collections() and retrieve() also use explicit BEGIN read transactions
+        for op_name, op in (
+            ("list_collections", self.store.list_collections),
+            (
+                "retrieve",
+                lambda: self.store.retrieve(
+                    query="collection one", collection_ids=[col_1["id"]], top_k=2
+                ),
+            ),
+        ):
+            traced_sql.clear()
+            with mock.patch.object(self.store, "_connect", side_effect=traced_connect):
+                op()
+            self.assertTrue(
+                any(sql.strip().upper().startswith("BEGIN") for sql in traced_sql),
+                f"Expected explicit BEGIN read transaction in {op_name}(), saw: {traced_sql}",
+            )
+            self.assertFalse(
+                any("journal_mode" in sql.lower() for sql in traced_sql),
+                f"_connect() must not execute PRAGMA journal_mode in {op_name}(), saw: {traced_sql}",
+            )
+
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
     @classmethod
@@ -1642,9 +2199,13 @@ class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
             }
 
             def fake_local_failover(
-                model_name, installed_names, combined_prompt, **kwargs
+                model_name,
+                installed_names,
+                combined_prompt,
+                _captured_prompts=captured_prompts,
+                **kwargs,
             ):
-                captured_prompts.append(str(combined_prompt or ""))
+                _captured_prompts.append(str(combined_prompt or ""))
                 return (
                     True,
                     "guide.txt specifies SPIFFE mTLS rotation every 6 hours.",
@@ -1656,28 +2217,28 @@ class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
             orig_diag = bridge_server.pc_diagnostics.detect_pc_diagnostic_intent
             orig_pref = bridge_server.detect_implicit_preferences
 
-            def spy_term(q, *a, **kw):
-                seen_inputs["terminal"].append(q)
-                return orig_term(q, *a, **kw)
+            def spy_term(q, *a, _seen_inputs=seen_inputs, _orig_term=orig_term, **kw):
+                _seen_inputs["terminal"].append(q)
+                return _orig_term(q, *a, **kw)
 
-            def spy_gh(q, *a, **kw):
-                seen_inputs["github"].append(q)
-                return orig_gh(q, *a, **kw)
+            def spy_gh(q, *a, _seen_inputs=seen_inputs, _orig_gh=orig_gh, **kw):
+                _seen_inputs["github"].append(q)
+                return _orig_gh(q, *a, **kw)
 
-            def spy_diag(q, *a, **kw):
-                seen_inputs["diag"].append(q)
-                return orig_diag(q, *a, **kw)
+            def spy_diag(q, *a, _seen_inputs=seen_inputs, _orig_diag=orig_diag, **kw):
+                _seen_inputs["diag"].append(q)
+                return _orig_diag(q, *a, **kw)
 
-            def spy_pref(q, *a, **kw):
-                seen_inputs["implicit_pref"].append(q)
-                return orig_pref(q, *a, **kw)
+            def spy_pref(q, *a, _seen_inputs=seen_inputs, _orig_pref=orig_pref, **kw):
+                _seen_inputs["implicit_pref"].append(q)
+                return _orig_pref(q, *a, **kw)
 
-            def spy_workflow(q, *a, **kw):
-                seen_inputs["workflow"].append(q)
+            def spy_workflow(q, *a, _seen_inputs=seen_inputs, **kw):
+                _seen_inputs["workflow"].append(q)
                 return {"worthy": False, "kind": "trivial", "score": 0, "reason": ""}
 
-            def spy_skill_learn(*a, **kw):
-                seen_inputs["skill_learn"].append(kw.get("user_prompt", ""))
+            def spy_skill_learn(*a, _seen_inputs=seen_inputs, **kw):
+                _seen_inputs["skill_learn"].append(kw.get("user_prompt", ""))
                 return None
 
             handler = bridge_server.PAIBridgeHandler.__new__(
@@ -2452,6 +3013,564 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_duplicate_reupload_via_bridge_skips_preflight_inference_and_text_reads(
+        self,
+    ):
+        """Duplicate re-upload via bridge skips /api/embed, /api/ps, preflight, and chunks.text reads."""
+        from research import memory_optimizer, service_manager
+
+        paragraph = (
+            "## Section Dedup\n"
+            + (
+                "Deterministic local RAG deduplication avoids redundant inference. "
+                * 18
+            )
+            + "\n\n"
+        )
+        doc_text = paragraph * 25
+
+        class _FakeSidecar:
+            _llama_proc = None
+
+            def __init__(self) -> None:
+                self.probe_calls = 0
+
+            def is_llama_server_running(self, timeout: float = 0.4) -> bool:
+                self.probe_calls += 1
+                return False
+
+            def stop_llama_server(self) -> None:
+                return None
+
+            def list_installed_gguf_models(self) -> list[dict]:
+                return []
+
+        srv, reqs, lock = self._start_mock_embed_server(legacy_404=False)
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        mgr = _FakeSidecar()
+        sql_queries: list[str] = []
+        orig_connect = self.store._connect
+
+        def _traced_connect():
+            conn = orig_connect()
+            conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+            return conn
+
+        try:
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=mgr
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "detect_local_embedding_model",
+                    return_value="nomic-embed-text",
+                ),
+                mock.patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "prepare_memory_for_engine",
+                    wraps=memory_optimizer.prepare_memory_for_engine,
+                ) as mock_prep,
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ) as mock_adm,
+            ):
+                first = self.store.index_document(
+                    filename="dedup_bridge.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertFalse(first["deduplicated"])
+                self.assertEqual(first["embedding_model"], "nomic-embed-text")
+                self.assertEqual(first["retrieval_mode"], "vector")
+
+                with lock:
+                    reqs.clear()
+                mock_prep.reset_mock()
+                mock_adm.reset_mock()
+                mgr.probe_calls = 0
+                sql_queries.clear()
+
+                with mock.patch.object(
+                    self.store, "_connect", side_effect=_traced_connect
+                ):
+                    second = self.store.index_document(
+                        filename="dedup_bridge.md",
+                        text=doc_text,
+                        file_type="md",
+                        embed_fn=bridge_server._compute_local_rag_embeddings,
+                    )
+
+                self.assertEqual(second["id"], first["id"])
+                self.assertTrue(second["deduplicated"])
+                self.assertEqual(second["embedding_model"], "nomic-embed-text")
+                self.assertEqual(second["retrieval_mode"], "vector")
+                self.assertEqual(mock_prep.call_count, 0)
+                self.assertEqual(mock_adm.call_count, 0)
+                self.assertEqual(mgr.probe_calls, 0)
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                    ps_gets = [p for m, p in reqs if m == "GET" and p == "/api/ps"]
+                self.assertEqual(len(embed_posts), 0)
+                self.assertEqual(len(ps_gets), 0)
+                text_reads = [
+                    q
+                    for q in sql_queries
+                    if "FROM chunks" in q and "text" in q.lower().split("from")[0]
+                ]
+                self.assertEqual(len(text_reads), 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_duplicate_reupload_via_bridge_model_switch_triggers_batched_backfill(self):
+        """Switching active embedding model triggers clean batched backfill without a separate chunk-0 probe."""
+        from research import memory_optimizer, service_manager
+
+        paragraph = (
+            "## Section Switch\n"
+            + ("Model upgrade re-embeds existing chunks in full batches cleanly. " * 18)
+            + "\n\n"
+        )
+        doc_text = paragraph * 25
+        expected_chunks = len(chunk_document_text(doc_text))
+        self.assertGreater(expected_chunks, 16)
+
+        class _FakeSidecar:
+            _llama_proc = None
+
+            def is_llama_server_running(self, timeout: float = 0.4) -> bool:
+                return False
+
+            def stop_llama_server(self) -> None:
+                return None
+
+            def list_installed_gguf_models(self) -> list[dict]:
+                return []
+
+        srv, reqs, lock = self._start_mock_embed_server(legacy_404=False)
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        active_model = ["nomic-embed-text"]
+        try:
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_active_sidecar_manager",
+                    return_value=_FakeSidecar(),
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "detect_local_embedding_model",
+                    side_effect=lambda: active_model[0],
+                ),
+                mock.patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ),
+            ):
+                first = self.store.index_document(
+                    filename="switch_model.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertEqual(first["embedding_model"], "nomic-embed-text")
+
+                with lock:
+                    reqs.clear()
+                active_model[0] = "bge-m3"
+
+                second = self.store.index_document(
+                    filename="switch_model.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertEqual(second["id"], first["id"])
+                self.assertFalse(second["deduplicated"])
+                self.assertTrue(second["backfilled"])
+                self.assertEqual(second["embedding_model"], "bge-m3")
+                self.assertEqual(second["retrieval_mode"], "vector")
+
+                expected_batches = (expected_chunks + 15) // 16
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                self.assertEqual(len(embed_posts), expected_batches)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_prepare_local_rag_batch_embed_fn_exposes_model_name_for_ollama_and_gguf(
+        self,
+    ):
+        """Explicit model_name attaches embedding_model on Ollama and GGUF closures and avoids chunk-0 probes."""
+        from research import memory_optimizer, service_manager
+
+        class _FakeSidecar:
+            _llama_proc = None
+
+            def is_llama_server_running(self, timeout: float = 0.4) -> bool:
+                return False
+
+            def stop_llama_server(self) -> None:
+                return None
+
+            def list_installed_gguf_models(self) -> list[dict]:
+                return []
+
+        srv, reqs, lock = self._start_mock_embed_server(legacy_404=False)
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        doc_text = "## Explicit Model\n" + (
+            "Testing explicit batch embedding model metadata propagation. " * 250
+        )
+        expected_chunks = len(chunk_document_text(doc_text))
+        self.assertGreater(expected_chunks, 1)
+
+        try:
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_active_sidecar_manager",
+                    return_value=_FakeSidecar(),
+                ),
+                mock.patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ),
+            ):
+                # GGUF closure exposes embedding_model
+                with mock.patch.object(
+                    bridge_server, "_is_gguf_sidecar_model", return_value=True
+                ):
+                    gguf_fn = bridge_server._prepare_local_rag_batch_embed_fn(
+                        model_name="nomic-embed.gguf"
+                    )
+                self.assertIsNotNone(gguf_fn)
+                self.assertEqual(
+                    getattr(gguf_fn, "embedding_model", None), "nomic-embed.gguf"
+                )
+
+                # Ollama closure exposes embedding_model
+                ollama_fn = bridge_server._prepare_local_rag_batch_embed_fn(
+                    model_name="custom-ollama-v1"
+                )
+                self.assertIsNotNone(ollama_fn)
+                self.assertEqual(
+                    getattr(ollama_fn, "embedding_model", None), "custom-ollama-v1"
+                )
+
+                first = self.store.index_document(
+                    filename="explicit_model.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=ollama_fn,
+                )
+                self.assertEqual(first["embedding_model"], "custom-ollama-v1")
+
+                # Wrapper without outer model metadata relies on batch_active_model fast path
+                def _opaque_wrapper_match(texts: list[str]):
+                    return None, ""
+
+                _opaque_wrapper_match.prepare_batch = (  # type: ignore[attr-defined]
+                    lambda: bridge_server._prepare_local_rag_batch_embed_fn(
+                        model_name="custom-ollama-v1"
+                    )
+                )
+
+                with lock:
+                    reqs.clear()
+                sql_queries: list[str] = []
+                orig_connect = self.store._connect
+
+                def _traced_connect():
+                    conn = orig_connect()
+                    conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+                    return conn
+
+                with mock.patch.object(
+                    self.store, "_connect", side_effect=_traced_connect
+                ):
+                    second = self.store.index_document(
+                        filename="explicit_model.md",
+                        text=doc_text,
+                        file_type="md",
+                        embed_fn=_opaque_wrapper_match,
+                    )
+                self.assertTrue(second["deduplicated"])
+                self.assertEqual(second["embedding_model"], "custom-ollama-v1")
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                self.assertEqual(len(embed_posts), 0)
+                text_reads = [
+                    q
+                    for q in sql_queries
+                    if "FROM chunks" in q and "text" in q.lower().split("from")[0]
+                ]
+                self.assertEqual(len(text_reads), 0)
+
+                # Wrapper with a different explicit model_name batches directly without a chunk-0 probe
+                def _opaque_wrapper_switch(texts: list[str]):
+                    return None, ""
+
+                _opaque_wrapper_switch.prepare_batch = (  # type: ignore[attr-defined]
+                    lambda: bridge_server._prepare_local_rag_batch_embed_fn(
+                        model_name="custom-ollama-v2"
+                    )
+                )
+
+                with lock:
+                    reqs.clear()
+                third = self.store.index_document(
+                    filename="explicit_model.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=_opaque_wrapper_switch,
+                )
+                self.assertFalse(third["deduplicated"])
+                self.assertTrue(third["backfilled"])
+                self.assertEqual(third["embedding_model"], "custom-ollama-v2")
+                expected_batches = (expected_chunks + 15) // 16
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                self.assertEqual(len(embed_posts), expected_batches)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_duplicate_reupload_when_detect_model_none_or_raises_preserves_existing(
+        self,
+    ):
+        """Negative control: detect_local_embedding_model returning None or raising preserves existing_meta."""
+        doc_text = "# Fallback\nExisting vectors must remain intact when model discovery returns None."
+        first = self.store.index_document(
+            filename="none_model.md",
+            text=doc_text,
+            file_type="md",
+            embed_fn=lambda texts: (
+                [[0.6, 0.8] for _ in texts],
+                "nomic-embed-text",
+            ),
+        )
+        self.assertEqual(first["embedding_model"], "nomic-embed-text")
+        self.assertEqual(first["retrieval_mode"], "vector")
+
+        sql_queries: list[str] = []
+        orig_connect = self.store._connect
+
+        def _traced_connect():
+            conn = orig_connect()
+            conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+            return conn
+
+        with (
+            mock.patch.object(
+                bridge_server, "detect_local_embedding_model", return_value=None
+            ),
+            mock.patch.object(
+                bridge_server, "_execute_local_ollama_embeddings"
+            ) as mock_exec,
+            mock.patch.object(self.store, "_connect", side_effect=_traced_connect),
+        ):
+            second = self.store.index_document(
+                filename="none_model.md",
+                text=doc_text,
+                file_type="md",
+                embed_fn=bridge_server._compute_local_rag_embeddings,
+            )
+            self.assertTrue(second["deduplicated"])
+            self.assertEqual(second["embedding_model"], "nomic-embed-text")
+            self.assertEqual(second["retrieval_mode"], "vector")
+            mock_exec.assert_not_called()
+
+        text_reads = [
+            q
+            for q in sql_queries
+            if "FROM chunks" in q and "text" in q.lower().split("from")[0]
+        ]
+        self.assertEqual(len(text_reads), 0)
+
+        sql_queries.clear()
+        with (
+            mock.patch.object(
+                bridge_server,
+                "detect_local_embedding_model",
+                side_effect=RuntimeError("config unreadable"),
+            ),
+            mock.patch.object(
+                bridge_server, "_execute_local_ollama_embeddings"
+            ) as mock_exec,
+            mock.patch.object(self.store, "_connect", side_effect=_traced_connect),
+        ):
+            third = self.store.index_document(
+                filename="none_model.md",
+                text=doc_text,
+                file_type="md",
+                embed_fn=bridge_server._compute_local_rag_embeddings,
+            )
+            self.assertTrue(third["deduplicated"])
+            self.assertEqual(third["embedding_model"], "nomic-embed-text")
+            self.assertEqual(third["retrieval_mode"], "vector")
+            mock_exec.assert_not_called()
+
+        text_reads = [
+            q
+            for q in sql_queries
+            if "FROM chunks" in q and "text" in q.lower().split("from")[0]
+        ]
+        self.assertEqual(len(text_reads), 0)
+
+    def test_duplicate_backfill_handles_concurrent_delete_before_deferred_text_fetch(
+        self,
+    ):
+        """Concurrent document deletion before deferred chunk text fetch returns existing_meta cleanly."""
+        doc_text = "# Concurrent Delete\nDocument removed between metadata check and deferred text fetch."
+        first = self.store.index_document(
+            filename="concurrent_del.md",
+            text=doc_text,
+            file_type="md",
+            embed_fn=lambda texts: ([[0.6, 0.8] for _ in texts], "model-v1"),
+        )
+        embed_spy = mock.Mock(
+            side_effect=lambda texts: ([[0.8, 0.6] for _ in texts], "model-v2")
+        )
+
+        def _embed_v2(texts: list[str]):
+            return embed_spy(texts)
+
+        _embed_v2.embedding_model = "model-v2"  # type: ignore[attr-defined]
+
+        def _prepare_and_delete():
+            self.store.delete_document(first["id"])
+            return embed_spy
+
+        _embed_v2.prepare_batch = _prepare_and_delete  # type: ignore[attr-defined]
+
+        res = self.store.index_document(
+            filename="concurrent_del.md",
+            text=doc_text,
+            file_type="md",
+            embed_fn=_embed_v2,
+        )
+        self.assertEqual(res["id"], first["id"])
+        self.assertTrue(res["deduplicated"])
+        self.assertEqual(res["embedding_model"], "model-v1")
+        embed_spy.assert_not_called()
 
 
 if __name__ == "__main__":

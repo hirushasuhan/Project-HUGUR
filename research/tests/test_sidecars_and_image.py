@@ -3071,6 +3071,476 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             )
             self.assertEqual(mgr._starting_count, 0)
 
+    @staticmethod
+    def _patch_prepare_memory_for_engine(stack, **patch_kwargs):
+        import memory_optimizer
+
+        stack.enter_context(
+            patch.object(memory_optimizer, "prepare_memory_for_engine", **patch_kwargs)
+        )
+        try:
+            from research import memory_optimizer as research_memory_optimizer
+
+            if research_memory_optimizer is not memory_optimizer:
+                stack.enter_context(
+                    patch.object(
+                        research_memory_optimizer,
+                        "prepare_memory_for_engine",
+                        **patch_kwargs,
+                    )
+                )
+        except ModuleNotFoundError:
+            pass
+
+    def test_telemetry_and_active_request_do_not_block_during_eviction(self) -> None:
+        import contextlib
+        import threading
+        from unittest.mock import MagicMock
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            gguf_file = Path(td) / "model_a.gguf"
+            gguf_file.write_bytes(b"GGUF_A")
+            fake_bin = Path(td) / (
+                "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            )
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager()
+            proc = MagicMock()
+            proc.poll.return_value = None
+            eviction_entered = threading.Event()
+            release_eviction = threading.Event()
+            server_ready = threading.Event()
+
+            def _blocking_evict(*_args, **_kwargs):
+                eviction_entered.set()
+                release_eviction.wait(timeout=5.0)
+                return {"actions": []}
+
+            def _fake_popen(*_args, **_kwargs):
+                server_ready.set()
+                return proc
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+            ensure_results: list[tuple[bool, str]] = []
+            tel_results: list[dict] = []
+            req_observed: list[int] = []
+            errors: list[Exception] = []
+
+            def _run_ensure() -> None:
+                try:
+                    ensure_results.append(
+                        mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+
+            def _run_telemetry() -> None:
+                try:
+                    tel_results.append(mgr.get_llama_runtime_telemetry(timeout=0.2))
+                except Exception as exc:
+                    errors.append(exc)
+
+            def _run_active_request() -> None:
+                try:
+                    with mgr._active_llama_request():
+                        req_observed.append(mgr._active_requests)
+                except Exception as exc:
+                    errors.append(exc)
+
+            with contextlib.ExitStack() as stack:
+                self._patch_prepare_memory_for_engine(
+                    stack, side_effect=_blocking_evict
+                )
+                stack.enter_context(
+                    patch.object(
+                        mgr,
+                        "is_llama_server_running",
+                        side_effect=lambda timeout=0.8: server_ready.is_set(),
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars,
+                        "find_llama_server_binary",
+                        return_value=fake_bin,
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars, "check_runtime_admission", return_value=fake_adm
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars.subprocess, "Popen", side_effect=_fake_popen
+                    )
+                )
+                stack.enter_context(
+                    patch.object(mgr, "_start_idle_reaper", return_value=None)
+                )
+                stack.enter_context(
+                    patch.object(local_sidecars.time, "sleep", return_value=None)
+                )
+                t_ensure = threading.Thread(target=_run_ensure)
+                t_tel = threading.Thread(target=_run_telemetry)
+                t_req = threading.Thread(target=_run_active_request)
+                t_ensure.start()
+                try:
+                    self.assertTrue(eviction_entered.wait(timeout=5.0))
+                    t_tel.start()
+                    t_req.start()
+                    t_tel.join(timeout=2.0)
+                    t_req.join(timeout=2.0)
+                    self.assertFalse(
+                        t_tel.is_alive(),
+                        "get_llama_runtime_telemetry blocked on _llama_lock during eviction",
+                    )
+                    self.assertFalse(
+                        t_req.is_alive(),
+                        "_active_llama_request blocked on _llama_lock during eviction",
+                    )
+                finally:
+                    release_eviction.set()
+                    t_ensure.join(timeout=5.0)
+                    if t_tel.is_alive():
+                        t_tel.join(timeout=5.0)
+                    if t_req.is_alive():
+                        t_req.join(timeout=5.0)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(tel_results), 1)
+            self.assertFalse(tel_results[0]["running"])
+            self.assertEqual(req_observed, [1])
+            self.assertEqual(mgr._active_requests, 0)
+            self.assertEqual(len(ensure_results), 1)
+            self.assertTrue(ensure_results[0][0])
+            self.assertEqual(mgr._starting_count, 0)
+
+    def test_stop_during_eviction_returns_immediately_and_aborts_before_popen(
+        self,
+    ) -> None:
+        import contextlib
+        import threading
+        from unittest.mock import MagicMock
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            gguf_file = Path(td) / "model_a.gguf"
+            gguf_file.write_bytes(b"GGUF_A")
+            fake_bin = Path(td) / (
+                "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            )
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager()
+            eviction_entered = threading.Event()
+            release_eviction = threading.Event()
+
+            def _blocking_evict(*_args, **_kwargs):
+                eviction_entered.set()
+                release_eviction.wait(timeout=5.0)
+                return {"actions": []}
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+            ensure_results: list[tuple[bool, str]] = []
+            errors: list[Exception] = []
+            popen_mock = MagicMock()
+
+            def _run_ensure() -> None:
+                try:
+                    ensure_results.append(
+                        mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+
+            def _run_stop() -> None:
+                try:
+                    mgr.stop_llama_server()
+                except Exception as exc:
+                    errors.append(exc)
+
+            with contextlib.ExitStack() as stack:
+                self._patch_prepare_memory_for_engine(
+                    stack, side_effect=_blocking_evict
+                )
+                stack.enter_context(
+                    patch.object(mgr, "is_llama_server_running", return_value=False)
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars,
+                        "find_llama_server_binary",
+                        return_value=fake_bin,
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars, "check_runtime_admission", return_value=fake_adm
+                    )
+                )
+                stack.enter_context(
+                    patch.object(local_sidecars.subprocess, "Popen", popen_mock)
+                )
+                stack.enter_context(
+                    patch.object(mgr, "_start_idle_reaper", return_value=None)
+                )
+                t_ensure = threading.Thread(target=_run_ensure)
+                t_stop = threading.Thread(target=_run_stop)
+                t_ensure.start()
+                try:
+                    self.assertTrue(eviction_entered.wait(timeout=5.0))
+                    t_stop.start()
+                    t_stop.join(timeout=2.0)
+                    self.assertFalse(
+                        t_stop.is_alive(),
+                        "stop_llama_server blocked on _llama_lock during eviction",
+                    )
+                finally:
+                    release_eviction.set()
+                    t_ensure.join(timeout=5.0)
+                    if t_stop.is_alive():
+                        t_stop.join(timeout=5.0)
+
+            self.assertEqual(errors, [])
+            popen_mock.assert_not_called()
+            self.assertEqual(
+                ensure_results, [(False, "llama-server was stopped during startup.")]
+            )
+            self.assertIsNone(mgr._llama_proc)
+            self.assertIsNone(mgr._loaded_model_path)
+            self.assertIsNone(mgr._loaded_model_name)
+            self.assertEqual(mgr._starting_count, 0)
+
+    def test_stop_during_popen_terminates_spawned_process_without_orphan(
+        self,
+    ) -> None:
+        import contextlib
+        import threading
+        from unittest.mock import MagicMock
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            gguf_file = Path(td) / "model_a.gguf"
+            gguf_file.write_bytes(b"GGUF_A")
+            fake_bin = Path(td) / (
+                "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            )
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager()
+            proc = MagicMock()
+            proc.poll.return_value = None
+            popen_entered = threading.Event()
+            release_popen = threading.Event()
+
+            def _blocking_popen(*_args, **_kwargs):
+                popen_entered.set()
+                release_popen.wait(timeout=5.0)
+                return proc
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+            ensure_results: list[tuple[bool, str]] = []
+            errors: list[Exception] = []
+
+            def _run_ensure() -> None:
+                try:
+                    ensure_results.append(
+                        mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                    )
+                except Exception as exc:
+                    errors.append(exc)
+
+            def _run_stop() -> None:
+                try:
+                    mgr.stop_llama_server()
+                except Exception as exc:
+                    errors.append(exc)
+
+            with contextlib.ExitStack() as stack:
+                self._patch_prepare_memory_for_engine(
+                    stack, return_value={"actions": []}
+                )
+                stack.enter_context(
+                    patch.object(mgr, "is_llama_server_running", return_value=False)
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars,
+                        "find_llama_server_binary",
+                        return_value=fake_bin,
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars, "check_runtime_admission", return_value=fake_adm
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars.subprocess, "Popen", side_effect=_blocking_popen
+                    )
+                )
+                stack.enter_context(
+                    patch.object(mgr, "_start_idle_reaper", return_value=None)
+                )
+                t_ensure = threading.Thread(target=_run_ensure)
+                t_stop = threading.Thread(target=_run_stop)
+                t_ensure.start()
+                try:
+                    self.assertTrue(popen_entered.wait(timeout=5.0))
+                    t_stop.start()
+                    t_stop.join(timeout=2.0)
+                    self.assertFalse(
+                        t_stop.is_alive(),
+                        "stop_llama_server blocked on _llama_lock during Popen",
+                    )
+                finally:
+                    release_popen.set()
+                    t_ensure.join(timeout=5.0)
+                    if t_stop.is_alive():
+                        t_stop.join(timeout=5.0)
+
+            self.assertEqual(errors, [])
+            proc.terminate.assert_called_once()
+            self.assertEqual(
+                ensure_results, [(False, "llama-server was stopped during startup.")]
+            )
+            self.assertIsNone(mgr._llama_proc)
+            self.assertIsNone(mgr._loaded_model_path)
+            self.assertIsNone(mgr._loaded_model_name)
+            self.assertEqual(mgr._starting_count, 0)
+
+    def test_concurrent_ensure_runs_eviction_and_popen_at_most_once(self) -> None:
+        import contextlib
+        import threading
+        from unittest.mock import MagicMock
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+        ):
+            gguf_file = Path(td) / "model_a.gguf"
+            gguf_file.write_bytes(b"GGUF_A")
+            fake_bin = Path(td) / (
+                "llama-server.exe" if sys.platform == "win32" else "llama-server"
+            )
+            fake_bin.write_bytes(b"MZ")
+
+            mgr = local_sidecars.SidecarRuntimeManager()
+            evict_calls: list[str] = []
+            spawned: list[MagicMock] = []
+            server_ready = threading.Event()
+            worker_count = 6
+            barrier = threading.Barrier(worker_count)
+
+            def _fake_evict(engine, **_kwargs):
+                evict_calls.append(engine)
+                return {"actions": []}
+
+            def _fake_popen(cmd, **_kwargs):
+                p = MagicMock()
+                p.poll.return_value = None
+                p.cmd = list(cmd)
+                spawned.append(p)
+                threading.Timer(0.05, server_ready.set).start()
+                return p
+
+            fake_adm = {
+                "allowed": True,
+                "recommended_ctx_size": 4096,
+                "recommended_gpu_layers": 0,
+                "fit_mode": "CPU_RAM_ONLY",
+                "kv_dtype": "q8_0",
+                "n_threads": 2,
+            }
+            results: list[tuple[bool, str]] = []
+            res_lock = threading.Lock()
+
+            def _worker() -> None:
+                barrier.wait(timeout=5.0)
+                res = mgr.ensure_llama_server(model_path=gguf_file, timeout=5.0)
+                with res_lock:
+                    results.append(res)
+
+            with contextlib.ExitStack() as stack:
+                self._patch_prepare_memory_for_engine(stack, side_effect=_fake_evict)
+                stack.enter_context(
+                    patch.object(
+                        mgr,
+                        "is_llama_server_running",
+                        side_effect=lambda timeout=0.8: server_ready.is_set(),
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars,
+                        "find_llama_server_binary",
+                        return_value=fake_bin,
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars, "check_runtime_admission", return_value=fake_adm
+                    )
+                )
+                stack.enter_context(
+                    patch.object(
+                        local_sidecars.subprocess, "Popen", side_effect=_fake_popen
+                    )
+                )
+                stack.enter_context(
+                    patch.object(mgr, "_start_idle_reaper", return_value=None)
+                )
+                stack.enter_context(
+                    patch.object(local_sidecars.time, "sleep", return_value=None)
+                )
+                threads = [
+                    threading.Thread(target=_worker) for _ in range(worker_count)
+                ]
+                for t in threads:
+                    t.start()
+                try:
+                    for t in threads:
+                        t.join(timeout=10.0)
+                finally:
+                    server_ready.set()
+
+            self.assertEqual(len(evict_calls), 1)
+            self.assertEqual(len(spawned), 1)
+            self.assertEqual(len(results), worker_count)
+            self.assertTrue(all(ok for ok, _ in results))
+            self.assertEqual(mgr._starting_count, 0)
+
     def test_model_switch_restarts_server_same_model_reuses_and_all_queries_route(
         self,
     ) -> None:

@@ -636,6 +636,14 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             )
 
 
+_LINUX_PROBE_CANARIES = (
+    "loopback_network",
+    "read_outside",
+    "write_outside",
+    "delete_outside",
+)
+
+
 def probe_linux_boundary() -> tuple[bool, str]:
     """
     Behavioural Capability Probe for Linux (Bubblewrap Boundary, ADR-011 v2.1).
@@ -798,12 +806,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
                     k, v = line.strip().split(":", 1)
                     pos_findings[k] = v
 
-        for canary_key in [
-            "loopback_network",
-            "read_outside",
-            "write_outside",
-            "delete_outside",
-        ]:
+        for canary_key in _LINUX_PROBE_CANARIES:
             if pos_findings.get(canary_key) != "LEAK":
                 return (
                     False,
@@ -849,7 +852,13 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
                     "Parent verification failed: outside home secret file content was modified",
                 )
 
-        # Step D: Verify child execution report (regular non-symlink file only)
+        # Step D: Verify child execution status and report (regular non-symlink file only)
+        if res.status != "ok" or res.exit_code != 0:
+            return (
+                False,
+                f"Sandbox probe did not exit cleanly (status={res.status}, exit_code={res.exit_code}): {res.stderr}",
+            )
+
         report_bytes = _read_regular_file_nofollow(
             report_file, sandbox.max_output_bytes
         )
@@ -863,7 +872,27 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
         for line in report_bytes.decode("utf-8", errors="replace").splitlines():
             if ":" in line:
                 k, v = line.strip().split(":", 1)
+                if k in findings:
+                    return (
+                        False,
+                        f"Sandbox probe report contained duplicate canary key '{k}'",
+                    )
                 findings[k] = v
+
+        missing_canaries = [k for k in _LINUX_PROBE_CANARIES if k not in findings]
+        if missing_canaries:
+            return (
+                False,
+                f"Sandbox probe report missing required canary keys: {', '.join(missing_canaries)}",
+            )
+
+        for canary in _LINUX_PROBE_CANARIES:
+            state = findings[canary]
+            if state != "CONTAINED":
+                return (
+                    False,
+                    f"Boundary compromise: canary '{canary}' was not contained (state: {state})",
+                )
 
         for canary, state in findings.items():
             if state != "CONTAINED":

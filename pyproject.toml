@@ -44,12 +44,34 @@ select = [
     "W",
     "I",
     "UP",
+    "B",
+    "PLE",
+    "PLW",
+    "S314",
 ]
-ignore = ["E501"]
+ignore = [
+    "E501",
+    # Deferred legacy B/PLW rules tracked for follow-up cleanup waves.
+    # High-signal bug & XML rules (B015, B023, B033, S314, all PLE, and
+    # zero-noise B/PLW rules) remain strictly enforced.
+    "B007",
+    "B009",
+    "B010",
+    "B017",
+    "B904",
+    "B905",
+    "PLW0108",
+    "PLW0602",
+    "PLW0603",
+    "PLW1510",
+    "PLW1641",
+    "PLW2901",
+    "PLW3301",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # Frozen SHA-256 hash-pinned evaluation sets (verified by research/tests/test_eval_harness.py)
-"research/eval_sets/**" = ["UP006", "UP007", "UP035", "UP045"]
+"research/eval_sets/**" = ["UP006", "UP007", "UP035", "UP045", "B", "PLE", "PLW", "S314"]
 # Phased PEP 585/604 typing migration complete across active code
 # (Wave 1: packaging/, tests/, tools/; Wave 2: desktop/; Wave 3: non-frozen research/).
 # Only hash-pinned research/eval_sets/** and trust-root-protected tools/ scripts remain deferred.
@@ -64,3 +86,15 @@ ignore = ["E501"]
 quote-style = "double"
 indent-style = "space"
 line-ending = "auto"
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+explicit_package_bases = true
+namespace_packages = true
+show_error_codes = true
+warn_unused_ignores = false
+exclude = [
+    "^research/eval_sets/",
+    "^research/tests/",
+]

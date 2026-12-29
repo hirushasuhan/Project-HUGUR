@@ -819,6 +819,7 @@
                     spellcheck="false"
                   />
                   <span id="chat-find-count" class="chat-find-count" aria-live="polite" aria-atomic="true"></span>
+                  <span id="chat-find-context" class="chat-find-context" aria-live="polite" aria-atomic="true"></span>
                   <div class="chat-find-actions">
                     <button type="button" id="btn-chat-find-prev" class="chat-find-btn" title="Previous match (Shift+Enter)" aria-label="Previous match" disabled>
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -3791,7 +3792,7 @@
             <div class="dev-header-row">
               <div class="dev-header-title">
                 <h1>Developer &middot; Local OpenAI Server</h1>
-                <p class="dev-subtitle">Expose local HUGUR models over an isolated OpenAI-compatible loopback API.</p>
+                <p class="dev-subtitle">Expose local HUGUR models over an isolated OpenAI and Anthropic-compatible loopback API.</p>
               </div>
               <div class="dev-header-controls">
                 <button type="button" id="dev-server-toggle-btn" class="dev-server-toggle-btn" aria-pressed="false" title="Start or stop the local OpenAI-compatible server">
@@ -3896,6 +3897,7 @@
                       <button type="button" id="dev-tab-cursor" class="dev-seg-btn active" data-dev-snippet="cursor" role="tab" aria-selected="true" aria-controls="dev-quick-connect-code" tabindex="0">Cursor</button>
                       <button type="button" id="dev-tab-continue" class="dev-seg-btn" data-dev-snippet="continue" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Continue</button>
                       <button type="button" id="dev-tab-curl" class="dev-seg-btn" data-dev-snippet="curl" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">cURL</button>
+                      <button type="button" id="dev-tab-claude-code" class="dev-seg-btn" data-dev-snippet="claude-code" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Claude Code</button>
                     </div>
                   </div>
                   <pre class="dev-code-block" id="dev-quick-connect-code" role="tabpanel" aria-labelledby="dev-tab-cursor" tabindex="0"></pre>

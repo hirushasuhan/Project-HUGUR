@@ -36,7 +36,7 @@ from typing import Any
 try:
     from research.subprocess_win32 import no_window_kwargs
 except ImportError:
-    from subprocess_win32 import no_window_kwargs
+    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
 
 if __package__:
     from .ingest import (
@@ -107,7 +107,7 @@ if __package__:
         verify_verdict_frame as py_verify_verdict_frame,
     )
 else:
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         DEFAULT_JUNK_DIR_PATTERNS,
         DEFAULT_MAX_DEPTH,
         DEFAULT_MAX_FILE_COUNT,
@@ -126,52 +126,52 @@ else:
         format_untrusted_context,  # noqa: F401
         generate_envelope_nonce,  # noqa: F401
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         defang_envelope_markers as py_defang_envelope_markers,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         get_ingest_limits as py_get_ingest_limits,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         ingest_file as py_ingest_file,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         ingest_folder as py_ingest_folder,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         is_junk_dir as py_is_junk_dir,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         is_secret_file as py_is_secret_file,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         sanitize_header as py_sanitize_header,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         sanitize_terminal_output as py_sanitize_terminal_output,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         sanitize_text_content as py_sanitize_text_content,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         scan_secret_content as py_scan_secret_content,
     )
-    from ingest import (
+    from ingest import (  # type: ignore[no-redef]
         wrap_untrusted_envelope as py_wrap_untrusted_envelope,
     )
-    from value_codec import (
+    from value_codec import (  # type: ignore[no-redef]
         CodecError,
     )
-    from value_codec import (
+    from value_codec import (  # type: ignore[no-redef]
         decode_envelope_json as py_decode_envelope_json,
     )
-    from value_codec import (
+    from value_codec import (  # type: ignore[no-redef]
         decode_value as py_decode_value,
     )
-    from verify_loop import (
+    from verify_loop import (  # type: ignore[no-redef]
         extract_example_assertions as py_extract_example_assertions,
     )
-    from verify_loop import (
+    from verify_loop import (  # type: ignore[no-redef]
         verify_verdict_frame as py_verify_verdict_frame,
     )
 
@@ -1782,7 +1782,7 @@ def _parse_bridge_response(resp: Any) -> Any:
             if __package__:
                 from .updater import UpdateRejected
             else:
-                from updater import UpdateRejected
+                from updater import UpdateRejected  # type: ignore[no-redef]
 
             raise UpdateRejected(err_text)
         if err_type == "JsonParseError":
@@ -2357,7 +2357,7 @@ def verify_ed25519(public_key: bytes, message: bytes, signature: bytes) -> bool:
     if __package__:
         from . import ed25519_ref
     else:
-        import ed25519_ref
+        import ed25519_ref  # type: ignore[no-redef]
 
     if not is_rust_core_enabled():
         return ed25519_ref.verify(public_key, message, signature)

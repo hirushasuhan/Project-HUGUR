@@ -57,8 +57,8 @@ if __package__:
     from .code_extraction import extract_python_code
     from .subprocess_win32 import no_window_kwargs
 else:
-    from code_extraction import extract_python_code
-    from subprocess_win32 import no_window_kwargs
+    from code_extraction import extract_python_code  # type: ignore[no-redef]
+    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
 
 
 # -----------------------------------------------------------------------------
@@ -163,7 +163,7 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> dict[str, A
             validate_ollama_loopback_endpoint,
         )
     except ImportError:
-        from service_manager import (
+        from service_manager import (  # type: ignore[no-redef]
             fetch_ollama_ps,
             fetch_ollama_tags,
             fetch_ollama_version,
@@ -1672,12 +1672,33 @@ def enforce_sandbox_boundary(json_mode: bool = False) -> None:
         sys.exit(5)
 
 
+def get_cli_version(version_path: Path | None = None) -> str:
+    """Return line 1 of the repository root VERSION file, or 'unknown' if unavailable."""
+    target = (
+        version_path
+        if version_path is not None
+        else Path(__file__).resolve().parent.parent / "VERSION"
+    )
+    try:
+        with target.open("r", encoding="utf-8") as fh:
+            first_line = fh.readline().lstrip("\ufeff").strip()
+    except (OSError, UnicodeDecodeError):
+        return "unknown"
+    return first_line or "unknown"
+
+
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     resolved_prog = prog or os.environ.get("HUGUR_CLI_PROG") or "hugur"
     desc = "HUGUR CLI - Privacy-First Local Assistant CLI"
     parser = argparse.ArgumentParser(
         prog=resolved_prog,
         description=desc,
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {get_cli_version()}",
     )
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
 

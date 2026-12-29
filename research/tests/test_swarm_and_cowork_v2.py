@@ -110,10 +110,12 @@ class TestModelCouncilV2(unittest.TestCase):
                 for m in models
             }
 
-            def staggered_rebuttal(model: str, prompt: str) -> str:
+            def staggered_rebuttal(
+                model: str, prompt: str, _n_models: int = len(models)
+            ) -> str:
                 idx = int(model[1:])
                 # Reverse completion order so later models finish earlier under concurrency
-                time.sleep(0.015 * (len(models) - idx))
+                time.sleep(0.015 * (_n_models - idx))
                 lines = [
                     f"UPHOLD: {model} point 1",
                     f"REJECT: {model} reject 1",
@@ -126,10 +128,12 @@ class TestModelCouncilV2(unittest.TestCase):
                 ]
                 return "\n".join(lines)
 
-            def staggered_judge(first_model: str, j_prompt: str) -> str:
+            def staggered_judge(
+                first_model: str, j_prompt: str, _n_models: int = len(models)
+            ) -> str:
                 idx = int(first_model[1:])
                 is_swapped = "Candidate A (swapped)" in j_prompt
-                time.sleep(0.008 * ((len(models) - idx) + (0 if is_swapped else 1)))
+                time.sleep(0.008 * ((_n_models - idx) + (0 if is_swapped else 1)))
                 score_a = 3.2 + 0.3 * idx + (0.1 if is_swapped else 0.0)
                 score_b = 4.9 - 0.25 * idx
                 return f"SCORE_A={score_a:.2f} SCORE_B={score_b:.2f}"

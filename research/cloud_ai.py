@@ -58,7 +58,9 @@ try:
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
     from net_guard import (
-        GuardedRedirect,
+        NoRedirect as _NoRedirect,  # noqa: F401
+    )
+    from net_guard import (
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -66,9 +68,6 @@ try:
         is_forbidden_loopback_port,
         is_loopback_url,
         validate_url,
-    )
-    from net_guard import (
-        NoRedirect as _NoRedirect,  # noqa: F401
     )
     from net_guard import (
         read_bounded as _read_bounded,
@@ -87,7 +86,9 @@ except ImportError:
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
     from research.net_guard import (  # type: ignore[no-redef]
-        GuardedRedirect,
+        NoRedirect as _NoRedirect,  # noqa: F401
+    )
+    from research.net_guard import (  # type: ignore[no-redef]
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -95,9 +96,6 @@ except ImportError:
         is_forbidden_loopback_port,
         is_loopback_url,
         validate_url,
-    )
-    from research.net_guard import (  # type: ignore[no-redef]
-        NoRedirect as _NoRedirect,  # noqa: F401
     )
     from research.net_guard import (  # type: ignore[no-redef]
         read_bounded as _read_bounded,
@@ -121,14 +119,6 @@ _IPV4_THIS_HOST_NET = ipaddress.ip_network("0.0.0.0/8")
 _CLOUDFLARE_ACCOUNT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 _ENDPOINT_PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")
 _OFFLINE_MODE_ERROR = "Internet access is disabled in settings (Offline Mode active)."
-
-
-class _GuardedRedirect(GuardedRedirect):
-    """Validates redirect targets with net_guard and strips credentials cross-origin."""
-
-    def _validate_target(self, url: str) -> list[str] | None:
-        self._validator = validate_url
-        return super()._validate_target(url)
 
 
 def _guarded_urlopen(
@@ -2350,26 +2340,27 @@ def _check_explicit_provider_endpoint_error(
     return ep_err
 
 
-_MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_BYTES = 32768
-_MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_DEPTH = 16
+_MAX_RESPONSE_FORMAT_SCHEMA_BYTES = 32768
+_MAX_RESPONSE_FORMAT_SCHEMA_DEPTH = 16
 
 
-def _cloud_json_nesting_depth(obj: Any, current: int = 0) -> int:
-    if current > _MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_DEPTH:
+def _json_nesting_depth(obj: Any, current: int = 0) -> int:
+    """Return maximum nesting depth of a JSON-compatible object, bounded early."""
+    if current > _MAX_RESPONSE_FORMAT_SCHEMA_DEPTH:
         return current
     if isinstance(obj, dict):
         if not obj:
             return current + 1
-        return max(_cloud_json_nesting_depth(v, current + 1) for v in obj.values())
+        return max(_json_nesting_depth(v, current + 1) for v in obj.values())
     if isinstance(obj, list):
         if not obj:
             return current + 1
-        return max(_cloud_json_nesting_depth(v, current + 1) for v in obj)
+        return max(_json_nesting_depth(v, current + 1) for v in obj)
     return current
 
 
-def _sanitize_cloud_response_format(response_format: Any) -> dict[str, Any] | None:
-    """Validate and normalize OpenAI-compatible response_format for cloud providers."""
+def sanitize_response_format(response_format: Any) -> dict[str, Any] | None:
+    """Validate and normalize OpenAI-compatible response_format (json_object or json_schema)."""
     if not isinstance(response_format, dict):
         return None
     rf_type = str(response_format.get("type") or "").strip().lower()
@@ -2390,7 +2381,7 @@ def _sanitize_cloud_response_format(response_format: Any) -> dict[str, Any] | No
 
     if not isinstance(schema_obj, dict):
         return None
-    if _cloud_json_nesting_depth(schema_obj) > _MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_DEPTH:
+    if _json_nesting_depth(schema_obj) > _MAX_RESPONSE_FORMAT_SCHEMA_DEPTH:
         return None
     try:
         encoded = json.dumps(schema_obj, ensure_ascii=False, allow_nan=False).encode(
@@ -2398,7 +2389,7 @@ def _sanitize_cloud_response_format(response_format: Any) -> dict[str, Any] | No
         )
     except (TypeError, ValueError):
         return None
-    if len(encoded) > _MAX_CLOUD_RESPONSE_FORMAT_SCHEMA_BYTES:
+    if len(encoded) > _MAX_RESPONSE_FORMAT_SCHEMA_BYTES:
         return None
 
     clean_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw_name or "").strip())[:64]
@@ -2560,7 +2551,7 @@ def _execute_single_cloud_request(
         "temperature": safe_temp,
         "max_tokens": effective_max_tokens,
     }
-    safe_response_format = _sanitize_cloud_response_format(response_format)
+    safe_response_format = sanitize_response_format(response_format)
     safe_reasoning_effort = _normalize_cloud_reasoning_effort(reasoning_effort)
     if safe_top_p is not None:
         payload["top_p"] = safe_top_p

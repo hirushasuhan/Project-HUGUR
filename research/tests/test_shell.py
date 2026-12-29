@@ -338,7 +338,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
             with patch("pai.main") as mock_pai_main:
                 exit_code = run_interactive_shell(
-                    input_fn=lambda _: next(inputs),
+                    input_fn=lambda _, _inputs=inputs: next(_inputs),
                     output_fn=outputs.append,
                 )
                 self.assertEqual(exit_code, 0)
@@ -406,7 +406,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             outputs: list[str] = []
             inputs = iter([exit_cmd])
             code = run_interactive_shell(
-                input_fn=lambda _: next(inputs),
+                input_fn=lambda _, _inputs=inputs: next(_inputs),
                 output_fn=outputs.append,
             )
             self.assertEqual(code, 0)
