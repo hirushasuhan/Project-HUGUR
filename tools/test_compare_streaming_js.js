@@ -21,6 +21,7 @@ const vm = require("node:vm");
 const REPO_ROOT = path.resolve(__dirname, "..");
 const UI_DIR = path.join(REPO_ROOT, "desktop", "ui");
 const APP_JS_SRC = fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8");
+const SSE_STREAM_SRC = fs.readFileSync(path.join(UI_DIR, "sse_stream.js"), "utf8");
 const MARKDOWN_CORE_SRC = fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8");
 const WORKER_SRC = fs.readFileSync(path.join(UI_DIR, "markdown_worker.js"), "utf8");
 const HLJS_SRC = fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "hljs.min.js"), "utf8");
@@ -40,6 +41,7 @@ class MockNode {
     this.className = "";
     this.id = "";
     this.attributes = new Map();
+    this.dataset = {};
     this.children = [];
     this.parentNode = null;
     this.style = {};
@@ -369,6 +371,7 @@ function createTestHarness({ workerMode = "sync", deferWorker = false } = {}) {
   sandbox.self = sandbox;
 
   vm.createContext(sandbox);
+  vm.runInContext(SSE_STREAM_SRC, sandbox);
   vm.runInContext(HLJS_SRC, sandbox);
   vm.runInContext(KATEX_SRC, sandbox);
   vm.runInContext(MARKDOWN_CORE_SRC, sandbox);
@@ -397,6 +400,7 @@ function createTestHarness({ workerMode = "sync", deferWorker = false } = {}) {
     "const _streamThinkStates = new WeakMap();",
     "let _streamingMarkdownClient = null;",
     extractFunctionSource(APP_JS_SRC, "escapeHtml"),
+    extractFunctionSource(APP_JS_SRC, "buildChatSubmitPayload"),
     extractFunctionSource(APP_JS_SRC, "_getStreamingMarkdownClient"),
     extractFunctionSource(APP_JS_SRC, "_invalidateStreamingMarkdownJob"),
     extractFunctionSource(APP_JS_SRC, "_cancelStreamingMarkdownJob"),
@@ -528,6 +532,8 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
 
   // Build 40 token events per column, delivered in bursts before a single rAF flush
   const sseChunksPerCol = [];
+  let inFlightStreamingStats = null;
+  let flushedSecondFrameCount = 0;
   for (let i = 0; i < 4; i++) {
     const burst = [];
     for (let t = 0; t < 40; t++) {
@@ -542,8 +548,22 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
         return burst.slice(20).join("");
       },
       async () => {
-        // Flush second frame after remaining 20 tokens
+        // Flush second frame after remaining 20 tokens while all columns are still running
         h.flushTimersAndRaf(60);
+        flushedSecondFrameCount += 1;
+        if (flushedSecondFrameCount === 4) {
+          // Direct _applyCompareColumnUiState call while still running must also skip actions rebuild & footer scan
+          sandbox._applyCompareColumnUiState(cardEl, 0);
+          inFlightStreamingStats = {
+            formatMarkdownCalls: h.getFormatMarkdownCalls(),
+            footerUpdateCalls: h.getFooterUpdateCalls(),
+            cardQuerySelectorCalls: cardEl._querySelectorCalls,
+            colStats: colDoms.map((d) => ({
+              actionsWrites: d.actionsEl._innerHtmlWrites,
+              colQuerySelectorCalls: d.colEl._querySelectorCalls,
+            })),
+          };
+        }
         return null;
       },
     ]);
@@ -570,24 +590,20 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
     })
   );
 
+  assert.ok(inFlightStreamingStats, "Expected all 4 columns to flush while actively streaming");
   // 160 tokens total across 4 columns, but only 2 batched frames per column -> dramatically fewer parses
   assert.ok(
-    h.getFormatMarkdownCalls() <= 24,
-    `Expected batched incremental parses <= 24 across 160 tokens, got ${h.getFormatMarkdownCalls()}`
+    inFlightStreamingStats.formatMarkdownCalls <= 24,
+    `Expected batched incremental parses <= 24 across 160 tokens, got ${inFlightStreamingStats.formatMarkdownCalls}`
   );
-  // Zero action-bar teardowns during active running tokens
-  colDoms.forEach((d, i) => {
-    assert.equal(d.actionsEl._innerHtmlWrites, 0, `Column ${i} actionsEl.innerHTML was cleared during streaming`);
-    assert.equal(d.colEl._querySelectorCalls, 0, `Column ${i} ran querySelector during streaming`);
+  // Zero action-bar teardowns during active running tokens (including direct _applyCompareColumnUiState while running)
+  inFlightStreamingStats.colStats.forEach((s, i) => {
+    assert.equal(s.actionsWrites, 0, `Column ${i} actionsEl.innerHTML was cleared during streaming`);
+    assert.equal(s.colQuerySelectorCalls, 0, `Column ${i} ran querySelector during streaming`);
   });
   // Zero footer rescans during active running tokens
-  assert.equal(h.getFooterUpdateCalls(), 0, "Footer state was scanned while columns stayed running");
-  assert.equal(cardEl._querySelectorCalls, 0, "cardEl.querySelector was called during streaming");
-
-  // Direct _applyCompareColumnUiState call while still running must also skip actions rebuild & footer scan
-  sandbox._applyCompareColumnUiState(cardEl, 0);
-  assert.equal(colDoms[0].actionsEl._innerHtmlWrites, 0, "Direct running _applyCompareColumnUiState rebuilt actions");
-  assert.equal(h.getFooterUpdateCalls(), 0, "Direct running _applyCompareColumnUiState called footer update");
+  assert.equal(inFlightStreamingStats.footerUpdateCalls, 0, "Footer state was scanned while columns stayed running");
+  assert.equal(inFlightStreamingStats.cardQuerySelectorCalls, 0, "cardEl.querySelector was called during streaming");
 
   console.log("PASS: testBatchedRafAndNoActionTeardownAcross4Columns");
 }
@@ -781,7 +797,7 @@ async function testStopAndRetryCancelTimersAndBlockStaleWorkerCallbacks() {
     "Worker callback mutated detached compare card"
   );
 
-  // Negative control: selectCompareWinner updates actions & is-selected when selectedTurnId changes
+  // Negative control: selectCompareWinner updates continue button state & is-selected in place when selectedTurnId changes
   const selCard = sandbox.createCompareTurnCardElement({
     cardId: "cmp-sel",
     compareGroupId: "grp-sel",
@@ -799,9 +815,16 @@ async function testStopAndRetryCancelTimersAndBlockStaleWorkerCallbacks() {
   await sandbox.selectCompareWinner(selCard, "turn-2");
   assert.equal(selCard._compareState.columns[1]._dom.colEl.classList.contains("is-selected"), true);
   assert.equal(selCard._compareState.columns[0]._dom.colEl.classList.contains("is-selected"), false);
-  assert.ok(
-    selCard._compareState.columns[1]._dom.actionsEl._innerHtmlWrites >= 1,
-    "selectCompareWinner must rebuild column actions when selectedTurnId changes"
+  const col0ContBtn = selCard._compareState.columns[0]._dom.actionsEl.querySelector(".compare-btn-continue");
+  const col1ContBtn = selCard._compareState.columns[1]._dom.actionsEl.querySelector(".compare-btn-continue");
+  assert.equal(col0ContBtn.classList.contains("is-selected"), false);
+  assert.equal(col0ContBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(col1ContBtn.classList.contains("is-selected"), true);
+  assert.equal(col1ContBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(
+    selCard._compareState.columns[1]._dom.actionsEl._innerHtmlWrites,
+    0,
+    "selectCompareWinner must update settled actions in place without tearing down DOM focus"
   );
 
   console.log("PASS: testStopAndRetryCancelTimersAndBlockStaleWorkerCallbacks");

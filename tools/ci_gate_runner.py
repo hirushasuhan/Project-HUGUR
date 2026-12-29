@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across six gate modes:
+structured pass (0) and fail (1) exit codes across eight gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -22,6 +22,13 @@ structured pass (0) and fail (1) exit codes across six gate modes:
 - root-unit-suite: Discovers all non-Playwright Python unit test modules under
   root `tests/` (excluding `tests/e2e_security/`), loads them by file path,
   enforces zero skips, and enforces a minimum test floor (`>= 120`).
+- tools-unit-suite: Discovers `tools/test_*.py` suites (excluding dedicated-job
+  packaging/OS-specific suites) plus `tests/e2e_security/test_harness_smoke.py`,
+  enforces zero skips, and enforces a minimum test floor (`>= 180`).
+- js-suite: Discovers Node.js `.mjs` suites under `tests/` and `research/tests/`
+  plus standalone `tools/test_*_js.js` scripts (excluding Python-wrapped and
+  dedicated-step scripts), enforces zero skips, and enforces a minimum suite
+  floor (`>= 10`).
 """
 
 from __future__ import annotations
@@ -31,6 +38,9 @@ import ast
 import faulthandler
 import importlib.util
 import os
+import re
+import shutil
+import subprocess
 import sys
 import unittest
 from collections.abc import Iterator, Sequence
@@ -42,6 +52,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 TESTS_DIR = RESEARCH_DIR / "tests"
 ROOT_TESTS_DIR = REPO_ROOT / "tests"
+TOOLS_DIR = REPO_ROOT / "tools"
 
 # Default minimum test floors per gate mode and platform.
 DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
@@ -64,6 +75,14 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
     "root-unit-suite": {
         "win32": 120,
         "linux": 120,
+    },
+    "tools-unit-suite": {
+        "win32": 180,
+        "linux": 180,
+    },
+    "js-suite": {
+        "win32": 10,
+        "linux": 10,
     },
 }
 
@@ -129,7 +148,41 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "differential": 600,
     "browser-suite": 600,
     "root-unit-suite": 600,
+    "tools-unit-suite": 600,
+    "js-suite": 600,
 }
+
+# Explicit exclusion registry for tools-unit-suite: packaging, OS-specific,
+# or dedicated-job suites that stay in their dedicated CI jobs.
+TOOLS_UNIT_EXCLUDED_FILES: dict[str, str] = {
+    "tools/test_build_payload.py": "dedicated packaging-ci / linux-portability job",
+    "tools/test_check_unsafe_isolation.py": "dedicated rust-core / linux-portability job",
+    "tools/test_ci_gate_workflow.py": "dedicated ci-gate workflow meta-test job",
+    "tools/test_installer_p5.py": "dedicated Windows packaging-ci job",
+    "tools/test_launcher_and_zip.py": "dedicated Windows packaging-ci job",
+    "tools/test_rust_verifier_e2e.py": "dedicated packaging-ci / linux-portability job",
+    "tools/test_shadow_ba_gate.py": "dedicated Shadow BA & BB gate step",
+    "tools/test_ui_stylelint_gate.py": "dedicated ui-stylelint job (requires tools/stylelint/node_modules)",
+}
+
+# Explicit exclusion registry for standalone tools/test_*_js.js scripts:
+# scripts already executed via Python unittest wrappers or dedicated CI steps.
+TOOLS_JS_EXCLUDED_FILES: dict[str, str] = {
+    "tools/test_a11y_live_js.js": "wrapped by research/tests/test_desktop_a11y_live.py",
+    "tools/test_bridge_poller_store_js.js": "wrapped by research/tests/test_desktop_security.py",
+    "tools/test_chat_find_bar_js.js": "wrapped by desktop/scripts/test_chat_find_bar.py",
+    "tools/test_dictation_audio_a11y_js.js": "wrapped by research/tests/test_desktop_a11y_live.py",
+    "tools/test_header_model_memory_popover_js.js": "wrapped by desktop/scripts/test_header_model_memory_popover.py",
+    "tools/test_mcp_app_host_js.js": "dedicated T50 MCP App Host CSP step in windows-ci.yml",
+    "tools/test_virtual_office_a11y_js.js": "wrapped by research/tests/test_desktop_a11y_live.py",
+}
+
+# Explicit exclusion registry for **/test_*.mjs files (empty by default).
+JS_MJS_EXCLUDED_FILES: dict[str, str] = {}
+
+_AUDIT_IGNORED_DIRS: frozenset[str] = frozenset(
+    {".git", "node_modules", "target", "dist", "__pycache__", ".venv", "venv"}
+)
 
 DIFFERENTIAL_MODULES: tuple[str, ...] = (
     "test_bridge_differential",
@@ -303,6 +356,143 @@ def discover_root_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
             continue
         discovered.append(candidate)
     return discovered
+
+
+def discover_tools_unit_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover tools/test_*.py (excluding dedicated-job suites) plus e2e_security smoke tests."""
+    discovered: list[Path] = []
+    tools_dir = repo_root / "tools"
+    if tools_dir.is_dir():
+        for candidate in sorted(tools_dir.rglob("test_*.py")):
+            rel_parts = candidate.relative_to(tools_dir).parts
+            if "__pycache__" in rel_parts or "node_modules" in rel_parts:
+                continue
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+            if rel_posix in TOOLS_UNIT_EXCLUDED_FILES:
+                continue
+            discovered.append(candidate)
+
+    smoke_test = repo_root / "tests" / "e2e_security" / "test_harness_smoke.py"
+    if smoke_test.is_file():
+        discovered.append(smoke_test)
+    return discovered
+
+
+def discover_js_mjs_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover Node.js .mjs test suites under root tests/ and research/tests/."""
+    discovered: list[Path] = []
+    search_roots = (
+        (repo_root / "tests", True),
+        (repo_root / "research" / "tests", False),
+    )
+    for base_dir, exclude_e2e_security in search_roots:
+        if not base_dir.is_dir():
+            continue
+        for candidate in sorted(base_dir.rglob("test_*.mjs")):
+            rel_parts = candidate.relative_to(base_dir).parts
+            if "__pycache__" in rel_parts or "node_modules" in rel_parts:
+                continue
+            if exclude_e2e_security and "e2e_security" in rel_parts:
+                continue
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+            if rel_posix in JS_MJS_EXCLUDED_FILES:
+                continue
+            discovered.append(candidate)
+    return discovered
+
+
+def discover_standalone_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover standalone tools/test_*_js.js scripts not already wrapped or in dedicated steps."""
+    tools_dir = repo_root / "tools"
+    if not tools_dir.is_dir():
+        return []
+    discovered: list[Path] = []
+    for candidate in sorted(tools_dir.rglob("test_*_js.js")):
+        rel_parts = candidate.relative_to(tools_dir).parts
+        if "__pycache__" in rel_parts or "node_modules" in rel_parts:
+            continue
+        rel_posix = candidate.relative_to(repo_root).as_posix()
+        if rel_posix in TOOLS_JS_EXCLUDED_FILES:
+            continue
+        discovered.append(candidate)
+    return discovered
+
+
+def audit_tools_and_js_test_coverage(
+    repo_root: Path = REPO_ROOT,
+    *,
+    discovered_tools_unit: Sequence[Path] | None = None,
+    discovered_standalone_js: Sequence[Path] | None = None,
+    discovered_mjs: Sequence[Path] | None = None,
+) -> list[str]:
+    """Verify every tools/test_*.py, tools/test_*_js.js, and **/test_*.mjs file is covered or excluded."""
+    violations: list[str] = []
+
+    tools_unit_paths = (
+        discover_tools_unit_test_files(repo_root)
+        if discovered_tools_unit is None
+        else list(discovered_tools_unit)
+    )
+    tools_unit_rel = {p.relative_to(repo_root).as_posix() for p in tools_unit_paths}
+
+    standalone_js_paths = (
+        discover_standalone_js_test_files(repo_root)
+        if discovered_standalone_js is None
+        else list(discovered_standalone_js)
+    )
+    standalone_js_rel = {
+        p.relative_to(repo_root).as_posix() for p in standalone_js_paths
+    }
+
+    mjs_paths = (
+        discover_js_mjs_test_files(repo_root)
+        if discovered_mjs is None
+        else list(discovered_mjs)
+    )
+    mjs_rel = {p.relative_to(repo_root).as_posix() for p in mjs_paths}
+
+    tools_dir = repo_root / "tools"
+    if tools_dir.is_dir():
+        for candidate in sorted(tools_dir.rglob("test_*.py")):
+            rel_parts = candidate.relative_to(repo_root).parts
+            if any(part in _AUDIT_IGNORED_DIRS for part in rel_parts):
+                continue
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+            if (
+                rel_posix not in tools_unit_rel
+                and rel_posix not in TOOLS_UNIT_EXCLUDED_FILES
+            ):
+                violations.append(
+                    f"Uncovered Python tooling test {rel_posix!r} "
+                    "(not discovered by tools-unit-suite or listed in TOOLS_UNIT_EXCLUDED_FILES)"
+                )
+
+        for candidate in sorted(tools_dir.rglob("test_*_js.js")):
+            rel_parts = candidate.relative_to(repo_root).parts
+            if any(part in _AUDIT_IGNORED_DIRS for part in rel_parts):
+                continue
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+            if (
+                rel_posix not in standalone_js_rel
+                and rel_posix not in TOOLS_JS_EXCLUDED_FILES
+            ):
+                violations.append(
+                    f"Uncovered standalone JS test {rel_posix!r} "
+                    "(not discovered by js-suite or listed in TOOLS_JS_EXCLUDED_FILES)"
+                )
+
+    for candidate in sorted(repo_root.rglob("test_*.mjs")):
+        rel_parts = candidate.relative_to(repo_root).parts
+        if any(part in _AUDIT_IGNORED_DIRS for part in rel_parts):
+            continue
+        rel_posix = candidate.relative_to(repo_root).as_posix()
+        if rel_posix not in mjs_rel and rel_posix not in JS_MJS_EXCLUDED_FILES:
+            violations.append(
+                f"Uncovered .mjs test {rel_posix!r} "
+                "(not discovered by js-suite or listed in JS_MJS_EXCLUDED_FILES)"
+            )
+
+    return violations
 
 
 def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> str:
@@ -958,11 +1148,228 @@ def run_root_unit_suite(
     return 0 if passed else 1
 
 
+def run_tools_unit_suite(
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers and runs tools/test_*.py suites plus e2e_security smoke tests with zero skips."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["tools-unit-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS["tools-unit-suite"].get(plat, 180)
+    )
+    test_files = discover_tools_unit_test_files(repo_root=repo_root)
+    if not test_files:
+        print(
+            "FATAL: tools-unit-suite discovered 0 Python test modules under tools/",
+            file=sys.stderr,
+        )
+        return 1
+
+    ensure_research_paths()
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(repo_root))
+        print(f"=== DISCOVERED {len(test_files)} TOOLS UNIT TEST MODULE(S) ===")
+        for tf in test_files:
+            try:
+                rel_display = tf.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_display = str(tf)
+            print(f"  - {rel_display}")
+
+        loader = unittest.TestLoader()
+        suites: list[unittest.TestSuite] = []
+        for tf in test_files:
+            mod = _load_root_unit_test_module(tf, repo_root=repo_root)
+            suites.append(loader.loadTestsFromModule(mod))
+
+        all_suite = unittest.TestSuite(suites)
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(all_suite)
+    except Exception as exc:
+        print(
+            f"FATAL: Failed to discover or execute tools unit test suite: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+
+    gate_label = f"Tools unit test suite ({plat})"
+    passed, msg = validate_test_result(
+        result,
+        gate_label=gate_label,
+        min_tests=max(1, floor),
+        allow_any_skips=False,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
+def _check_node_tap_zero_skips(output: str) -> str | None:
+    """Return an error reason if Node.js TAP output reports skipped, cancelled, or todo tests."""
+    for label in ("skipped", "cancelled", "todo"):
+        match = re.search(rf"^#\s*{label}\s+([1-9]\d*)\b", output, flags=re.MULTILINE)
+        if match:
+            return f"node --test recorded {match.group(1)} {label} test(s), but zero skips are allowed"
+    return None
+
+
+def run_js_suite(
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers and runs all .mjs suites and standalone tools/test_*_js.js scripts with zero skips."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["js-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS["js-suite"].get(plat, 10)
+    )
+    mjs_files = discover_js_mjs_test_files(repo_root=repo_root)
+    standalone_files = discover_standalone_js_test_files(repo_root=repo_root)
+    total_suites = len(mjs_files) + len(standalone_files)
+
+    if total_suites == 0 or total_suites < max(1, floor):
+        print(
+            f"FATAL: js-suite discovered {total_suites} JavaScript test suite(s) "
+            f"({len(mjs_files)} .mjs, {len(standalone_files)} standalone), "
+            f"below required minimum floor of {max(1, floor)}",
+            file=sys.stderr,
+        )
+        return 1
+
+    node_bin = shutil.which("node") or "node"
+    subproc_timeout: int | None = effective_timeout if effective_timeout > 0 else None
+
+    print(
+        f"=== DISCOVERED {len(mjs_files)} .mjs SUITE(S) AND "
+        f"{len(standalone_files)} STANDALONE JS SUITE(S) ==="
+    )
+    for path in (*mjs_files, *standalone_files):
+        try:
+            rel_display = path.relative_to(repo_root).as_posix()
+        except ValueError:
+            rel_display = str(path)
+        print(f"  - {rel_display}")
+
+    if mjs_files:
+        cmd = [node_bin, "--test", *(str(p) for p in mjs_files)]
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                timeout=subproc_timeout,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(
+                f"FATAL: Failed to execute node --test suites: {exc}", file=sys.stderr
+            )
+            return 1
+
+        if proc.stdout:
+            print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
+        if proc.stderr:
+            print(
+                proc.stderr,
+                end="" if proc.stderr.endswith("\n") else "\n",
+                file=sys.stderr,
+            )
+
+        if proc.returncode != 0:
+            print(
+                f"FATAL: JavaScript .mjs test suites failed (exit={proc.returncode})",
+                file=sys.stderr,
+            )
+            return 1
+
+        skip_err = _check_node_tap_zero_skips(f"{proc.stdout}\n{proc.stderr}")
+        if skip_err:
+            print(
+                f"FATAL: JavaScript .mjs test suites failed: {skip_err}",
+                file=sys.stderr,
+            )
+            return 1
+
+    for script in standalone_files:
+        try:
+            rel_display = script.relative_to(repo_root).as_posix()
+        except ValueError:
+            rel_display = str(script)
+        print(f"=== RUNNING STANDALONE JS SUITE: {rel_display} ===")
+        try:
+            proc = subprocess.run(
+                [node_bin, str(script)],
+                cwd=str(repo_root),
+                timeout=subproc_timeout,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(
+                f"FATAL: Failed to execute standalone JS suite {rel_display}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+        if proc.returncode != 0:
+            print(
+                f"FATAL: Standalone JS suite {rel_display} failed (exit={proc.returncode})",
+                file=sys.stderr,
+            )
+            return 1
+
+    print(
+        f"SUCCESS: JavaScript test suite ({plat}) passed "
+        f"({len(mjs_files)} .mjs suites, {len(standalone_files)} standalone JS suites)."
+    )
+    return 0
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
-            "(sandbox-probe, sandbox-suite, full-suite, differential, browser-suite, root-unit-suite)."
+            "(sandbox-probe, sandbox-suite, full-suite, differential, "
+            "browser-suite, root-unit-suite, tools-unit-suite, js-suite)."
         )
     )
     parser.add_argument(
@@ -974,6 +1381,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "differential",
             "browser-suite",
             "root-unit-suite",
+            "tools-unit-suite",
+            "js-suite",
         ),
         help="CI gate mode to execute.",
     )
@@ -1008,7 +1417,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
             "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
-            "browser-suite=600, root-unit-suite=600)."
+            "browser-suite=600, root-unit-suite=600, tools-unit-suite=600, js-suite=600)."
         ),
     )
     return parser
@@ -1055,6 +1464,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             platform_name=args.platform,
             min_tests=args.min_tests,
             verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "tools-unit-suite":
+        return run_tools_unit_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "js-suite":
+        return run_js_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
             timeout_seconds=args.timeout_seconds,
         )
 

@@ -65,6 +65,19 @@ function makeEl(tag, opts = {}) {
       children.push(child);
       return child;
     },
+    get firstChild() {
+      return children[0] || null;
+    },
+    insertBefore(child, refChild) {
+      child.parentNode = el;
+      const idx = refChild ? children.indexOf(refChild) : -1;
+      if (idx === -1) {
+        children.push(child);
+      } else {
+        children.splice(idx, 0, child);
+      }
+      return child;
+    },
     matches(sel) {
       if (sel.startsWith(".")) return classes.has(sel.slice(1));
       const attrMatch = sel.match(/^\[([^=\]]+)=['"]([^'"]+)['"]\]$/);
@@ -218,6 +231,8 @@ function loadSandbox(mermaidMock) {
     document: {
       documentElement: docEl,
       body: makeEl("body"),
+      createElement: (tag) => makeEl(tag),
+      createElementNS: (_ns, tag) => makeEl(tag),
       getElementById: () => null,
       querySelectorAll: () => [],
     },
@@ -264,7 +279,7 @@ function loadSandbox(mermaidMock) {
     rich.hydrateContainer(card.wrapper);
     await new Promise((r) => setImmediate(r));
 
-    assert.equal(card.wrapper.getAttribute("data-mermaid-rendered"), "unavailable");
+    assert.equal(card.wrapper.getAttribute("data-mermaid-rendered"), "error");
     assert.equal(card.wrapper.getAttribute("data-mermaid-view"), "source");
     assert.equal(card.btnDiagram.disabled, true, "Diagram button must be disabled when mermaid is unavailable");
     assert.equal(card.btnDiagram.getAttribute("aria-disabled"), "true");

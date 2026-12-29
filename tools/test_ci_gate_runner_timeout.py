@@ -30,9 +30,15 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["sandbox-suite"], 600)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["full-suite"], 1200)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["differential"], 600)
+        self.assertEqual(
+            ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["tools-unit-suite"], 600
+        )
+        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["js-suite"], 600)
 
     def test_sandbox_suite_uses_default_timeout_and_cancels(self) -> None:
-        fake_res = _make_result(tests_run=10)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader,
@@ -56,7 +62,9 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_full_suite_uses_default_timeout_and_cancels(self) -> None:
-        fake_res = _make_result(tests_run=950)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader, "discover", return_value=unittest.TestSuite()
@@ -78,7 +86,9 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_differential_arms_and_cancels_each_pass_with_default_timeout(self) -> None:
-        fake_res = _make_result(tests_run=80)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader,
@@ -105,7 +115,9 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(mock_cancel.call_count, 2)
 
     def test_custom_timeout_override_is_passed_to_faulthandler(self) -> None:
-        fake_res = _make_result(tests_run=10)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader,
@@ -137,7 +149,9 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_timeout_zero_disables_faulthandler_guard(self) -> None:
-        fake_res = _make_result(tests_run=950)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader, "discover", return_value=unittest.TestSuite()
@@ -192,6 +206,16 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
                 ci_gate_runner.run_differential(
                     platform_name="linux", timeout_seconds=-3
                 ),
+                1,
+            )
+            self.assertEqual(
+                ci_gate_runner.run_tools_unit_suite(
+                    platform_name="linux", timeout_seconds=-2
+                ),
+                1,
+            )
+            self.assertEqual(
+                ci_gate_runner.run_js_suite(platform_name="linux", timeout_seconds=-4),
                 1,
             )
         mock_arm.assert_not_called()
