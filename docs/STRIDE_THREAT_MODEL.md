@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Dictation recovery notice keyboard focus loss, atomic live-region control wrapping, and duplicate async activation (B1)
+- **Spoofing:** No new identity, route, or authentication surface is introduced; local audio status and transcription endpoints (`/api/audio/status`, `/api/audio/transcriptions`) retain existing `B1` loopback `Host`/`Origin` and `X-PAI-Token`/`X-HUGUR-Token` enforcement.
+- **Tampering:** `#composer-audio-notice` renders status strings strictly via `textContent` and routes announcements through `HugurA11y.announceAlert` / `HugurA11y.announceStatus` (`textContent`-only persistent live regions in `desktop/ui/a11y_live.js`), removing `role="status"`, `aria-live="polite"`, and `aria-atomic="true"` from the interactive button container so button labels are not concatenated into status text.
+- **Repudiation:** Actionable warning notices (`tone !== "info"`) announce assertively via `HugurA11y.announceAlert(text, { force: true })` and non-urgent informational notices (`tone === "info"`) announce politely via `_announceComposerAudioStatus(text, { force: true })`, preserving accurate assistive-technology feedback across refresh, retry, and recovery transitions.
+- **Information disclosure:** No new network requests, persistent storage, or telemetry are introduced; pending dictation audio blobs remain in memory until retried, downloaded, or cleared on dismiss (`clearPendingDictationRecovery`).
+- **Denial of service:** Replacing native `disabled` with `aria-disabled="true"` on `#btn-audio-notice-refresh` and `#btn-audio-notice-retry` preserves keyboard focus during async bridge calls while guarding click handlers with `_audioNoticeRefreshInFlight`, `recovery.retrying`, and `aria-disabled === "true"` checks to block duplicate concurrent requests; deterministic focus restoration in `showComposerAudioNotice()`, `hideComposerAudioNotice()`, and `openAudioSettings()` prevents focus drops to `BODY` without stealing focus when focus is outside `#composer-audio-notice`.
+- **Elevation of privilege:** No new Tauri commands, capabilities, or script sinks are added; focus transitions are restricted to local DOM controls (`#composer-audio-notice` buttons, `#chat-input`, `#btn-dictate`, `#audio-voice-settings-card h3`, and `#btn-refresh-audio-status`).
+Residual: live-region announcement timing depends on WebView2/Chromium and assistive-technology implementation details, and authenticated local `B1` callers retain direct access to `/api/audio/*` endpoints. Verified by `tests/test_dictation_recovery_notice_a11y.py`, `tools/test_dictation_audio_a11y_js.js`, and `research/tests/test_desktop_a11y_live.py`.
 
 ## 4. Feature-Change Sync Protocol
 

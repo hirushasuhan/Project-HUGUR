@@ -3959,7 +3959,8 @@
     background: var(--bg-surface);
     border-color: var(--border-glow);
   }
-  .composer-audio-notice-btn:disabled {
+  .composer-audio-notice-btn:disabled,
+  .composer-audio-notice-btn[aria-disabled="true"] {
     opacity: 0.6;
     cursor: wait;
   }
