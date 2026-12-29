@@ -14,26 +14,57 @@ use crate::conformance::{run_all_conformance, run_differential_validation};
 use crate::updater::{embedded_trust_config, verify_release};
 use crate::win32::{get_system_snapshot, SystemSnapshot};
 
+const DEFAULT_BINARY_NAME: &str = "hugur-core";
+const PKG_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn resolve_binary_name(argv0: Option<&str>) -> String {
+    let Some(raw) = argv0.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFAULT_BINARY_NAME.to_string();
+    };
+    let file_name = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let stem =
+        if file_name.len() >= 4 && file_name[file_name.len() - 4..].eq_ignore_ascii_case(".exe") {
+            &file_name[..file_name.len() - 4]
+        } else {
+            file_name
+        };
+    let trimmed = stem.trim();
+    if trimmed.is_empty() {
+        DEFAULT_BINARY_NAME.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_version_line(argv0: Option<&str>) -> String {
+    format!("{} {}", resolve_binary_name(argv0), PKG_VERSION)
+}
+
+fn help_text() -> String {
+    [
+        format!("HUGUR AI Core v{PKG_VERSION} (VS2 & VS3)"),
+        String::new(),
+        "USAGE:".to_string(),
+        "    hugur-core [OPTIONS]   (alias: pai-core [OPTIONS])".to_string(),
+        String::new(),
+        "OPTIONS:".to_string(),
+        "    --conformance <DIR>      Run tier, URL, ingest, and verify_loop conformance vectors from DIR".to_string(),
+        "                             (defaults to ../research/conformance if omitted)".to_string(),
+        "    --differential <FILE>    Run differential fuzz validation dataset from FILE".to_string(),
+        "    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout".to_string(),
+        "    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout".to_string(),
+        "    --verify-release <DIR>   Verify signed release directory against embedded trust root".to_string(),
+        "    --product <NAME>         Expected manifest product for --verify-release (default: pai-core)".to_string(),
+        "    --telemetry              Query and display host hardware telemetry (Win32)".to_string(),
+        "    --json                   Emit JSON output (used with --telemetry)".to_string(),
+        "    --help, -h               Print this help message and exit".to_string(),
+        "    --version, -v            Print version information and exit".to_string(),
+    ]
+    .join("\n")
+}
+
 fn print_help() {
-    println!("HUGUR AI Core v0.1.0 (VS2 & VS3)");
-    println!();
-    println!("USAGE:");
-    println!("    hugur-core [OPTIONS]   (alias: pai-core [OPTIONS])");
-    println!();
-    println!("OPTIONS:");
-    println!("    --conformance <DIR>      Run tier and URL policy conformance vectors from DIR");
-    println!("                             (defaults to ../research/conformance if omitted)");
-    println!("    --differential <FILE>    Run differential fuzz validation dataset from FILE");
-    println!("    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout");
-    println!("    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout");
-    println!(
-        "    --verify-release <DIR>   Verify signed release directory against embedded trust root"
-    );
-    println!("    --product <NAME>         Expected manifest product for --verify-release (default: pai-core)");
-    println!("    --telemetry              Query and display host hardware telemetry (Win32)");
-    println!("    --json                   Emit JSON output (used with --telemetry)");
-    println!("    --help, -h               Print this help message and exit");
-    println!("    --version, -v            Print version information and exit");
+    println!("{}", help_text());
 }
 
 fn print_telemetry_human(snap: &SystemSnapshot) {
@@ -107,7 +138,7 @@ pub fn run_cli() {
                 return;
             }
             "--version" | "-v" => {
-                println!("pai-core 0.1.0");
+                println!("{}", format_version_line(args.first().map(String::as_str)));
                 return;
             }
             "--bridge" | "--json-bridge" => {
@@ -284,6 +315,60 @@ pub fn run_cli() {
                 eprintln!("Conformance FAILURE: {}", err);
                 process::exit(1);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_version_uses_cargo_pkg_version_and_invoked_binary_name() {
+        let expected_ver = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            format_version_line(Some("/usr/local/bin/hugur-core")),
+            format!("hugur-core {}", expected_ver)
+        );
+        assert_eq!(
+            format_version_line(Some(r"C:\Program Files\HUGUR\pai-core.exe")),
+            format!("pai-core {}", expected_ver)
+        );
+        assert_eq!(
+            format_version_line(Some("HUGUR-CORE.EXE")),
+            format!("HUGUR-CORE {}", expected_ver)
+        );
+    }
+
+    #[test]
+    fn format_version_falls_back_to_hugur_core_when_argv0_missing_or_empty() {
+        let expected = format!("hugur-core {}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(format_version_line(None), expected);
+        assert_eq!(format_version_line(Some("")), expected);
+        assert_eq!(format_version_line(Some("   ")), expected);
+        assert_eq!(format_version_line(Some("/")), expected);
+        assert_eq!(format_version_line(Some(".exe")), expected);
+    }
+
+    #[test]
+    fn help_text_includes_cargo_pkg_version_and_all_four_conformance_suites() {
+        let help = help_text();
+        assert!(
+            help.contains(&format!("HUGUR AI Core v{}", env!("CARGO_PKG_VERSION"))),
+            "help text should include CARGO_PKG_VERSION: {}",
+            help
+        );
+        let conformance_line = help
+            .lines()
+            .find(|line| line.contains("--conformance <DIR>"))
+            .expect("help text must include --conformance <DIR>");
+        for suite in ["tier", "URL", "ingest", "verify_loop"] {
+            assert!(
+                conformance_line.contains(suite),
+                "--conformance help line missing suite '{}': {}",
+                suite,
+                conformance_line
+            );
         }
     }
 }

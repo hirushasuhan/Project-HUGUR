@@ -13,7 +13,7 @@ Guidance for AI coding agents and contributors working in `HUGUR` / `personal_ag
 
 ### Trigger Checklist (Updates Required When Any of These Change)
 - **Desktop API / UI**: New or modified HTTP routes in `desktop/bridge_server.py`, CORS/auth headers, static assets/DOM rendering in `desktop/ui/`, or Tauri commands/permissions/CSP in `desktop/src-tauri/`.
-- **CLI & Agent Commands**: New subcommands, slash commands, or flags in `research/hugur.py`, `research/pai.py`, `research/shell.py`, `research/main.py`, or `core/src/main.rs`.
+- **CLI & Agent Commands**: New subcommands, slash commands, or flags in `research/hugur.py`, `research/pai.py`, `research/shell.py`, `research/main.py`, or `core/src/bin/` (`hugur-core.rs`, `pai-core.rs`, `pai_launcher.rs`).
 - **Network & External Integrations**: New outbound URLs, cloud AI providers/custom endpoints (`research/cloud_ai.py`), web search/grounding (`research/internet_service.py`, `research/network_pipeline.py`), or GraphQL endpoints (`research/graphql_agent.py`).
 - **Tools, MCP & Automation**: New MCP transports/servers (`research/mcp_client.py`), `ToolBroker` tools/grants (`research/capabilities.py`), desktop/browser automation (`research/automation.py`), or Antigravity steering (`research/antigravity_driver.py`).
 - **Execution & Sandboxes**: Changes to `research/ast_guard.py`, `research/sandbox_win32.py`, `research/sandbox_linux.py`, `research/sandbox_policy.py`, `research/verify_loop.py`, `research/eval_harness.py`, or `core/src/verify_loop.rs`.
@@ -32,7 +32,8 @@ HUGUR AI (PAI) uses a multi-tier architecture:
 - **`research/` (Python 3.12+ CI target, stdlib-first)**: CLI (`hugur.py`, `pai.py`, `shell.py`, `main.py`), Rust IPC bridge (`pai_core_bridge.py` with shadow differential comparison), sandboxes (`sandbox_win32.py`, `sandbox_linux.py`, `sandbox_policy.py`, `ast_guard.py`), capability broker (`capabilities.py`), ingestion/network (`ingest.py`, `net_guard.py`, `outbound_policy.py`, `raw_http.py`, `data_verifier.py`), model routing/config (`router.py`, `config.py`, `service_manager.py`, `cloud_ai.py`, `quota_engine.py`), and agent orchestration (`agent_core.py`, `verify_loop.py`, `eval_harness.py`, `mcp_client.py`, `cowork.py`, `council.py`, `multi_agent.py`, `auto_memory.py`, `automation.py`, `antigravity_driver.py`).
 - **`desktop/` (Tauri 2.0 + Python Loopback Bridge)**: Native Windows workstation (`desktop/src-tauri/`, `hugur-desktop.exe` / `pai-desktop.exe`, HUGUR Studio), frontend (`desktop/ui/`), local HTTP server on `127.0.0.1:8765` (`desktop/bridge_server.py`), Win32 folder picker (`desktop/bin/pai_folder_picker.cs`), and update applicator (`desktop/apply_pending_update.py`).
 - **`hardware/` (C / C++)**: Phase 2 hardware telemetry daemon charter (see `hardware/README.md`).
-- **`packaging/`**: Windows Inno Setup installer (`pai.iss`), reproducible payload builder (`build_payload.py`), and native C launcher (`packaging/launcher/launcher.c` -> `pai.exe`) enforcing BCrypt SHA-256 verification and clean Python env.
+- **`packaging/`**: Windows Inno Setup installer (`pai.iss`) and reproducible payload builder (`build_payload.py`), paired with the native Rust launcher entrypoint (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`) enforcing Ed25519 + SHA-256 verification and clean Python env.
+- **`tests/`**: Cross-subsystem Python, Playwright browser accessibility, Node `.mjs`, and end-to-end security (`tests/e2e_security/`) test suites.
 - **`tools/`**: Verification & release tooling (`check_pins.py`, `check_secrets.py`, `check_n_plus_1.py`, `test_shadow_ba_gate.py`, `windows_parity_run.py`, `sign_catalog.py`).
 - **`docs/`**: Specifications, ADRs (`docs/adr/`), Safety Constitution (`docs/CONSTITUTION.md`), [TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md), [STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md), and [THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
@@ -44,7 +45,7 @@ HUGUR AI (PAI) uses a multi-tier architecture:
    - Do **not** write unfalsifiable claims in docs, code comments, or UI (such as `"100% secure"`, `"fully verified"`, `"cannot be hacked"`, or `"zero memory leak"` — see `BANNED` regex in `research/tests/test_claims.py`; lines quoting banned phrases must include `claims-lint: quote`). <!-- claims-lint: quote -->
    - Use *defense in depth* and tie every security claim to a named test or a named residual risk in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 2. **Rust `unsafe` Isolation (ADR-009)**:
-   - `core/src/lib.rs` and `core/src/main.rs` enforce `#![deny(unsafe_code)]`.
+   - `core/src/lib.rs` enforces `#![deny(unsafe_code)]`, and `core/src/bin/` entrypoints (`hugur-core.rs`, `pai-core.rs`, `pai_launcher.rs`) enforce `#![forbid(unsafe_code)]`.
    - `core/src/win32.rs` is the **only** file in `core/src/` permitted to contain `unsafe`. CI fails if `unsafe` appears in any other `.rs` file under `core/src/`.
 3. **Cross-Language Conformance Parity (ADR-004)**:
    - Any logic shared between Python (`research/`) and Rust (`core/src/`) — `tier`, `url_policy`, `ingest`, `verify_loop`, `ed25519` — must update **both** implementations, regenerate/update `research/conformance/*.json`, and pass `conformance.py --fuzz 10000` and differential tests (`PAI_USE_RUST_CORE=0` and `1`).
@@ -126,20 +127,15 @@ python -m unittest tools/test_ui_stylelint_gate.py -v
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
 ```powershell
 python tools/check_threat_model_sync.py --base origin/master  # Threat-model sync PR gate
-python tools/check_codeowners_parity.py              # CODEOWNERS security-boundary parity gate (matches CI codeowners-parity)
-python tools/test_check_codeowners_parity.py -v      # CODEOWNERS parity unit & negative-control tests
+python tools/check_codeowners_parity.py              # CODEOWNERS security-boundary & workflow-gate parity gate (matches CI codeowners-parity)
+python -m unittest tools/test_check_codeowners_parity.py -v   # CODEOWNERS & workflow-gate parity unit & negative-control tests
 python tools/check_trust_root.py                     # Trust-root integrity & Constitution SHA-256 audit (matches CI trust-root-guard)
+python tools/check_trust_root.py --pr-base-ref origin/master  # Trust-root & CI merge-gate PR diff guard
 python tools/test_ci_gate_workflow.py -v             # CI gate, ruleset, pre-commit & docs parity unit tests
 python tools/test_check_ruleset_drift.py -v          # Branch ruleset drift detector unit tests
-python tools/check_trust_root.py                              # Trust-root integrity & Constitution SHA-256 parity
-python tools/check_trust_root.py --pr-base-ref origin/master  # Trust-root & CI merge-gate PR diff guard
-python tools/check_codeowners_parity.py                       # CODEOWNERS security-boundary & workflow-gate parity gate
-python -m unittest tools/test_check_codeowners_parity.py -v   # CODEOWNERS & workflow-gate parity negative controls
 python tools/check_secrets.py                        # Tracked-file secret leak scanner
-python tools/check_release_version.py                # Release version alignment across VERSION, UI, Cargo, Tauri
-python tools/publish_release.py --version <ver> --dry-run  # Local pre-release gate (clean git, version alignment, secrets, trust root, pins)
 python tools/check_release_version.py                # Release version alignment across VERSION, UI VERSION/HTML, Cargo, Tauri
-python tools/publish_release.py --version <ver> --dry-run  # Local pre-release gate (clean git, version alignment, secrets)
+python tools/publish_release.py --version <ver> --dry-run  # Local pre-release gate (clean git, version alignment, secrets, trust root, pins)
 python tools/check_pins.py                           # Core/research tree & binary pin audit
 python tools/test_shadow_ba_gate.py                  # Shadow BA/BB gate tests
 python tools/windows_parity_run.py                   # Windows real-tree parity regression gate
@@ -161,6 +157,6 @@ Run both `$env:PAI_USE_RUST_CORE="0"` and `$env:PAI_USE_RUST_CORE="1"` against:
 - `tests/test_updater_differential.py`
 
 ### Mandatory Post-Feature Check Before Finishing Any Task
-1. Confirm whether your change crossed or altered any boundary in [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md) or threat in [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md) / [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and update all three with matching header sync dates (`YYYY-MM-DD`) if applicable. Run `python tools/check_threat_model_sync.py --base origin/main` from the repo root to verify locally before pushing. For non-boundary refactors in sensitive files (e.g., comments or typo fixes), add `Threat-Model-Exempt: <reason>` to the pull request description (optionally with the `threat-model-exempt` label).
+1. Confirm whether your change crossed or altered any boundary in [docs/TRUST_BOUNDARY_DIAGRAM.md](docs/TRUST_BOUNDARY_DIAGRAM.md) or threat in [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md) / [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md), and update all three with matching header sync dates (`YYYY-MM-DD`) if applicable. Run `python tools/check_threat_model_sync.py --base origin/master` from the repo root to verify locally before pushing. For non-boundary refactors in sensitive files (e.g., comments or typo fixes), add `Threat-Model-Exempt: <reason>` to the pull request description (optionally with the `threat-model-exempt` label).
 2. Run `python -m unittest discover -s tests -p "test_claims.py" -v` (from `research/`) and `python tools/check_secrets.py` (from repo root) after final edits.
 3. Run the relevant unit, conformance, and differential tests for the modified subsystem.
