@@ -3138,12 +3138,21 @@ _backlog_ticket_board = _LazySingletonProxy(
     lambda: TicketBoard(goal_title="Office Task & Issue Queue")
 )
 _sidecar_mgr = _LazySingletonProxy(lambda: SidecarRuntimeManager())
+
+
+class _DynamicGGUFIndexerProxy:
+    """Delegates attribute lookups to the active module-level _gguf_indexer."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(_gguf_indexer, name)
+
+
 _gguf_indexer = _LazySingletonProxy(lambda: _model_hub_mod.LocalGGUFIndexer())
 _hub_download_mgr = _LazySingletonProxy(
     lambda: _model_hub_mod.HubDownloadManager(
         storage_root_fn=lambda: Path(get_model_storage_path()),
         internet_enabled_fn=lambda: is_internet_enabled(),
-        indexer=_gguf_indexer._lazy_resolve(),
+        indexer=_DynamicGGUFIndexerProxy(),
     )
 )
 
@@ -7764,6 +7773,7 @@ class WorkspaceRoutePolicy(NamedTuple):
     error_extra: Tuple[Tuple[str, Any], ...] = ()
     require_absolute: bool = False
     required_param_names: Tuple[str, ...] = ()
+    allow_canonical_root_alias: bool = False
 
 
 _DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
@@ -8114,33 +8124,326 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/sessions/unarchive-all"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/presets"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/presets/import"): _WORKSPACE_FREE_POLICY,
+    # --- DELETE routes: model-root-validated and workspace-free ---
+    ("DELETE", "/api/models/gguf_roots"): WorkspaceRoutePolicy(
+        mode="model_root",
+        param_names=("path",),
+        require_existing_dir=False,
+        allow_canonical_root_alias=True,
+    ),
+    ("DELETE", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
 }
 
+_BRIDGE_ROUTE_BODY_LIMITS: Dict[Tuple[str, str], int] = {
+    ("POST", "/api/chat/parse_file"): _MAX_PARSE_FILE_BODY,
+    ("POST", "/api/sessions/import"): _MAX_SESSION_IMPORT_BODY,
+}
+
+_BRIDGE_ROUTE_BODY_LIMIT_ATTRS: Dict[Tuple[str, str], str] = {
+    ("POST", "/api/chat/parse_file"): "_MAX_PARSE_FILE_BODY",
+    ("POST", "/api/sessions/import"): "_MAX_SESSION_IMPORT_BODY",
+}
+
+_VALID_BRIDGE_ROUTE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+_VALID_WORKSPACE_POLICY_MODES = frozenset(
+    {"workspace", "registration", "model_root", "workspace_free"}
+)
+
+
+class BridgeRouteSpec(NamedTuple):
+    """Declarative specification binding an /api/ route to its handler, workspace policy, and body limit."""
+
+    method: str
+    path: str
+    handler: str
+    policy: WorkspaceRoutePolicy
+    is_prefix: bool = False
+    path_predicate: Optional[Callable[[str], bool]] = None
+    max_body_bytes: int = _MAX_REQUEST_BODY
+    parse_body: bool = False
+    max_body_bytes_attr: Optional[str] = None
+
+
+class BridgeRouteRegistry:
+    """Stdlib-only declarative registry for desktop bridge HTTP /api/ routes.
+
+    Enforces at registration time that every route declares a valid HTTP verb,
+    an explicit ``WorkspaceRoutePolicy``, and a positive body limit.
+    """
+
+    def __init__(self) -> None:
+        self._exact: Dict[Tuple[str, str], BridgeRouteSpec] = {}
+        self._prefix: List[BridgeRouteSpec] = []
+
+    def register(self, spec: BridgeRouteSpec) -> None:
+        method_upper = str(spec.method or "").upper()
+        if method_upper not in _VALID_BRIDGE_ROUTE_METHODS:
+            raise ValueError(
+                f"Unsupported HTTP method in route registry: {spec.method!r}"
+            )
+        if (
+            not isinstance(spec.path, str)
+            or not spec.path.startswith("/api/")
+            or spec.path == "/api/"
+        ):
+            raise ValueError(
+                f"Bridge API route path must start with '/api/': {spec.path!r}"
+            )
+        if not isinstance(spec.handler, str) or not spec.handler.strip():
+            raise ValueError(
+                f"Bridge API route {method_upper} {spec.path} must declare a handler name."
+            )
+        if not isinstance(spec.policy, WorkspaceRoutePolicy):
+            raise TypeError(
+                f"Bridge API route {method_upper} {spec.path} must declare a WorkspaceRoutePolicy."
+            )
+        if spec.policy.mode not in _VALID_WORKSPACE_POLICY_MODES:
+            raise ValueError(
+                f"Invalid WorkspaceRoutePolicy mode {spec.policy.mode!r} for {method_upper} {spec.path}."
+            )
+        if spec.policy.mode in ("workspace", "registration", "model_root") and not (
+            spec.policy.param_names or spec.policy.nested_param_paths
+        ):
+            raise ValueError(
+                f"Route {method_upper} {spec.path} with mode={spec.policy.mode!r} "
+                "must declare param_names or nested_param_paths."
+            )
+        if int(spec.max_body_bytes) <= 0:
+            raise ValueError(
+                f"Route {method_upper} {spec.path} must declare a positive max_body_bytes."
+            )
+
+        normalized = spec._replace(method=method_upper)
+        if normalized.is_prefix:
+            self._prefix.append(normalized)
+        else:
+            key = (method_upper, normalized.path)
+            if key in self._exact:
+                raise ValueError(f"Duplicate bridge API route registration: {key}")
+            self._exact[key] = normalized
+
+    def resolve(self, method: str, path: str) -> Optional[BridgeRouteSpec]:
+        method_upper = method.upper()
+        direct = self._exact.get((method_upper, path))
+        if direct is not None:
+            return direct
+        for spec in self._prefix:
+            if spec.method == method_upper and path.startswith(spec.path):
+                if spec.path_predicate is None or spec.path_predicate(path):
+                    return spec
+        return None
+
+    def get_policy(self, method: str, path: str) -> Optional[WorkspaceRoutePolicy]:
+        spec = self.resolve(method, path)
+        if spec is not None:
+            return spec.policy
+        return None
+
+    def exact_routes(self) -> Dict[Tuple[str, str], BridgeRouteSpec]:
+        return dict(self._exact)
+
+    def prefix_routes(self) -> Tuple[BridgeRouteSpec, ...]:
+        return tuple(self._prefix)
+
+    def all_routes(self) -> Tuple[BridgeRouteSpec, ...]:
+        return tuple(self._exact.values()) + tuple(self._prefix)
+
+    def export_exact_policies(self) -> Dict[Tuple[str, str], WorkspaceRoutePolicy]:
+        return {key: spec.policy for key, spec in self._exact.items()}
+
+    def export_prefix_policies(
+        self,
+    ) -> Tuple[Tuple[str, str, WorkspaceRoutePolicy], ...]:
+        seen: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {}
+        ordered: List[Tuple[str, str, WorkspaceRoutePolicy]] = []
+        for spec in self._prefix:
+            key = (spec.method, spec.path)
+            if key in seen:
+                if seen[key] != spec.policy:
+                    raise ValueError(
+                        f"Conflicting prefix policies for {key}: {seen[key]!r} vs {spec.policy!r}"
+                    )
+                continue
+            seen[key] = spec.policy
+            ordered.append((spec.method, spec.path, spec.policy))
+        return tuple(ordered)
+
+
+_EXACT_ROUTE_HANDLER_OVERRIDES: Dict[Tuple[str, str], Tuple[str, bool]] = {
+    ("DELETE", "/api/models/gguf_roots"): ("_handle_delete_gguf_roots", True),
+    ("DELETE", "/api/rag/collections"): ("_handle_delete_rag_collection", False),
+}
+
+_PREFIX_BRIDGE_ROUTE_SPECS: Tuple[BridgeRouteSpec, ...] = (
+    # GET prefix routes
+    BridgeRouteSpec(
+        method="GET",
+        path="/api/sessions/",
+        handler="_dispatch_registered_get_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/dag"),
+    ),
+    BridgeRouteSpec(
+        method="GET",
+        path="/api/chat/attachments/",
+        handler="_dispatch_registered_get_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+    ),
+    BridgeRouteSpec(
+        method="GET",
+        path="/api/presets/",
+        handler="_dispatch_registered_get_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+    ),
+    BridgeRouteSpec(
+        method="GET",
+        path="/api/local-server/logs/",
+        handler="_dispatch_registered_get_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+    ),
+    # POST prefix routes
+    BridgeRouteSpec(
+        method="POST",
+        path="/api/sessions/",
+        handler="_dispatch_registered_post_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/archive"),
+        parse_body=True,
+    ),
+    BridgeRouteSpec(
+        method="POST",
+        path="/api/sessions/",
+        handler="_dispatch_registered_post_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/branches/switch"),
+        parse_body=True,
+    ),
+    BridgeRouteSpec(
+        method="POST",
+        path="/api/sessions/",
+        handler="_dispatch_registered_post_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/branches/fork"),
+        parse_body=True,
+    ),
+    # PUT prefix routes
+    BridgeRouteSpec(
+        method="PUT",
+        path="/api/presets/",
+        handler="_handle_preset_put",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        parse_body=True,
+    ),
+    # PATCH prefix routes
+    BridgeRouteSpec(
+        method="PATCH",
+        path="/api/sessions/",
+        handler="_dispatch_session_turn_patch",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: "/turns/" in p,
+        parse_body=True,
+    ),
+    BridgeRouteSpec(
+        method="PATCH",
+        path="/api/sessions/",
+        handler="_dispatch_session_branch_patch",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: "/branches/" in p,
+        parse_body=True,
+    ),
+    # DELETE prefix routes
+    BridgeRouteSpec(
+        method="DELETE",
+        path="/api/sessions/",
+        handler="_dispatch_session_turn_delete",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: "/turns/" in p,
+    ),
+    BridgeRouteSpec(
+        method="DELETE",
+        path="/api/sessions/",
+        handler="_dispatch_session_branch_delete",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: "/branches/" in p,
+    ),
+    BridgeRouteSpec(
+        method="DELETE",
+        path="/api/presets/",
+        handler="_handle_preset_delete",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+    ),
+)
+
+
+def _build_bridge_api_route_registry(
+    exact_policies: Dict[Tuple[str, str], WorkspaceRoutePolicy],
+    prefix_specs: Tuple[BridgeRouteSpec, ...],
+) -> BridgeRouteRegistry:
+    registry = BridgeRouteRegistry()
+    for (method, path), policy in exact_policies.items():
+        if (method, path) in _EXACT_ROUTE_HANDLER_OVERRIDES:
+            handler_name, parse_body = _EXACT_ROUTE_HANDLER_OVERRIDES[(method, path)]
+        elif method == "GET":
+            handler_name, parse_body = "_dispatch_registered_get_route", False
+        elif method == "POST":
+            handler_name, parse_body = "_dispatch_registered_post_route", True
+        else:
+            raise ValueError(
+                f"No handler mapping declared for exact route {(method, path)!r}."
+            )
+        registry.register(
+            BridgeRouteSpec(
+                method=method,
+                path=path,
+                handler=handler_name,
+                policy=policy,
+                is_prefix=False,
+                max_body_bytes=_BRIDGE_ROUTE_BODY_LIMITS.get(
+                    (method, path), _MAX_REQUEST_BODY
+                ),
+                parse_body=parse_body,
+                max_body_bytes_attr=_BRIDGE_ROUTE_BODY_LIMIT_ATTRS.get(
+                    (method, path), "_MAX_REQUEST_BODY"
+                ),
+            )
+        )
+    for spec in prefix_specs:
+        if (
+            spec.max_body_bytes_attr is None
+            and spec.max_body_bytes == _MAX_REQUEST_BODY
+        ):
+            spec = spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
+        registry.register(spec)
+    return registry
+
+
+BRIDGE_API_ROUTE_REGISTRY: BridgeRouteRegistry = _build_bridge_api_route_registry(
+    BRIDGE_API_WORKSPACE_POLICIES, _PREFIX_BRIDGE_ROUTE_SPECS
+)
+BRIDGE_API_WORKSPACE_POLICIES = BRIDGE_API_ROUTE_REGISTRY.export_exact_policies()
 BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
     Tuple[str, str, WorkspaceRoutePolicy], ...
-] = (
-    ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
-    ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
-    ("GET", "/api/chat/attachments/", _WORKSPACE_FREE_POLICY),
-    ("GET", "/api/presets/", _WORKSPACE_FREE_POLICY),
-    ("PUT", "/api/presets/", _WORKSPACE_FREE_POLICY),
-    ("DELETE", "/api/presets/", _WORKSPACE_FREE_POLICY),
-    ("GET", "/api/local-server/logs/", _WORKSPACE_FREE_POLICY),
-)
+] = BRIDGE_API_ROUTE_REGISTRY.export_prefix_policies()
 
 
 def get_bridge_route_workspace_policy(
     method: str, path: str
 ) -> Optional[WorkspaceRoutePolicy]:
     """Return the declared WorkspaceRoutePolicy for (method, path), or None if unmapped."""
-    method_upper = method.upper()
-    direct = BRIDGE_API_WORKSPACE_POLICIES.get((method_upper, path))
-    if direct is not None:
-        return direct
-    for p_method, prefix, policy in BRIDGE_API_WORKSPACE_PREFIX_POLICIES:
-        if p_method == method_upper and path.startswith(prefix):
-            return policy
-    return None
+    return BRIDGE_API_ROUTE_REGISTRY.get_policy(method, path)
 
 
 def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
@@ -19693,6 +19996,35 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             ok_dir, dir_err, resolved_dir = _hub_download_mgr.validate_target_dir(
                 stripped
             )
+            if (
+                not ok_dir or resolved_dir is None
+            ) and policy.allow_canonical_root_alias:
+                # Allow non-canonical parent aliases (e.g., Windows 8.3 short paths or
+                # parent symlink aliases) ONLY when the leaf itself is not a symlink and
+                # resolves exactly to an already-registered watch folder root.
+                cand_raw = Path(os.path.expanduser(stripped))
+                if cand_raw.is_absolute() and not (
+                    os.path.lexists(str(cand_raw))
+                    and ingest._is_symlink_or_reparse(str(cand_raw))
+                ):
+                    try:
+                        cand_res = cand_raw.resolve()
+                        for wf in _gguf_indexer.list_watch_folders():
+                            wf_path = str(wf.get("path") or "").strip()
+                            if not wf_path:
+                                continue
+                            try:
+                                if Path(wf_path).resolve() == cand_res:
+                                    ok_dir, dir_err, resolved_dir = True, "", cand_res
+                                    break
+                            except OSError:
+                                continue
+                    except OSError:
+                        _log.debug(
+                            "model_root alias resolution failed for %r",
+                            stripped,
+                            exc_info=True,
+                        )
             if not ok_dir or resolved_dir is None:
                 resolved, ws_status, ws_err = (
                     None,
@@ -19737,17 +20069,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         all_param_names = tuple(
             dict.fromkeys((*policy.param_names, *policy.required_param_names))
         )
+        present_params: Set[str] = set()
 
         if query_params is not None:
             for param_name in all_param_names:
                 is_required = param_name in required_params
                 values = query_params.get(param_name)
                 if not values:
-                    if is_required:
-                        self._send_workspace_policy_error(
-                            400, "Path cannot be empty.", policy
-                        )
-                        return False
                     continue
                 normalized_vals: List[str] = []
                 for item in values:
@@ -19756,6 +20084,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     )
                     if not ok:
                         return False
+                    if canonical is not None or (
+                        isinstance(item, str) and item.strip()
+                    ):
+                        present_params.add(param_name)
                     normalized_vals.append(canonical if canonical is not None else item)
                 query_params[param_name] = normalized_vals
 
@@ -19763,19 +20095,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             for param_name in all_param_names:
                 is_required = param_name in required_params
                 if param_name not in body:
-                    if is_required:
-                        self._send_workspace_policy_error(
-                            400, "Path cannot be empty.", policy
-                        )
-                        return False
                     continue
+                raw_body_val = body.get(param_name)
                 canonical, ok = self._validate_workspace_value_for_policy(
-                    body.get(param_name), policy, required=is_required
+                    raw_body_val,
+                    policy,
+                    required=is_required and param_name not in present_params,
                 )
                 if not ok:
                     return False
                 if canonical is not None:
                     body[param_name] = canonical
+                    present_params.add(param_name)
+                elif isinstance(raw_body_val, str) and raw_body_val.strip():
+                    present_params.add(param_name)
 
             for nested_path in policy.nested_param_paths:
                 if not nested_path:
@@ -19797,22 +20130,76 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     if canonical is not None:
                         cur[leaf_key] = canonical
 
+        for param_name in required_params:
+            if param_name not in present_params:
+                self._send_workspace_policy_error(400, "Path cannot be empty.", policy)
+                return False
+
         return True
 
-    def do_GET(self) -> None:
+    def _dispatch_api_request(self, method: str) -> None:
+        """Shared fail-closed API dispatch pipeline for GET, PUT, PATCH, DELETE, and POST."""
         if not self._validate_request():
             return
+        method_upper = method.upper()
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
         query_params = urllib.parse.parse_qs(parsed_url.query)
-        # FINDING-01: Require token on API routes
-        if path.startswith("/api/") or path.startswith("/generated_images/"):
+
+        # FINDING-01: Require token on all API routes
+        if path.startswith("/api/"):
             if not self._validate_api_token():
                 return
+
+        route = BRIDGE_API_ROUTE_REGISTRY.resolve(method_upper, path)
+        if route is None:
+            body_limit = _MAX_REQUEST_BODY
+        elif route.max_body_bytes_attr:
+            body_limit = int(
+                globals().get(route.max_body_bytes_attr, route.max_body_bytes)
+            )
+        else:
+            body_limit = route.max_body_bytes
+
+        body: Optional[Dict[str, Any]] = None
+        should_parse_body = method_upper in ("POST", "PUT", "PATCH") or (
+            method_upper == "DELETE"
+            and (
+                route is None
+                or route.parse_body
+                or self.headers.get("Content-Length") is not None
+            )
+        )
+        if should_parse_body:
+            body = self._read_json_body(max_bytes=body_limit)
+            if body is None:
+                return
+
         if path.startswith("/api/"):
             if not self._enforce_workspace_boundary(
-                "GET", path, query_params=query_params
+                method_upper, path, query_params=query_params, body=body
             ):
+                return
+
+        if route is None:
+            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+            return
+
+        handler_fn = getattr(self, route.handler)
+        handler_fn(path=path, query_params=query_params, body=body)
+
+    def do_GET(self) -> None:
+        parsed_url = urllib.parse.urlparse(self.path)
+        path = parsed_url.path
+        if path.startswith("/api/"):
+            self._dispatch_api_request("GET")
+            return
+        if not self._validate_request():
+            return
+        query_params = urllib.parse.parse_qs(parsed_url.query)
+        # FINDING-01: Require token on generated image routes
+        if path.startswith("/generated_images/"):
+            if not self._validate_api_token():
                 return
 
         # Static assets
@@ -19957,7 +20344,15 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(content)
                 return
+        self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
+    def _dispatch_registered_get_route(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
         # 1. Health & Status endpoints
         if path == "/api/health":
             self._send_json({"ok": True, "status": "ready"})
@@ -20188,8 +20583,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "yes",
             )
             prompts = [
-                asdict(p)
-                for p in mcp_client.MCPRegistry.list_all_prompts(refresh=do_refresh)
+                asdict(prompt_item)
+                for prompt_item in mcp_client.MCPRegistry.list_all_prompts(
+                    refresh=do_refresh
+                )
             ]
             proj_q = query_params.get("project_path", [""])[0].strip()
             plugin_cmds = _plugin_mgr.collect_plugin_slash_commands(project_path=proj_q)
@@ -20923,118 +21320,133 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
 
     def do_PUT(self) -> None:
-        if not self._validate_request():
-            return
-        parsed_url = urllib.parse.urlparse(self.path)
-        path = parsed_url.path
-        # FINDING-01: Require token on all API routes
-        if path.startswith("/api/"):
-            if not self._validate_api_token():
-                return
-        body = self._read_json_body()
-        if body is None:
-            return
-        if path.startswith("/api/"):
-            if not self._enforce_workspace_boundary("PUT", path, body=body):
-                return
-        if path.startswith("/api/presets/"):
-            preset_id = _parse_preset_id_from_path(path)
-            if not preset_id:
-                self._send_json(
-                    {"success": False, "error": "Invalid preset id."}, status=400
-                )
-                return
-            try:
-                updated = _assistant_preset_store.update_preset(preset_id, body)
-            except ValueError as exc:
-                self._send_json({"success": False, "error": str(exc)}, status=400)
-                return
-            if updated is None:
-                self._send_json(
-                    {"success": False, "error": f"Preset not found: {preset_id}"},
-                    status=404,
-                )
-            else:
-                self._send_json({"success": True, "preset": updated})
-        else:
-            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+        self._dispatch_api_request("PUT")
 
     def do_PATCH(self) -> None:
-        if not self._validate_request():
-            return
-        parsed_url = urllib.parse.urlparse(self.path)
-        path = parsed_url.path
-        # FINDING-01: Require token on all API routes
-        if path.startswith("/api/"):
-            if not self._validate_api_token():
-                return
-        body = self._read_json_body()
-        if body is None:
-            return
-        if path.startswith("/api/sessions/") and "/turns/" in path:
-            self._handle_session_turn_patch(path, body)
-        elif path.startswith("/api/sessions/") and "/branches/" in path:
-            self._handle_session_branch_patch(path, body)
-        else:
-            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+        self._dispatch_api_request("PATCH")
 
     def do_DELETE(self) -> None:
-        if not self._validate_request():
+        self._dispatch_api_request("DELETE")
+
+    def _handle_preset_put(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        preset_id = _parse_preset_id_from_path(path)
+        if not preset_id:
+            self._send_json(
+                {"success": False, "error": "Invalid preset id."}, status=400
+            )
             return
-        parsed_url = urllib.parse.urlparse(self.path)
-        path = parsed_url.path
-        query_params = urllib.parse.parse_qs(parsed_url.query)
-        # FINDING-01: Require token on all API routes
-        if path.startswith("/api/"):
-            if not self._validate_api_token():
-                return
-        if path == "/api/models/gguf_roots":
-            target_path = (query_params.get("path", [""])[0] or "").strip()
-            if not target_path:
-                body = self._read_json_body()
-                if body is None:
-                    return
-                target_path = str(body.get("path") or "").strip()
-            status_code, payload = unlink_external_gguf_root(target_path)
-            self._send_json(payload, status=status_code)
-        elif path.startswith("/api/sessions/") and "/turns/" in path:
-            self._handle_session_turn_delete(path)
-        elif path.startswith("/api/sessions/") and "/branches/" in path:
-            self._handle_session_branch_delete(path)
-        elif path == "/api/rag/collections":
-            q_params = urllib.parse.parse_qs(parsed_url.query)
-            col_id = (q_params.get("id", [""])[0] or "").strip()
-            if not col_id:
-                self._send_json(
-                    {"success": False, "error": "Collection id is required."},
-                    status=400,
-                )
-            else:
-                ok_del = _local_rag_store.delete_collection(col_id)
-                self._send_json(
-                    {
-                        "success": ok_del,
-                        "error": None if ok_del else f"Collection not found: {col_id}",
-                    },
-                    status=200 if ok_del else 404,
-                )
-        elif path.startswith("/api/presets/"):
-            preset_id = _parse_preset_id_from_path(path)
-            if not preset_id:
-                self._send_json(
-                    {"success": False, "error": "Invalid preset id."}, status=400
-                )
-            else:
-                ok_del = _assistant_preset_store.delete_preset(preset_id)
-                self._send_json(
-                    {
-                        "success": ok_del,
-                        "error": None if ok_del else f"Preset not found: {preset_id}",
-                    },
-                    status=200 if ok_del else 404,
-                )
+        try:
+            updated = _assistant_preset_store.update_preset(preset_id, body or {})
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        if updated is None:
+            self._send_json(
+                {"success": False, "error": f"Preset not found: {preset_id}"},
+                status=404,
+            )
         else:
-            self._send_json({"error": f"Unknown endpoint: {path}"}, status=404)
+            self._send_json({"success": True, "preset": updated})
+
+    def _handle_delete_gguf_roots(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        target_path = (query_params.get("path", [""])[0] or "").strip()
+        if not target_path and isinstance(body, dict):
+            target_path = str(body.get("path") or "").strip()
+        status_code, payload = unlink_external_gguf_root(target_path)
+        self._send_json(payload, status=status_code)
+
+    def _handle_delete_rag_collection(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        col_id = (query_params.get("id", [""])[0] or "").strip()
+        if not col_id:
+            self._send_json(
+                {"success": False, "error": "Collection id is required."},
+                status=400,
+            )
+        else:
+            ok_del = _local_rag_store.delete_collection(col_id)
+            self._send_json(
+                {
+                    "success": ok_del,
+                    "error": None if ok_del else f"Collection not found: {col_id}",
+                },
+                status=200 if ok_del else 404,
+            )
+
+    def _handle_preset_delete(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        preset_id = _parse_preset_id_from_path(path)
+        if not preset_id:
+            self._send_json(
+                {"success": False, "error": "Invalid preset id."}, status=400
+            )
+        else:
+            ok_del = _assistant_preset_store.delete_preset(preset_id)
+            self._send_json(
+                {
+                    "success": ok_del,
+                    "error": None if ok_del else f"Preset not found: {preset_id}",
+                },
+                status=200 if ok_del else 404,
+            )
+
+    def _dispatch_session_turn_patch(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self._handle_session_turn_patch(path, body or {})
+
+    def _dispatch_session_branch_patch(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self._handle_session_branch_patch(path, body or {})
+
+    def _dispatch_session_turn_delete(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self._handle_session_turn_delete(path)
+
+    def _dispatch_session_branch_delete(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        self._handle_session_branch_delete(path)
 
     @staticmethod
     def _parse_session_dag_path(
@@ -21516,29 +21928,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:
-        if not self._validate_request():
-            return
-        parsed_url = urllib.parse.urlparse(self.path)
-        path = parsed_url.path
-        # FINDING-01: Require token on all API routes
-        if path.startswith("/api/"):
-            if not self._validate_api_token():
-                return
-        # Allow up to 72 MiB JSON body for /api/chat/parse_file (50 MiB raw file base64-encoded),
-        # up to 32 MiB JSON body for /api/sessions/import (chat backups / ChatGPT archives),
-        # while keeping _MAX_REQUEST_BODY (16 MiB) for all other endpoints (FINDING-12).
-        if path == "/api/chat/parse_file":
-            body_limit = _MAX_PARSE_FILE_BODY
-        elif path == "/api/sessions/import":
-            body_limit = _MAX_SESSION_IMPORT_BODY
-        else:
-            body_limit = _MAX_REQUEST_BODY
-        body = self._read_json_body(max_bytes=body_limit)
-        if body is None:
-            return
-        if path.startswith("/api/"):
-            if not self._enforce_workspace_boundary("POST", path, body=body):
-                return
+        self._dispatch_api_request("POST")
+
+    def _dispatch_registered_post_route(
+        self,
+        *,
+        path: str,
+        query_params: Dict[str, List[str]],
+        body: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        body = body if body is not None else {}
 
         # 1. Chat Completion & Grounding
         if path == "/api/chat":
