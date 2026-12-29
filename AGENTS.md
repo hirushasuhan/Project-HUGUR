@@ -13,7 +13,7 @@ Guidance for AI coding agents and contributors working in `HUGUR` / `personal_ag
 
 ### Trigger Checklist (Updates Required When Any of These Change)
 - **Desktop API / UI**: New or modified HTTP routes in `desktop/bridge_server.py`, CORS/auth headers, static assets/DOM rendering in `desktop/ui/`, or Tauri commands/permissions/CSP in `desktop/src-tauri/`.
-- **CLI & Agent Commands**: New subcommands, slash commands, or flags in `research/hugur.py`, `research/pai.py`, `research/shell.py`, `research/main.py`, or `core/src/main.rs`.
+- **CLI & Agent Commands**: New subcommands, slash commands, or flags in `research/hugur.py`, `research/pai.py`, `research/shell.py`, `research/main.py`, `core/src/cli.rs`, `core/src/bin/`, `core/pai_core_ext/src/lib.rs`, or `core/build.rs`.
 - **Network & External Integrations**: New outbound URLs, cloud AI providers/custom endpoints (`research/cloud_ai.py`), web search/grounding (`research/internet_service.py`, `research/network_pipeline.py`), or GraphQL endpoints (`research/graphql_agent.py`).
 - **Tools, MCP & Automation**: New MCP transports/servers (`research/mcp_client.py`), `ToolBroker` tools/grants (`research/capabilities.py`), desktop/browser automation (`research/automation.py`), or Antigravity steering (`research/antigravity_driver.py`).
 - **Execution & Sandboxes**: Changes to `research/ast_guard.py`, `research/sandbox_win32.py`, `research/sandbox_linux.py`, `research/sandbox_policy.py`, `research/verify_loop.py`, `research/eval_harness.py`, or `core/src/verify_loop.rs`.
@@ -44,7 +44,7 @@ HUGUR AI (PAI) uses a multi-tier architecture:
    - Do **not** write unfalsifiable claims in docs, code comments, or UI (such as `"100% secure"`, `"fully verified"`, `"cannot be hacked"`, or `"zero memory leak"` — see `BANNED` regex in `research/tests/test_claims.py`; lines quoting banned phrases must include `claims-lint: quote`). <!-- claims-lint: quote -->
    - Use *defense in depth* and tie every security claim to a named test or a named residual risk in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 2. **Rust `unsafe` Isolation (ADR-009)**:
-   - `core/src/lib.rs` and `core/src/main.rs` enforce `#![deny(unsafe_code)]`.
+   - `core/src/lib.rs` enforces `#![deny(unsafe_code)]`, and `core/src/bin/*.rs` enforce `#![forbid(unsafe_code)]`.
    - `core/src/win32.rs` is the **only** file in `core/src/` permitted to contain `unsafe`. CI fails if `unsafe` appears in any other `.rs` file under `core/src/`.
 3. **Cross-Language Conformance Parity (ADR-004)**:
    - Any logic shared between Python (`research/`) and Rust (`core/src/`) — `tier`, `url_policy`, `ingest`, `verify_loop`, `ed25519` — must update **both** implementations, regenerate/update `research/conformance/*.json`, and pass `conformance.py --fuzz 10000` and differential tests (`PAI_USE_RUST_CORE=0` and `1`).

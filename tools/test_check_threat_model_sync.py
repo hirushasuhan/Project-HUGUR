@@ -13,6 +13,7 @@ Validates:
 
 from __future__ import annotations
 
+import fnmatch
 import io
 import json
 import os
@@ -101,7 +102,10 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 "research/pai.py",
                 "research/shell.py",
                 "research/main.py",
-                "core/src/main.rs",
+                "core/src/cli.rs",
+                "core/src/bin/hugur-core.rs",
+                "core/src/bin/pai-core.rs",
+                "core/pai_core_ext/src/lib.rs",
             ],
             "Network & External Integrations": [
                 "research/cloud_ai.py",
@@ -132,6 +136,9 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 "research/credential_store.py",
                 "research/updater.py",
                 "core/src/updater.rs",
+                "core/src/bin/pai_launcher.rs",
+                "core/src/sha256.rs",
+                "core/build.rs",
                 "desktop/apply_pending_update.py",
                 "packaging/build_payload.py",
             ],
@@ -162,6 +169,63 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 [],
                 f"Expected non-boundary path {path!r} not to trigger gate",
             )
+
+    def test_trigger_rules_entries_exist_on_disk_and_globs_match_tracked_files(
+        self,
+    ) -> None:
+        tracked_files = [
+            ctms.normalize_path(line)
+            for line in ctms.run_git(REPO_ROOT, ["ls-files"]).splitlines()
+            if line.strip()
+        ]
+        self.assertTrue(tracked_files, "Expected git ls-files to return tracked files")
+        glob_chars = set("*?[")
+        for category, patterns in ctms.TRIGGER_RULES:
+            for pattern in patterns:
+                if any(ch in pattern for ch in glob_chars):
+                    matched = [
+                        path for path in tracked_files if fnmatch.fnmatch(path, pattern)
+                    ]
+                    self.assertTrue(
+                        matched,
+                        f"Glob pattern {pattern!r} in category {category!r} matches zero tracked files",
+                    )
+                else:
+                    self.assertTrue(
+                        (REPO_ROOT / pattern).exists(),
+                        f"TRIGGER_RULES path {pattern!r} in category {category!r} does not exist under {REPO_ROOT}",
+                    )
+
+    def test_negative_control_rust_core_entrypoints_fail_gate_without_threat_docs(
+        self,
+    ) -> None:
+        rust_boundary_files = (
+            "core/src/cli.rs",
+            "core/src/bin/hugur-core.rs",
+            "core/src/bin/pai-core.rs",
+            "core/pai_core_ext/src/lib.rs",
+            "core/src/bin/pai_launcher.rs",
+            "core/src/sha256.rs",
+            "core/build.rs",
+        )
+        for path in rust_boundary_files:
+            with self.subTest(path=path):
+                result = ctms.evaluate_gate([path])
+                self.assertFalse(
+                    result.passed,
+                    f"Expected evaluate_gate([{path!r}]) to fail without threat-model updates",
+                )
+                self.assertIn(path, result.triggered_files)
+                self.assertEqual(result.missing_docs, list(ctms.REQUIRED_THREAT_DOCS))
+
+                code, out, _ = _run_cli(["--changed-files", path])
+                self.assertEqual(
+                    code,
+                    1,
+                    f"Expected CLI gate to exit 1 for {path!r} without threat-model updates; stdout:\n{out}",
+                )
+                for doc in ctms.REQUIRED_THREAT_DOCS:
+                    self.assertIn(doc, out)
 
 
 class TestHistoricalCommitFileLists(unittest.TestCase):
