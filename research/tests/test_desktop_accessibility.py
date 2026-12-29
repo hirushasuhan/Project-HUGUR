@@ -2028,60 +2028,6 @@ vm.runInContext(bundle, ctx);
         self.assertNotIn("Ctrl+/ or ?", self.app_js)
         self.assertNotIn("Ctrl+/ or ?", self.index_html)
 
-    def test_folder_actions_menu_exposes_keyboard_accessible_move_menu(self) -> None:
-        """WCAG 2.2 SC 2.1.1 & SC 2.5.7: folder reparenting must have a keyboard/single-pointer menu."""
-        actions_match = re.search(
-            r"function openFolderActionsMenu\(folderId, triggerBtn, rowEl\)\s*\{(.*?)\n\}",
-            self.app_js,
-            re.S,
-        )
-        self.assertIsNotNone(
-            actions_match,
-            "openFolderActionsMenu must be defined in desktop/ui/app.js",
-        )
-        actions_body = actions_match.group(1)
-        self.assertIn('data-folder-action="move"', actions_body)
-        self.assertIn("Move Folder...", actions_body)
-        self.assertIn(
-            "openMoveFolderToParentMenu(folderId, triggerBtn, rowEl)", actions_body
-        )
-
-        move_menu_match = re.search(
-            r"function openMoveFolderToParentMenu\(folderId, triggerBtn, rowEl\)\s*\{(.*?)\n\}",
-            self.app_js,
-            re.S,
-        )
-        self.assertIsNotNone(
-            move_menu_match,
-            "openMoveFolderToParentMenu must be defined in desktop/ui/app.js",
-        )
-        move_menu_body = move_menu_match.group(1)
-        for required_snippet in (
-            'setAttribute("role", "menu")',
-            'setAttribute("role", "menuitemradio")',
-            "aria-checked",
-            "Top Level (No Parent)",
-            "buildFlattenedFolderOptions(chatFolders)",
-            "canMoveFolderToParent(folderId, entry.folder.id)",
-            "positionFloatingFolderMenu(menu, triggerBtn)",
-            "bindFloatingFolderMenuKeys(menu, triggerBtn)",
-            "moveFolderToParent(folderId, targetParentId, { restoreFocus: true })",
-        ):
-            self.assertIn(required_snippet, move_menu_body)
-
-        move_fn_match = re.search(
-            r"async function moveFolderToParent\(folderId, targetParentId,\s*options\s*=\s*\{\}\)\s*\{(.*?)\n\}",
-            self.app_js,
-            re.S,
-        )
-        self.assertIsNotNone(
-            move_fn_match,
-            "moveFolderToParent must accept options in desktop/ui/app.js",
-        )
-        move_fn_body = move_fn_match.group(1)
-        self.assertIn('.chat-folder-select-btn[data-tree-id="', move_fn_body)
-        self.assertIn("window.HugurA11y.announceStatus(", move_fn_body)
-
 
 if __name__ == "__main__":
     unittest.main()

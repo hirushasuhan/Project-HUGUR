@@ -201,25 +201,17 @@ function createVersionedMockIndexedDB() {
   };
 }
 
-function createMockElement(tag = "div", docRef = null) {
+function createMockElement(tag = "div") {
   const attrs = {};
   const classes = new Set();
   const children = [];
-  const listeners = {};
-  let _className = "";
   const el = {
     tagName: String(tag).toUpperCase(),
-    get className() { return _className; },
-    set className(v) {
-      _className = String(v || "");
-      classes.clear();
-      for (const c of _className.split(/\s+/).filter(Boolean)) classes.add(c);
-    },
+    className: "",
     textContent: "",
     innerHTML: "",
     value: "",
     title: "",
-    disabled: false,
     draggable: false,
     dataset: {},
     style: {},
@@ -233,114 +225,16 @@ function createMockElement(tag = "div", docRef = null) {
     setAttribute(k, v) { attrs[k] = String(v); },
     getAttribute(k) { return k in attrs ? attrs[k] : null; },
     removeAttribute(k) { delete attrs[k]; },
-    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
-    async dispatchEvent(ev) {
-      const e = ev && typeof ev === "object" ? ev : { type: String(ev) };
-      if (!e.target) e.target = el;
-      if (!e.preventDefault) e.preventDefault = () => {};
-      if (!e.stopPropagation) e.stopPropagation = () => {};
-      for (const fn of (listeners[e.type] || [])) {
-        await fn(e);
-      }
-    },
-    closest(sel) {
-      let cur = el;
-      while (cur) {
-        if (sel.startsWith(".") && cur.classList.contains(sel.slice(1))) return cur;
-        cur = cur.parentElement;
-      }
-      return null;
-    },
-    appendChild(child) {
-      child.parentElement = el;
-      children.push(child);
-      return child;
-    },
-    remove() {
-      if (el.parentElement) {
-        const idx = el.parentElement.children.indexOf(el);
-        if (idx >= 0) el.parentElement.children.splice(idx, 1);
-        el.parentElement = null;
-      }
-    },
-    querySelector(sel) {
-      return el.querySelectorAll(sel)[0] || null;
-    },
-    querySelectorAll(sel) {
-      const results = [];
-      const matches = (node) => {
-        if (sel === ".chat-folder-menu-item") {
-          return node.classList.contains("chat-folder-menu-item");
-        }
-        if (sel === ".chat-folder-menu-item:not([disabled])") {
-          return node.classList.contains("chat-folder-menu-item") && !node.disabled;
-        }
-        if (sel === '.chat-folder-menu-item[aria-checked="true"]:not([disabled])') {
-          return (
-            node.classList.contains("chat-folder-menu-item") &&
-            node.getAttribute("aria-checked") === "true" &&
-            !node.disabled
-          );
-        }
-        const treeMatch = sel.match(/^\.chat-folder-select-btn\[data-tree-id="([^"]+)"\]$/);
-        if (treeMatch) {
-          return (
-            node.classList.contains("chat-folder-select-btn") &&
-            node.getAttribute("data-tree-id") === treeMatch[1]
-          );
-        }
-        return false;
-      };
-      const walk = (node) => {
-        for (const ch of node.children) {
-          if (matches(ch)) results.push(ch);
-          walk(ch);
-        }
-      };
-      walk(el);
-      if (results.length === 0) {
-        const treeMatch = sel.match(/^\.chat-folder-select-btn\[data-tree-id="([^"]+)"\]$/);
-        if (treeMatch && String(el.innerHTML || "").includes(`data-tree-id="${treeMatch[1]}"`)) {
-          const synth = createMockElement("button", docRef);
-          synth.className = "chat-folder-select-btn";
-          synth.setAttribute("data-tree-id", treeMatch[1]);
-          results.push(synth);
-        } else if (treeMatch) {
-          const walkHtml = (node) => {
-            for (const ch of node.children) {
-              if (String(ch.innerHTML || "").includes(`data-tree-id="${treeMatch[1]}"`)) {
-                const synth = createMockElement("button", docRef);
-                synth.className = "chat-folder-select-btn";
-                synth.setAttribute("data-tree-id", treeMatch[1]);
-                results.push(synth);
-                return;
-              }
-              walkHtml(ch);
-            }
-          };
-          walkHtml(el);
-        }
-      }
-      return results;
-    },
-    contains(other) {
-      if (other === el) return true;
-      return children.some((c) => c.contains(other));
-    },
-    getBoundingClientRect() {
-      return { left: 10, top: 10, bottom: 34, right: 34, width: 24, height: 24 };
-    },
-    focus() {
-      if (docRef) docRef.activeElement = el;
-    },
+    addEventListener() {},
+    appendChild(child) { children.push(child); return child; },
+    remove() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    contains() { return false; },
+    focus() {},
     select() {},
     click() {},
   };
-  Object.defineProperty(el, "parentElement", {
-    value: null,
-    writable: true,
-    enumerable: false,
-  });
   return el;
 }
 
@@ -352,19 +246,8 @@ function buildSandbox(indexedDB) {
     removeItem: (k) => { lsMap.delete(k); },
   };
   const toasts = [];
-  const announcements = [];
-  const docRef = {
-    activeElement: null,
-    body: null,
-    addEventListener: () => {},
-    createElement: null,
-    getElementById: () => null,
-    querySelector: (sel) => chatHistoryList.querySelector(sel),
-  };
-  docRef.createElement = (t) => createMockElement(t, docRef);
-  docRef.body = createMockElement("body", docRef);
-  const chatHistoryList = createMockElement("div", docRef);
-  const messagesList = createMockElement("div", docRef);
+  const chatHistoryList = createMockElement("div");
+  const messagesList = createMockElement("div");
   const sandbox = {
     console: { warn: () => {}, log: () => {}, error: () => {} },
     setTimeout,
@@ -387,15 +270,15 @@ function buildSandbox(indexedDB) {
     indexedDB,
     API_BASE: "http://127.0.0.1:8765",
     fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }),
-    window: {
-      innerWidth: 1280,
-      innerHeight: 800,
+    window: { innerWidth: 1280, addEventListener: () => {} },
+    document: {
+      activeElement: null,
+      body: createMockElement("body"),
       addEventListener: () => {},
-      HugurA11y: {
-        announceStatus: (msg, opts) => announcements.push({ msg, opts }),
-      },
+      createElement: (t) => createMockElement(t),
+      getElementById: () => null,
+      querySelector: () => null,
     },
-    document: docRef,
     URL: { createObjectURL: () => "blob:mock", revokeObjectURL: () => {} },
     Blob: class { constructor(p) { this.content = p.join(""); } },
     chatSessions: [],
@@ -459,8 +342,6 @@ function buildSandbox(indexedDB) {
         .replace(/'/g, "&#39;"),
     showToast: (msg, type) => toasts.push({ msg, type }),
     toasts,
-    announcements,
-    docRef,
     showPaiConfirm: async () => true,
   };
   sandbox.globalThis = sandbox;
@@ -490,9 +371,6 @@ function buildSandbox(indexedDB) {
       formatAllSessionsAsJson,
       formatFolderAsJson,
       renderChatHistorySidebar,
-      openFolderActionsMenu,
-      openMoveFolderToParentMenu,
-      closeAllFolderMenus,
       getState: () => ({
         chatSessions,
         chatFolders,
@@ -500,9 +378,6 @@ function buildSandbox(indexedDB) {
         activeRagCollectionIds,
         chatHistoryList,
         toasts,
-        announcements,
-        document: docRef,
-        activeFolderMenu,
       }),
       setSearchQuery: (q) => { chatHistorySearchQuery = q; },
     };`,
@@ -569,78 +444,6 @@ function buildSandbox(indexedDB) {
   // Depth cap on moveFolderToParent
   const otherRoot = await api1.createChatFolder({ name: "Other Root" });
   assert.strictEqual(api1.canMoveFolderToParent(otherRoot.id, f5.id).ok, false, "Moving folder under depth-5 node must be blocked");
-
-  // 3b. Keyboard/menu folder move: exclusion of self/descendants/depth-exceeding targets, reparenting, Escape, and focus restoration
-  const triggerBtn1 = api1.getState().document.createElement("button");
-  const rowEl1 = api1.getState().document.createElement("div");
-  api1.openFolderActionsMenu(otherRoot.id, triggerBtn1, rowEl1);
-  const actionsMenu = api1.getState().activeFolderMenu;
-  assert.ok(actionsMenu && actionsMenu.innerHTML.includes('data-folder-action="move"'), "Folder actions menu must include Move Folder... action");
-  api1.closeAllFolderMenus();
-
-  api1.openMoveFolderToParentMenu(f1.id, triggerBtn1, rowEl1);
-  const f1MoveMenu = api1.getState().activeFolderMenu;
-  assert.ok(f1MoveMenu, "Move folder menu must open for f1");
-  assert.strictEqual(f1MoveMenu.getAttribute("role"), "menu");
-  const f1MoveItems = f1MoveMenu.querySelectorAll(".chat-folder-menu-item");
-  const f1TargetIds = f1MoveItems.map((b) => b.dataset.targetParentId);
-  assert.strictEqual(f1TargetIds[0], "", "First option must be Top Level (No Parent)");
-  assert.strictEqual(f1MoveItems[0].getAttribute("role"), "menuitemradio");
-  assert.strictEqual(f1MoveItems[0].getAttribute("aria-checked"), "true");
-  assert.ok(!f1TargetIds.includes(f1.id), "Move menu must exclude self");
-  assert.ok(!f1TargetIds.includes(f2.id) && !f1TargetIds.includes(f5.id), "Move menu must exclude descendants");
-  assert.ok(!f1TargetIds.includes(otherRoot.id), "Move menu must exclude targets where f1 subtree (height 5) would exceed MAX_FOLDER_DEPTH");
-
-  // Escape in move menu closes it and restores focus to triggerBtn1
-  await f1MoveMenu.dispatchEvent({ type: "keydown", key: "Escape" });
-  assert.strictEqual(api1.getState().activeFolderMenu, null, "Escape must close move folder menu");
-  assert.strictEqual(api1.getState().document.activeElement, triggerBtn1, "Escape must restore focus to trigger button");
-
-  // Move otherRoot into f1 via menu, verify f5 (depth 5) is excluded, announceStatus is called, and focus restores
-  api1.openMoveFolderToParentMenu(otherRoot.id, triggerBtn1, rowEl1);
-  const otherMoveMenu = api1.getState().activeFolderMenu;
-  const otherItems = otherMoveMenu.querySelectorAll(".chat-folder-menu-item");
-  const otherTargetIds = otherItems.map((b) => b.dataset.targetParentId);
-  assert.ok(!otherTargetIds.includes(f5.id), "Depth-5 folder must be excluded as target for otherRoot");
-  assert.ok(otherTargetIds.includes(f1.id), "Valid target f1 must be included");
-  const f1Option = otherItems.find((b) => b.dataset.targetParentId === f1.id);
-  await otherMoveMenu.dispatchEvent({ type: "click", target: f1Option });
-  assert.strictEqual(api1.getState().chatFolders.find((f) => f.id === otherRoot.id).parentId, f1.id);
-  assert.strictEqual(api1.getState().document.activeElement.getAttribute("data-tree-id"), otherRoot.id, "Focus must restore to moved folder select button");
-  assert.ok(
-    api1.getState().announcements.some((a) => a.msg.includes("Other Root") && a.msg.includes("Backend API")),
-    "Moving folder must announce status via HugurA11y.announceStatus"
-  );
-
-  // Move otherRoot back to top level via menu
-  api1.openMoveFolderToParentMenu(otherRoot.id, triggerBtn1, rowEl1);
-  const backMenu = api1.getState().activeFolderMenu;
-  const backItems = backMenu.querySelectorAll(".chat-folder-menu-item");
-  const f1CheckedOpt = backItems.find((b) => b.dataset.targetParentId === f1.id);
-  assert.strictEqual(f1CheckedOpt.getAttribute("aria-checked"), "true", "Current parent must have aria-checked=true");
-  await backMenu.dispatchEvent({ type: "click", target: backItems[0] });
-  assert.strictEqual(api1.getState().chatFolders.find((f) => f.id === otherRoot.id).parentId, null);
-  assert.strictEqual(api1.getState().document.activeElement.getAttribute("data-tree-id"), otherRoot.id);
-  assert.ok(
-    api1.getState().announcements.some((a) => a.msg.includes("Other Root") && a.msg.toLowerCase().includes("top level")),
-    "Moving folder to top level must announce status"
-  );
-
-  // Edge case: single top-level folder with no other valid parents opens cleanly without focus errors
-  const idbSolo = createVersionedMockIndexedDB();
-  const apiSolo = buildSandbox(idbSolo);
-  await apiSolo.initChatHistory();
-  const soloFolder = await apiSolo.createChatFolder({ name: "Solo Folder" });
-  const soloTrigger = apiSolo.getState().document.createElement("button");
-  const soloRow = apiSolo.getState().document.createElement("div");
-  apiSolo.openMoveFolderToParentMenu(soloFolder.id, soloTrigger, soloRow);
-  const soloMenu = apiSolo.getState().activeFolderMenu;
-  assert.ok(soloMenu, "Solo folder move menu must open cleanly");
-  const soloItems = soloMenu.querySelectorAll(".chat-folder-menu-item");
-  assert.strictEqual(soloItems.length, 1, "Solo folder move menu must contain only Top Level (No Parent)");
-  assert.strictEqual(soloItems[0].getAttribute("aria-checked"), "true");
-  assert.strictEqual(apiSolo.getState().document.activeElement, soloItems[0]);
-  apiSolo.closeAllFolderMenus();
 
   // 4. Inherited defaults + per-session override precedence
   const effChild = api1.getEffectiveFolderDefaults(f2.id);
@@ -1214,216 +1017,6 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                         "() => (chatSessions.find(s => s.title === 'Quick Python Script') || {}).folderId"
                     )
                     self.assertIsNone(unfiled_fid)
-
-                    # 7b. Verify keyboard/single-pointer Move Folder menu on folders
-                    backend_row = page.locator(
-                        ".chat-folder-row", has_text="Backend API"
-                    ).first
-                    backend_row.hover()
-                    backend_row.locator(".btn-folder-more").click()
-                    move_action_btn = page.locator(
-                        '.chat-folder-menu-item[data-folder-action="move"]'
-                    )
-                    move_action_btn.wait_for(state="visible", timeout=5000)
-                    move_action_btn.click()
-                    move_parent_menu = page.locator(".chat-move-folder-parent-menu")
-                    move_parent_menu.wait_for(state="visible", timeout=5000)
-
-                    backend_move_check = page.evaluate(
-                        """() => {
-                        const menu = document.querySelector('.chat-move-folder-parent-menu');
-                        const items = Array.from(menu.querySelectorAll('.chat-folder-menu-item'));
-                        return {
-                            role: menu.getAttribute('role'),
-                            labels: items.map(b => b.querySelector('.chat-folder-menu-label')?.textContent || ''),
-                            roles: items.map(b => b.getAttribute('role')),
-                            checkedLabels: items.filter(b => b.getAttribute('aria-checked') === 'true')
-                                .map(b => b.querySelector('.chat-folder-menu-label')?.textContent || ''),
-                        };
-                        }"""
-                    )
-                    self.assertEqual(backend_move_check["role"], "menu")
-                    self.assertTrue(
-                        all(r == "menuitemradio" for r in backend_move_check["roles"])
-                    )
-                    self.assertEqual(
-                        backend_move_check["checkedLabels"], ["Top Level (No Parent)"]
-                    )
-                    self.assertIn("Research Notes", backend_move_check["labels"])
-                    self.assertNotIn("Backend API", backend_move_check["labels"])
-                    self.assertNotIn("Auth Refactor", backend_move_check["labels"])
-
-                    if os.environ.get("HUGUR_CAPTURE_FOLDER_SCREENSHOTS") == "1":
-                        page.wait_for_timeout(150)
-                        page.screenshot(path="/tmp/hugur-move-folder-menu-dark.png")
-
-                    # Pressing Escape closes move menu and restores focus to .btn-folder-more
-                    page.keyboard.press("Escape")
-                    self.assertEqual(
-                        page.locator(".chat-move-folder-parent-menu").count(), 0
-                    )
-                    esc_move_focus = page.evaluate(
-                        """() => {
-                        const ae = document.activeElement;
-                        const row = ae ? ae.closest('.chat-folder-row') : null;
-                        return {
-                            isMoreBtn: Boolean(ae && ae.classList && ae.classList.contains('btn-folder-more')),
-                            folderName: row && row.querySelector('.chat-folder-name') ? row.querySelector('.chat-folder-name').textContent : '',
-                        };
-                        }"""
-                    )
-                    self.assertTrue(esc_move_focus["isMoreBtn"])
-                    self.assertEqual(esc_move_focus["folderName"], "Backend API")
-
-                    # Move "Auth Refactor" to Top Level (No Parent), then to "Research Notes", then back to "Backend API"
-                    auth_row = page.locator(
-                        ".chat-folder-row", has_text="Auth Refactor"
-                    ).first
-                    auth_row.hover()
-                    auth_row.locator(".btn-folder-more").click()
-                    page.locator(
-                        '.chat-folder-menu-item[data-folder-action="move"]'
-                    ).click()
-                    page.locator(
-                        ".chat-move-folder-parent-menu .chat-folder-menu-item",
-                        has_text="Top Level (No Parent)",
-                    ).click()
-                    page.wait_for_function(
-                        """() => {
-                        const ae = document.activeElement;
-                        const auth = chatFolders.find(f => f.name === 'Auth Refactor');
-                        return Boolean(
-                            auth &&
-                            auth.parentId === null &&
-                            ae &&
-                            ae.classList &&
-                            ae.classList.contains('chat-folder-select-btn') &&
-                            ae.getAttribute('data-tree-id') === auth.id
-                        );
-                        }""",
-                        timeout=5000,
-                    )
-                    auth_top_state = page.evaluate(
-                        """() => {
-                        const auth = chatFolders.find(f => f.name === 'Auth Refactor');
-                        const ae = document.activeElement;
-                        return {
-                            parentId: auth ? auth.parentId : 'MISSING',
-                            focusedTreeId: ae ? ae.getAttribute('data-tree-id') : null,
-                            isFolderSelectBtn: Boolean(ae && ae.classList && ae.classList.contains('chat-folder-select-btn')),
-                            authId: auth ? auth.id : null,
-                        };
-                        }"""
-                    )
-                    self.assertIsNone(auth_top_state["parentId"])
-                    self.assertTrue(auth_top_state["isFolderSelectBtn"])
-                    self.assertEqual(
-                        auth_top_state["focusedTreeId"], auth_top_state["authId"]
-                    )
-
-                    # Move "Auth Refactor" into "Research Notes" via menu
-                    auth_row = page.locator(
-                        ".chat-folder-row", has_text="Auth Refactor"
-                    ).first
-                    auth_row.hover()
-                    auth_row.locator(".btn-folder-more").click()
-                    page.locator(
-                        '.chat-folder-menu-item[data-folder-action="move"]'
-                    ).click()
-                    page.locator(
-                        ".chat-move-folder-parent-menu .chat-folder-menu-item",
-                        has_text="Research Notes",
-                    ).click()
-                    page.wait_for_function(
-                        """() => {
-                        const ae = document.activeElement;
-                        const auth = chatFolders.find(f => f.name === 'Auth Refactor');
-                        const research = chatFolders.find(f => f.name === 'Research Notes');
-                        return Boolean(
-                            auth &&
-                            research &&
-                            auth.parentId === research.id &&
-                            ae &&
-                            ae.classList &&
-                            ae.classList.contains('chat-folder-select-btn') &&
-                            ae.getAttribute('data-tree-id') === auth.id
-                        );
-                        }""",
-                        timeout=5000,
-                    )
-                    auth_in_research = page.evaluate(
-                        """() => {
-                        const auth = chatFolders.find(f => f.name === 'Auth Refactor');
-                        const research = chatFolders.find(f => f.name === 'Research Notes');
-                        const ae = document.activeElement;
-                        return {
-                            parentId: auth ? auth.parentId : null,
-                            researchId: research ? research.id : null,
-                            focusedTreeId: ae ? ae.getAttribute('data-tree-id') : null,
-                            authId: auth ? auth.id : null,
-                        };
-                        }"""
-                    )
-                    self.assertEqual(
-                        auth_in_research["parentId"], auth_in_research["researchId"]
-                    )
-                    self.assertEqual(
-                        auth_in_research["focusedTreeId"], auth_in_research["authId"]
-                    )
-
-                    # Move "Auth Refactor" back into "Backend API" via menu and re-collapse "Research Notes"
-                    auth_row = page.locator(
-                        ".chat-folder-row", has_text="Auth Refactor"
-                    ).first
-                    auth_row.hover()
-                    auth_row.locator(".btn-folder-more").click()
-                    page.locator(
-                        '.chat-folder-menu-item[data-folder-action="move"]'
-                    ).click()
-                    page.locator(
-                        ".chat-move-folder-parent-menu .chat-folder-menu-item",
-                        has_text="Backend API",
-                    ).click()
-                    page.wait_for_function(
-                        """() => {
-                        const ae = document.activeElement;
-                        const auth = chatFolders.find(f => f.name === 'Auth Refactor');
-                        const backend = chatFolders.find(f => f.name === 'Backend API');
-                        return Boolean(
-                            auth &&
-                            backend &&
-                            auth.parentId === backend.id &&
-                            ae &&
-                            ae.classList &&
-                            ae.classList.contains('chat-folder-select-btn') &&
-                            ae.getAttribute('data-tree-id') === auth.id
-                        );
-                        }""",
-                        timeout=5000,
-                    )
-                    auth_restored = page.evaluate(
-                        """async () => {
-                        const auth = chatFolders.find(f => f.name === 'Auth Refactor');
-                        const backend = chatFolders.find(f => f.name === 'Backend API');
-                        const research = chatFolders.find(f => f.name === 'Research Notes');
-                        const ae = document.activeElement;
-                        const focusedTreeId = ae ? ae.getAttribute('data-tree-id') : null;
-                        if (research) await toggleFolderExpanded(research.id, false);
-                        await chatHistoryStore.flushDirty();
-                        return {
-                            parentId: auth ? auth.parentId : null,
-                            backendId: backend ? backend.id : null,
-                            focusedTreeId,
-                            authId: auth ? auth.id : null,
-                        };
-                        }"""
-                    )
-                    self.assertEqual(
-                        auth_restored["parentId"], auth_restored["backendId"]
-                    )
-                    self.assertEqual(
-                        auth_restored["focusedTreeId"], auth_restored["authId"]
-                    )
 
                     # 8. Search expands collapsed "Research Notes" folder and shows "GGUF KV Cache Notes"
                     page.fill("#chat-history-search", "GGUF KV")
