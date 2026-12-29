@@ -2740,12 +2740,15 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
             "tests/e2e_security/test_harness_smoke.py",
         ):
             self.assertIn(required_tool_suite, discovered_tools)
+        windows_ci_text = (
+            REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
+        ).read_text(encoding="utf-8")
         for lint_suite in (
             "tools/test_mypy_ratchet.py",
             "tools/test_ruff_typing_gate.py",
         ):
             self.assertIn(lint_suite, ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES)
-            self.assertIn(lint_suite, self.workflow_text)
+            self.assertIn(lint_suite, windows_ci_text)
         self.assertIn(
             "tools/test_ui_eslint_gate.py", ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES
         )
