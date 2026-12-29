@@ -13831,11 +13831,99 @@ async function exportArchivedChatSessions() {
 }
 
 function renderArchivedChatsModal() {
+  const archModal = document.getElementById("archived-chats-modal");
   const listEl = document.getElementById("archived-chats-list");
   const subtitleEl = document.getElementById("archived-chats-subtitle");
   const btnExportAll = document.getElementById("btn-export-archived-chats");
   const btnUnarchiveAll = document.getElementById("btn-unarchive-all-chats");
   if (!listEl) return;
+
+  const isModalVisible = Boolean(archModal && !archModal.classList.contains("hidden"));
+  const activeEl = isModalVisible ? document.activeElement : null;
+  let focusSnapshot = null;
+  if (isModalVisible && activeEl) {
+    if (listEl.contains(activeEl)) {
+      const existingRows = Array.from(listEl.querySelectorAll(".archived-chat-row"));
+      const activeRow =
+        typeof activeEl.closest === "function" ? activeEl.closest(".archived-chat-row") : null;
+      const previousIndex = activeRow ? existingRows.indexOf(activeRow) : -1;
+      const sessionId = activeRow
+        ? activeRow.dataset?.sessionId || activeRow.getAttribute?.("data-session-id") || null
+        : null;
+      const rowControlSelectors = [
+        ".btn-archived-restore",
+        ".btn-archived-export",
+        ".btn-archived-delete",
+        ".archived-chat-open-btn",
+      ];
+      let controlSelector = null;
+      if (typeof activeEl.closest === "function") {
+        for (const sel of rowControlSelectors) {
+          if (activeEl.closest(sel)) {
+            controlSelector = sel;
+            break;
+          }
+        }
+      }
+      focusSnapshot = {
+        kind: "row",
+        sessionId,
+        previousIndex,
+        controlSelector,
+      };
+    } else if (activeEl === btnUnarchiveAll || activeEl === btnExportAll) {
+      focusSnapshot = {
+        kind: "toolbar",
+        element: activeEl,
+      };
+    }
+  }
+
+  const restoreArchivedChatsFocus = () => {
+    if (!focusSnapshot || !isModalVisible) return;
+    const focusFallback = () => {
+      const searchInput = document.getElementById("archived-chats-search");
+      if (searchInput && !searchInput.disabled && typeof searchInput.focus === "function") {
+        searchInput.focus();
+        return;
+      }
+      const closeBtn = document.getElementById("btn-close-archived-chats-modal");
+      if (closeBtn && !closeBtn.disabled && typeof closeBtn.focus === "function") {
+        closeBtn.focus();
+      }
+    };
+
+    if (focusSnapshot.kind === "toolbar") {
+      if (focusSnapshot.element && focusSnapshot.element.disabled) {
+        focusFallback();
+      }
+      return;
+    }
+
+    const rows = Array.from(listEl.querySelectorAll(".archived-chat-row"));
+    if (rows.length === 0) {
+      focusFallback();
+      return;
+    }
+
+    let targetRow = focusSnapshot.sessionId
+      ? rows.find((r) => (r.dataset?.sessionId || r.getAttribute?.("data-session-id")) === focusSnapshot.sessionId)
+      : null;
+    if (!targetRow) {
+      const clampedIdx = Math.min(Math.max(focusSnapshot.previousIndex, 0), rows.length - 1);
+      targetRow = rows[clampedIdx] || rows[0];
+    }
+
+    const targetControl =
+      (focusSnapshot.controlSelector && targetRow.querySelector(focusSnapshot.controlSelector)) ||
+      targetRow.querySelector(".btn-archived-restore") ||
+      targetRow.querySelector(".archived-chat-open-btn");
+    if (targetControl && !targetControl.disabled && typeof targetControl.focus === "function") {
+      targetControl.focus();
+      return;
+    }
+    focusFallback();
+  };
 
   const archivedAll = getArchivedChatSessions();
   const totalCount = archivedAll.length;
@@ -13891,6 +13979,7 @@ function renderArchivedChatsModal() {
     empty.className = "archived-chats-empty";
     empty.textContent = "No archived conversations yet.";
     listEl.appendChild(empty);
+    restoreArchivedChatsFocus();
     return;
   }
   if (filtered.length === 0) {
@@ -13898,6 +13987,7 @@ function renderArchivedChatsModal() {
     empty.className = "archived-chats-empty";
     empty.textContent = "No archived conversations match your search.";
     listEl.appendChild(empty);
+    restoreArchivedChatsFocus();
     return;
   }
 
@@ -14004,6 +14094,8 @@ function renderArchivedChatsModal() {
     row.appendChild(actions);
     listEl.appendChild(row);
   });
+
+  restoreArchivedChatsFocus();
 }
 
 async function openArchivedChatsModal() {

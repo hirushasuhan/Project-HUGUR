@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Archived Chats modal focus loss on list re-render & low-contrast control borders (`desktop/ui/app.js`, `desktop/ui/styles/views.css`, B1)
+- **Spoofing:** No new identity, route, or authentication surface is added; all archive/unarchive/delete actions continue to pass through existing `B1` `X-PAI-Token` and `showPaiConfirm` boundaries (`T169`).
+- **Tampering:** Focus restoration matches surviving rows by comparing `row.dataset.sessionId` directly rather than interpolating untrusted session IDs into CSS selectors, avoiding selector injection while keeping DOM text rendering escaped (`textContent`).
+- **Repudiation:** User-initiated restore, delete, and Unarchive All operations preserve existing toast feedback and bridge persistence paths without suppressing confirmation prompts.
+- **Information disclosure:** Focus snapshots remain ephemeral local variables inside `renderArchivedChatsModal()` and are never persisted or transmitted off-device.
+- **Denial of service:** Prevents keyboard focus from escaping `#archived-chats-modal` to `BODY` when `listEl.innerHTML` is rebuilt or when `#btn-unarchive-all-chats` / `#btn-export-archived-chats` become disabled (WCAG 2.2 SC 2.4.3), and upgrades `.archived-chats-search-input`, `.archived-chats-sort-select`, `.btn-archived-restore`, and `.btn-archived-icon` borders to `var(--border-control)` / `var(--border-glow)` so controls meet >= 3:1 non-text contrast in dark and light themes (WCAG 2.2 SC 1.4.11) without interrupting search typing or sort selection.
+- **Elevation of privilege:** Focus restoration is guarded on `archModal && !archModal.classList.contains("hidden")` and only targets controls inside `#archived-chats-modal`, preserving `_modalA11yController` modal containment and inert background enforcement.
+Residual: background refreshes while `#archived-chats-modal` is hidden intentionally skip focus reassignment, and authenticated local processes holding `X-PAI-Token` retain direct `B1` bridge access (`T169`). Verified by `tests/test_chat_archiving.py`.
 
 ## 4. Feature-Change Sync Protocol
 
