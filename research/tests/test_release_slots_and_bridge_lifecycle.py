@@ -1175,8 +1175,17 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
             self.assertEqual(state["highest_seen"], "1.1.0")
 
     def test_windows_fallback_taskkill_and_relaunch_breakaway_flags(self):
-        """Mocked Windows apply_and_restart with app_pid=None runs taskkill for desktop exes and relaunches with breakaway flags."""
-        expected_breakaway_flags = 0x01000000 | 0x08000000 | 0x00000200
+        """Mocked Windows apply_and_restart with app_pid=None hides taskkill and relaunches GUI with breakaway flags only."""
+        expected_breakaway_flags = 0x01000000 | 0x00000200
+        create_no_window = 0x08000000
+        startf_useshowwindow = getattr(apu.subprocess, "STARTF_USESHOWWINDOW", 1)
+        sw_hide = getattr(apu.subprocess, "SW_HIDE", 0)
+
+        class _FakeStartupInfo:
+            def __init__(self):
+                self.dwFlags = 0
+                self.wShowWindow = 0
+
         with tempfile.TemporaryDirectory() as td:
             pai_dir = Path(td) / "HUGUR"
             pai_dir.mkdir(parents=True)
@@ -1192,6 +1201,9 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
             with (
                 patch.dict(os.environ, {"HUGUR_INSTALL_DIR": str(pai_dir)}),
                 patch.object(apu.sys, "platform", "win32"),
+                patch.object(
+                    apu.subprocess, "STARTUPINFO", _FakeStartupInfo, create=True
+                ),
                 patch.object(apu.time, "sleep"),
                 patch.object(apu, "check_and_apply_pending", return_value=True),
                 patch.object(apu.subprocess, "run") as mock_run,
@@ -1203,11 +1215,19 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
             taskkill_cmds = [call.args[0] for call in mock_run.call_args_list]
             self.assertIn(["taskkill", "/F", "/IM", "hugur-desktop.exe"], taskkill_cmds)
             self.assertIn(["taskkill", "/F", "/IM", "pai-desktop.exe"], taskkill_cmds)
+            for call in mock_run.call_args_list:
+                run_flags = int(call.kwargs.get("creationflags") or 0)
+                self.assertTrue(run_flags & create_no_window)
+                run_si = call.kwargs.get("startupinfo")
+                self.assertIsNotNone(run_si)
+                self.assertTrue(run_si.dwFlags & startf_useshowwindow)
+                self.assertEqual(run_si.wShowWindow, sw_hide)
             self.assertTrue(mock_popen.called)
-            self.assertEqual(
-                mock_popen.call_args.kwargs.get("creationflags"),
-                expected_breakaway_flags,
-            )
+            relaunch_flags = int(mock_popen.call_args.kwargs.get("creationflags") or 0)
+            self.assertEqual(relaunch_flags, expected_breakaway_flags)
+            self.assertEqual(relaunch_flags & create_no_window, 0)
+            relaunch_si = mock_popen.call_args.kwargs.get("startupinfo")
+            self.assertIsNone(relaunch_si)
 
             # Exception during Windows fallback cleanup must be logged via _log_update instead of silently ignored
             with (

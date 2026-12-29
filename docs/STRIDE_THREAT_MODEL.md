@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Hidden Windows GUI relaunch after update & background CLI console suppression (`desktop/apply_pending_update.py`, B8)
+- **Spoofing:** No new executable lookup path or launch target is introduced; `_resolve_relaunch_command` continues to resolve verified install-directory binaries (`hugur-desktop.exe`, `pai-desktop.exe`, explicit file-checked `launch_exe`, or active release-slot `desktop_launcher.py`).
+- **Tampering:** Cryptographic Ed25519 signature, SemVer anti-rollback, and `CONSTITUTION.md` SHA-256 verification in `check_and_apply_pending` execute unchanged before relaunch; removing `no_window_kwargs` applies only to the final GUI `subprocess.Popen` call in `apply_and_restart`.
+- **Repudiation:** Update application logs (`_log_update`) and Windows fallback cleanup warning logs remain unchanged, and unit tests explicitly assert both the visible GUI relaunch flags and hidden `taskkill` flags.
+- **Information disclosure:** No new environment variables, tokens, or IPC channels are exposed; background `tasklist` and `taskkill` invocations in `desktop/apply_pending_update.py` and the background applicator spawn in `desktop/bridge_server.py` stay wrapped in `no_window_kwargs`.
+- **Denial of service:** Passing `**popen_kwargs` directly on Windows omits `CREATE_NO_WINDOW` (`0x08000000`) and `STARTUPINFO` (`STARTF_USESHOWWINDOW`, `SW_HIDE`) so the restarted HUGUR Studio window is not hidden as an unreachable background GUI process after an update, while retaining `CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP` (`0x01000200`) so the restarted app survives updater exit.
+- **Elevation of privilege:** No new OS privileges, job-object escapes beyond the existing `JOB_OBJECT_LIMIT_BREAKAWAY_OK` updater handoff, or shell invocations (`shell=True`) are introduced.
+Residual: in developer environments without native desktop executables or `python/pythonw.exe`, fallback relaunch via `python.exe` and `desktop_launcher.py` may briefly display a console window. Verified by `research/tests/test_release_slots_and_bridge_lifecycle.py` (`test_windows_fallback_taskkill_and_relaunch_breakaway_flags`, `test_bridge_apply_update_spawns_applicator_with_breakaway_flags_on_windows`).
 
 ## 4. Feature-Change Sync Protocol
 
