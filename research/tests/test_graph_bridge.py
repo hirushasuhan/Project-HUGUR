@@ -1945,6 +1945,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             _assert_ngrams_empty(gb)
 
             # 2. Cold _load_existing() leaves n-gram dictionaries empty
+            gb.flush_compaction()
             gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
             self.assertTrue(gb_cold.nodes)
             _assert_ngrams_empty(gb_cold)
@@ -2043,6 +2044,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             ):
                 res = gb.query_context(query)
                 self.assertIn(expected_file, res.files_touched)
+            gb.flush_compaction()
 
     def test_lazy_and_built_ngram_indexes_stay_consistent_across_mutations(
         self,
@@ -2181,6 +2183,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                     msg=f"Phase B direct delete parity mismatch for query={q!r}",
                 )
             self.assertNotIn("virtual/direct_only.py", gb._nodes_by_source_file)
+            gb.flush_compaction()
 
 
 if __name__ == "__main__":
