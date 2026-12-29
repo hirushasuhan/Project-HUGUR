@@ -3,13 +3,10 @@ import http.server
 import io
 import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
 from unittest import mock
-
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import pai
 from hardware_telemetry import HardwareBudget

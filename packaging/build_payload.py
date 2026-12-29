@@ -478,14 +478,13 @@ def extract_embed_python_zip(
         if not dll_file.name.lower().startswith("python"):
             shutil.copy2(str(dll_file), str(dlls_dir / dll_file.name))
 
-    # Configure *._pth files with Lib, DLLs, ., .., and ..\research
+    # Configure *._pth files with Lib, DLLs, ., and .. (single canonical payload root)
     pth_files = list(dest.glob("*._pth"))
     pth_lines = [
         ".",
         ".\\Lib",
         ".\\DLLs",
         "..",
-        "..\\research",
     ]
     if not pth_files:
         (dest / "python._pth").write_text("\n".join(pth_lines) + "\n", encoding="utf-8")
@@ -757,9 +756,9 @@ def build_payload(
         if embed_p.is_dir():
             target_py = out / "python"
             shutil.copytree(str(embed_p), str(target_py), dirs_exist_ok=True)
-            # Ensure ._pth lists Lib, DLLs, ., .., and ..\research for isolated imports (Findings BN, BW)
+            # Ensure ._pth lists Lib, DLLs, ., and .. (single canonical payload root; Findings BN, BW)
             pth_files = list(target_py.glob("*._pth"))
-            pth_lines = [".", ".\\Lib", ".\\DLLs", "..", "..\\research"]
+            pth_lines = [".", ".\\Lib", ".\\DLLs", ".."]
             if not pth_files:
                 (target_py / "python._pth").write_text(
                     "\n".join(pth_lines) + "\n", encoding="utf-8"
@@ -888,9 +887,7 @@ def build_payload(
         if effective_trust_path != default_trust_path:
             print(f"WARNING: Using non-default trust root file: {display_trust_path}")
 
-        if str(repo / "research") not in sys.path:
-            sys.path.insert(0, str(repo / "research"))
-        import pai_setup
+        from research import pai_setup
 
         try:
             trust_keys = pai_setup.load_trust_keys(effective_trust_path)

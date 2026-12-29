@@ -6,7 +6,6 @@ import http.client
 import json
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import unittest
@@ -17,8 +16,6 @@ from typing import Any, Dict, List, Optional
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import mcp_client  # noqa: E402
 
@@ -300,10 +297,6 @@ class TestMCPCachedSnapshotsAndParallelRefresh(unittest.TestCase):
 
 class TestBridgeMCPCacheAndRefreshRoutes(unittest.TestCase):
     def test_bridge_prompts_and_resources_default_cached_and_refresh_flag(self) -> None:
-        if str(REPO_ROOT) not in sys.path:
-            sys.path.insert(0, str(REPO_ROOT))
-        if str(DESKTOP_DIR) not in sys.path:
-            sys.path.insert(0, str(DESKTOP_DIR))
 
         import desktop.bridge_server as bs
 

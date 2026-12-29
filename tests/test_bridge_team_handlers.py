@@ -22,8 +22,6 @@ from typing import Any
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 import desktop.workspace_guard as workspace_guard  # noqa: E402

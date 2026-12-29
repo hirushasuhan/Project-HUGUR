@@ -28,7 +28,6 @@ import io
 import json
 import sqlite3
 import subprocess
-import sys
 import tempfile
 import unittest
 import urllib.error
@@ -37,10 +36,6 @@ from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from research import cloud_ai, local_sidecars  # noqa: E402

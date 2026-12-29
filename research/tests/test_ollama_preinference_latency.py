@@ -18,18 +18,18 @@ import http.server
 import json
 import os
 import socketserver
-import sys
 import threading
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from desktop import bridge_server  # noqa: E402
 from research import (  # noqa: E402

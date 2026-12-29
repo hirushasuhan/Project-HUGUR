@@ -5,19 +5,19 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
 from unittest import mock
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DESKTOP_DIR = REPO_ROOT / "desktop"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from desktop import bridge_server as bs  # noqa: E402
 from research import cloud_ai, net_guard  # noqa: E402

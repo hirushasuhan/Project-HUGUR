@@ -9,19 +9,24 @@ Measures: RAM Delta, Footprint, Latency, pass@1, Singlish score, Doc accuracy, T
 
 import json
 import os
-import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-from hardware_telemetry import HardwareBudget, HardwareTelemetry
-from reasoner import LocalLLMReasoner
-
 if __package__:
     from .code_extraction import extract_python_code
+    from .eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
+    from .hardware_telemetry import HardwareBudget, HardwareTelemetry
+    from .reasoner import LocalLLMReasoner
 else:
-    from code_extraction import extract_python_code
+    from code_extraction import extract_python_code  # type: ignore[no-redef]
+    from eval_sets.hidden_tests.test_coding_tasks import (  # type: ignore[no-redef]
+        HIDDEN_TESTS,
+    )
+    from hardware_telemetry import (  # type: ignore[no-redef]
+        HardwareBudget,
+        HardwareTelemetry,
+    )
+    from reasoner import LocalLLMReasoner  # type: ignore[no-redef]
 
 
 from safe_code_runner import run_isolated_task_eval

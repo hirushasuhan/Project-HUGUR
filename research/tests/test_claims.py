@@ -9,7 +9,10 @@ import os
 import re
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: F401
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BANNED = re.compile(

@@ -14,17 +14,14 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
-import ingest  # noqa: E402
-from plugin_manager import PluginScanner  # noqa: E402
+from research import ingest  # noqa: E402
+from research.plugin_manager import PluginScanner  # noqa: E402
 
 # Explicit semantic & role overlap map: ECC agent stem -> existing Agency catalog ID.
 # Overlapping agents are merged (enriched prompt + ecc_aliases + tags) rather than duplicated.

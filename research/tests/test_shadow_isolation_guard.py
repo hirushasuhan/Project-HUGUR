@@ -43,14 +43,11 @@ from unittest import mock
 _tests_dir = os.path.dirname(os.path.abspath(__file__))
 _research_dir = os.path.dirname(_tests_dir)
 _repo_root = os.path.dirname(_research_dir)
-if _repo_root not in sys.path:
-    sys.path.insert(0, _repo_root)
-if _research_dir not in sys.path:
-    sys.path.insert(0, _research_dir)
-if _tests_dir not in sys.path:
-    sys.path.insert(0, _tests_dir)
 
-import _bootstrap  # noqa: E402, F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import pai_core_bridge  # noqa: E402
 from pai import main  # noqa: E402
 
@@ -1210,9 +1207,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
         Finding AX: Verifies that evaluation_manifest.json is created, verified,
         detects commit or binary hash mismatch, and is removed upon archive/clear.
         """
-        import sys
 
-        sys.path.insert(0, str(Path(_repo_root) / "tools"))
         import run_shadow_workload
 
         manifest_dir = Path(self.tmpdir.name) / "manifest_test"
@@ -1268,9 +1263,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
         if PAI_TELEMETRY_SOURCE, PAI_SHADOW_LOG, or PAI_DIR are present in os.environ,
         or if effective_log does not match the canonical path ~/.pai/shadow_discrepancies.jsonl.
         """
-        import sys
 
-        sys.path.insert(0, str(Path(_repo_root) / "tools"))
         import run_shadow_workload
 
         base_clean = os.environ.copy()

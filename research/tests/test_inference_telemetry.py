@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 import math
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,12 +13,10 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
-for p in (str(RESEARCH_DIR), str(DESKTOP_DIR), str(REPO_ROOT)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
-import bridge_server  # noqa: E402
 import local_sidecars  # noqa: E402
+
+import desktop.bridge_server as bridge_server  # noqa: E402
 
 
 class _FakeStreamResp:

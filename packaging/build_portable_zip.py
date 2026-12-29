@@ -23,15 +23,12 @@ import json
 import logging
 import os
 import shutil
-import sys
 import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from packaging.build_launcher import build_launcher  # noqa: E402
 from packaging.build_payload import (  # noqa: E402

@@ -21,13 +21,8 @@ from typing import Any, List, Optional, Tuple
 # Signed release slots reject unlisted bytecode files on later verification.
 sys.dont_write_bytecode = True
 
-# Ensure search paths include research and repo/install root
 _CURR_DIR = Path(__file__).resolve().parent
 _INSTALL_ROOT = _CURR_DIR.parent
-if str(_CURR_DIR) not in sys.path:
-    sys.path.insert(0, str(_CURR_DIR))
-if str(_INSTALL_ROOT) not in sys.path:
-    sys.path.insert(0, str(_INSTALL_ROOT))
 
 try:
     from research.subprocess_win32 import no_window_kwargs
@@ -59,26 +54,15 @@ try:
             rollback_release,
         )
     except ImportError:
-        try:
-            from apply_pending_update import (
-                _read_legacy_version,
-                _semver_sort_key,
-                check_and_apply_pending,
-                get_pai_install_dir,
-                prune_old_releases,
-                resolve_active_release_dir,
-                rollback_release,
-            )
-        except ImportError:
-            _semver_sort_key = None  # type: ignore[assignment]
-            from research.apply_pending_update import (
-                _read_legacy_version,
-                check_and_apply_pending,
-                get_pai_install_dir,
-                prune_old_releases,
-                resolve_active_release_dir,
-                rollback_release,
-            )
+        from apply_pending_update import (
+            _read_legacy_version,
+            _semver_sort_key,
+            check_and_apply_pending,
+            get_pai_install_dir,
+            prune_old_releases,
+            resolve_active_release_dir,
+            rollback_release,
+        )
     check_and_apply_pending()
 except Exception:
     _read_legacy_version = None  # type: ignore[assignment]
@@ -229,16 +213,7 @@ def _load_bridge_module_from_script(
     """Load bridge_server.py from a specific release slot path."""
     import importlib.util
 
-    for extra_path in (
-        script_path.parent,
-        release_dir,
-        (release_dir / "research") if release_dir else None,
-    ):
-        if extra_path is not None and extra_path.is_dir():
-            s = str(extra_path)
-            if s not in sys.path:
-                sys.path.insert(0, s)
-
+    _ = release_dir
     mod_name = f"hugur_bridge_slot_{abs(hash(str(script_path.resolve())))}"
     spec = importlib.util.spec_from_file_location(mod_name, str(script_path))
     if spec is None or spec.loader is None:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import http.client
 import os
-import sys
 import tempfile
 import threading
 import unittest
@@ -14,8 +13,6 @@ from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import PAIBridgeHandler  # noqa: E402

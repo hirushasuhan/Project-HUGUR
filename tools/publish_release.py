@@ -33,12 +33,10 @@ if hasattr(sys.stderr, "reconfigure"):
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
 
-from check_release_version import verify_release_versions  # noqa: E402
-from check_secrets import audit_repository_secrets  # noqa: E402
-from check_trust_root import verify_trust_root  # noqa: E402
+from tools.check_release_version import verify_release_versions  # noqa: E402
+from tools.check_secrets import audit_repository_secrets  # noqa: E402
+from tools.check_trust_root import verify_trust_root  # noqa: E402
 
 SEMVER_REGEX = re.compile(
     r"^v?(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<prerelease>[0-9A-Za-z.-]+))?$"

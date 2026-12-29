@@ -8,7 +8,6 @@ Covers:
 
 from __future__ import annotations
 
-import sys
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -16,8 +15,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     PLAYWRIGHT_UNAVAILABLE_SKIP_REASON,

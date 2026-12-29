@@ -31,14 +31,9 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
 
-from check_release_version import SEMVER_REGEX  # noqa: E402
-
+from tools.check_release_version import SEMVER_REGEX  # noqa: E402
 from tools.release_manifest import (  # noqa: E402
     ARTIFACT_MANIFEST_REL,
     HEX64_RE,

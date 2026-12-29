@@ -36,14 +36,22 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from config import (
-    get_machine_profile_path,
-    load_machine_profile,
-    save_machine_profile,
-)
-from hardware_telemetry import HardwareTelemetry
-from router import ModelRouter
+if __package__:
+    from .config import (
+        get_machine_profile_path,
+        load_machine_profile,
+        save_machine_profile,
+    )
+    from .hardware_telemetry import HardwareTelemetry
+    from .router import ModelRouter
+else:
+    from config import (  # type: ignore[no-redef]
+        get_machine_profile_path,
+        load_machine_profile,
+        save_machine_profile,
+    )
+    from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
+    from router import ModelRouter  # type: ignore[no-redef]
 
 if __package__:
     from .code_extraction import extract_python_code
@@ -4931,17 +4939,13 @@ def cmd_cloud(args) -> int:
 def main(argv: Optional[List[str]] = None, prog: Optional[str] = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     if raw_args and raw_args[0].lower() in ("desktop", "studio", "gui", "ui"):
-        repo_root = str(Path(__file__).resolve().parent.parent)
-        if (Path(repo_root) / "desktop").is_dir() and repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
-        try:
-            from desktop.desktop_launcher import launch_desktop_app
-        except ImportError:
-            try:
-                from desktop_launcher import launch_desktop_app
-            except ImportError:
-                from research.desktop_launcher import launch_desktop_app
-        ok, msg = launch_desktop_app()
+        if __package__:
+            from .desktop_hook import launch_desktop_app_via_boundary
+        else:
+            from desktop_hook import (  # type: ignore[no-redef]
+                launch_desktop_app_via_boundary,
+            )
+        ok, msg = launch_desktop_app_via_boundary()
         print(msg)
         return 0 if ok else 1
 

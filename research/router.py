@@ -40,14 +40,25 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from config import (
-    get_machine_profile_path,
-    get_user_config_path,
-    load_machine_profile,
-    load_user_config,
-)
-from hardware_telemetry import HardwareBudget, HardwareTelemetry
+if __package__:
+    from .config import (
+        get_machine_profile_path,
+        get_user_config_path,
+        load_machine_profile,
+        load_user_config,
+    )
+    from .hardware_telemetry import HardwareBudget, HardwareTelemetry
+else:
+    from config import (  # type: ignore[no-redef]
+        get_machine_profile_path,
+        get_user_config_path,
+        load_machine_profile,
+        load_user_config,
+    )
+    from hardware_telemetry import (  # type: ignore[no-redef]
+        HardwareBudget,
+        HardwareTelemetry,
+    )
 
 DEFAULT_SINGLISH_THRESHOLD = 1.2
 

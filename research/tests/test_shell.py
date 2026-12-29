@@ -20,8 +20,6 @@ from typing import Optional
 from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import shell  # noqa: E402
 from shell import (  # noqa: E402

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import sys
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
@@ -14,9 +13,6 @@ from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-for p in (str(RESEARCH_DIR), str(REPO_ROOT)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 import local_sidecars  # noqa: E402
 import memory_optimizer  # noqa: E402

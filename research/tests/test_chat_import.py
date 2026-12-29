@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import sys
 import tempfile
 import threading
 import unittest
@@ -14,11 +13,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
-for _p in (str(REPO_ROOT), str(RESEARCH_DIR), str(DESKTOP_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
-import bridge_server  # noqa: E402
+import desktop.bridge_server as bridge_server  # noqa: E402
 
 
 def _make_chatgpt_branched_session(session_id: str = "cgpt_branch_1") -> dict:

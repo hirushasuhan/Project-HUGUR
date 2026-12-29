@@ -8,7 +8,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 from verify_loop import (
     FrozenTestSuite,
     TestExecutionResult,

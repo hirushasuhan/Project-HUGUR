@@ -14,17 +14,12 @@ from __future__ import annotations
 
 import io
 import json
-import sys
 import unittest
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(REPO_ROOT / "research") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "research"))
 
 from desktop import bridge_server  # noqa: E402
 from research import local_sidecars  # noqa: E402

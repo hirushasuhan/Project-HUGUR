@@ -42,15 +42,10 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-# Ensure research/ is on sys.path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
-import ingest  # noqa: E402
-import pai  # noqa: E402
-import pai_core_bridge  # noqa: E402
+from research import ingest, pai, pai_core_bridge  # noqa: E402
 
 
 def resolve_evaluated_commit(

@@ -6,15 +6,10 @@ Entrypoint for `hugur` CLI commands, forwarding cleanly to `pai.py`
 while preserving full module & test compatibility.
 """
 
-import sys
-from pathlib import Path
-
-_RESEARCH_DIR = str(Path(__file__).resolve().parent)
-if _RESEARCH_DIR in sys.path:
-    sys.path.remove(_RESEARCH_DIR)
-sys.path.insert(0, _RESEARCH_DIR)
-
-import pai  # noqa: E402
+if __package__:
+    from . import pai
+else:
+    import pai  # type: ignore[no-redef]
 
 
 def main(argv=None) -> int:

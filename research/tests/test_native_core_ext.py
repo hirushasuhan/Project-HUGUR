@@ -18,7 +18,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import ingest
 import pai_core_bridge
 import pai_core_ext

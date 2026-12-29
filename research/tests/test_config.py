@@ -7,12 +7,10 @@ Validates:
 """
 
 import os
-import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import (
     load_machine_profile,
     load_user_config,

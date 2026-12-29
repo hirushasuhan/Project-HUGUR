@@ -1,3 +1,38 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hugur-ai"
+version = "1.5.4b9"
+description = "HUGUR AI (PAI) local-first privacy-first agentic workstation"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["research*", "desktop*", "packaging*"]
+exclude = [
+    "research.tests*",
+    "research.eval_sets*",
+    "desktop.scripts*",
+    "desktop.src-tauri*",
+    "desktop.ui*",
+    "desktop.openui_bundle*",
+    "desktop.rich_bundle*",
+    "tests*",
+    "tools*",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = [
+    "tests",
+    "research/tests",
+    "desktop/scripts",
+    "tools",
+]
+
 [tool.ruff]
 target-version = "py312"
 line-length = 88

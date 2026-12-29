@@ -995,7 +995,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         self.assertEqual(py_meta["source_url"], PINNED_PYTHON_ZIP_URL)
         self.assertEqual(py_meta["checked_on"], PINNED_PYTHON_ZIP_CHECKED_ON)
 
-        # 2. Verify ..\research in python314._pth
+        # 2. Verify single payload root .. (without overlapping ..\research) in python314._pth
         pth_path = (
             out_payload
             / "python"
@@ -1003,7 +1003,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         )
         self.assertTrue(pth_path.is_file(), f"pth file missing at {pth_path}")
         pth_content = pth_path.read_text(encoding="utf-8")
-        self.assertIn("..\\research", pth_content)
+        pth_lines = [line.strip() for line in pth_content.splitlines() if line.strip()]
+        self.assertIn("..", pth_lines)
+        self.assertNotIn("..\\research", pth_lines)
 
         # 3. Verify launcher executes pai doctor --skip-smoke --json in embedded environment (Findings BU, BW, BY)
         pai_exe = out_payload / "bin" / "pai.exe"

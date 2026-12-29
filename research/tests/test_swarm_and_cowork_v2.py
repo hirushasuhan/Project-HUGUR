@@ -7,7 +7,6 @@ Unit and Negative-Control Tests for Upgraded Swarm, Model Council & Cowork Engin
 """
 
 import os
-import sys
 import tempfile
 import threading
 import time
@@ -16,8 +15,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 RESEARCH_DIR = Path(__file__).resolve().parents[1]
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import council  # noqa: E402
 from council import (  # noqa: E402

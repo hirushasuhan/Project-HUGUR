@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,9 +14,6 @@ from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESEARCH_DIR = REPO_ROOT / "research"
-for p in (str(REPO_ROOT), str(RESEARCH_DIR)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 import research.model_resource_manager as model_resource_manager  # noqa: E402

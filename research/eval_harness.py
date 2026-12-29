@@ -34,14 +34,18 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger(__name__)
 
-# Project bootstrap
 _DIR = os.path.dirname(os.path.abspath(__file__))
-if _DIR not in sys.path:
-    sys.path.insert(0, _DIR)
 
-import pai  # noqa: E402
-from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS  # noqa: E402
-from sandbox import get_sandbox  # noqa: E402
+if __package__:
+    from . import pai
+    from .eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
+    from .sandbox import get_sandbox
+else:
+    import pai  # type: ignore[no-redef]
+    from eval_sets.hidden_tests.test_coding_tasks import (  # type: ignore[no-redef]
+        HIDDEN_TESTS,
+    )
+    from sandbox import get_sandbox  # type: ignore[no-redef]
 
 
 class EvalSetIntegrityError(Exception):

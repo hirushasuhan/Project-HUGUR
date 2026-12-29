@@ -25,8 +25,6 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.provenance_header import build_machine_header  # noqa: E402
 
@@ -165,9 +163,7 @@ class TemporaryPayloadOverlay:
         )
         os.environ["PYTHONPATH"] = new_py_path
 
-        for p in reversed(extra_paths):
-            if p not in sys.path:
-                sys.path.insert(0, p)
+        sys.path[:0] = [p for p in extra_paths if p not in sys.path]
 
         return self
 

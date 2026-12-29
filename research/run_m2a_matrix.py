@@ -18,12 +18,16 @@ import time
 import uuid
 from typing import Any, Dict, List
 
-# Ensure research root is on path
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
-if ROOT_DIR not in sys.path:
-    sys.path.insert(0, ROOT_DIR)
 
-from sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary  # noqa: E402
+if __package__:
+    from .sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
+else:
+    from sandbox import (  # type: ignore[no-redef]
+        get_sandbox,
+        is_sandbox_supported,
+        probe_system_boundary,
+    )
 
 
 def get_platform_metadata() -> Dict[str, Any]:

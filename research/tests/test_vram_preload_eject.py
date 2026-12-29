@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import http.client
 import json
-import sys
 import threading
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import local_sidecars
 
@@ -35,9 +32,6 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
     def test_bridge_preload_switch_memory_status_eject_cleanup_and_negative_controls(
         self,
     ) -> None:
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         server = bridge_server.ThreadingHTTPServer(
@@ -198,9 +192,6 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
     def test_preload_worker_uses_guarded_urlopen_for_ollama_and_sidecar_for_llamacpp(
         self,
     ) -> None:
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         seen_reqs = []
@@ -277,9 +268,6 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         bounded (1 worker thread, coalesced intermediate switches) and an older worker
         cannot clear a newer model's loading_model state (including A->B->A ABA races).
         """
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         server = bridge_server.ThreadingHTTPServer(
@@ -513,9 +501,6 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         """Verifies #112's POST /api/models/eject contract (targeted Ollama, targeted llama.cpp,
         eject_all, and 400 negative controls) remains intact alongside loading_model hooks.
         """
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         server = bridge_server.ThreadingHTTPServer(
@@ -715,9 +700,6 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         """Failed preloads record sanitized preload_error, emit immediate memory SSE events,
         expose preload_error in HTTP & SSE payloads, and clear on retry or eject.
         """
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         server = bridge_server.ThreadingHTTPServer(
@@ -880,9 +862,6 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         """SSE m_key changes when vram_used_mb shifts by >= 64 MB, loading_model changes,
         or preload_error timestamp changes, while staying bounded against small GPU jitter.
         """
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         base = {
@@ -941,9 +920,6 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
         from http.server import ThreadingHTTPServer
         from unittest.mock import MagicMock
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         bridge_server._clear_loading_model()

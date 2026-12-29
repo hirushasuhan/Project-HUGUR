@@ -8,15 +8,12 @@ import json
 import os
 import socketserver
 import struct
-import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import local_sidecars
 import model_hub
@@ -1682,10 +1679,7 @@ class TestBridgeHubEndpoints(unittest.TestCase):
         import urllib.error
         import urllib.request
 
-        desktop_dir = str(Path(__file__).resolve().parent.parent.parent / "desktop")
-        if desktop_dir not in sys.path:
-            sys.path.insert(0, desktop_dir)
-        import bridge_server
+        import desktop.bridge_server as bridge_server
 
         with (
             tempfile.TemporaryDirectory() as td,
@@ -1930,10 +1924,7 @@ class TestBridgeHubEndpoints(unittest.TestCase):
     def test_migrate_external_gguf_roots_to_indexer_is_idempotent_and_rejects_symlinks(
         self,
     ) -> None:
-        desktop_dir = str(Path(__file__).resolve().parents[2] / "desktop")
-        if desktop_dir not in sys.path:
-            sys.path.insert(0, desktop_dir)
-        import bridge_server
+        import desktop.bridge_server as bridge_server
 
         with tempfile.TemporaryDirectory() as td:
             root_base = Path(td)
@@ -2067,9 +2058,6 @@ class TestHubQueueSSESubscriberCap(unittest.TestCase):
         import urllib.error
         import urllib.request
 
-        repo_root = str(Path(__file__).resolve().parents[2])
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         import desktop.bridge_server as bridge_server
 
         with tempfile.TemporaryDirectory() as td:

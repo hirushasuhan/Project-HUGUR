@@ -529,6 +529,11 @@ def _start_bridge(tmp_home: Path, token: str):
     env["PAI_CONFIG_DIR"] = str(tmp_home / ".pai")
     env["PAI_BRIDGE_TOKEN"] = token
     env["PAI_INTERNET_ENABLED"] = "0"
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{env['PYTHONPATH']}"
+        if env.get("PYTHONPATH")
+        else str(REPO_ROOT)
+    )
     proc = subprocess.Popen(
         [sys.executable, str(BRIDGE_SCRIPT), "--port", "0"],
         cwd=str(REPO_ROOT),

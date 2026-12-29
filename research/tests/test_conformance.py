@@ -3,7 +3,10 @@ import math
 import os
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import conformance
 from hardware_telemetry import HardwareTelemetry
 from ingest import (

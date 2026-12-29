@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -35,10 +34,6 @@ CAPTURE_SCREENSHOTS = (
     os.environ.get("HUGUR_CAPTURE_DRAWER_SCREENSHOTS", "").strip() == "1"
 )
 
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(REPO_ROOT / "desktop") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "desktop"))
 
 try:
     from playwright.sync_api import sync_playwright
@@ -50,7 +45,7 @@ except Exception:
 
 class TestRecommendedEmbeddingCatalog(unittest.TestCase):
     def test_nomic_embed_text_present_under_embeddings_category(self) -> None:
-        import bridge_server
+        import desktop.bridge_server as bridge_server
 
         catalog = bridge_server._build_default_recommended_models()
         matches = [m for m in catalog if m.get("tag") == "nomic-embed-text"]
@@ -64,7 +59,7 @@ class TestRecommendedEmbeddingCatalog(unittest.TestCase):
         self.assertTrue(entry.get("desc"))
 
     def test_select_recommended_first_model_excludes_embedding_models(self) -> None:
-        import bridge_server
+        import desktop.bridge_server as bridge_server
 
         pick = bridge_server.select_recommended_first_model(
             hw={"ram_gb": 4, "vram_gb": 0},

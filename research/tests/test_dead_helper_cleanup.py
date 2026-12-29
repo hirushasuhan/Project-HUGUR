@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import os
 import re
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,9 +14,6 @@ from unittest import mock
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 TOOLS_DIR = REPO_ROOT / "tools"
-for _p in (str(RESEARCH_DIR), str(REPO_ROOT), str(TOOLS_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 import ci_gate_runner  # noqa: E402
 import local_rag  # noqa: E402

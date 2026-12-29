@@ -17,11 +17,12 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: F401
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from desktop import apply_pending_update as apu  # noqa: E402
 from desktop import bridge_server, desktop_launcher  # noqa: E402
@@ -938,6 +939,11 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
         env = os.environ.copy()
         env["PAI_BRIDGE_TOKEN"] = "test_watchdog_token"
         env["PAI_WATCH_PARENT"] = "1"
+        env["PYTHONPATH"] = (
+            f"{REPO_ROOT}{os.pathsep}{env['PYTHONPATH']}"
+            if env.get("PYTHONPATH")
+            else str(REPO_ROOT)
+        )
         bridge_script = REPO_ROOT / "desktop" / "bridge_server.py"
         bridge_proc = subprocess.Popen(
             [

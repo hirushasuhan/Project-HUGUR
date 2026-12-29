@@ -9,8 +9,6 @@ import unittest
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 import capabilities
 import context_engine
 import cowork
@@ -1088,9 +1086,6 @@ class TestMCPJsonImportProbeAndRuntimeEnv(unittest.TestCase):
         import threading
         from unittest import mock
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
@@ -1430,8 +1425,7 @@ class TestMCPForbiddenLoopbackPortEnforcement(unittest.TestCase):
         import urllib.request
         from unittest import mock
 
-        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "desktop"))
-        import bridge_server
+        import desktop.bridge_server as bridge_server
 
         forbidden_hits: list[dict] = []
 

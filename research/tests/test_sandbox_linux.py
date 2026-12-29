@@ -23,7 +23,6 @@ import tempfile
 import unittest
 import uuid
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if sys.platform.startswith("linux"):
     from sandbox_linux import (
         LinuxSandbox,

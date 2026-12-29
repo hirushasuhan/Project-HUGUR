@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import sys
 import tempfile
 import threading
 import time
@@ -22,9 +21,6 @@ from unittest import mock
 _TESTS_DIR = Path(__file__).resolve().parent
 _RESEARCH_DIR = _TESTS_DIR.parent
 _REPO_ROOT = _RESEARCH_DIR.parent
-for _p in (str(_REPO_ROOT), str(_RESEARCH_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 import ed25519_ref  # noqa: E402
 

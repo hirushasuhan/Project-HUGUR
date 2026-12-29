@@ -21,7 +21,6 @@ import tempfile
 import unittest
 import uuid
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if sys.platform == "win32":
     from sandbox_win32 import Win32Sandbox, _get_pai_dir, probe_win32_boundary
 else:

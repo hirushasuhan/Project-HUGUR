@@ -39,7 +39,10 @@ import threading
 import unittest
 from typing import Any, Dict, List
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import pai
 from router import ModelRouter, RouteDecision
 
