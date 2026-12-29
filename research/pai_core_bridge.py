@@ -37,73 +37,142 @@ try:
 except ImportError:
     from subprocess_win32 import no_window_kwargs
 
-from ingest import (
-    DEFAULT_JUNK_DIR_PATTERNS,
-    DEFAULT_MAX_DEPTH,
-    DEFAULT_MAX_FILE_COUNT,
-    DEFAULT_MAX_FILE_SIZE,
-    DEFAULT_MAX_LINE_LENGTH,
-    DEFAULT_MAX_REJECTIONS_PER_REASON,
-    DEFAULT_MAX_TOTAL_BYTES,
-    DEFAULT_MAX_TOTAL_REJECTIONS,
-    DEFAULT_SECRET_DENY_PATTERNS,
-    IngestedItem,
-    IngestionRejection,
-    IngestionReport,
-    _has_lone_surrogates,
-    _is_invalid_filename,
-    assemble_untrusted_context,  # noqa: F401
-    format_untrusted_context,  # noqa: F401
-    generate_envelope_nonce,  # noqa: F401
-)
-from ingest import (
-    defang_envelope_markers as py_defang_envelope_markers,
-)
-from ingest import (
-    get_ingest_limits as py_get_ingest_limits,
-)
-from ingest import (
-    ingest_file as py_ingest_file,
-)
-from ingest import (
-    ingest_folder as py_ingest_folder,
-)
-from ingest import (
-    is_junk_dir as py_is_junk_dir,
-)
-from ingest import (
-    is_secret_file as py_is_secret_file,
-)
-from ingest import (
-    sanitize_header as py_sanitize_header,
-)
-from ingest import (
-    sanitize_terminal_output as py_sanitize_terminal_output,
-)
-from ingest import (
-    sanitize_text_content as py_sanitize_text_content,
-)
-from ingest import (
-    scan_secret_content as py_scan_secret_content,
-)
-from ingest import (
-    wrap_untrusted_envelope as py_wrap_untrusted_envelope,
-)
-from value_codec import (
-    CodecError,
-)
-from value_codec import (
-    decode_envelope_json as py_decode_envelope_json,
-)
-from value_codec import (
-    decode_value as py_decode_value,
-)
-from verify_loop import (
-    extract_example_assertions as py_extract_example_assertions,
-)
-from verify_loop import (
-    verify_verdict_frame as py_verify_verdict_frame,
-)
+if __package__:
+    from .ingest import (
+        DEFAULT_JUNK_DIR_PATTERNS,
+        DEFAULT_MAX_DEPTH,
+        DEFAULT_MAX_FILE_COUNT,
+        DEFAULT_MAX_FILE_SIZE,
+        DEFAULT_MAX_LINE_LENGTH,
+        DEFAULT_MAX_REJECTIONS_PER_REASON,
+        DEFAULT_MAX_TOTAL_BYTES,
+        DEFAULT_MAX_TOTAL_REJECTIONS,
+        DEFAULT_SECRET_DENY_PATTERNS,
+        IngestedItem,
+        IngestionRejection,
+        IngestionReport,
+        _has_lone_surrogates,
+        _is_invalid_filename,
+        assemble_untrusted_context,  # noqa: F401
+        format_untrusted_context,  # noqa: F401
+        generate_envelope_nonce,  # noqa: F401
+    )
+    from .ingest import (
+        defang_envelope_markers as py_defang_envelope_markers,
+    )
+    from .ingest import (
+        get_ingest_limits as py_get_ingest_limits,
+    )
+    from .ingest import (
+        ingest_file as py_ingest_file,
+    )
+    from .ingest import (
+        ingest_folder as py_ingest_folder,
+    )
+    from .ingest import (
+        is_junk_dir as py_is_junk_dir,
+    )
+    from .ingest import (
+        is_secret_file as py_is_secret_file,
+    )
+    from .ingest import (
+        sanitize_header as py_sanitize_header,
+    )
+    from .ingest import (
+        sanitize_terminal_output as py_sanitize_terminal_output,
+    )
+    from .ingest import (
+        sanitize_text_content as py_sanitize_text_content,
+    )
+    from .ingest import (
+        scan_secret_content as py_scan_secret_content,
+    )
+    from .ingest import (
+        wrap_untrusted_envelope as py_wrap_untrusted_envelope,
+    )
+    from .value_codec import (
+        CodecError,
+    )
+    from .value_codec import (
+        decode_envelope_json as py_decode_envelope_json,
+    )
+    from .value_codec import (
+        decode_value as py_decode_value,
+    )
+    from .verify_loop import (
+        extract_example_assertions as py_extract_example_assertions,
+    )
+    from .verify_loop import (
+        verify_verdict_frame as py_verify_verdict_frame,
+    )
+else:
+    from ingest import (
+        DEFAULT_JUNK_DIR_PATTERNS,
+        DEFAULT_MAX_DEPTH,
+        DEFAULT_MAX_FILE_COUNT,
+        DEFAULT_MAX_FILE_SIZE,
+        DEFAULT_MAX_LINE_LENGTH,
+        DEFAULT_MAX_REJECTIONS_PER_REASON,
+        DEFAULT_MAX_TOTAL_BYTES,
+        DEFAULT_MAX_TOTAL_REJECTIONS,
+        DEFAULT_SECRET_DENY_PATTERNS,
+        IngestedItem,
+        IngestionRejection,
+        IngestionReport,
+        _has_lone_surrogates,
+        _is_invalid_filename,
+        assemble_untrusted_context,  # noqa: F401
+        format_untrusted_context,  # noqa: F401
+        generate_envelope_nonce,  # noqa: F401
+    )
+    from ingest import (
+        defang_envelope_markers as py_defang_envelope_markers,
+    )
+    from ingest import (
+        get_ingest_limits as py_get_ingest_limits,
+    )
+    from ingest import (
+        ingest_file as py_ingest_file,
+    )
+    from ingest import (
+        ingest_folder as py_ingest_folder,
+    )
+    from ingest import (
+        is_junk_dir as py_is_junk_dir,
+    )
+    from ingest import (
+        is_secret_file as py_is_secret_file,
+    )
+    from ingest import (
+        sanitize_header as py_sanitize_header,
+    )
+    from ingest import (
+        sanitize_terminal_output as py_sanitize_terminal_output,
+    )
+    from ingest import (
+        sanitize_text_content as py_sanitize_text_content,
+    )
+    from ingest import (
+        scan_secret_content as py_scan_secret_content,
+    )
+    from ingest import (
+        wrap_untrusted_envelope as py_wrap_untrusted_envelope,
+    )
+    from value_codec import (
+        CodecError,
+    )
+    from value_codec import (
+        decode_envelope_json as py_decode_envelope_json,
+    )
+    from value_codec import (
+        decode_value as py_decode_value,
+    )
+    from verify_loop import (
+        extract_example_assertions as py_extract_example_assertions,
+    )
+    from verify_loop import (
+        verify_verdict_frame as py_verify_verdict_frame,
+    )
 
 logger = logging.getLogger("pai.core_bridge")
 
@@ -1714,7 +1783,10 @@ def _parse_bridge_response(resp: Any) -> Any:
         if err_type == "CodecError":
             raise CodecError(err_text)
         if err_type == "UpdateRejected":
-            from updater import UpdateRejected
+            if __package__:
+                from .updater import UpdateRejected
+            else:
+                from updater import UpdateRejected
 
             raise UpdateRejected(err_text)
         if err_type == "JsonParseError":
@@ -2286,7 +2358,10 @@ def verify_ed25519(public_key: bytes, message: bytes, signature: bytes) -> bool:
     - The Rust path (`Updater.verify_release` via bridge `verify_release`) verifies signatures
       internally inside the Rust core engine.
     """
-    import ed25519_ref
+    if __package__:
+        from . import ed25519_ref
+    else:
+        import ed25519_ref
 
     if not is_rust_core_enabled():
         return ed25519_ref.verify(public_key, message, signature)
