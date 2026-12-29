@@ -119,7 +119,10 @@ pub trait CliRunner {
     fn verify_release(&mut self, dir: &Path, product: &str) -> Result<VerifiedRelease, String>;
     fn get_system_snapshot(&mut self, cpu_sample_ms: u64) -> SystemSnapshot;
     fn run_differential(&mut self, file: &Path) -> Result<(usize, usize, usize, usize), String>;
-    fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize, usize), String>;
+    fn run_conformance(
+        &mut self,
+        dir: &Path,
+    ) -> Result<(usize, usize, usize, usize, usize), String>;
 }
 
 pub struct DefaultCliRunner;
@@ -149,66 +152,16 @@ impl CliRunner for DefaultCliRunner {
         run_differential_validation(file)
     }
 
-    fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize, usize), String> {
+    fn run_conformance(
+        &mut self,
+        dir: &Path,
+    ) -> Result<(usize, usize, usize, usize, usize), String> {
         run_all_conformance(dir)
     }
 }
 
 fn write_help<W: Write>(out: &mut W) -> io::Result<()> {
-    writeln!(out, "HUGUR AI Core v0.1.0 (VS2 & VS3)")?;
-    writeln!(out)?;
-    writeln!(out, "USAGE:")?;
-    writeln!(
-        out,
-        "    hugur-core [OPTIONS]   (alias: pai-core [OPTIONS])"
-    )?;
-    writeln!(out)?;
-    writeln!(out, "OPTIONS:")?;
-    writeln!(
-        out,
-        "    --conformance <DIR>      Run tier and URL policy conformance vectors from DIR"
-    )?;
-    writeln!(
-        out,
-        "                             (defaults to ../research/conformance if omitted)"
-    )?;
-    writeln!(
-        out,
-        "    --differential <FILE>    Run differential fuzz validation dataset from FILE"
-    )?;
-    writeln!(
-        out,
-        "    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout"
-    )?;
-    writeln!(
-        out,
-        "    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout"
-    )?;
-    writeln!(
-        out,
-        "    --verify-release <DIR>   Verify signed release directory against embedded trust root"
-    )?;
-    writeln!(
-        out,
-        "    --product <NAME>         Expected manifest product for --verify-release (default: pai-core)"
-    )?;
-    writeln!(
-        out,
-        "    --telemetry              Query and display host hardware telemetry (Win32)"
-    )?;
-    writeln!(
-        out,
-        "    --json                   Emit JSON output (used with --telemetry)"
-    )?;
-    writeln!(
-        out,
-        "    --help, -h               Print this help message and exit"
-    )?;
-    writeln!(
-        out,
-        "    --version, -v            Print version information and exit"
-    )?;
-    Ok(())
+    writeln!(out, "{}", help_text())
 }
 
 fn write_telemetry_human<W: Write>(out: &mut W, snap: &SystemSnapshot) -> io::Result<()> {
@@ -362,7 +315,11 @@ pub fn execute_cli<WOut: Write, WErr: Write, R: CliRunner>(
             return Ok(());
         }
         CliCommand::Version => {
-            let _ = writeln!(stdout, "{}", format_version_line(env::args().next().as_deref()));
+            let _ = writeln!(
+                stdout,
+                "{}",
+                format_version_line(env::args().next().as_deref())
+            );
             return Ok(());
         }
         CliCommand::Run(opts) => opts,
@@ -609,7 +566,10 @@ mod tests {
             self.differential_result.clone()
         }
 
-        fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize, usize), String> {
+        fn run_conformance(
+            &mut self,
+            dir: &Path,
+        ) -> Result<(usize, usize, usize, usize, usize), String> {
             self.calls.push(format!("conformance:{}", dir.display()));
             self.conformance_result.clone()
         }
@@ -784,7 +744,10 @@ mod tests {
 
         out.clear();
         execute_cli(CliCommand::Version, &mut out, &mut err, &mut runner).unwrap();
-        assert_eq!(String::from_utf8(out.clone()).unwrap(), "pai-core 0.1.0\n");
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap(),
+            format!("{}\n", format_version_line(env::args().next().as_deref()))
+        );
         assert!(err.is_empty());
 
         // Telemetry human
@@ -947,13 +910,8 @@ mod tests {
         execute_cli(cmd_ok_conf, &mut out, &mut err, &mut runner).unwrap();
         assert!(String::from_utf8(out)
             .unwrap()
-            .contains("Conformance SUCCESS: 5 tier vectors, 6 URL vectors, 7 ingest vectors, 8 verify_loop vectors passed"));
+            .contains("Conformance SUCCESS: 5 tier vectors, 6 URL vectors, 7 ingest vectors, 8 verify_loop vectors, 9 ed25519 vectors passed"));
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn format_version_uses_cargo_pkg_version_and_invoked_binary_name() {

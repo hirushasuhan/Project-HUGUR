@@ -10637,7 +10637,7 @@ def _compute_local_rag_embeddings(
     return None, ""
 
 
-def _get_local_rag_embedding_model_name() -> Optional[str]:
+def _get_local_rag_embedding_model_name() -> str | None:
     """Return the active local embedding model name without running inference."""
     return detect_local_embedding_model()
 

@@ -1679,8 +1679,7 @@ class LocalRAGStore:
                                         "text": r["text"],
                                         "score": norm_rrf,
                                         "collection_id": r["collection_id"] or "",
-                                        "collection_name": r["collection_name"]
-                                        or "",
+                                        "collection_name": r["collection_name"] or "",
                                         "retrieval_mode": "hybrid_rrf",
                                     }
                                 )

@@ -1300,7 +1300,7 @@ def verify_loop_vectors() -> dict[str, Any]:
     }
 
 
-def ed25519_vectors() -> Dict[str, Any]:
+def ed25519_vectors() -> dict[str, Any]:
     """
     Deterministic, offline generator for Ed25519 verification conformance vectors
     (RFC 8032 section 6 semantics via research/ed25519_ref.py).
@@ -1311,7 +1311,7 @@ def ed25519_vectors() -> Dict[str, Any]:
       - 16 tampered-message and 16 malleated-scalar (s + L) negative controls
       - 14 RFC 8032 canonical/small-order/scalar-boundary edge cases
     """
-    cases: List[Dict[str, Any]] = []
+    cases: list[dict[str, Any]] = []
 
     # 1. RFC 8032 test vectors 1 & 2 (derived offline via ed25519_ref)
     rfc_specs = [
@@ -1378,7 +1378,7 @@ def ed25519_vectors() -> Dict[str, Any]:
         2048,
         4096,
     )
-    known_answer_raw: List[Tuple[bytes, bytes, bytes]] = []
+    known_answer_raw: list[tuple[bytes, bytes, bytes]] = []
     for idx in range(1, 129):
         mlen = msg_lengths[(idx - 1) % len(msg_lengths)]
         seed = rng.randbytes(32)

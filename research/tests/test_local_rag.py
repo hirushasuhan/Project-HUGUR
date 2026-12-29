@@ -1684,8 +1684,6 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         self.assertEqual(len(new_heading_res["passages"]), 1)
         self.assertEqual(new_heading_res["passages"][0]["heading"], "QuasarHeading")
 
-
-
     def test_concurrent_reads_do_not_block_or_acquire_lock_during_active_retrieve(self):
         """Concurrent list_collections, get_collection, get_document, and retrieve never block on self._lock."""
         col_a = self.store.create_collection("Alpha Docs", "Primary collection")
@@ -1940,6 +1938,7 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
                 any("journal_mode" in sql.lower() for sql in traced_sql),
                 f"_connect() must not execute PRAGMA journal_mode in {op_name}(), saw: {traced_sql}",
             )
+
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
     @classmethod

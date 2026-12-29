@@ -1207,6 +1207,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             (ws / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
             gb = graph_bridge.WorkspaceGraphBridge(ws)
             gb.ensure_index(incremental=False)
+            gb.flush_compaction(timeout=5.0)
             self.assertFalse(gb.delta_path.exists())
 
             # Seed delta.jsonl with repeated edits to b1.py so existing_size
@@ -1287,7 +1288,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertGreaterEqual(len(write_gens), 2)
             self.assertFalse(gb.delta_path.exists())
             self.assertIsNone(gb._compact_thread)
-            self.assertFalse(gb._compact_pending)
+            self.assertEqual(gb._persist_target_gen, 0)
 
             gb_reloaded = graph_bridge.WorkspaceGraphBridge(ws)
             self.assertIn("b2.py::beta2", gb_reloaded.nodes)
@@ -1304,6 +1305,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             (ws / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
             gb = graph_bridge.WorkspaceGraphBridge(ws)
             gb.ensure_index(incremental=False)
+            gb.flush_compaction(timeout=5.0)
 
             attempts = 0
 
@@ -1329,7 +1331,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
 
             self.assertEqual(attempts, 1)
             self.assertIsNone(gb._compact_thread)
-            self.assertFalse(gb._compact_pending)
+            self.assertEqual(gb._persist_target_gen, 0)
 
             # Subsequent compaction after transient error recovers cleanly
             with mock.patch.object(graph_bridge, "_DELTA_COMPACT_MAX_ENTRIES", 1):

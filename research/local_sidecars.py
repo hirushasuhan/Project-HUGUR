@@ -1826,7 +1826,7 @@ class SidecarRuntimeManager:
             executor.shutdown(wait=False, cancel_futures=True)
 
     @staticmethod
-    def _terminate_llama_proc(proc: Optional[subprocess.Popen]) -> None:
+    def _terminate_llama_proc(proc: subprocess.Popen | None) -> None:
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()

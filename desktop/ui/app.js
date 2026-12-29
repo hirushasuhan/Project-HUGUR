@@ -55996,22 +55996,15 @@ function _devBuildQuickConnectSnippet({ includeLiveKey = false } = {}) {
       `curl ${baseUrl}/embeddings \\\n` +
       authLine +
       `  -H "Content-Type: application/json" \\\n` +
-      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`;
-  } else if (_devServerState.snippetTab === "claude-code") {
+      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`
+    );
+  }
+  if (_devServerState.snippetTab === "claude-code") {
     const anthropicBaseUrl = baseUrl.replace(/\/v1\/?$/, "");
-    text =
+    return (
       `export ANTHROPIC_BASE_URL="${anthropicBaseUrl}"\n` +
-      `export ANTHROPIC_AUTH_TOKEN="${keyDisplay}"\n` +
-      `claude --model ${model}`;
-  } else {
-    text = JSON.stringify(
-      {
-        "openai.apiBase": baseUrl,
-        "openai.apiKey": keyDisplay,
-        model,
-      },
-      null,
-      2
+      `export ANTHROPIC_AUTH_TOKEN="${keyValue}"\n` +
+      `claude --model ${model}`
     );
   }
   return JSON.stringify(

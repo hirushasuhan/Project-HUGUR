@@ -2474,7 +2474,53 @@ class WorkspaceGraphBridge:
             t.start()
 
     def _compact_snapshots_safe(self) -> None:
-        self._compact_thread: threading.Thread | None = None
+        current = threading.current_thread()
+        while True:
+            with self._lock:
+                if self._persist_target_gen <= 0:
+                    if self._compact_thread is current:
+                        self._compact_thread = None
+                    return
+                gen = self._persist_gen
+                target_gen = self._persist_target_gen
+                cache_snap = dict(self._file_cache)
+                nodes_snap = dict(self.nodes)
+                edges_snap = list(self.edges)
+                comms_snap = dict(self.communities)
+                part_snap = self._pending_partition_to_write
+                self._pending_partition_to_write = None
+            try:
+                self._write_full_snapshots(
+                    gen,
+                    cache_snap,
+                    nodes_snap,
+                    edges_snap,
+                    comms_snap,
+                    part_snap,
+                )
+            except Exception:
+                with self._lock:
+                    if self._persist_target_gen <= target_gen:
+                        self._persist_target_gen = 0
+                        if self._compact_thread is current:
+                            self._compact_thread = None
+                        return
+                continue
+            with self._lock:
+                if self._persist_target_gen <= gen:
+                    self._persist_target_gen = 0
+                    if self._compact_thread is current:
+                        self._compact_thread = None
+                    return
+
+    def flush_compaction(self, timeout: float = 5.0) -> None:
+        """Waits for any in-flight background snapshot persistence or compaction to finish."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        cur_thread = threading.current_thread()
+        while True:
+            with self._lock:
+                t = self._compact_thread
+            if t is None or t is cur_thread or not t.is_alive():
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:

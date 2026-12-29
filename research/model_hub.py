@@ -2549,9 +2549,9 @@ class HubDownloadManager:
         job["updated_at"] = time.time()
 
     def _run_job(
-        self, job_id: str, ctrl: Optional[Dict[str, threading.Event]] = None
+        self, job_id: str, ctrl: dict[str, threading.Event] | None = None
     ) -> None:
-        job: Optional[Dict[str, Any]] = None
+        job: dict[str, Any] | None = None
         try:
             with self._lock:
                 job = self._jobs.get(job_id)
