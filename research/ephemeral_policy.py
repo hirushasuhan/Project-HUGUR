@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 import weakref
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from collections.abc import Callable, Iterator
 
 DEFAULT_EPHEMERAL_TTL_SECONDS: float = 7200.0  # 2 hours
 
@@ -35,16 +35,16 @@ def _resolve_default_ttl() -> float:
 class EphemeralSessionRegistry:
     """Thread-safe registry of active ephemeral session IDs with TTL expiration."""
 
-    def __init__(self, ttl_seconds: Optional[float] = None) -> None:
+    def __init__(self, ttl_seconds: float | None = None) -> None:
         self._lock = threading.RLock()
-        self._sessions: Dict[str, float] = {}
+        self._sessions: dict[str, float] = {}
         self._ttl_seconds: float = (
             float(ttl_seconds)
             if ttl_seconds is not None and ttl_seconds > 0
             else _resolve_default_ttl()
         )
-        self._expire_callbacks: List[
-            Tuple[bool, AnyCallableRef]  # (is_weak, callback_or_ref)
+        self._expire_callbacks: list[
+            tuple[bool, AnyCallableRef]  # (is_weak, callback_or_ref)
         ] = []
 
     @property
@@ -74,12 +74,12 @@ class EphemeralSessionRegistry:
                     pass
             self._expire_callbacks.append((False, callback))
 
-    def _notify_expired(self, expired_ids: List[str]) -> None:
+    def _notify_expired(self, expired_ids: list[str]) -> None:
         if not expired_ids:
             return
         with self._lock:
-            live_callbacks: List[Callable[[str], None]] = []
-            retained: List[Tuple[bool, AnyCallableRef]] = []
+            live_callbacks: list[Callable[[str], None]] = []
+            retained: list[tuple[bool, AnyCallableRef]] = []
             for is_weak, entry in self._expire_callbacks:
                 if is_weak:
                     cb = entry()
@@ -99,10 +99,10 @@ class EphemeralSessionRegistry:
                 except Exception:
                     pass
 
-    def purge_expired(self, now: Optional[float] = None) -> List[str]:
+    def purge_expired(self, now: float | None = None) -> list[str]:
         """Remove sessions whose TTL has elapsed and invoke expiration callbacks."""
         ts_now = time.monotonic() if now is None else float(now)
-        expired: List[str] = []
+        expired: list[str] = []
         with self._lock:
             ttl = self._ttl_seconds
             for sid, last_seen in list(self._sessions.items()):
@@ -113,7 +113,7 @@ class EphemeralSessionRegistry:
             self._notify_expired(expired)
         return expired
 
-    def register(self, session_id: str, now: Optional[float] = None) -> bool:
+    def register(self, session_id: str, now: float | None = None) -> bool:
         """Register or refresh an ephemeral session ID."""
         clean = str(session_id or "").strip()
         if not clean:
@@ -132,15 +132,13 @@ class EphemeralSessionRegistry:
         with self._lock:
             return self._sessions.pop(clean, None) is not None
 
-    def is_registered(
-        self, session_id: Optional[str], now: Optional[float] = None
-    ) -> bool:
+    def is_registered(self, session_id: str | None, now: float | None = None) -> bool:
         """Return True if ``session_id`` is currently registered and not expired."""
         clean = str(session_id or "").strip()
         if not clean:
             return False
         ts_now = time.monotonic() if now is None else float(now)
-        expired: List[str] = []
+        expired: list[str] = []
         found = False
         with self._lock:
             last_seen = self._sessions.get(clean)
@@ -154,7 +152,7 @@ class EphemeralSessionRegistry:
             self._notify_expired(expired)
         return found
 
-    def active_sessions(self, now: Optional[float] = None) -> List[str]:
+    def active_sessions(self, now: float | None = None) -> list[str]:
         """Return a snapshot list of all active non-expired ephemeral session IDs."""
         self.purge_expired(now=now)
         with self._lock:
@@ -195,7 +193,7 @@ def get_ephemeral_registry() -> EphemeralSessionRegistry:
     return _DEFAULT_REGISTRY
 
 
-def register_ephemeral_session(session_id: str, now: Optional[float] = None) -> bool:
+def register_ephemeral_session(session_id: str, now: float | None = None) -> bool:
     return _DEFAULT_REGISTRY.register(session_id, now=now)
 
 
@@ -203,13 +201,11 @@ def unregister_ephemeral_session(session_id: str) -> bool:
     return _DEFAULT_REGISTRY.unregister(session_id)
 
 
-def is_ephemeral_session(
-    session_id: Optional[str], now: Optional[float] = None
-) -> bool:
+def is_ephemeral_session(session_id: str | None, now: float | None = None) -> bool:
     return _DEFAULT_REGISTRY.is_registered(session_id, now=now)
 
 
-def purge_expired_ephemeral_sessions(now: Optional[float] = None) -> List[str]:
+def purge_expired_ephemeral_sessions(now: float | None = None) -> list[str]:
     return _DEFAULT_REGISTRY.purge_expired(now=now)
 
 
@@ -219,7 +215,7 @@ def register_expire_callback(
     _DEFAULT_REGISTRY.on_expire(callback, weak=weak)
 
 
-def is_ephemeral_active(session_id: Optional[str] = None) -> bool:
+def is_ephemeral_active(session_id: str | None = None) -> bool:
     """Fail-closed check: True if current context or session ID is ephemeral."""
     if _EPHEMERAL_ACTIVE.get():
         return True

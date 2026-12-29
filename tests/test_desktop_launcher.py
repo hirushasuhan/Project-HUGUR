@@ -432,5 +432,247 @@ class TestBrowserAppExecutableDiscovery(unittest.TestCase):
                 )
 
 
+class TestLaunchDesktopApp(unittest.TestCase):
+    """Verify deferred bridge startup and server cleanup in launch_desktop_app."""
+
+    def test_native_launch_does_not_start_bridge_server(self) -> None:
+        fake_proc = mock.Mock()
+        fake_proc.poll.return_value = None
+
+        with (
+            mock.patch.object(
+                desktop_launcher,
+                "find_native_desktop_executable",
+                return_value="/opt/hugur/hugur-desktop",
+            ),
+            mock.patch.object(
+                desktop_launcher, "start_bridge_server"
+            ) as mock_start_bridge,
+            mock.patch.object(
+                desktop_launcher.subprocess, "Popen", return_value=fake_proc
+            ) as mock_popen,
+        ):
+            ok, msg = desktop_launcher.launch_desktop_app(wait_for_exit=False)
+
+        self.assertTrue(ok)
+        self.assertIn("hugur-desktop", msg)
+        mock_start_bridge.assert_not_called()
+        mock_popen.assert_called_once()
+        fake_proc.wait.assert_not_called()
+
+    def test_native_launch_wait_for_exit_waits_and_handles_immediate_exit(self) -> None:
+        running_proc = mock.Mock()
+        running_proc.poll.return_value = None
+
+        with (
+            mock.patch.object(
+                desktop_launcher,
+                "find_native_desktop_executable",
+                return_value="/opt/hugur/hugur-desktop",
+            ),
+            mock.patch.object(
+                desktop_launcher, "start_bridge_server"
+            ) as mock_start_bridge,
+            mock.patch.object(
+                desktop_launcher.subprocess, "Popen", return_value=running_proc
+            ),
+        ):
+            ok, msg = desktop_launcher.launch_desktop_app(wait_for_exit=True)
+
+        self.assertTrue(ok)
+        self.assertIn("hugur-desktop", msg)
+        mock_start_bridge.assert_not_called()
+        running_proc.wait.assert_called_once()
+
+        exited_proc = mock.Mock()
+        exited_proc.poll.return_value = 0
+
+        with (
+            mock.patch.object(
+                desktop_launcher,
+                "find_native_desktop_executable",
+                return_value="/opt/hugur/hugur-desktop",
+            ),
+            mock.patch.object(
+                desktop_launcher, "start_bridge_server"
+            ) as mock_start_bridge_imm,
+            mock.patch.object(
+                desktop_launcher.subprocess, "Popen", return_value=exited_proc
+            ),
+            mock.patch.object(desktop_launcher.time, "sleep") as mock_sleep,
+        ):
+            ok_imm, msg_imm = desktop_launcher.launch_desktop_app(wait_for_exit=True)
+
+        self.assertTrue(ok_imm)
+        self.assertIn("hugur-desktop", msg_imm)
+        mock_start_bridge_imm.assert_not_called()
+        exited_proc.wait.assert_not_called()
+        mock_sleep.assert_not_called()
+
+    def test_native_popen_error_falls_back_to_browser_and_starts_bridge(self) -> None:
+        fake_server = mock.Mock()
+        browser_proc = mock.Mock()
+        browser_proc.poll.return_value = None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}, clear=False),
+                mock.patch.object(
+                    desktop_launcher,
+                    "find_native_desktop_executable",
+                    return_value="/opt/hugur/hugur-desktop",
+                ),
+                mock.patch.object(
+                    desktop_launcher,
+                    "find_browser_app_executable",
+                    return_value="/usr/bin/google-chrome",
+                ),
+                mock.patch.object(
+                    desktop_launcher,
+                    "start_bridge_server",
+                    return_value=(True, fake_server, 54321, "tok-abc"),
+                ) as mock_start_bridge,
+                mock.patch.object(
+                    desktop_launcher.subprocess,
+                    "Popen",
+                    side_effect=[OSError("native exec failed"), browser_proc],
+                ) as mock_popen,
+            ):
+                ok, msg = desktop_launcher.launch_desktop_app(wait_for_exit=True)
+
+        self.assertTrue(ok)
+        self.assertIn("google-chrome", msg)
+        mock_start_bridge.assert_called_once()
+        self.assertEqual(mock_popen.call_count, 2)
+        browser_cmd = mock_popen.call_args_list[1].args[0]
+        self.assertIn("--app=http://127.0.0.1:54321/#token=tok-abc", browser_cmd)
+        browser_proc.wait.assert_called_once()
+        fake_server.shutdown.assert_called_once()
+        fake_server.server_close.assert_called_once()
+
+    def test_missing_browser_returns_false_without_starting_bridge(self) -> None:
+        with (
+            mock.patch.object(
+                desktop_launcher, "find_native_desktop_executable", return_value=None
+            ),
+            mock.patch.object(
+                desktop_launcher, "find_browser_app_executable", return_value=None
+            ),
+            mock.patch.object(
+                desktop_launcher, "start_bridge_server"
+            ) as mock_start_bridge,
+        ):
+            ok, msg = desktop_launcher.launch_desktop_app(wait_for_exit=False)
+
+        self.assertFalse(ok)
+        self.assertIn("Neither Google Chrome nor Microsoft Edge", msg)
+        mock_start_bridge.assert_not_called()
+
+    def test_profile_dir_setup_error_does_not_start_bridge(self) -> None:
+        with (
+            mock.patch.object(
+                desktop_launcher, "find_native_desktop_executable", return_value=None
+            ),
+            mock.patch.object(
+                desktop_launcher,
+                "find_browser_app_executable",
+                return_value="/usr/bin/google-chrome",
+            ),
+            mock.patch.object(
+                desktop_launcher.Path, "mkdir", side_effect=PermissionError("denied")
+            ),
+            mock.patch.object(
+                desktop_launcher, "start_bridge_server"
+            ) as mock_start_bridge,
+        ):
+            with self.assertRaises(PermissionError):
+                desktop_launcher.launch_desktop_app(wait_for_exit=False)
+
+        mock_start_bridge.assert_not_called()
+
+    def test_browser_popen_failure_closes_bridge_server(self) -> None:
+        fake_server = mock.Mock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}, clear=False),
+                mock.patch.object(
+                    desktop_launcher,
+                    "find_native_desktop_executable",
+                    return_value=None,
+                ),
+                mock.patch.object(
+                    desktop_launcher,
+                    "find_browser_app_executable",
+                    return_value="/usr/bin/google-chrome",
+                ),
+                mock.patch.object(
+                    desktop_launcher,
+                    "start_bridge_server",
+                    return_value=(True, fake_server, 54321, "tok-xyz"),
+                ) as mock_start_bridge,
+                mock.patch.object(
+                    desktop_launcher.subprocess,
+                    "Popen",
+                    side_effect=OSError("browser spawn failed"),
+                ),
+            ):
+                ok, msg = desktop_launcher.launch_desktop_app(wait_for_exit=False)
+
+        self.assertFalse(ok)
+        self.assertIn("Failed to launch standalone app", msg)
+        mock_start_bridge.assert_called_once()
+        fake_server.shutdown.assert_called_once()
+        fake_server.server_close.assert_called_once()
+
+    def test_browser_immediate_exit_wait_closes_bridge_on_keyboard_interrupt(
+        self,
+    ) -> None:
+        fake_server = mock.Mock()
+        browser_proc = mock.Mock()
+        browser_proc.poll.return_value = 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}, clear=False),
+                mock.patch.object(
+                    desktop_launcher,
+                    "find_native_desktop_executable",
+                    return_value=None,
+                ),
+                mock.patch.object(
+                    desktop_launcher,
+                    "find_browser_app_executable",
+                    return_value="/usr/bin/google-chrome",
+                ),
+                mock.patch.object(
+                    desktop_launcher,
+                    "start_bridge_server",
+                    return_value=(True, fake_server, 54321, "tok-int"),
+                ),
+                mock.patch.object(
+                    desktop_launcher.subprocess, "Popen", return_value=browser_proc
+                ),
+                mock.patch.object(
+                    desktop_launcher.time, "sleep", side_effect=KeyboardInterrupt
+                ),
+            ):
+                ok, msg = desktop_launcher.launch_desktop_app(wait_for_exit=True)
+
+        self.assertTrue(ok)
+        self.assertIn("google-chrome", msg)
+        fake_server.shutdown.assert_called_once()
+        fake_server.server_close.assert_called_once()
+
+    def test_close_bridge_server_calls_server_close_when_shutdown_raises(self) -> None:
+        fake_server = mock.Mock()
+        fake_server.shutdown.side_effect = RuntimeError("shutdown failed")
+
+        desktop_launcher._close_bridge_server(fake_server)
+
+        fake_server.shutdown.assert_called_once()
+        fake_server.server_close.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
