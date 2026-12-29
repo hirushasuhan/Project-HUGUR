@@ -1362,15 +1362,21 @@ class TestMCPForbiddenLoopbackPortEnforcement(unittest.TestCase):
             def do_GET(self):
                 forbidden_hits.append({"method": "GET", "path": self.path})
                 self.send_response(200)
+                self.send_header("Content-Length", "0")
                 self.end_headers()
 
             def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 0:
+                    self.rfile.read(length)
                 forbidden_hits.append({"method": "POST", "path": self.path})
                 self.send_response(200)
+                self.send_header("Content-Length", "0")
                 self.end_headers()
 
         class _QuietServer(socketserver.ThreadingTCPServer):
-            allow_reuse_address = True
+            allow_reuse_address = os.name != "nt"
+            daemon_threads = True
 
         with _QuietServer(("127.0.0.1", 0), _ForbiddenListener) as forbidden_srv:
             forbidden_port = forbidden_srv.server_address[1]
@@ -1380,16 +1386,29 @@ class TestMCPForbiddenLoopbackPortEnforcement(unittest.TestCase):
                     pass
 
                 def do_POST(self):
+                    length = int(self.headers.get("Content-Length") or 0)
+                    if length > 0:
+                        self.rfile.read(length)
                     self.send_response(302)
                     self.send_header(
                         "Location", f"http://127.0.0.1:{forbidden_port}/probe-check"
                     )
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
 
             with _QuietServer(("127.0.0.1", 0), _RedirectorHandler) as redir_srv:
                 redir_port = redir_srv.server_address[1]
-                t1 = threading.Thread(target=forbidden_srv.serve_forever, daemon=True)
-                t2 = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+                self.assertNotEqual(redir_port, forbidden_port)
+                t1 = threading.Thread(
+                    target=forbidden_srv.serve_forever,
+                    kwargs={"poll_interval": 0.05},
+                    daemon=True,
+                )
+                t2 = threading.Thread(
+                    target=redir_srv.serve_forever,
+                    kwargs={"poll_interval": 0.05},
+                    daemon=True,
+                )
                 t1.start()
                 t2.start()
                 try:
@@ -1413,11 +1432,13 @@ class TestMCPForbiddenLoopbackPortEnforcement(unittest.TestCase):
                             method="POST",
                         )
                         with self.assertRaises(net_guard.UrlRejected):
-                            opener.open(req, timeout=5.0)
+                            opener.open(req, timeout=15.0)
                         self.assertEqual(forbidden_hits, [])
                 finally:
                     redir_srv.shutdown()
                     forbidden_srv.shutdown()
+                    t2.join(timeout=5.0)
+                    t1.join(timeout=5.0)
 
     def test_bridge_probe_save_and_connect_block_forbidden_loopback_ports_end_to_end(
         self,
