@@ -97,6 +97,22 @@ class TestCodeownersPatternMatching(unittest.TestCase):
             ("@hirushasuhan",),
         )
 
+    def test_parser_symbols_reexported_from_check_trust_root(self) -> None:
+        from tools import check_trust_root
+
+        for symbol in (
+            "CodeownersRule",
+            "normalize_repo_path",
+            "compile_codeowners_pattern",
+            "parse_codeowners",
+            "resolve_owners",
+        ):
+            with self.subTest(symbol=symbol):
+                self.assertIs(
+                    getattr(parity, symbol),
+                    getattr(check_trust_root, symbol),
+                )
+
 
 class TestLiveRepositoryParity(unittest.TestCase):
     def test_live_repo_passes_full_codeowners_parity(self) -> None:
