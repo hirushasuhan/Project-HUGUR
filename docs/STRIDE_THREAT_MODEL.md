@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Inline MCP approval card, session-scoped tool grants & per-tool policy toggles (B1/B6)
+- **Spoofing:** `POST /api/mcp/call_tool` and `POST /api/mcp/toggle` remain gated by loopback `X-PAI-Token` authentication (`B1`); `allow_session: true` only takes effect when paired with explicit `confirm: true`.
+- **Tampering:** `POST /api/mcp/toggle` enforces `confirm: true` (HTTP `403` negative control) and validates `allowed_tools` / `excluded_tools` as bounded string lists (max 500 entries, rejecting non-lists and control characters with HTTP `400`) before persisting to `mcp_servers.json` and live-applying via `MCPClient.apply_policy()`. Inline JSON arguments in `.hitl-action-card` are rendered via `escapeHtml` without evaluating markup.
+- **Repudiation:** Selecting `Deny` on `.hitl-action-card` posts `deny: true` to `POST /api/mcp/call_tool`, invoking `MCPHubManager.record_tool_denial()` to append an `allowed=False` entry in the `ToolFirewall` audit log, and disables card actions in place.
+- **Information disclosure:** Disabled MCP tools are omitted from `MCPClient.list_tools(apply_policy=True)`, `ToolIndex.search_tools(include_disabled=False)`, `ToolIndex.compact_index_prompt()`, and `ToolIndex.to_openai_function_tools()`, reducing prompt exposure while remaining inspectable only via explicit `GET /api/mcp/tools?include_disabled=1`.
+- **Denial of service:** Per-tool allowlist/blocklist inputs are capped at 500 entries per server and deduplicated; disabling unused tools reduces local model prompt overhead.
+- **Elevation of privilege:** Session-scoped `(server, tool)` approvals in `MCPHubManager._session_approved_tools` remain strictly in memory (cleared on `disconnect_server()` or server restart) and are unconditionally overridden at call time by server `read_only`, `lockdown_mode`, `allowed_tools`, and `excluded_tools` policies in `MCPClient.call_tool()`.
+Residual: `confirm: true` on `/api/mcp/toggle` and `/api/mcp/call_tool` remains a caller-supplied UI interlock for authenticated `B1` callers holding `X-PAI-Token`; an active session grant allows subsequent calls to the same `(server, tool)` until disconnect or restart unless `read_only` or `lockdown_mode` is enabled. Verified by `research/tests/test_mcp_approval_and_tool_toggles.py` and `research/tests/test_desktop_security.py`.
 
 ## 4. Feature-Change Sync Protocol
 
