@@ -22822,7 +22822,7 @@ function _resetDictationUi() {
   const meterEl = document.getElementById("recording-level-meter");
 
   if (form) form.classList.remove("is-recording");
-  syncComposerFollowupGhost();
+  if (typeof syncComposerFollowupGhost === "function") syncComposerFollowupGhost();
   if (recBar) recBar.classList.add("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "false");
   if (btnConfirm) {
@@ -23268,7 +23268,7 @@ async function startLocalDictation() {
   const btnConfirm = document.getElementById("btn-recording-confirm");
   const btnCancel = document.getElementById("btn-recording-cancel");
   if (form) form.classList.add("is-recording");
-  syncComposerFollowupGhost();
+  if (typeof syncComposerFollowupGhost === "function") syncComposerFollowupGhost();
   if (recBar) recBar.classList.remove("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
   if (btnSendEl) btnSendEl.disabled = true;
