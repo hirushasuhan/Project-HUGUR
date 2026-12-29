@@ -723,9 +723,13 @@
           pEl.classList.toggle("is-active", isActivePill);
           pEl.setAttribute("aria-pressed", isActivePill ? "true" : "false");
         });
-        viewToggleBtn.textContent = state.isTabView ? "Columns view" : "Tab view";
+        const nextToggleLabel = state.isTabView ? "Columns view" : "Tab view";
+        if (viewToggleBtn.textContent !== nextToggleLabel) {
+          viewToggleBtn.textContent = nextToggleLabel;
+        }
         viewToggleBtn.setAttribute("aria-pressed", state.isTabView ? "true" : "false");
       };
+      state._syncTabViewUi = syncTabViewUi;
 
       const safeCardId = String(cardId || compareGroupId || `compare-card-${DateCtor.now()}`).replace(
         /[^a-zA-Z0-9_-]/g,

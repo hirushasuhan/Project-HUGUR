@@ -2412,6 +2412,15 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 "import test from 'node:test';\n",
                 encoding="utf-8",
             )
+            (root / "research" / "tests" / "test_synthetic_worker.mjs").write_text(
+                "import test from 'node:test';\n",
+                encoding="utf-8",
+            )
+            (root / "tools").mkdir(parents=True, exist_ok=True)
+            (root / "tools" / "test_synthetic_widget_js.js").write_text(
+                "console.log('ok');\n",
+                encoding="utf-8",
+            )
             (
                 root / "research" / "tests" / "test_synthetic_research_unit.py"
             ).write_text(
@@ -2449,20 +2458,21 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 ),
             )
 
-            root_js = self.helper.evaluate_changed_files(
-                ["tests/test_synthetic_poller.mjs"], repo_root=root
-            )
-            self.assertTrue(root_js.desktop)
-            self.assertFalse(root_js.fail_open)
-            self.assertEqual(
-                root_js.matches,
-                (
-                    (
-                        "tests/test_synthetic_poller.mjs",
-                        "root_js_suite:discover_root_js_test_files",
-                    ),
-                ),
-            )
+            for js_path in (
+                "tests/test_synthetic_poller.mjs",
+                "research/tests/test_synthetic_worker.mjs",
+                "tools/test_synthetic_widget_js.js",
+            ):
+                with self.subTest(js_path=js_path):
+                    js_res = self.helper.evaluate_changed_files(
+                        [js_path], repo_root=root
+                    )
+                    self.assertTrue(js_res.desktop)
+                    self.assertFalse(js_res.fail_open)
+                    self.assertEqual(
+                        js_res.matches,
+                        ((js_path, "js_suite:discover_js_test_files"),),
+                    )
 
             non_browser_research = self.helper.evaluate_changed_files(
                 ["research/tests/test_synthetic_research_unit.py"], repo_root=root
@@ -2504,6 +2514,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tests/nested/test_deleted_nested_suite.py",
             "tests/test_deleted_poller.mjs",
             "research/tests/test_deleted_research_suite.py",
+            "research/tests/test_deleted_worker.mjs",
+            "tools/test_deleted_suite_js.js",
         )
         for path in deleted_test_paths:
             with self.subTest(deleted_path=path):
@@ -2526,7 +2538,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tests/helper_removed.py",
             "tests/helper_removed.mjs",
             "research/tests/conftest_removed.py",
-            "research/tests/test_deleted_worker.mjs",
+            "tools/helper_removed.js",
+            "tools/node_modules/test_ignored_js.js",
             "research/tests/test_claims.py",
         )
         for path in non_matching_paths:
@@ -2665,8 +2678,8 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         )
         self.assertIn('"tools/ci_gate_runner.py"', filter_text)
         self.assertIn('"tools/playwright_test_helper.py"', filter_text)
-        self.assertIn("discover_root_js_test_files", frontend_block)
-        self.assertIn("'--test'", frontend_block)
+        self.assertIn("python tools/ci_gate_runner.py js-suite", frontend_block)
+        self.assertNotIn("discover_root_js_test_files", frontend_block)
 
     def test_windows_ci_runs_root_unit_and_js_suites_on_windows_and_linux(
         self,
@@ -2676,8 +2689,9 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
             with self.subTest(job_id=job_id):
                 block = extract_job_block(wf_text, job_id)
                 self.assertIn("python tools/ci_gate_runner.py root-unit-suite", block)
-                self.assertIn("discover_root_js_test_files", block)
-                self.assertIn("'--test'", block)
+                self.assertIn("python tools/ci_gate_runner.py js-suite", block)
+                self.assertNotIn("discover_root_js_test_files", block)
+                self.assertNotIn("node tools/test_mcp_app_host_js.js", block)
 
     def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
         self.assertTrue(
@@ -2917,28 +2931,6 @@ class TestWorkflowRunExpressions(unittest.TestCase):
             """
         )
         self.assertEqual(find_inline_expressions_in_run_blocks(safe_workflow), [])
-
-
-class TestJsSuiteFloorConfig(unittest.TestCase):
-    def test_js_suite_floor_separated_from_python_unittest_floors(self) -> None:
-        from tools import ci_gate_runner
-
-        self.assertNotIn(
-            "js-suite",
-            ci_gate_runner.DEFAULT_MIN_TESTS,
-            "js-suite must stay in DEFAULT_JS_MIN_TESTS so frozen "
-            "research/tests/test_ci_gate_runner.py floor drift checks pass.",
-        )
-        self.assertEqual(
-            set(ci_gate_runner.DEFAULT_JS_MIN_TESTS.keys()),
-            {"win32", "linux"},
-        )
-        for plat, floor in ci_gate_runner.DEFAULT_JS_MIN_TESTS.items():
-            self.assertGreaterEqual(
-                floor,
-                100,
-                f"DEFAULT_JS_MIN_TESTS[{plat!r}]={floor} unexpectedly low",
-            )
 
 
 USES_KEY_RE = re.compile(r"^\s*(?:-\s+)?uses\s*:\s*(?P<value>.+?)\s*$")

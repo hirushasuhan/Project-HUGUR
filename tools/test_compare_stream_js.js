@@ -110,6 +110,15 @@ function createHarness(options = {}) {
     TextDecoder,
     AbortController,
     encodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    requestAnimationFrame(cb) {
+      return setTimeout(() => cb(Date.now()), 0);
+    },
+    cancelAnimationFrame(id) {
+      clearTimeout(id);
+    },
+    _renderCompareColumnStreamTick() {},
     API_BASE: "http://127.0.0.1:8765",
     COMPARE_MAX_MODELS: 4,
     DEFAULT_CHAT_INFERENCE_PARAMS: defaultInferenceParams,
@@ -174,6 +183,23 @@ function createHarness(options = {}) {
     },
     renderBranchesDrawer() {
       renderBranchesCount += 1;
+    },
+    _getCompareColumnDom(cardEl, colIdx) {
+      if (!cardEl || !cardEl._compareState) return null;
+      const col = cardEl._compareState.columns[colIdx];
+      if (!col) return null;
+      if (col._dom && col._dom.colEl) return col._dom;
+      if (typeof cardEl.querySelector !== "function") return null;
+      const colEl = cardEl.querySelector(`.compare-column[data-col-index="${colIdx}"]`);
+      if (!colEl) return null;
+      const dom = {
+        colEl,
+        telEl: colEl.querySelector(".compare-col-telemetry"),
+        actionsEl: colEl.querySelector(".compare-col-actions"),
+        bodyEl: colEl.querySelector(".compare-col-body"),
+      };
+      col._dom = dom;
+      return dom;
     },
     _applyCompareColumnUiState(cardEl, colIdx) {
       uiStateCalls.push({

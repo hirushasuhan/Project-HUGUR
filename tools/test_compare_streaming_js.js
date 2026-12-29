@@ -501,6 +501,15 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
 
   // Build 40 token events per column, delivered in bursts before a single rAF flush
   const sseChunksPerCol = [];
+  let releaseStreams;
+  const holdOpen = new Promise((resolve) => {
+    releaseStreams = resolve;
+  });
+  let flushedStreams = 0;
+  let allFlushed;
+  const allFlushedPromise = new Promise((resolve) => {
+    allFlushed = resolve;
+  });
   for (let i = 0; i < 4; i++) {
     const burst = [];
     for (let t = 0; t < 40; t++) {
@@ -515,7 +524,7 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
         return burst.slice(20).join("");
       },
       async () => {
-        // Flush second frame after remaining 20 tokens
+        // Flush second frame after remaining 20 tokens, then stay running until assertions complete
         h.flushTimersAndRaf(60);
         streamsAtSecondFlush += 1;
         if (streamsAtSecondFlush === 4) {
@@ -523,7 +532,9 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
           midStreamQuerySelectorCalls = colDoms.map((d) => d.colEl._querySelectorCalls);
           midStreamFooterCalls = h.getFooterUpdateCalls();
           midStreamCardQsCalls = cardEl._querySelectorCalls;
+          allFlushed();
         }
+        await holdOpen;
         return null;
       },
     ]);
@@ -532,23 +543,23 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
   let fetchIdx = 0;
   sandbox._customFetch = async () => makeSseStream(sseChunksPerCol[fetchIdx++]);
 
-  await Promise.all(
-    models.map((m, i) => {
-      const taskId = `task-${i}`;
-      sandbox.activeChatJobs.set(taskId, {
-        taskId,
-        isCompareChild: true,
-        compareCardId: cardEl.id,
-        compareColIndex: i,
-        compareModel: m,
-        targetSessionId: "session-compare-1",
-        abortController: new AbortController(),
-        streamText: "",
-        streamOffset: 0,
-      });
-      return sandbox.streamCompareColumnJob(taskId, cardEl, i);
-    })
-  );
+  const streamPromises = models.map((m, i) => {
+    const taskId = `task-${i}`;
+    sandbox.activeChatJobs.set(taskId, {
+      taskId,
+      isCompareChild: true,
+      compareCardId: cardEl.id,
+      compareColIndex: i,
+      compareModel: m,
+      targetSessionId: "session-compare-1",
+      abortController: new AbortController(),
+      streamText: "",
+      streamOffset: 0,
+    });
+    return sandbox.streamCompareColumnJob(taskId, cardEl, i);
+  });
+
+  await allFlushedPromise;
 
   // 160 tokens total across 4 columns, but only 2 batched frames per column -> dramatically fewer parses
   assert.ok(
@@ -572,6 +583,9 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
   sandbox._applyCompareColumnUiState(cardEl, 0);
   assert.equal(colDoms[0].actionsEl._innerHtmlWrites, 0, "Direct running _applyCompareColumnUiState rebuilt actions");
   assert.equal(h.getFooterUpdateCalls(), 0, "Direct running _applyCompareColumnUiState called footer update");
+
+  releaseStreams();
+  await Promise.all(streamPromises);
 
   console.log("PASS: testBatchedRafAndNoActionTeardownAcross4Columns");
 }
@@ -785,12 +799,16 @@ async function testStopAndRetryCancelTimersAndBlockStaleWorkerCallbacks() {
   assert.equal(selCard._compareState.columns[0]._dom.colEl.classList.contains("is-selected"), false);
   const col1ContBtn = selCard._compareState.columns[1]._dom.actionsEl.querySelector(".compare-btn-continue");
   const col0ContBtn = selCard._compareState.columns[0]._dom.actionsEl.querySelector(".compare-btn-continue");
-  assert.equal(col1ContBtn.getAttribute("aria-pressed"), "true", "Selected winner Continue button must set aria-pressed=true in place");
-  assert.equal(col0ContBtn.getAttribute("aria-pressed"), "false", "Deselected column Continue button must set aria-pressed=false in place");
+  assert.ok(col1ContBtn, "Column 1 must have a Continue button");
+  assert.ok(col0ContBtn, "Column 0 must have a Continue button");
+  assert.equal(col1ContBtn.classList.contains("is-selected"), true);
+  assert.equal(col1ContBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(col0ContBtn.classList.contains("is-selected"), false);
+  assert.equal(col0ContBtn.getAttribute("aria-pressed"), "false");
   assert.equal(
     selCard._compareState.columns[1]._dom.actionsEl._innerHtmlWrites,
     0,
-    "selectCompareWinner must patch settled actions in place without tearing down focus"
+    "selectCompareWinner must update settled column actions in place without innerHTML teardown"
   );
 
   console.log("PASS: testStopAndRetryCancelTimersAndBlockStaleWorkerCallbacks");

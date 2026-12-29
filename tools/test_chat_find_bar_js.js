@@ -280,7 +280,17 @@ class FakeElement extends FakeNode {
     return event;
   }
   _matchesSimple(selector) {
+    const parts = String(selector || "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      return parts.some((p) => this._matchesSimple(p));
+    }
     if (selector === ".msg-body") return this.classList.contains("msg-body");
+    if (selector === ".compare-col-body") return this.classList.contains("compare-col-body");
+    if (selector === ".compare-council-body") return this.classList.contains("compare-council-body");
+    if (selector === ".council-collapsible") return this.classList.contains("council-collapsible");
+    if (selector === ".compare-column") return this.classList.contains("compare-column");
+    if (selector === ".compare-tab-pill") return this.classList.contains("compare-tab-pill");
+    if (selector === ".compare-col-model") return this.classList.contains("compare-col-model");
     if (selector === "mark.chat-find-match") {
       return this.tagName === "MARK" && this.classList.contains("chat-find-match");
     }
@@ -418,6 +428,8 @@ function createHarness(opts) {
   findInput.id = "chat-find-input";
   const findCount = document.createElement("span");
   findCount.id = "chat-find-count";
+  const findContext = document.createElement("span");
+  findContext.id = "chat-find-context";
   const prevBtn = document.createElement("button");
   prevBtn.id = "btn-chat-find-prev";
   prevBtn.disabled = true;
@@ -429,6 +441,7 @@ function createHarness(opts) {
 
   findBar.appendChild(findInput);
   findBar.appendChild(findCount);
+  findBar.appendChild(findContext);
   findBar.appendChild(prevBtn);
   findBar.appendChild(nextBtn);
   findBar.appendChild(closeBtn);
@@ -574,6 +587,7 @@ function createHarness(opts) {
       findBar,
       findInput,
       findCount,
+      findContext,
       prevBtn,
       nextBtn,
       closeBtn,
@@ -810,6 +824,170 @@ it("preserves Ctrl+F tab guard, keyboard shortcuts, session switch cleanup, and 
       paletteSlice.includes("openChatFindBar(String(rawQuery || \"\").trim())"),
     "Command Palette Saved Chat selection must hand off body-matched search queries to openChatFindBar while preserving #chat-input focus for title-only matches"
   );
+});
+
+it("unified surfaces (Compare Mode, Model Council, Thinking, Consensus), auto-reveal, Tab view, context labels, and isMutating guard", () => {
+  const h = createHarness();
+  const { document, context, elements, pendingTimers, observers } = h;
+
+  // 1. Standard message with plain body + nested collapsed .council-collapsible (tests deduplication)
+  addMessage(document, elements.messagesList, (body) => {
+    const p = document.createElement("p");
+    p.textContent = "Standard reply mentions latency once.";
+    body.appendChild(p);
+  });
+
+  // 2. Compare Mode turn card in Tab view (is-tab-view) with 2 columns + Model Council synthesis + Consensus Matrix
+  const compareMsg = document.createElement("div");
+  compareMsg.classList.add("message", "assistant", "compare-turn-message");
+
+  const pillsWrap = document.createElement("div");
+  pillsWrap.classList.add("compare-tab-pills");
+  const pill0 = document.createElement("button");
+  pill0.classList.add("compare-tab-pill", "is-active");
+  pill0.setAttribute("aria-pressed", "true");
+  pill0.textContent = "Llama 3.3 70B";
+  const pill1 = document.createElement("button");
+  pill1.classList.add("compare-tab-pill");
+  pill1.setAttribute("aria-pressed", "false");
+  pill1.textContent = "DeepSeek R1";
+  pillsWrap.appendChild(pill0);
+  pillsWrap.appendChild(pill1);
+  compareMsg.appendChild(pillsWrap);
+
+  const grid = document.createElement("div");
+  grid.classList.add("compare-columns-grid", "is-tab-view");
+
+  // Column 0: Llama 3.3 70B (active tab)
+  const col0 = document.createElement("article");
+  col0.classList.add("compare-column", "is-tab-visible");
+  col0.setAttribute("data-col-index", "0");
+  col0.setAttribute("data-model", "Llama 3.3 70B");
+  const col0Actions = document.createElement("div");
+  col0Actions.classList.add("compare-col-actions");
+  const col0Btn = document.createElement("button");
+  col0Btn.textContent = "latency button should skip";
+  col0Actions.appendChild(col0Btn);
+  col0.appendChild(col0Actions);
+  const col0Body = document.createElement("div");
+  col0Body.classList.add("compare-col-body");
+  const col0P = document.createElement("p");
+  col0P.textContent = "KV-cache quantization lowers latency.";
+  col0Body.appendChild(col0P);
+  col0.appendChild(col0Body);
+  grid.appendChild(col0);
+
+  // Column 1: DeepSeek R1 (hidden tab) with collapsed Thinking accordion
+  const col1 = document.createElement("article");
+  col1.classList.add("compare-column");
+  col1.setAttribute("data-col-index", "1");
+  col1.setAttribute("data-model", "DeepSeek R1");
+  const col1Body = document.createElement("div");
+  col1Body.classList.add("compare-col-body");
+  const thinkingDetails = document.createElement("details");
+  thinkingDetails.classList.add("thinking-accordion");
+  thinkingDetails.open = false;
+  const thinkingBody = document.createElement("div");
+  thinkingBody.classList.add("thinking-body");
+  const thinkingP = document.createElement("p");
+  thinkingP.textContent = "Speculative decoding cuts latency in reasoning.";
+  thinkingBody.appendChild(thinkingP);
+  thinkingDetails.appendChild(thinkingBody);
+  col1Body.appendChild(thinkingDetails);
+  col1.appendChild(col1Body);
+  grid.appendChild(col1);
+
+  compareMsg.appendChild(grid);
+
+  // Model Council synthesis block + collapsed Consensus Matrix
+  const councilBlock = document.createElement("div");
+  councilBlock.classList.add("compare-council-block");
+  const councilBody = document.createElement("div");
+  councilBody.classList.add("compare-council-body");
+  const councilP = document.createElement("p");
+  councilP.textContent = "Both models reduce latency.";
+  councilBody.appendChild(councilP);
+  councilBlock.appendChild(councilBody);
+
+  const consensusDetails = document.createElement("details");
+  consensusDetails.classList.add("council-collapsible");
+  consensusDetails.open = false;
+  const consensusP = document.createElement("p");
+  consensusP.textContent = "Agreement on latency targets.";
+  consensusDetails.appendChild(consensusP);
+  councilBlock.appendChild(consensusDetails);
+
+  compareMsg.appendChild(councilBlock);
+  elements.messagesList.appendChild(compareMsg);
+
+  // Open find bar and search "latency": 5 total matches across all 4 surface types
+  context.openChatFindBar("latency");
+  assert.equal(elements.findCount.textContent, "1 of 5");
+  assert.equal(elements.findContext.textContent, "", "Plain .msg-body should have empty context hint");
+  // Initial query entry must NOT expand collapsed accordions that do not own match 1
+  assert.equal(thinkingDetails.open, false, "Collapsed thinking accordion must stay closed until active");
+  assert.equal(consensusDetails.open, false, "Collapsed consensus matrix must stay closed until active");
+  assert.equal(col0.classList.contains("is-tab-visible"), true);
+  assert.equal(col1.classList.contains("is-tab-visible"), false);
+
+  // Step 2 -> Llama 3.3 70B column
+  context.stepChatFindMatch(1);
+  assert.equal(elements.findCount.textContent, "2 of 5");
+  assert.equal(elements.findContext.textContent, "Llama 3.3 70B");
+  assert.equal(thinkingDetails.open, false);
+
+  // Step 3 -> DeepSeek R1 hidden tab + collapsed thinking accordion -> auto-switches tab AND opens <details>
+  let mutatingDuringSync = null;
+  compareMsg._compareState = {
+    isTabView: true,
+    activeTabIndex: 0,
+    _syncTabViewUi() {
+      mutatingDuringSync = context.chatFindState ? true : null;
+      observers[observers.length - 1].trigger();
+      col0.classList.toggle("is-tab-visible", this.activeTabIndex === 0);
+      col1.classList.toggle("is-tab-visible", this.activeTabIndex === 1);
+      pill0.classList.toggle("is-active", this.activeTabIndex === 0);
+      pill1.classList.toggle("is-active", this.activeTabIndex === 1);
+      pill0.setAttribute("aria-pressed", this.activeTabIndex === 0 ? "true" : "false");
+      pill1.setAttribute("aria-pressed", this.activeTabIndex === 1 ? "true" : "false");
+    },
+  };
+  const timersBeforeReveal = pendingTimers.length;
+  context.stepChatFindMatch(1);
+  assert.equal(elements.findCount.textContent, "3 of 5");
+  assert.equal(elements.findContext.textContent, "DeepSeek R1 \u00b7 Thinking");
+  assert.equal(thinkingDetails.open, true, "Stepping into collapsed thinking block must open <details>");
+  assert.equal(compareMsg._compareState.activeTabIndex, 1, "Stepping into hidden tab must update activeTabIndex");
+  assert.equal(col1.classList.contains("is-tab-visible"), true, "Hidden tab column must become visible");
+  assert.equal(col0.classList.contains("is-tab-visible"), false);
+  assert.equal(pill1.classList.contains("is-active"), true);
+  assert.equal(pill1.getAttribute("aria-pressed"), "true");
+  assert.equal(
+    pendingTimers.length,
+    timersBeforeReveal,
+    "isMutating guard must prevent MutationObserver from scheduling reindex during reveal"
+  );
+
+  // Step 4 -> Model Council synthesis body
+  context.stepChatFindMatch(1);
+  assert.equal(elements.findCount.textContent, "4 of 5");
+  assert.equal(elements.findContext.textContent, "Model Council");
+  assert.equal(consensusDetails.open, false, "Consensus matrix stays closed until match 5 is active");
+
+  // Step 5 -> Consensus Matrix (.council-collapsible) -> auto-opens <details>
+  context.stepChatFindMatch(1);
+  assert.equal(elements.findCount.textContent, "5 of 5");
+  assert.equal(elements.findContext.textContent, "Council \u00b7 Consensus");
+  assert.equal(consensusDetails.open, true, "Stepping into collapsed consensus matrix must open <details>");
+
+  // Close find bar -> clears marks across all surfaces, normalizes text nodes, and clears context hint
+  context.closeChatFindBar({ restoreFocus: false });
+  assert.equal(elements.messagesList.querySelectorAll("mark.chat-find-match").length, 0);
+  assert.equal(elements.findContext.textContent, "");
+  assert.equal(col0P.childNodes.length, 1);
+  assert.equal(col0P.textContent, "KV-cache quantization lowers latency.");
+  assert.equal(councilP.childNodes.length, 1);
+  assert.equal(councilP.textContent, "Both models reduce latency.");
 });
 
 it("rapid input coalesces and flushes immediately on empty query, Enter, Shift+Enter, and close", () => {

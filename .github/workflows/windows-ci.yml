@@ -65,9 +65,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Ruff
+      - name: Install Ruff and Mypy
         run: |
           pip install --require-hashes -r tools/requirements-ruff.txt
+          pip install --require-hashes -r tools/requirements-mypy.txt
 
       - name: Ruff Lint Check
         run: |
@@ -76,6 +77,10 @@ jobs:
       - name: Ruff Format Check
         run: |
           ruff format --check .
+
+      - name: Mypy Baseline Ratchet
+        run: |
+          python tools/check_mypy_ratchet.py
 
       - name: Win32 Subprocess Lint Guard
         run: |
@@ -494,16 +499,9 @@ jobs:
         run: |
           python tools/ci_gate_runner.py root-unit-suite
 
-      - name: Run Root JavaScript Test Suites (Zero Skips)
+      - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
-          python -c "
-          import sys
-          from tools.ci_gate_runner import discover_root_js_test_files, run_js_suite
-          files = discover_root_js_test_files()
-          if not files:
-              sys.exit('FATAL: 0 root JS test files discovered under tests/ or tools/')
-          sys.exit(run_js_suite(test_files=files, node_flags=('--test', '--test-reporter=tap')))
-          "
+          python tools/ci_gate_runner.py js-suite
 
       - name: Run Terminal & Desktop Security Regression Suite (Zero Skips)
         working-directory: research
@@ -521,10 +519,6 @@ jobs:
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
               sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
-
-      - name: Run JavaScript MCP App Host CSP Behavioral Tests (T50)
-        run: |
-          node tools/test_mcp_app_host_js.js
 
       - name: Run Shadow BA & BB Gate Tests
         run: |
@@ -745,16 +739,9 @@ jobs:
         run: |
           python tools/ci_gate_runner.py root-unit-suite
 
-      - name: Run Root JavaScript Test Suites on Linux (Zero Skips)
+      - name: Run Unified Node.js Test Suites on Linux (Zero Skips)
         run: |
-          python -c "
-          import sys
-          from tools.ci_gate_runner import discover_root_js_test_files, run_js_suite
-          files = discover_root_js_test_files()
-          if not files:
-              sys.exit('FATAL: 0 root JS test files discovered under tests/ or tools/')
-          sys.exit(run_js_suite(test_files=files, node_flags=('--test', '--test-reporter=tap')))
-          "
+          python tools/ci_gate_runner.py js-suite
 
       - name: Run Terminal & Desktop Security Regression Suite on Linux (Zero Skips)
         working-directory: research
@@ -772,10 +759,6 @@ jobs:
           if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
               sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
           "
-
-      - name: Run JavaScript MCP App Host CSP Behavioral Tests on Linux (T50)
-        run: |
-          node tools/test_mcp_app_host_js.js
 
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |

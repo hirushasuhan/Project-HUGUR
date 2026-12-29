@@ -194,16 +194,9 @@ jobs:
           python desktop/scripts/validate_tauri_ipc.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
-      - name: Run Root JavaScript Test Suites (Zero Skips)
+      - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
-          python -c "
-          import sys
-          from tools.ci_gate_runner import discover_root_js_test_files, run_js_suite
-          files = discover_root_js_test_files()
-          if not files:
-              sys.exit('FATAL: 0 root JS test files discovered under tests/ or tools/')
-          sys.exit(run_js_suite(test_files=files, node_flags=('--test', '--test-reporter=tap')))
-          "
+          python tools/ci_gate_runner.py js-suite
 
       - name: Install Playwright Chromium for Desktop UI Browser Tests
         run: |

@@ -14,6 +14,8 @@
 })(typeof globalThis !== "undefined" ? globalThis : typeof window !== "undefined" ? window : this, function (root) {
   "use strict";
 
+  const CHAT_CONTENT_SURFACE_SELECTOR =
+    ".msg-body, .compare-col-body, .compare-council-body, .council-collapsible";
   const CHAT_FIND_MAX_MATCHES = 2000;
   const CHAT_FIND_INPUT_DEBOUNCE_MS = 100;
   const CHAT_FIND_REINDEX_DEBOUNCE_MS = 120;
@@ -94,6 +96,7 @@
         bar: doc ? doc.getElementById("chat-find-bar") : null,
         input: doc ? doc.getElementById("chat-find-input") : null,
         countEl: doc ? doc.getElementById("chat-find-count") : null,
+        contextEl: doc ? doc.getElementById("chat-find-context") : null,
         prevBtn: doc ? doc.getElementById("btn-chat-find-prev") : null,
         nextBtn: doc ? doc.getElementById("btn-chat-find-next") : null,
         closeBtn: doc ? doc.getElementById("btn-chat-find-close") : null,
@@ -143,6 +146,143 @@
       }
     }
 
+    function getChatContentSurfaceContainers(rootEl) {
+      if (!rootEl || typeof rootEl.querySelectorAll !== "function") return [];
+      const raw = Array.from(rootEl.querySelectorAll(CHAT_CONTENT_SURFACE_SELECTOR));
+      if (raw.length <= 1) return raw;
+      const seen = new Set(raw);
+      return raw.filter((el) => {
+        let cur = el.parentNode;
+        while (cur && cur !== rootEl) {
+          if (seen.has(cur)) return false;
+          cur = cur.parentNode;
+        }
+        return true;
+      });
+    }
+
+    function findChatFindAncestorByClass(el, className) {
+      let cur = el && el.nodeType === 1 ? el : el?.parentNode;
+      while (cur && cur.nodeType === 1) {
+        if (cur.classList && typeof cur.classList.contains === "function" && cur.classList.contains(className)) {
+          return cur;
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+
+    function getChatFindMatchContextLabel(mark) {
+      if (!mark) return "";
+      const compareCol = findChatFindAncestorByClass(mark, "compare-column");
+      const thinkingDetails = findChatFindAncestorByClass(mark, "thinking-accordion");
+      const councilCollapsible = findChatFindAncestorByClass(mark, "council-collapsible");
+      const councilBlock =
+        findChatFindAncestorByClass(mark, "compare-council-body") ||
+        findChatFindAncestorByClass(mark, "compare-council-block");
+
+      if (compareCol) {
+        let modelName =
+          typeof compareCol.getAttribute === "function"
+            ? String(compareCol.getAttribute("data-model") || "").trim()
+            : "";
+        if (!modelName && typeof compareCol.querySelector === "function") {
+          const modelEl = compareCol.querySelector(".compare-col-model");
+          modelName = String(modelEl?.textContent || "").trim();
+        }
+        if (thinkingDetails) {
+          return modelName ? `${modelName} \u00b7 Thinking` : "Thinking";
+        }
+        return modelName || "Compare";
+      }
+
+      if (councilCollapsible) {
+        return "Council \u00b7 Consensus";
+      }
+
+      if (councilBlock) {
+        return "Model Council";
+      }
+
+      if (thinkingDetails) {
+        return "Thinking";
+      }
+
+      return "";
+    }
+
+    function revealChatFindMatch(mark) {
+      if (!mark) return;
+      const prevMutating = chatFindState.isMutating;
+      chatFindState.isMutating = true;
+      try {
+        let cur = mark.parentNode;
+        while (cur && cur.nodeType === 1) {
+          if (String(cur.tagName || "").toUpperCase() === "DETAILS") {
+            if (!cur.open) {
+              cur.open = true;
+            }
+            if (typeof cur.setAttribute === "function" && !cur.hasAttribute?.("open")) {
+              cur.setAttribute("open", "");
+            }
+          }
+          cur = cur.parentNode;
+        }
+
+        const colEl = findChatFindAncestorByClass(mark, "compare-column");
+        if (colEl) {
+          const grid = findChatFindAncestorByClass(colEl, "compare-columns-grid");
+          const cardMsg = findChatFindAncestorByClass(colEl, "compare-turn-message");
+          const isTabView = Boolean(
+            (grid && grid.classList && grid.classList.contains("is-tab-view")) ||
+              (cardMsg && cardMsg._compareState && cardMsg._compareState.isTabView)
+          );
+          if (isTabView) {
+            const colIdxAttr =
+              typeof colEl.getAttribute === "function" ? colEl.getAttribute("data-col-index") : null;
+            let colIdx = colIdxAttr !== null && colIdxAttr !== "" ? Number(colIdxAttr) : -1;
+            if (colIdx < 0 && grid && typeof grid.querySelectorAll === "function") {
+              colIdx = Array.from(grid.querySelectorAll(".compare-column")).indexOf(colEl);
+            }
+            if (
+              cardMsg &&
+              cardMsg._compareState &&
+              typeof cardMsg._compareState._syncTabViewUi === "function" &&
+              colIdx >= 0
+            ) {
+              cardMsg._compareState.activeTabIndex = colIdx;
+              cardMsg._compareState._syncTabViewUi();
+            } else if (grid && typeof grid.querySelectorAll === "function") {
+              const cols = Array.from(grid.querySelectorAll(".compare-column"));
+              cols.forEach((cEl) => {
+                cEl.classList?.toggle("is-tab-visible", cEl === colEl);
+              });
+              const cardRoot = cardMsg || grid.parentNode;
+              if (cardRoot && typeof cardRoot.querySelectorAll === "function" && colIdx >= 0) {
+                const pills = Array.from(cardRoot.querySelectorAll(".compare-tab-pill"));
+                pills.forEach((pEl, i) => {
+                  const isActive = i === colIdx;
+                  pEl.classList?.toggle("is-active", isActive);
+                  if (typeof pEl.setAttribute === "function") {
+                    pEl.setAttribute("aria-pressed", isActive ? "true" : "false");
+                  }
+                });
+              }
+              if (cardMsg && cardMsg._compareState && colIdx >= 0) {
+                cardMsg._compareState.activeTabIndex = colIdx;
+              }
+            }
+          }
+        }
+
+        if (chatFindState.observer && typeof chatFindState.observer.takeRecords === "function") {
+          chatFindState.observer.takeRecords();
+        }
+      } finally {
+        chatFindState.isMutating = prevMutating;
+      }
+    }
+
     function shouldSkipChatFindElement(el) {
       if (!el || el.nodeType !== 1) return true;
       const tag = String(el.tagName || "").toUpperCase();
@@ -157,8 +297,11 @@
         if (
           el.classList.contains("openui-host") ||
           el.classList.contains("btn-copy-code") ||
+          el.classList.contains("code-copy-btn") ||
           el.classList.contains("code-block-header") ||
           el.classList.contains("msg-actions") ||
+          el.classList.contains("msg-footer-actions") ||
+          el.classList.contains("compare-col-actions") ||
           el.classList.contains("chat-find-bar") ||
           el.classList.contains("chat-find-match")
         ) {
@@ -252,7 +395,7 @@
     }
 
     function updateChatFindUi() {
-      const { countEl, prevBtn, nextBtn } = getChatFindElements();
+      const { countEl, contextEl, prevBtn, nextBtn } = getChatFindElements();
       const total = chatFindState.matches.length;
       const hasQuery = chatFindState.query.length > 0;
       if (countEl) {
@@ -265,6 +408,21 @@
         } else {
           countEl.textContent = `${chatFindState.activeIndex + 1} of ${total}`;
           countEl.classList?.remove("is-empty-result");
+        }
+      }
+      if (contextEl) {
+        const activeMark =
+          hasQuery && total > 0 && chatFindState.activeIndex >= 0 && chatFindState.activeIndex < total
+            ? chatFindState.matches[chatFindState.activeIndex]
+            : null;
+        const contextLabel = activeMark ? getChatFindMatchContextLabel(activeMark) : "";
+        contextEl.textContent = contextLabel;
+        if (typeof contextEl.setAttribute === "function") {
+          if (contextLabel) {
+            contextEl.setAttribute("title", contextLabel);
+          } else if (typeof contextEl.removeAttribute === "function") {
+            contextEl.removeAttribute("title");
+          }
         }
       }
       if (prevBtn) prevBtn.disabled = total === 0;
@@ -340,6 +498,9 @@
       chatFindState.isMutating = true;
       try {
         unwrapChatFindMarksInRoot(list);
+        if (chatFindState.observer && typeof chatFindState.observer.takeRecords === "function") {
+          chatFindState.observer.takeRecords();
+        }
       } finally {
         chatFindState.isMutating = false;
       }
@@ -367,6 +528,7 @@
       if (activeMark) {
         activeMark.classList?.add("is-active");
         if (!(opts && opts.skipScroll)) {
+          revealChatFindMatch(activeMark);
           scheduleChatFindScroll(activeMark);
         }
       }
@@ -394,7 +556,7 @@
       const lowerQuery = query.toLowerCase();
       const queryLen = query.length;
       const matches = [];
-      const bodies = Array.from(list.querySelectorAll(".msg-body"));
+      const bodies = getChatContentSurfaceContainers(list);
       chatFindState.bodyOrder = bodies;
 
       chatFindState.isMutating = true;
@@ -450,7 +612,7 @@
       }
 
       if (hasUnknownBody) {
-        const freshBodies = Array.from(list.querySelectorAll(".msg-body"));
+        const freshBodies = getChatContentSurfaceContainers(list);
         const freshSet = new Set(freshBodies);
         chatFindState.bodyOrder = freshBodies;
         for (const existingBody of Array.from(chatFindState.matchesByBody.keys())) {
@@ -538,7 +700,10 @@
           cur.nodeType === 1 &&
           cur.classList &&
           typeof cur.classList.contains === "function" &&
-          cur.classList.contains("msg-body")
+          (cur.classList.contains("msg-body") ||
+            cur.classList.contains("compare-col-body") ||
+            cur.classList.contains("compare-council-body") ||
+            cur.classList.contains("council-collapsible"))
         ) {
           return cur;
         }
@@ -867,6 +1032,10 @@
       setActiveChatFindMatch,
       applyChatFindHighlights,
       applyIncrementalChatFindHighlights,
+      getChatContentSurfaceContainers,
+      findChatFindAncestorByClass,
+      getChatFindMatchContextLabel,
+      revealChatFindMatch,
       findEnclosingMsgBody,
       collectDirtyBodiesFromRecords,
       stepChatFindMatch,
@@ -892,6 +1061,7 @@
   }
 
   return {
+    CHAT_CONTENT_SURFACE_SELECTOR,
     CHAT_FIND_MAX_MATCHES,
     CHAT_FIND_REINDEX_DEBOUNCE_MS,
     isElementVisibleOverlay,
