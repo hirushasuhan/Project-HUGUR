@@ -7345,16 +7345,19 @@ def _handle_post_model_load_config(
     reload_reason: Optional[str] = None
     if load_now:
         set_current_model(model_name)
+        runtime, _ = _resolve_local_model_runtime(model_name)
         reloading = _start_async_model_preload(model_name, force_restart=True)
         if reloading:
+            engine_label = (
+                runtime if runtime in ("llama.cpp", "ollama") else "llama.cpp"
+            )
             _runtime_lifecycle_mgr.begin_load(
                 model_name,
-                engine="llama.cpp",
+                engine=engine_label,
                 progress_pct=15,
                 message=f"Loading {model_name} with updated settings...",
             )
         else:
-            runtime, _ = _resolve_local_model_runtime(model_name)
             if runtime == "non_local":
                 reload_reason = "This model is not loaded locally."
             else:
@@ -8340,8 +8343,13 @@ _PENDING_PRELOAD_REQUEST: Optional[Tuple[int, str, str, Optional[Path]]] = None
 _PRELOAD_ERROR_STATE: Optional[Dict[str, Any]] = None
 
 
-def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
-    """Convert raw preload exceptions into concise, user-friendly plain language."""
+_VALID_PRELOAD_ERROR_CODES = frozenset(
+    {"oom", "runtime_unreachable", "timeout", "model_not_found", "unknown"}
+)
+
+
+def _classify_preload_error(exc: Any, runtime: str = "") -> Tuple[str, str]:
+    """Classify a preload exception into (error_code, user_friendly_message)."""
     raw = str(exc or "").strip()
     low = raw.lower()
     rt_label = "Ollama" if runtime == "ollama" else (runtime or "Local runtime")
@@ -8355,11 +8363,12 @@ def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
             "cannot assign requested address",
             "remotedisconnected",
             "connection reset",
+            "runtime unreachable",
         )
     ):
-        return f"{rt_label} runtime unreachable on localhost."
+        return "runtime_unreachable", f"{rt_label} runtime unreachable on localhost."
     if any(tok in low for tok in ("timed out", "timeout")):
-        return f"Timed out waiting for {rt_label} to warm model weights."
+        return "timeout", f"Timed out waiting for {rt_label} to warm model weights."
     if any(
         tok in low
         for tok in (
@@ -8368,12 +8377,16 @@ def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
             "insufficient memory",
             "requires more system memory",
             "not enough memory",
+            "not enough gpu vram",
             "vram",
         )
     ):
-        return "Not enough GPU VRAM or system RAM to load this model."
+        return "oom", "Not enough GPU VRAM or system RAM to load this model."
     if "404" in low or "not found" in low:
-        return f"Model not found in {rt_label}. Re-install or verify the model tag."
+        return (
+            "model_not_found",
+            f"Model not found in {rt_label}. Re-install or verify the model tag.",
+        )
 
     # Strip traceback frames and internal paths, keeping only a clean first line.
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
@@ -8384,33 +8397,167 @@ def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
         clean = ln
         break
     if not clean:
-        return f"Failed to warm model in {rt_label}."
+        return "unknown", f"Failed to warm model in {rt_label}."
     if len(clean) > 180:
         clean = clean[:177].rstrip() + "..."
-    return clean
+    return "unknown", clean
+
+
+def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
+    """Convert raw preload exceptions into concise, user-friendly plain language."""
+    _, message = _classify_preload_error(exc, runtime=runtime)
+    return message
+
+
+def _build_preload_recovery_actions(
+    model_name: str, runtime: str, error_code: str
+) -> List[Dict[str, Any]]:
+    """Build bounded one-click recovery actions for OOM preload failures."""
+    if error_code != "oom":
+        return []
+
+    eff_ctx: Optional[int] = None
+    eff_ngl: Optional[int] = None
+    saved_override: Dict[str, Any] = {}
+    try:
+        cfg_d = load_user_config(get_user_config_path())
+    except Exception:
+        _log.debug(
+            "_build_preload_recovery_actions load_user_config suppressed",
+            exc_info=True,
+        )
+        cfg_d = {}
+
+    _, saved_override = _lookup_saved_model_load_override(cfg_d, model_name)
+
+    try:
+        gguf_path, size_gb = _resolve_gguf_model_metadata(model_name)
+        snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
+        prof = _get_saved_hw_resource_profile()
+        solved = model_resource_manager.solve_optimal_runtime_profile(
+            model_name=model_name,
+            weight_gb=size_gb,
+            hw_snapshot=snap,
+            gguf_path=gguf_path,
+            profile=prof,
+            overrides=saved_override or None,
+        )
+        arch_d = solved.get("arch") if isinstance(solved.get("arch"), dict) else {}
+        total_layers = int(arch_d.get("num_layers") or 32)
+        if solved.get("recommended_ctx_size") is not None:
+            eff_ctx = int(solved["recommended_ctx_size"])
+        if solved.get("offload_layers_actual") is not None:
+            eff_ngl = int(solved["offload_layers_actual"])
+        elif solved.get("n_gpu_layers") is not None:
+            eff_ngl = min(total_layers, int(solved["n_gpu_layers"]))
+    except Exception:
+        _log.debug(
+            "_build_preload_recovery_actions solve_optimal_runtime_profile fallback",
+            exc_info=True,
+        )
+
+    if eff_ctx is None and isinstance(saved_override.get("ctx_size"), int):
+        eff_ctx = int(saved_override["ctx_size"])
+    if eff_ngl is None and isinstance(saved_override.get("n_gpu_layers"), int):
+        eff_ngl = int(saved_override["n_gpu_layers"])
+
+    actions: List[Dict[str, Any]] = []
+    if eff_ctx is not None and eff_ctx > 512:
+        next_ctx = max(512, eff_ctx // 2)
+        actions.append(
+            {
+                "id": "lower_context",
+                "label": f"Retry with Lower Context ({next_ctx})",
+                "overrides": {"ctx_size": next_ctx},
+            }
+        )
+    if runtime != "ollama" and eff_ngl is not None and eff_ngl > 0:
+        next_ngl = max(0, eff_ngl // 2)
+        actions.append(
+            {
+                "id": "reduce_gpu_offload",
+                "label": f"Offload Fewer Layers ({next_ngl})",
+                "overrides": {"n_gpu_layers": next_ngl},
+            }
+        )
+    actions.append(
+        {
+            "id": "open_load_settings",
+            "label": "Open Load Settings",
+        }
+    )
+    return actions
 
 
 def _record_preload_error(
-    model_name: str, runtime: str, error_message: str
+    model_name: str,
+    runtime: str,
+    error_message: Any,
+    *,
+    error_code: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Store structured preload failure state under _MODEL_PRELOAD_LOCK."""
     global _PRELOAD_ERROR_STATE
+    classified_code, sanitized_msg = _classify_preload_error(
+        error_message, runtime=runtime
+    )
+    resolved_code = (
+        error_code if error_code in _VALID_PRELOAD_ERROR_CODES else classified_code
+    )
+    recovery_actions = _build_preload_recovery_actions(
+        model_name, runtime, resolved_code
+    )
     entry = {
         "model": model_name,
         "runtime": runtime,
-        "message": _sanitize_preload_error_message(error_message, runtime=runtime),
+        "error_code": resolved_code,
+        "message": sanitized_msg,
+        "recovery_actions": recovery_actions,
         "timestamp": round(time.time(), 3),
     }
     with _MODEL_PRELOAD_LOCK:
         _PRELOAD_ERROR_STATE = entry
     _wake_runtime_lifecycle_waiters()
-    return dict(entry)
+    return {
+        **entry,
+        "recovery_actions": [
+            {
+                **act,
+                **(
+                    {"overrides": dict(act["overrides"])}
+                    if isinstance(act.get("overrides"), dict)
+                    else {}
+                ),
+            }
+            for act in recovery_actions
+        ],
+    }
 
 
 def _get_preload_error() -> Optional[Dict[str, Any]]:
     """Return the latest structured preload error, or None."""
     with _MODEL_PRELOAD_LOCK:
-        return dict(_PRELOAD_ERROR_STATE) if _PRELOAD_ERROR_STATE is not None else None
+        if _PRELOAD_ERROR_STATE is None:
+            return None
+        entry = dict(_PRELOAD_ERROR_STATE)
+        raw_actions = _PRELOAD_ERROR_STATE.get("recovery_actions")
+        entry["recovery_actions"] = (
+            [
+                {
+                    **act,
+                    **(
+                        {"overrides": dict(act["overrides"])}
+                        if isinstance(act.get("overrides"), dict)
+                        else {}
+                    ),
+                }
+                for act in raw_actions
+                if isinstance(act, dict)
+            ]
+            if isinstance(raw_actions, list)
+            else []
+        )
+        return entry
 
 
 def _clear_preload_error(
@@ -8651,6 +8798,7 @@ def _preload_coordinator_loop() -> None:
             _wake_runtime_lifecycle_waiters()
             preload_failed = False
             preload_err = ""
+            preload_err_code = "unknown"
             try:
                 if force_restart:
                     _preload_local_model_worker(
@@ -8660,14 +8808,21 @@ def _preload_coordinator_loop() -> None:
                     _preload_local_model_worker(model_name, runtime, gguf_path)
             except Exception as exc:
                 preload_failed = True
-                preload_err = _sanitize_preload_error_message(exc, runtime=runtime)
+                preload_err_code, preload_err = _classify_preload_error(
+                    exc, runtime=runtime
+                )
                 append_log(
                     f"[Preload] Coordinator error for '{model_name}' ({runtime}): {exc}"
                 )
             finally:
                 if _clear_loading_model(expected_generation=gen):
                     if preload_failed:
-                        _record_preload_error(model_name, runtime, preload_err)
+                        _record_preload_error(
+                            model_name,
+                            runtime,
+                            preload_err,
+                            error_code=preload_err_code,
+                        )
                         _runtime_lifecycle_mgr.mark_error(
                             f"Preload failed: {preload_err}", model_name=model_name
                         )

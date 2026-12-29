@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Preload OOM recovery action tampering, DOM XSS & override clobbering (`desktop/bridge_server.py`, `desktop/ui/app.js`, B1/B6)
+- **Spoofing:** Recovery reloads reuse authenticated `GET`/`POST /api/models/load_config` on loopback `B1` (`X-PAI-Token` / `X-HUGUR-Token` and origin validation) rather than exposing an unauthenticated reload shortcut, and pass the resolved local runtime engine (`ollama` vs `llama.cpp`) to `_runtime_lifecycle_mgr.begin_load`.
+- **Tampering:** `desktop/bridge_server.py` (`_classify_preload_error`, `_build_preload_recovery_actions`, `_handle_post_model_load_config`) clamps recovery suggestions (`ctx_size >= 512`, `n_gpu_layers >= 0`, omitting `reduce_gpu_offload` for `ollama`) and enforces server-side key allowlisting and clamping on `POST /api/models/load_config`; `desktop/ui/app.js` (`renderUnifiedMemoryPane`, `applyPreloadRecoveryAction`) filters `recovery_actions` to `lower_context`, `reduce_gpu_offload`, and `open_load_settings`, validates integer override bounds, and merges existing `saved_override` keys (`kv_cache_k`, `flash_attention`, `idle_ttl_minutes`, etc.) so one-click recovery cannot clobber unrelated saved settings or inject unknown keys.
+- **Repudiation:** Preload exceptions continue to be logged with model and runtime context via `append_log`, and `_PRELOAD_ERROR_STATE` records structured `error_code`, sanitized `message`, `recovery_actions`, and `timestamp`.
+- **Information disclosure:** `_classify_preload_error` strips Python tracebacks and internal file paths before populating `_PRELOAD_ERROR_STATE`, and `renderUnifiedMemoryPane` renders error messages and action labels strictly via `textContent` (never `innerHTML`), preventing DOM XSS from untrusted runtime error strings.
+- **Denial of service:** One-click recovery actions let users step down context length or GPU offload layers instead of repeating failing OOM reloads, while disabling recovery/retry buttons while a request is in flight and relying on existing single-flight `_start_async_model_preload` coalescing to prevent reload storms.
+- **Elevation of privilege:** Recovery actions can only adjust existing per-model load parameters (`ctx_size`, `n_gpu_layers`) or open the existing Model Load Settings drawer; no new routes, filesystem permissions, or Tauri commands are introduced.
+Residual: an authenticated local caller holding `X-PAI-Token` can still invoke `POST /api/models/load_config` directly with arbitrary clamped values within `512..native_ctx` and `0..total_layers` (`B1`). Verified by `tests/test_model_load_settings_drawer.py` and `research/tests/test_vram_preload_eject.py`.
 
 ## 4. Feature-Change Sync Protocol
 
