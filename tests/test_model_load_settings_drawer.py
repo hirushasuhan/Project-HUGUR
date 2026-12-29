@@ -805,5 +805,585 @@ vm.runInContext({json.dumps(fit_src + "\n" + drawer_src)}, sandbox);
         self.assertTrue(out["afterReloadTrue"]["noticeHidden"])
 
 
+class TestPreloadOomRecoveryBackend(unittest.TestCase):
+    """Verify preload error classification, OOM recovery_actions bounds, and reload engine resolution."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._orig_home = os.environ.get("HOME")
+        self._orig_userprofile = os.environ.get("USERPROFILE")
+        os.environ["HOME"] = self._tmp.name
+        os.environ["USERPROFILE"] = self._tmp.name
+        bridge_server._clear_preload_error()
+
+    def tearDown(self) -> None:
+        bridge_server._clear_preload_error()
+        if self._orig_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = self._orig_home
+        if self._orig_userprofile is None:
+            os.environ.pop("USERPROFILE", None)
+        else:
+            os.environ["USERPROFILE"] = self._orig_userprofile
+        self._tmp.cleanup()
+
+    def test_classify_preload_error_categories_and_traceback_stripping(self) -> None:
+        code, msg = bridge_server._classify_preload_error(
+            "Traceback (most recent call last):\n"
+            '  File "/internal/bridge.py", line 99, in run\n'
+            "RuntimeError: CUDA error: out of memory",
+            runtime="llama.cpp",
+        )
+        self.assertEqual(code, "oom")
+        self.assertIn("VRAM", msg)
+        self.assertNotIn("Traceback", msg)
+        self.assertNotIn("/internal/bridge.py", msg)
+
+        self.assertEqual(
+            bridge_server._classify_preload_error(
+                OSError("[Errno 111] Connection refused"), runtime="ollama"
+            )[0],
+            "runtime_unreachable",
+        )
+        self.assertEqual(
+            bridge_server._classify_preload_error(
+                TimeoutError("Request timed out"), runtime="ollama"
+            )[0],
+            "timeout",
+        )
+        self.assertEqual(
+            bridge_server._classify_preload_error(
+                RuntimeError("HTTP 404: model not found"), runtime="ollama"
+            )[0],
+            "model_not_found",
+        )
+        self.assertEqual(
+            bridge_server._classify_preload_error(
+                RuntimeError("Unexpected decoder crash"), runtime="llama.cpp"
+            )[0],
+            "unknown",
+        )
+
+    def test_record_preload_error_oom_emits_bounded_recovery_actions(self) -> None:
+        solved_stub = {
+            "recommended_ctx_size": 8192,
+            "offload_layers_actual": 32,
+            "n_gpu_layers": 32,
+            "arch": {"num_layers": 32, "native_ctx": 32768},
+        }
+        with (
+            patch.object(bridge_server, "load_user_config", return_value={}),
+            patch.object(
+                bridge_server,
+                "_resolve_gguf_model_metadata",
+                return_value=(None, 9.0),
+            ),
+            patch.object(
+                bridge_server,
+                "_get_shared_deep_hardware_snapshot",
+                return_value=_make_sample_hw(),
+            ),
+            patch.object(
+                model_resource_manager,
+                "solve_optimal_runtime_profile",
+                return_value=solved_stub,
+            ),
+        ):
+            entry = bridge_server._record_preload_error(
+                "qwen2.5-coder-14b-q4_k_m.gguf",
+                "llama.cpp",
+                RuntimeError("CUDA out of memory"),
+            )
+
+        self.assertEqual(entry["error_code"], "oom")
+        self.assertEqual(
+            [a["id"] for a in entry["recovery_actions"]],
+            ["lower_context", "reduce_gpu_offload", "open_load_settings"],
+        )
+        self.assertEqual(entry["recovery_actions"][0]["overrides"], {"ctx_size": 4096})
+        self.assertEqual(
+            entry["recovery_actions"][1]["overrides"], {"n_gpu_layers": 16}
+        )
+        self.assertIn("4096", entry["recovery_actions"][0]["label"])
+        self.assertIn("16", entry["recovery_actions"][1]["label"])
+
+        # Defensive copy check: mutating returned list must not affect stored state
+        entry["recovery_actions"][0]["overrides"]["ctx_size"] = 99999
+        stored = bridge_server._get_preload_error()
+        self.assertIsNotNone(stored)
+        assert stored is not None
+        self.assertEqual(stored["recovery_actions"][0]["overrides"]["ctx_size"], 4096)
+
+    def test_record_preload_error_oom_bounds_and_ollama_omission(self) -> None:
+        # 1. ctx_size <= 512 omits lower_context; n_gpu_layers == 0 omits reduce_gpu_offload
+        solved_min = {
+            "recommended_ctx_size": 512,
+            "offload_layers_actual": 0,
+            "n_gpu_layers": 0,
+            "arch": {"num_layers": 32, "native_ctx": 32768},
+        }
+        with (
+            patch.object(bridge_server, "load_user_config", return_value={}),
+            patch.object(
+                bridge_server,
+                "_resolve_gguf_model_metadata",
+                return_value=(None, 9.0),
+            ),
+            patch.object(
+                bridge_server,
+                "_get_shared_deep_hardware_snapshot",
+                return_value=_make_sample_hw(),
+            ),
+            patch.object(
+                model_resource_manager,
+                "solve_optimal_runtime_profile",
+                return_value=solved_min,
+            ),
+        ):
+            entry_min = bridge_server._record_preload_error(
+                "qwen2.5-coder-14b-q4_k_m.gguf",
+                "llama.cpp",
+                RuntimeError("Insufficient memory for KV cache"),
+            )
+        self.assertEqual(
+            [a["id"] for a in entry_min["recovery_actions"]],
+            ["open_load_settings"],
+        )
+
+        # 2. ctx_size=768 clamps halved value to 512; runtime='ollama' omits reduce_gpu_offload
+        solved_ollama = {
+            "recommended_ctx_size": 768,
+            "offload_layers_actual": 24,
+            "n_gpu_layers": 24,
+            "arch": {"num_layers": 32, "native_ctx": 32768},
+        }
+        with (
+            patch.object(bridge_server, "load_user_config", return_value={}),
+            patch.object(
+                bridge_server,
+                "_resolve_gguf_model_metadata",
+                return_value=(None, 4.5),
+            ),
+            patch.object(
+                bridge_server,
+                "_get_shared_deep_hardware_snapshot",
+                return_value=_make_sample_hw(),
+            ),
+            patch.object(
+                model_resource_manager,
+                "solve_optimal_runtime_profile",
+                return_value=solved_ollama,
+            ),
+        ):
+            entry_ollama = bridge_server._record_preload_error(
+                "qwen2.5:14b",
+                "ollama",
+                RuntimeError("model requires more system memory than is available"),
+            )
+        self.assertEqual(entry_ollama["error_code"], "oom")
+        self.assertEqual(
+            [a["id"] for a in entry_ollama["recovery_actions"]],
+            ["lower_context", "open_load_settings"],
+        )
+        self.assertEqual(
+            entry_ollama["recovery_actions"][0]["overrides"], {"ctx_size": 512}
+        )
+
+    def test_record_preload_error_non_oom_has_empty_recovery_actions(self) -> None:
+        entry = bridge_server._record_preload_error(
+            "qwen2.5:latest",
+            "ollama",
+            OSError("[Errno 111] Connection refused"),
+        )
+        self.assertEqual(entry["error_code"], "runtime_unreachable")
+        self.assertEqual(entry["recovery_actions"], [])
+
+    def test_post_load_config_persists_recovery_and_uses_resolved_engine(self) -> None:
+        fake_arch = _make_sample_arch()
+        fake_hw = _make_sample_hw()
+        saved_cfg: dict = {}
+
+        def _capture_save(cfg_d, _path):
+            saved_cfg.clear()
+            saved_cfg.update(cfg_d)
+
+        with (
+            patch.object(bridge_server, "load_user_config", return_value={}),
+            patch.object(bridge_server, "save_user_config", side_effect=_capture_save),
+            patch.object(
+                bridge_server,
+                "_resolve_gguf_model_metadata",
+                return_value=(None, 4.5),
+            ),
+            patch.object(
+                model_resource_manager, "resolve_model_arch", return_value=fake_arch
+            ),
+            patch.object(
+                bridge_server,
+                "_get_shared_deep_hardware_snapshot",
+                return_value=fake_hw,
+            ),
+            patch.object(
+                bridge_server,
+                "_resolve_local_model_runtime",
+                return_value=("ollama", None),
+            ),
+            patch.object(
+                bridge_server, "_start_async_model_preload", return_value=True
+            ),
+            patch.object(bridge_server, "set_current_model"),
+            patch.object(
+                bridge_server._runtime_lifecycle_mgr, "begin_load"
+            ) as mock_begin_load,
+        ):
+            status, resp = bridge_server._handle_post_model_load_config(
+                {
+                    "model": "qwen2.5:14b",
+                    "config": {
+                        "ctx_size": 4096,
+                        "kv_cache_k": "q4_0",
+                        "flash_attention": True,
+                        "idle_ttl_minutes": 15,
+                    },
+                    "load_now": True,
+                }
+            )
+        self.assertEqual(status, 200, resp)
+        self.assertTrue(resp["reloading"])
+        mock_begin_load.assert_called_once()
+        self.assertEqual(mock_begin_load.call_args.kwargs.get("engine"), "ollama")
+        persisted = saved_cfg["model_load_configs"]["qwen2.5:14b"]
+        self.assertEqual(persisted["ctx_size"], 4096)
+        self.assertEqual(persisted["kv_cache_k"], "q4_0")
+        self.assertTrue(persisted["flash_attention"])
+        self.assertEqual(persisted["idle_ttl_minutes"], 15)
+
+
+class TestPreloadOomRecoveryFrontend(unittest.TestCase):
+    """Execute renderUnifiedMemoryPane & applyPreloadRecoveryAction in Node VM."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.node_bin = shutil.which("node")
+        cls.app_js = APP_JS.read_text(encoding="utf-8")
+
+    def _run_memory_pane_scenario(self, scenario_js: str) -> dict:
+        if not self.node_bin:
+            self.skipTest("node binary not available")
+        helper_block = _extract_js_block(
+            self.app_js,
+            "async function retryPreloadModel(",
+            "function formatFitModeInfo(",
+        )
+        start = self.app_js.index("function renderUnifiedMemoryPane(data) {")
+        end = self.app_js.index("\nfunction ", start + 40)
+        render_block = self.app_js[start:end]
+
+        runner = (
+            """
+const vm = require('vm');
+
+class FakeClassList {
+  constructor(owner) { this._owner = owner; this._set = new Set(); }
+  add(...cs) { cs.forEach((c) => c && this._set.add(c)); }
+  remove(...cs) { cs.forEach((c) => this._set.delete(c)); }
+  contains(c) { return this._set.has(c); }
+  toggle(c, force) {
+    if (force === undefined) {
+      if (this._set.has(c)) { this._set.delete(c); return false; }
+      this._set.add(c); return true;
+    }
+    if (force) this._set.add(c); else this._set.delete(c);
+    return Boolean(force);
+  }
+  toArray() { return Array.from(this._set); }
+}
+
+class FakeElement {
+  constructor(tag, id = '') {
+    this.tagName = String(tag || 'div').toUpperCase();
+    this.id = id;
+    this.type = '';
+    this.disabled = false;
+    this.attrs = {};
+    this.children = [];
+    this.listeners = {};
+    this.classList = new FakeClassList(this);
+    this._textContent = '';
+    this._innerHtmlUsed = false;
+  }
+  get className() { return this.classList.toArray().join(' '); }
+  set className(val) {
+    this.classList._set = new Set(String(val || '').split(/\\s+/).filter(Boolean));
+  }
+  get textContent() { return this._textContent; }
+  set textContent(val) {
+    this._textContent = String(val === undefined || val === null ? '' : val);
+    if (this._textContent === '') {
+      this.children = [];
+    }
+  }
+  set innerHTML(_v) { this._innerHtmlUsed = true; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  appendChild(child) { this.children.push(child); return child; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  dispatchEvent(evName) {
+    const ev = { stopPropagation() {}, preventDefault() {} };
+    (this.listeners[evName] || []).forEach((fn) => fn(ev));
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const wantTag = sel.toUpperCase();
+    const walk = (node) => {
+      for (const ch of node.children || []) {
+        if (ch.tagName === wantTag) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+const elements = {};
+for (const id of [
+  'popover-mem-ram-val', 'popover-mem-ram-badge',
+  'popover-mem-vram-val', 'popover-mem-vram-badge',
+  'popover-mem-engines-val', 'popover-mem-apps-wrap',
+  'popover-mem-apps-list', 'popover-mem-advisory'
+]) {
+  elements[id] = new FakeElement('div', id);
+}
+
+const fetchCalls = [];
+let fetchMock = async () => ({ ok: true, status: 200, data: { success: true } });
+const toasts = [];
+const drawerOpens = [];
+let menuClosedCount = 0;
+let pollingTriggered = 0;
+let fitCacheRefreshed = 0;
+
+const sandbox = {
+  console,
+  setTimeout,
+  clearTimeout,
+  Promise,
+  API_BASE: 'http://127.0.0.1:8765',
+  activeModel: 'qwen2.5-coder-14b-q4_k_m.gguf',
+  _pendingPreloadModel: null,
+  _latestMemoryStatus: null,
+  _latestFitMatrixList: [],
+  _activeHwProfile: 'auto_balanced',
+  document: {
+    getElementById: (id) => elements[id] || null,
+    createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
+    body: { contains: () => true },
+  },
+  _formatMemGb: (mb, d = 1) => (Number(mb || 0) / 1024).toFixed(d),
+  renderResidentModelsList: () => {},
+  syncHardwareProfileSelects: () => {},
+  updateModelTriggerStatusBadge: () => {},
+  triggerActiveMemoryPolling: () => { pollingTriggered += 1; },
+  refreshHardwareFitCache: () => { fitCacheRefreshed += 1; },
+  refreshMemoryOptimizerPill: async () => {},
+  closeCustomModelMenu: () => { menuClosedCount += 1; },
+  openModelLoadSettingsDrawer: (m) => { drawerOpens.push(m); },
+  showToast: (msg, type, title) => { toasts.push({ msg, type, title }); },
+  fetchBridgeJson: async (path, opts) => {
+    fetchCalls.push({ path, opts });
+    return await fetchMock(path, opts);
+  },
+  __elements: elements,
+  __fetchCalls: fetchCalls,
+  __toasts: toasts,
+  __drawerOpens: drawerOpens,
+  __getCounters: () => ({ menuClosedCount, pollingTriggered, fitCacheRefreshed }),
+  __setFetchMock: (fn) => { fetchMock = fn; },
+};
+
+vm.createContext(sandbox);
+vm.runInContext(
+"""
+            + json.dumps(helper_block + "\n" + render_block)
+            + """
+, sandbox);
+
+(async () => {
+  const result = await vm.runInContext(`(async () => {
+"""
+            + scenario_js
+            + """
+  })()`, sandbox);
+  process.stdout.write(JSON.stringify(result));
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack ? err.stack : err));
+  process.exit(1);
+});
+"""
+        )
+
+        proc = subprocess.run(
+            [self.node_bin, "-e", runner],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node VM scenario failed:\nSTDERR:\n{proc.stderr}\nSTDOUT:\n{proc.stdout}",
+        )
+        return json.loads(proc.stdout)
+
+    def test_oom_renders_recovery_buttons_merges_saved_overrides_and_opens_drawer(
+        self,
+    ) -> None:
+        out = self._run_memory_pane_scenario(
+            """
+            const oomPayload = {
+              avail_ram_mb: 14500,
+              total_ram_mb: 32768,
+              vram_total_mb: 8192,
+              vram_used_mb: 7000,
+              vram_free_mb: 1192,
+              active_engines: [],
+              preload_error: {
+                model: "qwen2.5-coder-14b-q4_k_m.gguf",
+                runtime: "llama.cpp",
+                error_code: "oom",
+                message: "Not enough GPU VRAM or system RAM to load this model. <img src=x onerror=alert(1)>",
+                recovery_actions: [
+                  { id: "lower_context", label: "Retry with Lower Context (4096)", overrides: { ctx_size: 4096 } },
+                  { id: "reduce_gpu_offload", label: "Offload Fewer Layers (16)", overrides: { n_gpu_layers: 16 } },
+                  { id: "open_load_settings", label: "Open Load Settings" },
+                  { id: "malicious_action", label: "Ignore Me", overrides: { ctx_size: 1 } }
+                ],
+                timestamp: 1700000001.5,
+              },
+            };
+            _latestMemoryStatus = oomPayload;
+            renderUnifiedMemoryPane(oomPayload);
+
+            const adv = __elements["popover-mem-advisory"];
+            const buttons = adv.querySelectorAll("button");
+            const btnSummary = buttons.map((b) => ({
+              id: b.id,
+              text: b.textContent,
+              action: b.getAttribute("data-recovery-action"),
+              classes: b.className,
+              innerHtmlUsed: b._innerHtmlUsed,
+            }));
+            const advClasses = adv.className;
+
+            // Click Open Load Settings -> closes popover and opens drawer
+            const openBtn = buttons.find((b) => b.getAttribute("data-recovery-action") === "open_load_settings");
+            openBtn.dispatchEvent("click");
+
+            // Click Lower Context -> fetches existing saved overrides, preserves kv_cache_k/flash_attention/idle_ttl_minutes, posts load_now: true
+            __setFetchMock(async (path, opts) => {
+              if (!opts || !opts.method || opts.method === "GET") {
+                return {
+                  ok: true,
+                  status: 200,
+                  data: {
+                    success: true,
+                    saved_override: {
+                      ctx_size: 8192,
+                      kv_cache_k: "q4_0",
+                      flash_attention: true,
+                      idle_ttl_minutes: 15,
+                    },
+                  },
+                };
+              }
+              return { ok: true, status: 200, data: { success: true, reloading: true } };
+            });
+
+            const lowerBtn = buttons.find((b) => b.getAttribute("data-recovery-action") === "lower_context");
+            lowerBtn.dispatchEvent("click");
+            await new Promise((r) => setTimeout(r, 25));
+
+            return {
+              advClasses,
+              advInnerHtmlUsed: adv._innerHtmlUsed,
+              btnSummary,
+              drawerOpens: __drawerOpens,
+              counters: __getCounters(),
+              fetchCalls: __fetchCalls,
+              toasts: __toasts,
+            };
+            """
+        )
+
+        self.assertIn("has-recovery-actions", out["advClasses"])
+        self.assertFalse(out["advInnerHtmlUsed"])
+        self.assertEqual(
+            [b["text"] for b in out["btnSummary"]],
+            [
+                "Retry with Lower Context (4096)",
+                "Offload Fewer Layers (16)",
+                "Open Load Settings",
+                "Retry Load",
+            ],
+        )
+        # Negative control: unknown action ID was filtered out and innerHTML was never used
+        self.assertTrue(all(not b["innerHtmlUsed"] for b in out["btnSummary"]))
+        self.assertEqual(out["drawerOpens"], ["qwen2.5-coder-14b-q4_k_m.gguf"])
+        self.assertEqual(out["counters"]["menuClosedCount"], 1)
+        self.assertEqual(out["counters"]["pollingTriggered"], 1)
+
+        # Verify GET + merged POST /api/models/load_config
+        self.assertEqual(len(out["fetchCalls"]), 2)
+        self.assertIn("/api/models/load_config?model=", out["fetchCalls"][0]["path"])
+        post_call = out["fetchCalls"][1]
+        self.assertEqual(post_call["path"], "/api/models/load_config")
+        post_body = json.loads(post_call["opts"]["body"])
+        self.assertTrue(post_body["load_now"])
+        self.assertEqual(post_body["model"], "qwen2.5-coder-14b-q4_k_m.gguf")
+        self.assertEqual(post_body["config"]["ctx_size"], 4096)
+        self.assertEqual(post_body["config"]["kv_cache_k"], "q4_0")
+        self.assertTrue(post_body["config"]["flash_attention"])
+        self.assertEqual(post_body["config"]["idle_ttl_minutes"], 15)
+
+    def test_non_oom_preload_error_falls_back_to_single_retry_button(self) -> None:
+        out = self._run_memory_pane_scenario(
+            """
+            const nonOomPayload = {
+              avail_ram_mb: 14500,
+              total_ram_mb: 32768,
+              vram_total_mb: 8192,
+              vram_used_mb: 1024,
+              vram_free_mb: 7168,
+              active_engines: [],
+              preload_error: {
+                model: "qwen2.5:latest",
+                runtime: "ollama",
+                error_code: "runtime_unreachable",
+                message: "Ollama runtime unreachable on localhost.",
+                recovery_actions: [],
+                timestamp: 1700000002.0,
+              },
+            };
+            renderUnifiedMemoryPane(nonOomPayload);
+            const adv = __elements["popover-mem-advisory"];
+            const buttons = adv.querySelectorAll("button");
+            return {
+              advClasses: adv.className,
+              buttons: buttons.map((b) => ({ id: b.id, text: b.textContent })),
+            };
+            """
+        )
+        self.assertNotIn("has-recovery-actions", out["advClasses"])
+        self.assertEqual(
+            out["buttons"],
+            [{"id": "btn-popover-retry-load", "text": "Retry Load"}],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

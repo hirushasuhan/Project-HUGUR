@@ -428,31 +428,26 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
     ) -> None:
         page = self._open_page(1440, 900, theme="dark")
         try:
-            in_popover = page.evaluate(
-                """() => {
-                    const popover = document.getElementById('chat-options-popover');
-                    const btn = document.getElementById('btn-toggle-temp-chat');
-                    return Boolean(popover && btn && popover.contains(btn));
-                }"""
+            has_dup_btn = page.evaluate(
+                """() => Boolean(document.getElementById('btn-toggle-temp-chat'))"""
             )
-            self.assertTrue(
-                in_popover,
-                "#btn-toggle-temp-chat must reside inside #chat-options-popover",
+            self.assertFalse(
+                has_dup_btn,
+                "Duplicate #btn-toggle-temp-chat should be removed from #chat-options-popover",
             )
 
-            # Toggle via Chat Options popover
-            page.click("#btn-chat-options")
-            page.click("#btn-toggle-temp-chat")
+            # Toggle via sidebar Temp Chat button
+            page.click("#btn-new-temp-chat")
             page.wait_for_timeout(120)
 
             enabled_state = page.evaluate(
                 """() => {
-                    const btn = document.getElementById('btn-toggle-temp-chat');
+                    const btn = document.getElementById('btn-new-temp-chat');
                     const chip = document.querySelector('#chat-active-mode-chips [data-mode-id="btn-toggle-temp-chat"]');
                     const badge = document.getElementById('chat-options-badge');
                     const banner = document.getElementById('temporary-chat-banner');
                     return {
-                        pressed: btn.getAttribute('aria-pressed'),
+                        sidebarActive: Boolean(btn && btn.classList.contains('is-active')),
                         hasChip: Boolean(chip),
                         chipText: chip ? chip.textContent : '',
                         badgeText: badge ? badge.textContent : '',
@@ -461,26 +456,25 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
                     };
                 }"""
             )
-            self.assertEqual(enabled_state["pressed"], "true", enabled_state)
+            self.assertTrue(enabled_state["sidebarActive"], enabled_state)
             self.assertTrue(enabled_state["hasChip"], enabled_state)
             self.assertIn("Temp Chat", enabled_state["chipText"])
             self.assertEqual(enabled_state["badgeText"], "1")
             self.assertFalse(enabled_state["badgeHidden"])
             self.assertTrue(enabled_state["bannerVisible"])
 
-            # Close popover and disable via chip remove button
-            page.keyboard.press("Escape")
+            # Disable via chip remove button
             page.click(
                 '#chat-active-mode-chips [data-mode-id="btn-toggle-temp-chat"] .chat-mode-chip-remove'
             )
             page.wait_for_timeout(120)
             disabled_state = page.evaluate(
                 """() => ({
-                    pressed: document.getElementById('btn-toggle-temp-chat').getAttribute('aria-pressed'),
+                    sidebarActive: Boolean(document.getElementById('btn-new-temp-chat')?.classList.contains('is-active')),
                     hasChip: Boolean(document.querySelector('#chat-active-mode-chips [data-mode-id="btn-toggle-temp-chat"]')),
                 })"""
             )
-            self.assertEqual(disabled_state["pressed"], "false")
+            self.assertFalse(disabled_state["sidebarActive"])
             self.assertFalse(disabled_state["hasChip"])
 
             # Re-enable via Ctrl+Shift+' keyboard shortcut
@@ -488,11 +482,11 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
             page.wait_for_timeout(120)
             shortcut_state = page.evaluate(
                 """() => ({
-                    pressed: document.getElementById('btn-toggle-temp-chat').getAttribute('aria-pressed'),
+                    sidebarActive: Boolean(document.getElementById('btn-new-temp-chat')?.classList.contains('is-active')),
                     hasChip: Boolean(document.querySelector('#chat-active-mode-chips [data-mode-id="btn-toggle-temp-chat"]')),
                 })"""
             )
-            self.assertEqual(shortcut_state["pressed"], "true")
+            self.assertTrue(shortcut_state["sidebarActive"])
             self.assertTrue(shortcut_state["hasChip"])
         finally:
             page.close()

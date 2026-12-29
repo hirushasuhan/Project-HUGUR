@@ -109,13 +109,11 @@ class TestDesktopLabelInNameStatic(unittest.TestCase):
         self,
     ) -> None:
         html = INDEX_HTML.read_text(encoding="utf-8")
-        toggle_match = re.search(
-            r'<button\b[^>]*\bid="btn-toggle-temp-chat"[^>]*>', html
+        self.assertNotIn(
+            'id="btn-toggle-temp-chat"',
+            html,
+            "Duplicate #btn-toggle-temp-chat should be removed from #chat-options-popover",
         )
-        self.assertIsNotNone(toggle_match, "Missing #btn-toggle-temp-chat button")
-        assert toggle_match is not None
-        self.assertNotIn("aria-label=", toggle_match.group(0))
-        self.assertIn('aria-pressed="false"', toggle_match.group(0))
 
         save_match = re.search(r'<button\b[^>]*\bid="btn-save-temp-chat"[^>]*>', html)
         self.assertIsNotNone(save_match, "Missing #btn-save-temp-chat button")
@@ -265,9 +263,10 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
                     docsDrawer.setAttribute('aria-hidden', 'true');
                     docsDrawer.setAttribute('inert', '');
                 }
-                const toggleBtn = document.getElementById('btn-toggle-temp-chat');
-                if (toggleBtn && toggleBtn.getAttribute('aria-pressed') === 'true') {
-                    toggleBtn.click();
+                const tempBanner = document.getElementById('temporary-chat-banner');
+                const newTempBtn = document.getElementById('btn-new-temp-chat');
+                if (tempBanner && !tempBanner.classList.contains('hidden') && newTempBtn) {
+                    newTempBtn.click();
                 }
                 const optsPopover = document.getElementById('chat-options-popover');
                 const optsBtn = document.getElementById('btn-chat-options');
@@ -343,19 +342,20 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
                     "#chat-options-popover:not(.hidden)", timeout=3000
                 )
                 self.assertEqual(
-                    self._accessible_name("#btn-toggle-temp-chat"),
-                    "Temp Chat",
+                    self._accessible_name("#btn-distill-chat-session"),
+                    "Distill Skill",
                 )
+                self.assertEqual(
+                    self._accessible_name("#btn-chat-options-more-settings"),
+                    "More in Settings...",
+                )
+                self.page.click("#btn-chat-options")
 
-                # Enter Temporary Chat mode
-                self.page.click("#btn-toggle-temp-chat")
+                # Enter Temporary Chat mode via sidebar button
+                self.page.click("#btn-new-temp-chat")
                 self.page.wait_for_function(
                     "() => !document.getElementById('temporary-chat-banner').classList.contains('hidden')",
                     timeout=5000,
-                )
-                self.assertEqual(
-                    self.page.get_attribute("#btn-toggle-temp-chat", "aria-pressed"),
-                    "true",
                 )
                 self.assertEqual(
                     self._accessible_name("#btn-save-temp-chat"),
