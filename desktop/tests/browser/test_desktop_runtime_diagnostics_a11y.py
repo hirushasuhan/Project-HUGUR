@@ -400,6 +400,9 @@ class TestRuntimeDiagnosticsAccessibilityBrowser(unittest.TestCase):
                 }
                 document.querySelectorAll('[inert]').forEach((el) => el.removeAttribute('inert'));
                 switchTab('settings');
+                if (typeof switchSettingsCategoryTab === 'function') {
+                    switchSettingsCategoryTab('updates');
+                }
             }"""
         )
         cls.page.wait_for_function(

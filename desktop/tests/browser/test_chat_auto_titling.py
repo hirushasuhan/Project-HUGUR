@@ -539,7 +539,7 @@ class TestChatAutoTitlingBrowser(unittest.TestCase):
                     }"""
                 )
 
-                # 1. Populate model selectors and verify Chat Options <-> Settings sync
+                # 1. Populate model selectors and verify Settings title controls (duplicates removed from Chat Options)
                 page.evaluate(
                     """() => {
                       populateTitleGenerationModelSelectors([
@@ -550,14 +550,17 @@ class TestChatAutoTitlingBrowser(unittest.TestCase):
                     }"""
                 )
                 self.assertEqual(
-                    page.locator("#select-chat-title-model").input_value(),
-                    "qwen2.5:1.5b",
+                    page.locator("#select-chat-title-model").count(),
+                    0,
+                )
+                self.assertEqual(
+                    page.locator("#chk-auto-generate-titles").count(),
+                    0,
                 )
                 self.assertEqual(
                     page.locator("#setting-title-generation-model").input_value(),
                     "qwen2.5:1.5b",
                 )
-                self.assertTrue(page.locator("#chk-auto-generate-titles").is_checked())
                 self.assertTrue(
                     page.locator("#setting-auto-generate-titles").is_checked()
                 )
@@ -671,7 +674,6 @@ class TestChatAutoTitlingBrowser(unittest.TestCase):
 
                 # 6. Disabling Auto-Generate Titles stops automatic calls while keeping manual Regenerate Title working
                 page.evaluate("() => setAutoTitleEnabled(false)")
-                self.assertFalse(page.locator("#chk-auto-generate-titles").is_checked())
                 self.assertFalse(
                     page.locator("#setting-auto-generate-titles").is_checked()
                 )
