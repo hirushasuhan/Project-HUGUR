@@ -8833,7 +8833,10 @@ async function openPresetEditorDrawer(preset = null, options = {}) {
   if (topPInput) topPInput.value = data.top_p !== undefined && data.top_p !== null ? String(data.top_p) : "0.9";
   if (maxTokInput) maxTokInput.value = data.max_tokens !== undefined && data.max_tokens !== null ? String(data.max_tokens) : "";
   if (reasoningSelect) reasoningSelect.value = normalizeReasoningEffort(data.reasoning_effort);
-  closePresetImportPreview();
+  if (delBtn) delBtn.classList.toggle("hidden", !isEdit);
+  if (dupBtn) dupBtn.classList.toggle("hidden", !isEdit);
+  if (expSingleBtn) expSingleBtn.classList.toggle("hidden", !isEdit);
+  closePresetImportPreview({ restoreFocus: false });
 
   _presetChecklistBaseline = {
     collections: Array.isArray(data.collection_ids) ? [...data.collection_ids] : [],
@@ -8891,7 +8894,7 @@ function closePresetEditorDrawer(options = {}) {
   const cloneBtn = document.getElementById("btn-preset-clone-agency");
   if (picker) picker.classList.add("hidden");
   if (cloneBtn) cloneBtn.setAttribute("aria-expanded", "false");
-  closePresetImportPreview();
+  closePresetImportPreview({ restoreFocus: false });
   const headerNewBtn = document.getElementById("btn-new-preset-header");
   if (headerNewBtn) headerNewBtn.setAttribute("aria-expanded", "false");
   if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside)) {
@@ -9204,6 +9207,7 @@ const _presetImportState = {
   items: [],
   conflictMode: "skip",
   maxItems: 100,
+  returnFocusEl: null,
 };
 
 function _slugifyPresetFilename(name) {
@@ -9480,16 +9484,45 @@ function _createWarningTriangleIcon() {
   return svg;
 }
 
-function closePresetImportPreview() {
+function closePresetImportPreview(options = {}) {
   _presetImportState.items = [];
   const panel = document.getElementById("preset-import-preview-panel");
   const form = document.getElementById("preset-editor-form");
   const errEl = document.getElementById("preset-import-error");
+  const drawer = document.getElementById("preset-editor-drawer");
+  const wasOpen = Boolean(panel && !panel.classList.contains("hidden"));
+  const hadFocusInside = Boolean(panel && panel.contains(document.activeElement));
   if (panel) panel.classList.add("hidden");
-  if (form) form.classList.remove("is-import-preview-open");
+  if (form) {
+    form.classList.remove("is-import-preview-open");
+    form.removeAttribute("inert");
+    form.removeAttribute("aria-hidden");
+  }
   if (errEl) {
     errEl.textContent = "";
     errEl.classList.add("hidden");
+  }
+  const returnFocusEl = _presetImportState.returnFocusEl;
+  _presetImportState.returnFocusEl = null;
+  const shouldRestore =
+    options.restoreFocus !== false &&
+    (options.restoreFocus === true || wasOpen || hadFocusInside);
+  if (shouldRestore && drawer && !drawer.classList.contains("collapsed")) {
+    const btnImportJson = document.getElementById("btn-preset-import-json");
+    const closeDrawerBtn = document.getElementById("btn-close-preset-drawer");
+    const candidates = [returnFocusEl, btnImportJson, closeDrawerBtn];
+    const target = candidates.find(
+      (el) =>
+        el &&
+        document.contains(el) &&
+        typeof el.focus === "function" &&
+        !el.disabled &&
+        !el.closest(".hidden") &&
+        !el.closest("[inert]")
+    );
+    if (target) {
+      target.focus();
+    }
   }
 }
 
@@ -9503,7 +9536,7 @@ function renderPresetImportPreview() {
 
   const items = _presetImportState.items || [];
   if (items.length === 0) {
-    closePresetImportPreview();
+    closePresetImportPreview({ restoreFocus: false });
     return;
   }
 
@@ -9581,14 +9614,18 @@ function renderPresetImportPreview() {
   });
 
   if (summaryEl) {
+    window.HugurA11y?.setStatusBanner?.(summaryEl, { isError: false });
     summaryEl.textContent = `${newCount} new · ${existingCount} existing`;
   }
 
+  const conflictGroup = document.getElementById("preset-conflict-mode-group");
   document.querySelectorAll("#preset-conflict-mode-group .preset-conflict-option").forEach((btn) => {
     const isActive = btn.getAttribute("data-conflict-mode") === mode;
     btn.classList.toggle("active", isActive);
     btn.setAttribute("aria-checked", isActive ? "true" : "false");
+    btn.setAttribute("tabindex", isActive ? "0" : "-1");
   });
+  conflictGroup?._rovingRadioController?.sync();
 
   const actionableCount = mode === "skip" ? newCount : items.length;
   if (confirmBtn) {
@@ -9600,10 +9637,29 @@ function renderPresetImportPreview() {
   }
 
   panel.classList.remove("hidden");
-  if (form) form.classList.add("is-import-preview-open");
+  if (form) {
+    form.classList.add("is-import-preview-open");
+    form.setAttribute("inert", "");
+    form.setAttribute("aria-hidden", "true");
+  }
 }
 
-function openPresetImportPreview(items) {
+function openPresetImportPreview(items, options = {}) {
+  const drawer = document.getElementById("preset-editor-drawer");
+  const activeEl = document.activeElement;
+  const btnImportJson = document.getElementById("btn-preset-import-json");
+  const candidateActive =
+    activeEl &&
+    drawer &&
+    drawer.contains(activeEl) &&
+    activeEl !== document.body &&
+    !activeEl.closest("#preset-import-preview-panel") &&
+    !activeEl.closest(".hidden") &&
+    !activeEl.closest("[inert]")
+      ? activeEl
+      : null;
+  _presetImportState.returnFocusEl =
+    options.returnFocusEl || candidateActive || btnImportJson || null;
   _presetImportState.items = Array.isArray(items) ? items : [];
   _presetImportState.conflictMode = "skip";
   const errEl = document.getElementById("preset-import-error");
@@ -9614,6 +9670,21 @@ function openPresetImportPreview(items) {
   renderPresetImportPreview();
   const scrollWrap = document.querySelector("#preset-editor-drawer .preset-drawer-scroll");
   if (scrollWrap) scrollWrap.scrollTop = 0;
+  const panel = document.getElementById("preset-import-preview-panel");
+  if (panel && !panel.classList.contains("hidden")) {
+    const confirmBtn = document.getElementById("btn-preset-import-confirm");
+    const activeRadio = document.querySelector(
+      '#preset-conflict-mode-group .preset-conflict-option[aria-checked="true"]'
+    );
+    const cancelBtn = document.getElementById("btn-preset-import-cancel");
+    const focusTarget =
+      (confirmBtn && !confirmBtn.disabled ? confirmBtn : null) ||
+      activeRadio ||
+      cancelBtn;
+    if (focusTarget && typeof focusTarget.focus === "function") {
+      focusTarget.focus();
+    }
+  }
 }
 
 async function confirmPresetImport() {
@@ -9642,7 +9713,7 @@ async function confirmPresetImport() {
     if (!res.ok || !data.success) {
       throw new Error(data.error || `Import failed (HTTP ${res.status}).`);
     }
-    closePresetImportPreview();
+    closePresetImportPreview({ restoreFocus: true });
     await fetchAssistantPresets();
     const parts = [];
     if (data.created) parts.push(`${data.created} created`);
@@ -9747,7 +9818,7 @@ function initAssistantPresets() {
           fetchRagCollections().catch(() => {}),
           fetchPresetMcpServers().catch(() => {}),
         ]);
-        openPresetImportPreview(result.items);
+        openPresetImportPreview(result.items, { returnFocusEl: btnImportJson });
       } catch (_) {
         if (typeof showToast === "function") {
           showToast("Invalid JSON file. Please select a valid preset JSON export.", "error", "Import Presets");
@@ -9756,18 +9827,36 @@ function initAssistantPresets() {
     });
   }
 
-  document.querySelectorAll("#preset-conflict-mode-group .preset-conflict-option").forEach((btn) => {
-    btn.addEventListener("click", () => {
+  const conflictGroup = document.getElementById("preset-conflict-mode-group");
+  if (conflictGroup) {
+    const selectPresetConflictMode = (btn) => {
+      if (!btn) return;
       const nextMode = btn.getAttribute("data-conflict-mode") || "skip";
       if (["skip", "overwrite", "rename"].includes(nextMode)) {
         _presetImportState.conflictMode = nextMode;
         renderPresetImportPreview();
       }
+    };
+    conflictGroup.querySelectorAll(".preset-conflict-option").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectPresetConflictMode(btn);
+      });
     });
-  });
+    if (
+      window.HugurKeyboardMenu &&
+      typeof window.HugurKeyboardMenu.createRovingRadiogroupController === "function"
+    ) {
+      conflictGroup._rovingRadioController =
+        window.HugurKeyboardMenu.createRovingRadiogroupController({
+          group: conflictGroup,
+          radioSelector: ".preset-conflict-option",
+          onSelect: (btn) => selectPresetConflictMode(btn),
+        });
+    }
+  }
 
   document.getElementById("btn-preset-import-cancel")?.addEventListener("click", () => {
-    closePresetImportPreview();
+    closePresetImportPreview({ restoreFocus: true });
   });
   document.getElementById("btn-preset-import-confirm")?.addEventListener("click", () => {
     confirmPresetImport();
@@ -9800,7 +9889,7 @@ function initAssistantPresets() {
       e.stopPropagation();
       const previewPanel = document.getElementById("preset-import-preview-panel");
       if (previewPanel && !previewPanel.classList.contains("hidden")) {
-        closePresetImportPreview();
+        closePresetImportPreview({ restoreFocus: true });
         return;
       }
       closePresetEditorDrawer({ restoreFocus: true });
