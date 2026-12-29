@@ -173,6 +173,7 @@
     function handleTriggerKeydown(e) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
+        e.stopPropagation();
         if (!isMenuOpen()) {
           if (typeof onOpenMenu === "function") {
             onOpenMenu({ focusMode: e.key === "ArrowUp" ? "last" : "first" });
@@ -184,6 +185,7 @@
         }
       } else if (e.key === "Escape" && isMenuOpen()) {
         e.preventDefault();
+        e.stopPropagation();
         if (typeof onCloseMenu === "function") {
           onCloseMenu({ restoreFocus: true });
         }
@@ -227,6 +229,7 @@
       switch (e.key) {
         case "ArrowDown": {
           e.preventDefault();
+          e.stopPropagation();
           const nextIdx = currentIdx < 0 ? 0 : (currentIdx + 1) % items.length;
           if (!isInSubmenu) closeAllSubmenus();
           setRovingFocus(items, items[nextIdx], true);
@@ -234,6 +237,7 @@
         }
         case "ArrowUp": {
           e.preventDefault();
+          e.stopPropagation();
           const prevIdx =
             currentIdx < 0
               ? items.length - 1
@@ -244,12 +248,14 @@
         }
         case "Home": {
           e.preventDefault();
+          e.stopPropagation();
           if (!isInSubmenu) closeAllSubmenus();
           setRovingFocus(items, items[0], true);
           break;
         }
         case "End": {
           e.preventDefault();
+          e.stopPropagation();
           if (!isInSubmenu) closeAllSubmenus();
           setRovingFocus(items, items[items.length - 1], true);
           break;
@@ -257,6 +263,7 @@
         case "ArrowRight": {
           if (!isInSubmenu && activeEl && activeEl.matches(submenuTriggerSelector)) {
             e.preventDefault();
+            e.stopPropagation();
             openSubmenuAndFocus(activeEl);
           }
           break;
@@ -264,6 +271,7 @@
         case "ArrowLeft": {
           if (isInSubmenu) {
             e.preventDefault();
+            e.stopPropagation();
             const parentTrigger = getParentTriggerForSubmenu(currentMenu);
             if (parentTrigger) {
               if (typeof onCloseSubmenu === "function") {
@@ -281,6 +289,7 @@
         case " ": {
           if (!activeEl || !items.includes(activeEl)) return;
           e.preventDefault();
+          e.stopPropagation();
           if (activeEl.matches(submenuTriggerSelector)) {
             openSubmenuAndFocus(activeEl);
           } else if (typeof onActivateItem === "function") {

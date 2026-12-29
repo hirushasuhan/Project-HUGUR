@@ -61,12 +61,12 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 90,
     },
     "browser-suite": {
-        "win32": 270,
-        "linux": 270,
+        "win32": 330,
+        "linux": 330,
     },
     "root-unit-suite": {
-        "win32": 120,
-        "linux": 120,
+        "win32": 150,
+        "linux": 150,
     },
 }
 
