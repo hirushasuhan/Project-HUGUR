@@ -1641,6 +1641,278 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertFalse(gb.has_any_symbol(["directmutatedsymbol"]))
             self.assertEqual(len(gb._node_search_meta), len(gb.nodes))
 
+    def test_ngram_indexes_built_lazily_on_first_unseeded_query(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "alpha.py").write_text(
+                "def compute_alpha(x):\n    return x + 1\n", encoding="utf-8"
+            )
+            (ws / "beta.py").write_text(
+                "from alpha import compute_alpha\n\n"
+                "def run_beta():\n    return compute_alpha(2)\n",
+                encoding="utf-8",
+            )
+
+            def _assert_ngrams_empty(bridge: graph_bridge.WorkspaceGraphBridge) -> None:
+                self.assertFalse(bridge._ngram_indexes_built)
+                self.assertEqual(bridge._label_bigrams, {})
+                self.assertEqual(bridge._label_trigrams, {})
+                self.assertEqual(bridge._path_bigrams, {})
+                self.assertEqual(bridge._path_trigrams, {})
+
+            # 1. Full build leaves n-gram dictionaries empty
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            _assert_ngrams_empty(gb)
+            self.assertTrue(gb._symbol_index)
+            self.assertTrue(gb._exact_label)
+            self.assertTrue(gb._nodes_by_source_file)
+
+            # Non-query endpoints and seeded query_context do not build n-grams
+            self.assertTrue(gb.has_any_symbol(["compute_alpha"]))
+            _ = gb.god_nodes()
+            _ = gb.affected(["alpha.py"])
+            _ = gb.query_context("compute_alpha", seeds=["alpha.py::compute_alpha"])
+            _assert_ngrams_empty(gb)
+
+            # 2. Cold _load_existing() leaves n-gram dictionaries empty
+            gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
+            self.assertTrue(gb_cold.nodes)
+            _assert_ngrams_empty(gb_cold)
+
+            # 3. has_any_symbol() after direct self.nodes mutation rebuilds only
+            # lightweight metadata and keeps n-grams empty
+            gb_cold.nodes["direct::lazy_check"] = {
+                "id": "direct::lazy_check",
+                "label": "DirectLazySymbol",
+                "kind": "function",
+                "source_file": "alpha.py",
+            }
+            self.assertTrue(gb_cold.has_any_symbol(["directlazysymbol"]))
+            self.assertEqual(len(gb_cold._node_search_meta), len(gb_cold.nodes))
+            _assert_ngrams_empty(gb_cold)
+
+            # 4. First unseeded query_context() populates all four n-gram dicts
+            pack = gb_cold.query_context("compute_alpha beta")
+            self.assertTrue(gb_cold._ngram_indexes_built)
+            self.assertTrue(gb_cold._label_bigrams)
+            self.assertTrue(gb_cold._label_trigrams)
+            self.assertTrue(gb_cold._path_bigrams)
+            self.assertTrue(gb_cold._path_trigrams)
+            self.assertIn("alpha.py::compute_alpha", pack.seed_node_ids)
+
+    def test_path_ngram_indexes_store_file_paths_and_scale_with_unique_files(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            pkg = ws / "pkg"
+            pkg.mkdir()
+            # Two files with 30 functions each (>60 nodes total)
+            (pkg / "alpha_module.py").write_text(
+                "\n".join(
+                    f"def alpha_fn_{i}(x):\n    return x + {i}\n" for i in range(30)
+                ),
+                encoding="utf-8",
+            )
+            (pkg / "beta_service.py").write_text(
+                "\n".join(
+                    f"def beta_fn_{i}(y):\n    return y * {i}\n" for i in range(30)
+                ),
+                encoding="utf-8",
+            )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            self.assertGreaterEqual(len(gb.nodes), 62)
+
+            # Trigger lazy n-gram build via unseeded query_context
+            pack = gb.query_context("alpha_module beta_fn_1")
+            self.assertTrue(gb._ngram_indexes_built)
+            self.assertTrue(pack.seed_node_ids)
+
+            unique_files = set(gb._nodes_by_source_file.keys())
+            self.assertEqual(
+                unique_files, {"pkg/alpha_module.py", "pkg/beta_service.py"}
+            )
+
+            # Every posting in _path_bigrams and _path_trigrams must be a file path, not a node ID
+            for bucket in gb._path_bigrams.values():
+                for entry in bucket:
+                    self.assertIn(entry, unique_files)
+                    self.assertNotIn("::", entry)
+            for bucket in gb._path_trigrams.values():
+                for entry in bucket:
+                    self.assertIn(entry, unique_files)
+                    self.assertNotIn("::", entry)
+
+            # Total path postings must equal the file-level unique n-gram sum
+            expected_path_bi = sum(
+                len(graph_bridge._unique_ngrams(sf, 2)) for sf in unique_files
+            )
+            expected_path_tri = sum(
+                len(graph_bridge._unique_ngrams(sf, 3)) for sf in unique_files
+            )
+            actual_path_bi = sum(len(v) for v in gb._path_bigrams.values())
+            actual_path_tri = sum(len(v) for v in gb._path_trigrams.values())
+            self.assertEqual(actual_path_bi, expected_path_bi)
+            self.assertEqual(actual_path_tri, expected_path_tri)
+            # Confirm orders-of-magnitude reduction vs per-node path postings
+            self.assertLess(
+                actual_path_bi + actual_path_tri,
+                (expected_path_bi + expected_path_tri) * 2,
+            )
+            self.assertLess(actual_path_tri, len(gb.nodes) * 5)
+
+            # Verify 2-char, 3-char, and 4+-char path and label queries return expected matches
+            for query, expected_file in (
+                ("pk", "pkg/alpha_module.py"),
+                ("pkg", "pkg/alpha_module.py"),
+                ("alpha_module", "pkg/alpha_module.py"),
+                ("beta_service", "pkg/beta_service.py"),
+                ("alpha_fn_15", "pkg/alpha_module.py"),
+            ):
+                res = gb.query_context(query)
+                self.assertIn(expected_file, res.files_touched)
+
+    def test_lazy_and_built_ngram_indexes_stay_consistent_across_mutations(
+        self,
+    ) -> None:
+        import heapq
+        import re
+        from collections import Counter
+
+        def _reference_seed_ids(
+            bridge: graph_bridge.WorkspaceGraphBridge, question: str
+        ) -> list[str]:
+            terms = [
+                t.lower()
+                for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
+                if t.lower() not in graph_bridge._RELATIONAL_INTENT_VERBS
+            ]
+            term_counts = Counter(terms)
+            scores: dict[str, float] = {}
+            for nid, nd in bridge.nodes.items():
+                lbl_low = str(nd.get("label") or "").lower()
+                sf_low = str(nd.get("source_file") or "").lower()
+                sc = 0.0
+                for term, cnt in term_counts.items():
+                    if lbl_low == term:
+                        sc += 5.0 * cnt
+                    elif term in lbl_low:
+                        sc += 2.5 * cnt
+                    if term in sf_low:
+                        sc += 1.5 * cnt
+                if sc > 0.0:
+                    if nd.get("kind") == "doc_section":
+                        sc *= 0.8
+                    scores[nid] = sc
+            top6 = heapq.nsmallest(6, scores.items(), key=lambda kv: (-kv[1], kv[0]))
+            return [nid for nid, _ in top6]
+
+        queries = [
+            "ab",
+            "xyz",
+            "gamma_only",
+            "delta_path",
+            "mod_alpha",
+            "renamed_fn",
+            "direct_sym",
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "mod_alpha.py").write_text(
+                "def ab():\n    return 1\n\ndef alpha_one():\n    return 2\n",
+                encoding="utf-8",
+            )
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            self.assertFalse(gb._ngram_indexes_built)
+
+            # Phase A: Mutations while n-gram indexes are still unbuilt (lazy)
+            (ws / "delta_path.py").write_text(
+                "def xyz():\n    return 3\n\ndef gamma_only():\n    return 4\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True, changed_paths=["delta_path.py"])
+            self.assertFalse(gb._ngram_indexes_built)
+            self.assertEqual(gb._path_trigrams, {})
+
+            # Edit while still unbuilt
+            (ws / "delta_path.py").write_text(
+                "def xyz():\n    return 3\n\ndef renamed_fn():\n    return 5\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True, changed_paths=["delta_path.py"])
+            self.assertFalse(gb._ngram_indexes_built)
+
+            # First unseeded query builds n-grams and must match reference scan
+            for q in queries:
+                self.assertEqual(
+                    gb.query_context(q).seed_node_ids,
+                    _reference_seed_ids(gb, q),
+                    msg=f"Phase A parity mismatch for query={q!r}",
+                )
+            self.assertTrue(gb._ngram_indexes_built)
+
+            # Phase B: Mutations after n-gram indexes are already built
+            # 1. Incremental edit renaming a symbol in-place
+            (ws / "mod_alpha.py").write_text(
+                "def ab():\n    return 1\n\ndef gamma_only():\n    return 6\n",
+                encoding="utf-8",
+            )
+            gb.ensure_index(incremental=True, changed_paths=["mod_alpha.py"])
+            self.assertTrue(gb._ngram_indexes_built)
+            for q in queries:
+                self.assertEqual(
+                    gb.query_context(q).seed_node_ids,
+                    _reference_seed_ids(gb, q),
+                    msg=f"Phase B edit parity mismatch for query={q!r}",
+                )
+
+            # 2. Incremental delete removes file from _nodes_by_source_file and path n-grams
+            (ws / "delta_path.py").unlink()
+            gb.ensure_index(incremental=True, changed_paths=["delta_path.py"])
+            self.assertNotIn("delta_path.py", gb._nodes_by_source_file)
+            for bucket in gb._path_trigrams.values():
+                self.assertNotIn("delta_path.py", bucket)
+            for q in queries:
+                self.assertEqual(
+                    gb.query_context(q).seed_node_ids,
+                    _reference_seed_ids(gb, q),
+                    msg=f"Phase B delete parity mismatch for query={q!r}",
+                )
+
+            # 3. Direct self.nodes mutation: has_any_symbol() invalidates n-grams without rebuilding them,
+            # then unseeded query_context() rebuilds them cleanly
+            gb.nodes["direct::sym"] = {
+                "id": "direct::sym",
+                "label": "direct_sym",
+                "kind": "function",
+                "source_file": "virtual/direct_only.py",
+            }
+            self.assertTrue(gb.has_any_symbol(["direct_sym"]))
+            self.assertFalse(gb._ngram_indexes_built)
+            self.assertEqual(gb._path_trigrams, {})
+            for q in queries + ["direct_only"]:
+                self.assertEqual(
+                    gb.query_context(q).seed_node_ids,
+                    _reference_seed_ids(gb, q),
+                    msg=f"Phase B direct add parity mismatch for query={q!r}",
+                )
+            self.assertTrue(gb._ngram_indexes_built)
+
+            # 4. Direct self.nodes deletion caught directly by query_context()
+            gb.nodes.pop("direct::sym")
+            for q in queries + ["direct_only"]:
+                self.assertEqual(
+                    gb.query_context(q).seed_node_ids,
+                    _reference_seed_ids(gb, q),
+                    msg=f"Phase B direct delete parity mismatch for query={q!r}",
+                )
+            self.assertNotIn("virtual/direct_only.py", gb._nodes_by_source_file)
+
 
 if __name__ == "__main__":
     unittest.main()
