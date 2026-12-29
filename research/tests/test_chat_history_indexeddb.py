@@ -26,11 +26,28 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS_PATH = get_combined_ui_js_path()
 
 
 def _find_node() -> str | None:
@@ -1414,7 +1431,7 @@ class TestChatHistoryIndexedDB(unittest.TestCase):
 
     def test_no_monolithic_localstorage_serialization_regression(self):
         """Regression test: fail if saveChatSessions reverts to full-array localStorage serialization."""
-        app_js = APP_JS_PATH.read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         # Must never write pai_chat_sessions back to localStorage
         self.assertIsNone(
             re.search(r'localStorage\.setItem\(\s*["\']pai_chat_sessions["\']', app_js),

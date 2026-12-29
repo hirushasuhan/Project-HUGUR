@@ -23,6 +23,26 @@ import sys
 import tempfile
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_bridge_py,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_bridge_py,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_bridge_py,
+            read_desktop_ui_js,
+        )
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -308,9 +328,7 @@ class TestAntigravityRunSymbol(unittest.TestCase):
     """Verify FINDING-17 fix in _handle_antigravity_run."""
 
     def test_bridge_does_not_reference_broken_symbol(self):
-        bridge_text = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(
-            encoding="utf-8"
-        )
+        bridge_text = read_desktop_bridge_py()
         self.assertNotIn("run_antigravity_continuous_agent", bridge_text)
         self.assertIn("run_antigravity_continuous_task", bridge_text)
 
@@ -418,7 +436,7 @@ class TestDesktopModelClassifierParity(unittest.TestCase):
     """Verify unified classifyModelTier, getModelCategoryBadge, and classifyModelStrategy in desktop/ui/app.js."""
 
     def test_classifier_uses_single_shared_helper_without_duplicate_heuristics(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn("const MODEL_TIER_KEYWORDS = {", app_js)
         self.assertIn("const MODEL_TIER_BADGES = {", app_js)
         self.assertIn("const MODEL_TIER_STRATEGY = {", app_js)
@@ -436,7 +454,6 @@ class TestDesktopModelClassifierParity(unittest.TestCase):
         node_bin = shutil.which("node")
         if not node_bin:
             return
-        app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
         script = r"""
 const fs = require("fs");
 const vm = require("vm");
@@ -539,7 +556,7 @@ assert.strictEqual(getModelCategoryBadge("o1").label, "Reasoning");
 console.log("OK");
 """
         env = os.environ.copy()
-        env["APP_JS"] = str(app_js_path)
+        env["APP_JS"] = str(get_combined_ui_js_path())
         proc = subprocess.run(
             [node_bin, "-"],
             input=script,
@@ -625,13 +642,9 @@ class TestAssetManifestParity(unittest.TestCase):
     def test_bridge_server_static_ui_routes_covered_by_ui_files(self):
         from desktop.asset_manifest import UI_FILES
 
-        bridge_source = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(
-            encoding="utf-8"
-        )
-        # Extract the static UI asset routing block between "# Static assets" and 'elif path == "/favicon.ico":'
-        start_idx = bridge_source.index("# Static assets")
-        end_idx = bridge_source.index('elif path == "/favicon.ico":', start_idx)
-        static_block = bridge_source[start_idx:end_idx]
+        static_block = (
+            REPO_ROOT / "desktop" / "bridge" / "routes" / "static.py"
+        ).read_text(encoding="utf-8")
 
         # Match quoted static file routes such as "/index.html", "/style.css", "/app.js", "/manifest.json"
         routed_files = set(
@@ -644,7 +657,7 @@ class TestAssetManifestParity(unittest.TestCase):
             self.assertIn(
                 fname,
                 UI_FILES,
-                f"Static UI route /{fname} in desktop/bridge_server.py is missing from UI_FILES",
+                f"Static UI route /{fname} in desktop/bridge/routes/static.py is missing from UI_FILES",
             )
 
     def test_package_release_stages_openui_spec_and_asset_manifest_omits_sandbox_results(
@@ -703,6 +716,11 @@ class TestAssetManifestParity(unittest.TestCase):
 
             # Real canonical UI, desktop backend files, shared artifact manifest, constitution, and research data
             shutil.copytree(REPO_ROOT / "desktop" / "ui", fake_repo / "desktop" / "ui")
+            shutil.copytree(
+                REPO_ROOT / "desktop" / "bridge",
+                fake_repo / "desktop" / "bridge",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+            )
             for fname in DESKTOP_BACKEND_FILES:
                 shutil.copy2(
                     REPO_ROOT / "desktop" / fname, fake_repo / "desktop" / fname

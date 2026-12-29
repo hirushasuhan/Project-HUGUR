@@ -18,11 +18,28 @@ import re
 import shutil
 import subprocess
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS = get_combined_ui_js_path()
 STYLE_CSS = REPO_ROOT / "desktop" / "ui" / "style.css"
 STYLES_DIR = REPO_ROOT / "desktop" / "ui" / "styles"
 
@@ -71,11 +88,11 @@ def _extract_js_function(source: str, func_name: str) -> str:
 class TestChatRecoveryAndVersioning(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app_src = APP_JS.read_text(encoding="utf-8")
+        cls.app_src = read_desktop_ui_js()
         css_parts = [STYLE_CSS.read_text(encoding="utf-8")]
         if STYLES_DIR.is_dir():
             css_parts.extend(
-                p.read_text(encoding="utf-8") for p in sorted(STYLES_DIR.glob("*.css"))
+                p.read_text(encoding="utf-8") for p in sorted(STYLES_DIR.rglob("*.css"))
             )
         cls.css_src = "\n".join(css_parts)
 

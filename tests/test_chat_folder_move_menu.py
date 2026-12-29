@@ -577,6 +577,8 @@ class TestChatFolderMoveMenu(unittest.TestCase):
     def test_move_folder_menu_exclusions_reparenting_escape_focus_and_solo_edge_case(
         self,
     ) -> None:
+        from tests._ui_modules import read_all_ui_modules_source
+
         node = shutil.which("node")
         self.assertIsNotNone(node, "node must be available to run JS harness tests")
         with tempfile.NamedTemporaryFile(
@@ -584,9 +586,14 @@ class TestChatFolderMoveMenu(unittest.TestCase):
         ) as tmp:
             tmp.write(_NODE_MOVE_FOLDER_HARNESS)
             tmp_path = Path(tmp.name)
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".js", encoding="utf-8", delete=False
+        ) as tmp_ui:
+            tmp_ui.write(read_all_ui_modules_source())
+            tmp_ui_path = Path(tmp_ui.name)
         try:
             proc = subprocess.run(
-                [str(node), str(tmp_path), str(APP_JS_PATH)],
+                [str(node), str(tmp_path), str(tmp_ui_path)],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -601,10 +608,13 @@ class TestChatFolderMoveMenu(unittest.TestCase):
             self.assertTrue(json.loads(proc.stdout)["ok"])
         finally:
             tmp_path.unlink(missing_ok=True)
+            tmp_ui_path.unlink(missing_ok=True)
 
     def test_folder_actions_menu_exposes_keyboard_accessible_move_menu(self) -> None:
         """WCAG 2.2 SC 2.1.1 & SC 2.5.7: folder reparenting must have a keyboard/single-pointer menu."""
-        app_js = APP_JS_PATH.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_ui_modules_source
+
+        app_js = read_all_ui_modules_source()
 
         actions_match = re.search(
             r"function openFolderActionsMenu\(folderId, triggerBtn, rowEl\)\s*\{(.*?)\n\}",

@@ -24,6 +24,26 @@ import sys
 import tempfile
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_bridge_py,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_bridge_py,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_bridge_py,
+            read_desktop_ui_js,
+        )
 import urllib.error
 import urllib.request
 import zipfile
@@ -1508,7 +1528,7 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         splash_html = (ui_dir / "splash.html").read_text(encoding="utf-8")
         splash_js_path = ui_dir / "splash.js"
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         self.assertTrue(splash_js_path.is_file(), "desktop/ui/splash.js must exist")
         self.assertIn('<script src="splash.js"></script>', splash_html)
@@ -1546,7 +1566,7 @@ class TestUIAndCSPSecurity(unittest.TestCase):
 
     def test_bridge_token_not_exposed_on_window_global(self):
         ui_dir = REPO_ROOT / "desktop" / "ui"
-        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         mcp_host_js = (ui_dir / "mcp_app_host.js").read_text(encoding="utf-8")
 
         global_token_re = re.compile(
@@ -1564,8 +1584,8 @@ class TestUIAndCSPSecurity(unittest.TestCase):
         import shutil
         import subprocess
 
-        app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
-        app_js = app_js_path.read_text(encoding="utf-8")
+        app_js_path = get_combined_ui_js_path()
+        app_js = read_desktop_ui_js()
         self.assertIn("url = new Request(reqUrl, resource);", app_js)
         self.assertNotIn("resource = new Request(reqUrl, resource);", app_js)
 
@@ -1790,7 +1810,7 @@ function closeServer(server) {
         core_js_path = REPO_ROOT / "desktop" / "ui" / "markdown_core.js"
         self.assertTrue(app_js_path.is_file())
         self.assertTrue(core_js_path.is_file())
-        app_content = app_js_path.read_text(encoding="utf-8")
+        app_content = read_desktop_ui_js()
         core_content = core_js_path.read_text(encoding="utf-8")
         self.assertIn("function sanitizeUrl", app_content)
         self.assertIn("window.HugurMarkdownCore.sanitizeUrl", app_content)
@@ -1803,7 +1823,7 @@ function closeServer(server) {
         import re
 
         ui_dir = REPO_ROOT / "desktop" / "ui"
-        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
         components_css = (ui_dir / "styles" / "components.css").read_text(
             encoding="utf-8"
@@ -1919,8 +1939,8 @@ function closeServer(server) {
         import shutil
         import subprocess
 
-        app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
-        app_js = app_js_path.read_text(encoding="utf-8")
+        app_js_path = get_combined_ui_js_path()
+        app_js = read_desktop_ui_js()
 
         # Static checks (run even if Node is absent)
         self.assertIn("const MAX_VISIBLE_TOASTS = 3;", app_js)
@@ -2155,7 +2175,7 @@ function makeHarness(customToastBlock) {
         import shutil
         import subprocess
 
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         # Static checks (run on every platform even without Node)
         self.assertIn("function sanitizeImageDataUrl", app_js)
@@ -2304,7 +2324,7 @@ assert.ok(!btnPullModel.innerHTML.includes('<span data-model-canary="1">'), "raw
 assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&quot;&gt;&lt;/span&gt;"));
 """
             proc = subprocess.run(
-                [node_bin, "-e", js_test, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+                [node_bin, "-e", js_test, str(get_combined_ui_js_path())],
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -2319,7 +2339,7 @@ assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&qu
         import shutil
         import subprocess
 
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn(
             '<input type="checkbox" class="skill-toggle-input" data-id="${escapeHtml(skill.id)}"',
             app_js,
@@ -2386,7 +2406,7 @@ renderSkillsList([{
 process.stdout.write(cards[0].innerHTML);
 """
         proc = subprocess.run(
-            [node_bin, "-e", js_harness, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            [node_bin, "-e", js_harness, str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             timeout=10,
@@ -2403,7 +2423,7 @@ process.stdout.write(cards[0].innerHTML);
         import shutil
         import subprocess
 
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn("let htmlNotes = escapeHtml(relNotes)", app_js)
         self.assertNotIn("let htmlNotes = relNotes\n", app_js)
 
@@ -2466,7 +2486,7 @@ vm.runInContext(`${escMatch[0]}\n${modalMatch[0]}\nopenSoftwareUpdateModal();`, 
 process.stdout.write(elements['modal-release-notes-content'].innerHTML);
 """
         proc = subprocess.run(
-            [node_bin, "-e", js_harness, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            [node_bin, "-e", js_harness, str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             timeout=10,
@@ -3426,7 +3446,7 @@ class TestWorkspaceGuardsAndSensitiveRoutes(unittest.TestCase):
                 mock_submit.assert_called_once()
 
     def test_app_js_antigravity_prompts_confirm_and_sends_confirm_true(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         m = re.search(
             r"(?:async\s+)?function (?:runContinuousSupervisor|setupAntigravity)\([^)]*\)\s*\{[\s\S]*?\n\}",
             app_js,
@@ -4290,9 +4310,7 @@ class TestBridgeRouteSecurityAudit(unittest.TestCase):
         cls.server.server_close()
 
     def test_all_security_sensitive_routes_are_audited_and_covered_by_tests(self):
-        bridge_src = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(
-            encoding="utf-8"
-        )
+        bridge_src = read_desktop_bridge_py()
         discovered_api_routes = set(
             re.findall(
                 r'path\s*(?:==|in\s*\([^)]*)\s*"(/api/[a-zA-Z0-9_/\-]+)"', bridge_src
@@ -4921,7 +4939,7 @@ class TestConfirmActionHITLHardening(unittest.TestCase):
             self.assertEqual(status_no_confirm, 403)
 
     def test_permission_dock_ui_hides_empty_prefix_and_handles_restaged(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertNotIn("spec.prefix || cmd.split(/\\s+/)[0]", app_js)
         self.assertIn('resp.status === "restaged"', app_js)
         self.assertIn("this.upsertPendingAction(restaged, { autoOpen: true })", app_js)
@@ -5257,7 +5275,7 @@ class TestModelStoragePathHardening(unittest.TestCase):
                     self.assertEqual(st_sym, 403)
 
     def test_ui_model_storage_pickers_send_confirm_true(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertEqual(
             app_js.count("body: JSON.stringify({ path: picked.path, confirm: true })"),
             2,

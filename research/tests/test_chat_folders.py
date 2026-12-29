@@ -23,11 +23,19 @@ import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import get_combined_ui_js_path
+except ImportError:
+    try:
+        from tests._desktop_sources import get_combined_ui_js_path
+    except ImportError:
+        from _desktop_sources import get_combined_ui_js_path
 from pathlib import Path
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS_PATH = get_combined_ui_js_path()
 BRIDGE_SCRIPT = REPO_ROOT / "desktop" / "bridge_server.py"
 PLAYWRIGHT_SKIP_REASON = (
     "Playwright browser tests run in Desktop CI "

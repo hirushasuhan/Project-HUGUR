@@ -14,6 +14,23 @@ import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 from unittest import mock
 
@@ -438,7 +455,7 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
             self.assertFalse(cfg_path.exists())
 
     def test_negative_control_untrusted_tool_schema_markup_escaped_in_inspector(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn('${escapeHtml(t.tool || "")}', app_js)
         self.assertIn(
             '${escapeHtml(t.description || "No description provided by server.")}',
@@ -557,7 +574,7 @@ if (
 console.log("XSS_ESCAPED_OK");
 """
         proc = subprocess.run(
-            [node_bin, "-e", js_harness, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            [node_bin, "-e", js_harness, str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             timeout=15,
@@ -1446,9 +1463,7 @@ class TestMCPStudioBridgeEndpoints(unittest.TestCase):
         if not node_bin:
             self.skipTest("node binary not found")
 
-        app_js = (
-            Path(__file__).resolve().parents[2] / "desktop" / "ui" / "app.js"
-        ).read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         start_idx = app_js.index("function sanitizeMcpVaultRef(")
         end_idx = app_js.index("function closeMcpSecretModal(")
         helper_src = app_js[start_idx:end_idx]
@@ -1538,7 +1553,7 @@ console.log("JSON_INSERT_VM_OK");
     def test_mcp_studio_no_hardcoded_dpapi_or_vault_path_copy(self):
         root = Path(__file__).resolve().parents[2]
         html_text = (root / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
-        js_text = (root / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        js_text = read_desktop_ui_js()
 
         # Extract MCP Studio HTML block + unified secret modal HTML block
         mcp_html_start = html_text.index('id="mcp-studio-split"') - 2000

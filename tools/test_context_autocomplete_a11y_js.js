@@ -34,11 +34,37 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
+const MODULES_DIR = path.join(REPO_ROOT, "desktop", "ui", "modules");
 const MD_CORE_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "markdown_core.js");
 const INDEX_HTML_PATH = path.join(REPO_ROOT, "desktop", "ui", "index.html");
 
-const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8");
+function readAllUiModulesSource() {
+  const files = [];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith(".js")) {
+        const rel = path.relative(MODULES_DIR, full).replace(/\\/g, "/");
+        if (rel !== "main.js" && rel !== "compat/globals.js") {
+          files.push(full);
+        }
+      }
+    }
+  }
+  walk(MODULES_DIR);
+  return files
+    .sort()
+    .map((file) =>
+      fs
+        .readFileSync(file, "utf8")
+        .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, "")
+    )
+    .join("\n");
+}
+
+const APP_JS_SRC = readAllUiModulesSource();
 const MD_CORE_JS_SRC = fs.readFileSync(MD_CORE_JS_PATH, "utf8");
 const INDEX_HTML_SRC = fs.readFileSync(INDEX_HTML_PATH, "utf8");
 

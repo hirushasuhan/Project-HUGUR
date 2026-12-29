@@ -60,8 +60,10 @@ class TestExportSubmenuKeyboardAndLabelA11y(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        from tests._ui_modules import read_all_ui_modules_source
+
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        cls.app_js = read_all_ui_modules_source()
         cls.helper_js = (UI_DIR / "keyboard_menu_helper.js").read_text(encoding="utf-8")
         cls.parsed = _ElementIdParser()
         cls.parsed.feed(cls.index_html)

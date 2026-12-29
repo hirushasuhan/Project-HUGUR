@@ -28,6 +28,14 @@ import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -841,7 +849,7 @@ class TestFrontendChatJobLifecycleJS(unittest.TestCase):
         if not node_bin:
             self.skipTest("node is not installed in this environment")
 
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         start_idx = app_js.index("async function applyChatJobLifecycleEvent(")
         # Extract the balanced function body
         brace_start = app_js.index("{", start_idx)
@@ -970,7 +978,7 @@ class TestStaticLifecycleAndPollingAudit(unittest.TestCase):
     """Static verification of zero raw setInterval pollers in app.js and Tauri lifecycle emitters."""
 
     def test_zero_raw_setinterval_calls_in_app_js(self) -> None:
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         matches = list(re.finditer(r"\bsetInterval\s*\(", app_js))
         self.assertEqual(
             len(matches),
@@ -1206,7 +1214,7 @@ class TestStaticLifecycleAndPollingAudit(unittest.TestCase):
                     bridge_server._TEAM_RUNS.pop(run_id, None)
 
     def test_frontend_app_js_visibility_gating_and_dedup_audit(self) -> None:
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn("function isVirtualOfficeVisible()", app_js)
         self.assertIn("function mergeOfficeDeltaIntoState(delta)", app_js)
         self.assertIn("function triggerOfficeResync(", app_js)

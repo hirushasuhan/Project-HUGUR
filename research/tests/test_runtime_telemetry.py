@@ -10,6 +10,14 @@ import subprocess
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -1345,9 +1353,9 @@ class TestHeaderPopoverAndResidencyUIContract(unittest.TestCase):
         ui_dir = REPO_ROOT / "desktop" / "ui"
         style_css = "\n".join(
             p.read_text(encoding="utf-8")
-            for p in [ui_dir / "style.css", *sorted((ui_dir / "styles").glob("*.css"))]
+            for p in [ui_dir / "style.css", *sorted((ui_dir / "styles").rglob("*.css"))]
         )
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         # Unified header popover coexists with PR #124 residency badge, runtime bar, and VRAM drawer
         self.assertIn('id="custom-model-menu"', index_html)
@@ -1375,7 +1383,7 @@ class TestRuntimeTelemetryVisibilityJS(unittest.TestCase):
         if not node_bin:
             self.skipTest("node is not installed in this environment")
 
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         sse_stream_js = (REPO_ROOT / "desktop" / "ui" / "sse_stream.js").read_text(
             encoding="utf-8"
         )

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import types
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -445,6 +445,40 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(rc, 1)
         mock_arm.assert_called_once_with(30, exit=True)
         mock_cancel.assert_called_once_with()
+
+    def test_execute_and_validate_suite_reports_bridge_drift(self) -> None:
+        fake_res = _make_result(tests_run=5)
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
+            mock.patch.object(
+                ci_gate_runner,
+                "snapshot_bridge_state",
+                side_effect=[
+                    {"env.PAI_USE_RUST_CORE": "1"},
+                    {"env.PAI_USE_RUST_CORE": "0"},
+                ],
+            ),
+            redirect_stdout(stdout_buf),
+            redirect_stderr(stderr_buf),
+        ):
+            rc = ci_gate_runner._execute_and_validate_suite(
+                unittest.TestSuite(),
+                gate_label="Helper drift test",
+                min_tests=5,
+                verbosity=0,
+                timeout_seconds=0,
+                allow_any_skips=False,
+                check_bridge_drift=True,
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertIn("SUCCESS: Helper drift test passed", stdout_buf.getvalue())
+        self.assertIn(
+            "FATAL: Helper drift test detected bridge flag state drift",
+            stderr_buf.getvalue(),
+        )
 
 
 if __name__ == "__main__":

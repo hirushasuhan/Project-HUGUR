@@ -532,7 +532,9 @@ class TestBug8BridgeServerImportConsolidation(unittest.TestCase):
             "Found duplicated top-level try/except research import blocks",
         )
         self.assertEqual(bare_fallback_blocks, 0)
-        self.assertIn("def _import_research_module", src)
+        lazy_path = self.BRIDGE_PATH.parent / "bridge" / "lazy.py"
+        lazy_src = lazy_path.read_text(encoding="utf-8") if lazy_path.is_file() else src
+        self.assertIn("def _import_research_module", lazy_src)
 
     def test_preservation_imports_resolve_in_both_modes(self) -> None:
         expected_attrs = (

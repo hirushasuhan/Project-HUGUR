@@ -19,6 +19,14 @@ from __future__ import annotations
 import io
 import json
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -621,7 +629,7 @@ class TestCloudAIParameterForwarding(unittest.TestCase):
 class TestFrontendInspectorContract(unittest.TestCase):
     def test_index_html_and_app_js_expose_required_inspector_controls(self):
         html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
-        js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        js = read_desktop_ui_js()
 
         for dom_id in (
             'id="btn-toggle-params-inspector"',

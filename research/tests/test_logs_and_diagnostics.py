@@ -11,6 +11,14 @@ import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -554,7 +562,7 @@ class TestLogsAndDiagnosticsBundle(unittest.TestCase):
         self.assertIn("<script>evil()</script>", parsed[0]["message"])
 
         # 3. Verify frontend Developer Log Drawer renders strictly via textContent (zero innerHTML)
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         m_row = re.search(
             r"function _createDevLogRowElement\(.*?\n\}\n", app_js, re.DOTALL
         )

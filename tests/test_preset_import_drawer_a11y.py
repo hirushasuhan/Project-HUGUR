@@ -175,7 +175,9 @@ class TestPresetImportDrawerA11yStatic(unittest.TestCase):
     def test_preview_open_css_avoids_opacity_dimming_and_disables_pointer_events(
         self,
     ) -> None:
-        css = VIEWS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_views_css_source
+
+        css = read_all_views_css_source()
         match = re.search(
             r"\.preset-drawer-body\.is-import-preview-open\s*\{([^}]*)\}",
             css,

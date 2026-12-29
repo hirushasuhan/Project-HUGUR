@@ -21,6 +21,14 @@ import os
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.request
 import zipfile
@@ -470,7 +478,7 @@ class TestStudioUIContractStaticGuards(unittest.TestCase):
     """Static regression checks for desktop/ui/app.js and desktop/ui/index.html trust contracts."""
 
     def test_modal_safety_callers_normalized_and_fallback_present(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn("options.safety || options.safetyNote", app_js)
         self.assertNotIn(
             "safetyNote:",
@@ -489,7 +497,7 @@ class TestStudioUIContractStaticGuards(unittest.TestCase):
         self.assertIn('id="cid-safety"', index_html)
 
     def test_mcp_policy_toggles_and_dynamic_verification_meta_present(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn("mcp-readonly-toggle", app_js)
         self.assertIn("mcp-lockdown-toggle", app_js)
         self.assertIn("getUpdateVerificationMeta", app_js)

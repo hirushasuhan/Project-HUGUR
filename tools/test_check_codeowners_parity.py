@@ -368,7 +368,7 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             ),
             (
                 "desktop/ui/csp_sanitizer.js",
-                "/desktop/ui/ ",
+                "/desktop/ui/csp_sanitizer.js ",
                 "Tauri desktop shell and bridge server",
             ),
             (
@@ -451,20 +451,25 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
         )
 
     def test_adding_uncovered_trigger_rules_file_fails_closed(self) -> None:
-        # Simulate a new file matched by TRIGGER_RULES (`research/net_guard.py`
-        # removed from CODEOWNERS or a new file under a glob-matched pattern).
+        # Simulate a new file matched by TRIGGER_RULES under a glob-matched
+        # security-boundary directory (`/desktop/ui/modules/client/`) without CODEOWNERS coverage.
         mutated_codeowners = "\n".join(
             line
             for line in self.codeowners_text.splitlines()
-            if not line.strip().startswith("/desktop/ui/ ")
+            if not line.strip().startswith("/desktop/ui/modules/client/ ")
         )
-        tracked_with_new = [*self.tracked_files, "desktop/ui/new_panel.js"]
+        tracked_with_new = [
+            *self.tracked_files,
+            "desktop/ui/modules/client/new_client.js",
+        ]
         report = parity.evaluate_parity(mutated_codeowners, tracked_with_new)
         self.assertFalse(
             report.passed,
             "Uncovered TRIGGER_RULES tracked file must fail closed",
         )
-        self.assertIn("desktop/ui/new_panel.js", report.uncovered_trigger)
+        self.assertIn(
+            "desktop/ui/modules/client/new_client.js", report.uncovered_trigger
+        )
 
     def test_removing_rich_bundle_from_codeowners_fails_closed(self) -> None:
         mutated_codeowners = "\n".join(
