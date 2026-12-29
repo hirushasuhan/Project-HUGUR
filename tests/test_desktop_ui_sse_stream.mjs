@@ -476,6 +476,401 @@ describe("static audit of desktop/ui/app.js, desktop/ui/sse_stream.js, and deskt
         `${fnName} must delegate SSE stream reading to consumeSseStream`
       );
     }
+
+    for (const fnName of ["streamChatJobUntilComplete", "streamCompareColumnJob"]) {
+      const fnSrc = extractFunction(appSrc, fnName);
+      assert.match(
+        fnSrc,
+        /\bcreateAdaptiveStreamRenderScheduler\s*\(/,
+        `${fnName} must use createAdaptiveStreamRenderScheduler`
+      );
+    }
+
+    const compareSrc = extractFunction(appSrc, "streamCompareColumnJob");
+    assert.doesNotMatch(
+      compareSrc,
+      /\blet\s+finished\s*=\s*false\b/,
+      "streamCompareColumnJob must not shadow finished state with a local variable"
+    );
+  });
+});
+
+describe("createAdaptiveStreamRenderScheduler shared throttling state machine", () => {
+  function createSchedulerHarness({ includeIntervalHelper = true, includePerformance = true } = {}) {
+    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
+    const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
+
+    let now = 1000;
+    let nextTimerId = 1;
+    let nextRafId = 1;
+    const timers = new Map();
+    const rafs = new Map();
+
+    const FakeDate = {
+      now: () => now,
+    };
+
+    const sandbox = {
+      TextDecoder,
+      TextEncoder,
+      console,
+      Promise,
+      TypeError,
+      Number,
+      Math,
+      Error,
+      Date: FakeDate,
+      setTimeout: (cb, delay) => {
+        const id = nextTimerId++;
+        timers.set(id, { cb, delay, fireAt: now + Number(delay || 0) });
+        return id;
+      },
+      clearTimeout: (id) => {
+        timers.delete(id);
+      },
+      requestAnimationFrame: (cb) => {
+        const id = nextRafId++;
+        rafs.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame: (id) => {
+        rafs.delete(id);
+      },
+    };
+    if (includePerformance) {
+      sandbox.performance = { now: () => now };
+    }
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(sseSrc, sandbox);
+    if (includeIntervalHelper) {
+      vm.runInContext(extractFunction(appSrc, "getAdaptiveStreamRenderIntervalMs"), sandbox);
+    }
+    vm.runInContext(extractFunction(appSrc, "createAdaptiveStreamRenderScheduler"), sandbox);
+
+    const flushRafs = () => {
+      const pending = Array.from(rafs.entries());
+      rafs.clear();
+      for (const [, cb] of pending) {
+        cb(now);
+      }
+    };
+
+    const advanceTime = (ms) => {
+      now += ms;
+      for (const [id, entry] of Array.from(timers.entries())) {
+        if (entry.fireAt <= now) {
+          timers.delete(id);
+          entry.cb();
+        }
+      }
+    };
+
+    return {
+      sandbox,
+      timers,
+      rafs,
+      getNow: () => now,
+      setNow: (v) => {
+        now = v;
+      },
+      flushRafs,
+      advanceTime,
+    };
+  }
+
+  it("enforces adaptive 50ms / 75ms / 100ms throttling intervals based on text length", () => {
+    const h = createSchedulerHarness();
+    let textLen = 100;
+    let renderCount = 0;
+
+    const scheduler = h.sandbox.createAdaptiveStreamRenderScheduler({
+      getTextLength: () => textLen,
+      onRender: () => {
+        renderCount += 1;
+      },
+    });
+
+    // First schedule fires on immediate rAF
+    scheduler.schedule();
+    assert.equal(h.rafs.size, 1);
+    assert.equal(h.timers.size, 0);
+    h.flushRafs();
+    assert.equal(renderCount, 1);
+
+    // < 2048 chars -> 50ms interval
+    h.setNow(h.getNow() + 10);
+    scheduler.schedule();
+    assert.equal(h.rafs.size, 0);
+    assert.equal(h.timers.size, 1);
+    const [timer50] = Array.from(h.timers.values());
+    assert.equal(timer50.delay, 40);
+    h.advanceTime(40);
+    assert.equal(h.rafs.size, 1);
+    h.flushRafs();
+    assert.equal(renderCount, 2);
+
+    // >= 2048 chars -> 75ms interval
+    textLen = 2048;
+    h.setNow(h.getNow() + 15);
+    scheduler.schedule();
+    const [timer75] = Array.from(h.timers.values());
+    assert.equal(timer75.delay, 60);
+    h.advanceTime(60);
+    h.flushRafs();
+    assert.equal(renderCount, 3);
+
+    // >= 4096 chars -> 100ms interval
+    textLen = 4096;
+    h.setNow(h.getNow() + 20);
+    scheduler.schedule();
+    const [timer100] = Array.from(h.timers.values());
+    assert.equal(timer100.delay, 80);
+    h.advanceTime(80);
+    h.flushRafs();
+    assert.equal(renderCount, 4);
+  });
+
+  it("falls back to Date.now when performance.now is unavailable and 50ms when getAdaptiveStreamRenderIntervalMs is missing", () => {
+    const h = createSchedulerHarness({
+      includeIntervalHelper: false,
+      includePerformance: false,
+    });
+    let renderCount = 0;
+
+    const scheduler = h.sandbox.createAdaptiveStreamRenderScheduler({
+      getTextLength: () => 8192,
+      onRender: () => {
+        renderCount += 1;
+      },
+    });
+
+    scheduler.schedule();
+    h.flushRafs();
+    assert.equal(renderCount, 1);
+
+    h.setNow(h.getNow() + 10);
+    scheduler.schedule();
+    assert.equal(h.timers.size, 1);
+    const [fallbackTimer] = Array.from(h.timers.values());
+    assert.equal(fallbackTimer.delay, 40, "fallback interval must be 50ms (50 - 10 = 40ms)");
+    h.advanceTime(40);
+    h.flushRafs();
+    assert.equal(renderCount, 2);
+  });
+
+  it("supports cancel, markRendered, flushNow (pending vs idle), canCommit guards, and finish state transitions", () => {
+    const h = createSchedulerHarness();
+    let allowCommit = true;
+    let renderCount = 0;
+
+    const scheduler = h.sandbox.createAdaptiveStreamRenderScheduler({
+      getTextLength: () => 64,
+      canCommit: () => allowCommit,
+      onRender: () => {
+        renderCount += 1;
+      },
+    });
+
+    // flushNow on idle scheduler does not render
+    assert.equal(scheduler.flushNow(), false);
+    assert.equal(renderCount, 0);
+
+    // markRendered records timestamp so immediate schedule waits for interval
+    scheduler.markRendered();
+    h.setNow(h.getNow() + 10);
+    scheduler.schedule();
+    assert.equal(h.timers.size, 1);
+    assert.equal(h.rafs.size, 0);
+
+    // cancel clears timer without rendering
+    scheduler.cancel();
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.rafs.size, 0);
+    assert.equal(scheduler.flushNow(), false);
+    assert.equal(renderCount, 0);
+
+    // flushNow renders once when work is pending and clears timer
+    scheduler.schedule();
+    assert.equal(h.timers.size, 1);
+    assert.equal(scheduler.flushNow(), true);
+    assert.equal(h.timers.size, 0);
+    assert.equal(renderCount, 1);
+
+    // canCommit returning false skips render on rAF and flushNow
+    allowCommit = false;
+    h.setNow(h.getNow() + 100);
+    scheduler.schedule();
+    assert.equal(h.rafs.size, 1);
+    h.flushRafs();
+    assert.equal(renderCount, 1);
+
+    scheduler.schedule();
+    assert.equal(scheduler.flushNow(), false);
+    assert.equal(renderCount, 1);
+
+    // finish cancels pending work and permanently suppresses further schedules/flushes
+    allowCommit = true;
+    scheduler.schedule();
+    assert.equal(h.rafs.size, 1);
+    assert.equal(scheduler.isFinished(), false);
+    scheduler.finish();
+    assert.equal(scheduler.isFinished(), true);
+    assert.equal(h.rafs.size, 0);
+    assert.equal(h.timers.size, 0);
+
+    scheduler.schedule();
+    assert.equal(h.rafs.size, 0);
+    assert.equal(h.timers.size, 0);
+    assert.equal(scheduler.flushNow(), false);
+    assert.equal(renderCount, 1);
+  });
+
+  it("streamCompareColumnJob honors scheduler.isFinished() on done/aborted/error and preserves external cancel reference semantics", async () => {
+    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
+    const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
+    const fnSrc = extractFunction(appSrc, "streamCompareColumnJob");
+
+    const uiStates = [];
+    const tickCalls = [];
+    let bodyStream = null;
+
+    const activeChatJobs = new Map();
+    const sandbox = {
+      API_BASE: "http://127.0.0.1:8765",
+      AbortController,
+      TextDecoder,
+      TextEncoder,
+      Promise,
+      JSON,
+      Number,
+      Math,
+      Date,
+      Array,
+      Error,
+      encodeURIComponent,
+      activeChatJobs,
+      activeSessionId: "sess-1",
+      activeDagState: { sessionId: "sess-1", activeTopicId: "", branches: [], activePath: [] },
+      chatHistory: [],
+      setTimeout: (cb) => {
+        cb();
+        return 1;
+      },
+      clearTimeout: () => {},
+      requestAnimationFrame: (cb) => {
+        cb();
+        return 1;
+      },
+      cancelAnimationFrame: () => {},
+      _renderCompareColumnStreamTick: (_cardEl, idx) => tickCalls.push(idx),
+      _applyCompareColumnUiState: (cardEl, idx) =>
+        uiStates.push(cardEl._compareState.columns[idx].status),
+      _getCompareColumnDom: () => ({ bodyEl: {} }),
+      resetStreamingContainerState: () => {},
+      _cancelStreamingMarkdownJob: () => {},
+      _invalidateStreamingMarkdownJob: () => {},
+      syncSendButtonForActiveSession: () => {},
+      syncLocalSessionFromDagPath: () => {},
+      renderBranchesDrawer: () => {},
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        body: bodyStream.body,
+      }),
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(sseSrc, sandbox);
+    vm.runInContext(extractFunction(appSrc, "getAdaptiveStreamRenderIntervalMs"), sandbox);
+    vm.runInContext(extractFunction(appSrc, "createAdaptiveStreamRenderScheduler"), sandbox);
+    vm.runInContext(fnSrc, sandbox);
+
+    // Case 1: done event must stop consumeSseStream early and NOT fall into post-stream error overwrite
+    bodyStream = makeChunkedBody([
+      'event: token\ndata: {"delta":"Hello "}\n\n',
+      'event: done\ndata: {"result":{"response":"Hello world","assistant_turn_id":"turn-1"}}\n\n',
+      'event: token\ndata: {"delta":"should-not-read"}\n\n',
+    ]);
+    const cardEl1 = {
+      attrs: {},
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      _compareState: {
+        selectedTurnId: "",
+        columns: [{ status: "running", text: "", error: "", turnId: "", startTime: Date.now() }],
+      },
+    };
+    const job1 = { targetSessionId: "sess-1", streamOffset: 0, streamText: "" };
+    activeChatJobs.set("cmp-done", job1);
+
+    await sandbox.streamCompareColumnJob("cmp-done", cardEl1, 0);
+
+    assert.equal(cardEl1._compareState.columns[0].status, "completed");
+    assert.equal(cardEl1._compareState.columns[0].error, "");
+    assert.equal(cardEl1._compareState.columns[0].text, "Hello world");
+    assert.equal(bodyStream.wasCancelled(), true, "done must stop consumeSseStream early");
+    assert.equal(bodyStream.readCount(), 2, "must not read chunk after done");
+    assert.equal(job1._cancelScheduledRender, null);
+    assert.equal(cardEl1._compareState.columns[0]._cancelScheduledRender, null);
+    assert.equal(tickCalls.length, 1);
+
+    // Case 2: unexpected EOF without terminal event triggers error state
+    bodyStream = makeChunkedBody([
+      'event: token\ndata: {"delta":"partial"}\n\n',
+    ]);
+    const cardEl2 = {
+      attrs: {},
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      _compareState: {
+        selectedTurnId: "",
+        columns: [{ status: "running", text: "", error: "", turnId: "", startTime: Date.now() }],
+      },
+    };
+    const job2 = { targetSessionId: "sess-1", streamOffset: 0, streamText: "" };
+    activeChatJobs.set("cmp-eof", job2);
+
+    await sandbox.streamCompareColumnJob("cmp-eof", cardEl2, 0);
+
+    assert.equal(cardEl2._compareState.columns[0].status, "error");
+    assert.equal(cardEl2._compareState.columns[0].error, "Stream ended unexpectedly");
+    assert.equal(job2._cancelScheduledRender, null);
+    assert.equal(cardEl2._compareState.columns[0]._cancelScheduledRender, null);
+
+    // Case 3: if col._cancelScheduledRender was replaced by a retry, finally must not clobber the newer reference
+    const replacementCancel = () => {};
+    bodyStream = makeChunkedBody([
+      'event: done\ndata: {"result":{"response":"ok"}}\n\n',
+    ]);
+    const cardEl3 = {
+      attrs: {},
+      setAttribute(k, v) {
+        this.attrs[k] = v;
+      },
+      _compareState: {
+        selectedTurnId: "",
+        columns: [{ status: "running", text: "", error: "", turnId: "", startTime: Date.now() }],
+      },
+    };
+    const job3 = { targetSessionId: "sess-1", streamOffset: 0, streamText: "" };
+    activeChatJobs.set("cmp-ref", job3);
+    const origApply = sandbox._applyCompareColumnUiState;
+    sandbox._applyCompareColumnUiState = (cardEl, idx) => {
+      cardEl._compareState.columns[idx]._cancelScheduledRender = replacementCancel;
+      origApply(cardEl, idx);
+    };
+
+    await sandbox.streamCompareColumnJob("cmp-ref", cardEl3, 0);
+    assert.equal(
+      cardEl3._compareState.columns[0]._cancelScheduledRender,
+      replacementCancel,
+      "finally must only clear _cancelScheduledRender if it still matches this scheduler.cancel"
+    );
   });
 });
 

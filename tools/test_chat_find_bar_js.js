@@ -342,9 +342,65 @@ function createFakeDocument() {
   return doc;
 }
 
-function createHarness(options) {
-  const opts = options || {};
+function createHarness(opts) {
+  const options = opts || {};
   const document = createFakeDocument();
+  const NodeFilter = {
+    SHOW_ELEMENT: 1,
+    SHOW_TEXT: 4,
+    FILTER_ACCEPT: 1,
+    FILTER_REJECT: 2,
+    FILTER_SKIP: 3,
+  };
+  let treeWalkerCalls = 0;
+  if (options.enableTreeWalker) {
+    document.createTreeWalker = function createTreeWalker(root, whatToShow, filter) {
+      treeWalkerCalls += 1;
+      const acceptFn =
+        typeof filter === "function"
+          ? filter
+          : filter && typeof filter.acceptNode === "function"
+            ? (n) => filter.acceptNode(n)
+            : () => NodeFilter.FILTER_ACCEPT;
+      const stack = [{ node: root, index: 0 }];
+      return {
+        nextNode() {
+          while (stack.length > 0) {
+            const top = stack[stack.length - 1];
+            const children = top.node.childNodes;
+            if (!children || top.index >= children.length) {
+              stack.pop();
+              continue;
+            }
+            const child = children[top.index++];
+            const bit =
+              child.nodeType === 1
+                ? NodeFilter.SHOW_ELEMENT
+                : child.nodeType === 3
+                  ? NodeFilter.SHOW_TEXT
+                  : 0;
+            if (!(whatToShow & bit)) {
+              if (child.nodeType === 1 && child.childNodes.length > 0) {
+                stack.push({ node: child, index: 0 });
+              }
+              continue;
+            }
+            const res = acceptFn(child);
+            if (res === NodeFilter.FILTER_REJECT) {
+              continue;
+            }
+            if (child.nodeType === 1 && child.childNodes.length > 0) {
+              stack.push({ node: child, index: 0 });
+            }
+            if (res === NodeFilter.FILTER_ACCEPT) {
+              return child;
+            }
+          }
+          return null;
+        },
+      };
+    };
+  }
 
   const chatInput = document.createElement("textarea");
   chatInput.id = "chat-input";
@@ -392,8 +448,8 @@ function createHarness(options) {
   const pendingTimers = [];
   let timerIdSeq = 1;
   const pendingRafs = [];
-  let rafIdSeq = 1;
   const cancelledRafIds = [];
+  let rafIdSeq = 1;
   const observers = [];
 
   class FakeMutationObserver {
@@ -427,12 +483,14 @@ function createHarness(options) {
     },
     MutationObserver: FakeMutationObserver,
     Set,
+    Map,
     Array,
     Math,
     Number,
     String,
     Boolean,
     Object,
+    NodeFilter,
     setTimeout(fn, ms) {
       const id = timerIdSeq++;
       pendingTimers.push({ id, fn, ms, cleared: false });
@@ -481,15 +539,15 @@ function createHarness(options) {
     activeModel: "auto",
   };
 
-  if (opts.withRaf) {
-    context.requestAnimationFrame = (fn) => {
+  if (options.enableRaf) {
+    context.requestAnimationFrame = function requestAnimationFrame(fn) {
       const id = rafIdSeq++;
-      pendingRafs.push({ id, fn, cancelled: false });
+      pendingRafs.push({ id, fn, cancelled: false, ran: false });
       return id;
     };
-    context.cancelAnimationFrame = (id) => {
+    context.cancelAnimationFrame = function cancelAnimationFrame(id) {
       const item = pendingRafs.find((r) => r.id === id);
-      if (item && !item.cancelled) {
+      if (item && !item.cancelled && !item.ran) {
         item.cancelled = true;
         cancelledRafIds.push(id);
       }
@@ -510,6 +568,28 @@ function createHarness(options) {
   vm.createContext(context);
   vm.runInContext(findSlice + "\n" + escapeSlice, context);
 
+  function flushPendingTimers() {
+    const active = pendingTimers.filter((t) => !t.cleared && !t.ran);
+    for (const t of active) {
+      if (!t.cleared) {
+        t.ran = true;
+        t.fn();
+      }
+    }
+    return active.length;
+  }
+
+  function flushPendingRafs() {
+    const active = pendingRafs.filter((r) => !r.cancelled && !r.ran);
+    for (const r of active) {
+      if (!r.cancelled) {
+        r.ran = true;
+        r.fn();
+      }
+    }
+    return active.length;
+  }
+
   return {
     document,
     context,
@@ -528,35 +608,14 @@ function createHarness(options) {
     pendingTimers,
     pendingRafs,
     cancelledRafIds,
+    flushPendingTimers,
+    flushPendingRafs,
+    getTreeWalkerCalls: () => treeWalkerCalls,
     observers,
     getSwitchedTabs: () => switchedTabs,
     getSwitchedSessions: () => switchedSessions,
     getStopGenCalls: () => stopGenCalls,
   };
-}
-
-function flushPendingTimers(pendingTimers) {
-  let executed = 0;
-  while (true) {
-    const next = pendingTimers.find((t) => !t.cleared);
-    if (!next) break;
-    next.cleared = true;
-    next.fn();
-    executed += 1;
-  }
-  return executed;
-}
-
-function flushPendingRafs(pendingRafs) {
-  let executed = 0;
-  while (true) {
-    const next = pendingRafs.find((r) => !r.cancelled);
-    if (!next) break;
-    next.cancelled = true;
-    next.fn();
-    executed += 1;
-  }
-  return executed;
 }
 
 function addMessage(document, messagesList, buildFn) {
@@ -595,7 +654,7 @@ function addMessage(document, messagesList, buildFn) {
 
   elements.findInput.value = "retry";
   elements.findInput.dispatchEvent({ type: "input" });
-  flushPendingTimers(h.pendingTimers);
+  h.flushPendingTimers();
   assert.equal(elements.findCount.textContent, "1 of 3");
   assert.equal(elements.prevBtn.disabled, false);
   assert.equal(elements.nextBtn.disabled, false);
@@ -630,7 +689,7 @@ function addMessage(document, messagesList, buildFn) {
   // Non-matching query -> 0 of 0 and disabled buttons
   elements.findInput.value = "nonexistent-token-xyz";
   elements.findInput.dispatchEvent({ type: "input" });
-  flushPendingTimers(h.pendingTimers);
+  h.flushPendingTimers();
   assert.equal(elements.findCount.textContent, "0 of 0");
   assert.equal(elements.findCount.classList.contains("is-empty-result"), true);
   assert.equal(elements.prevBtn.disabled, true);
@@ -640,7 +699,7 @@ function addMessage(document, messagesList, buildFn) {
   // Escape inside input closes bar, restores focus, and calls normalize()
   elements.findInput.value = "retry";
   elements.findInput.dispatchEvent({ type: "input" });
-  flushPendingTimers(h.pendingTimers);
+  h.flushPendingTimers();
   assert.equal(elements.messagesList.querySelectorAll("mark.chat-find-match").length, 3);
   const normBefore = p1.normalizeCalls || 0;
   const escEv = elements.findInput.dispatchEvent({ type: "keydown", key: "Escape" });
@@ -774,290 +833,298 @@ function addMessage(document, messagesList, buildFn) {
   );
 }
 
-// --- Test 6: Debounced input coalescing and immediate flush on Enter, Shift+Enter, empty query, and close ---
+// --- Test 6: Rapid input coalescing and immediate flush on empty query, Enter, Shift+Enter, and close ---
 {
   const h = createHarness();
   const { document, context, elements, pendingTimers } = h;
   addMessage(document, elements.messagesList, (body) => {
     const p = document.createElement("p");
-    p.textContent = "Retry once, retry twice, RETRY thrice.";
+    p.textContent = "alpha retry beta retry gamma retry";
     body.appendChild(p);
   });
 
-  context.openChatFindBar();
+  context.openChatFindBar("");
+  let highlightPasses = 0;
+  const origApply = context.applyChatFindHighlights;
+  context.applyChatFindHighlights = function wrappedApply(...args) {
+    highlightPasses += 1;
+    return origApply.apply(this, args);
+  };
 
-  // Rapidly type "retry" one character at a time
+  // Type "retry" one character at a time -> must coalesce into a single pending debounce timer
   const typed = "retry";
   for (let i = 1; i <= typed.length; i++) {
     elements.findInput.value = typed.slice(0, i);
     elements.findInput.dispatchEvent({ type: "input" });
   }
-
-  // Before debounce timer fires, no marks should exist and only 1 timer remains active
-  assert.equal(elements.messagesList.querySelectorAll("mark.chat-find-match").length, 0);
-  const activeTimers = pendingTimers.filter((t) => !t.cleared);
+  assert.equal(highlightPasses, 0, "Rapid input events must not run synchronous highlight passes");
+  const activeTimers = pendingTimers.filter((t) => !t.cleared && !t.ran);
   assert.equal(activeTimers.length, 1, "Rapid input events must coalesce into one pending timer");
-  assert.ok(activeTimers[0].ms >= 100 && activeTimers[0].ms <= 120);
+  assert.ok(
+    activeTimers[0].ms >= 100 && activeTimers[0].ms <= 120,
+    `Expected input debounce delay in [100, 120] ms, got ${activeTimers[0].ms}`
+  );
 
-  // Firing the single coalesced timer highlights all 3 matches
-  assert.equal(flushPendingTimers(pendingTimers), 1);
+  // Flush the single debounced pass
+  h.flushPendingTimers();
+  assert.equal(highlightPasses, 1, "Coalesced input should execute exactly one highlight pass");
   assert.equal(elements.findCount.textContent, "1 of 3");
-  assert.equal(elements.messagesList.querySelectorAll("mark.chat-find-match").length, 3);
 
   // Empty query flushes immediately without scheduling a debounce timer
   elements.findInput.value = "";
   elements.findInput.dispatchEvent({ type: "input" });
-  assert.equal(pendingTimers.filter((t) => !t.cleared).length, 0);
+  assert.equal(highlightPasses, 2, "Empty query must flush immediately");
   assert.equal(elements.messagesList.querySelectorAll("mark.chat-find-match").length, 0);
-  assert.equal(elements.findCount.textContent, "");
+  assert.equal(pendingTimers.filter((t) => !t.cleared && !t.ran).length, 0);
 
   // Pressing Enter while input debounce is pending flushes immediately and lands on 1 of 3 (no skip)
   elements.findInput.value = "retry";
   elements.findInput.dispatchEvent({ type: "input" });
-  assert.equal(pendingTimers.filter((t) => !t.cleared).length, 1);
-  assert.equal(elements.messagesList.querySelectorAll("mark.chat-find-match").length, 0);
-
+  assert.equal(pendingTimers.filter((t) => !t.cleared && !t.ran).length, 1);
   elements.findInput.dispatchEvent({ type: "keydown", key: "Enter", shiftKey: false });
-  assert.equal(pendingTimers.filter((t) => !t.cleared).length, 0);
+  assert.equal(pendingTimers.filter((t) => !t.cleared && !t.ran).length, 0, "Enter must clear pending timer");
   assert.equal(elements.findCount.textContent, "1 of 3");
-  assert.equal(elements.messagesList.querySelectorAll("mark.chat-find-match").length, 3);
+  const marksAfterEnter = elements.messagesList.querySelectorAll("mark.chat-find-match");
+  assert.equal(marksAfterEnter[0].classList.contains("is-active"), true);
 
-  // Pressing Enter again steps to 2 of 3
-  elements.findInput.dispatchEvent({ type: "keydown", key: "Enter", shiftKey: false });
-  assert.equal(elements.findCount.textContent, "2 of 3");
-
-  // Pressing Shift+Enter while input debounce is pending flushes immediately to the last match (3 of 3)
+  // Pressing Shift+Enter while input debounce is pending flushes immediately and lands on 3 of 3
   elements.findInput.value = "";
   elements.findInput.dispatchEvent({ type: "input" });
   elements.findInput.value = "retry";
   elements.findInput.dispatchEvent({ type: "input" });
-  assert.equal(pendingTimers.filter((t) => !t.cleared).length, 1);
   elements.findInput.dispatchEvent({ type: "keydown", key: "Enter", shiftKey: true });
-  assert.equal(pendingTimers.filter((t) => !t.cleared).length, 0);
+  assert.equal(pendingTimers.filter((t) => !t.cleared && !t.ran).length, 0, "Shift+Enter must clear pending timer");
   assert.equal(elements.findCount.textContent, "3 of 3");
+  const marksAfterShiftEnter = elements.messagesList.querySelectorAll("mark.chat-find-match");
+  assert.equal(marksAfterShiftEnter[2].classList.contains("is-active"), true);
 
-  // Closing the bar cancels any pending input debounce timer
-  elements.findInput.value = "twice";
+  // Closing the find bar clears any pending input debounce timer
+  elements.findInput.value = "alpha";
   elements.findInput.dispatchEvent({ type: "input" });
-  assert.equal(pendingTimers.filter((t) => !t.cleared).length, 1);
+  assert.equal(pendingTimers.filter((t) => !t.cleared && !t.ran).length, 1);
   context.closeChatFindBar({ restoreFocus: false });
-  assert.equal(pendingTimers.filter((t) => !t.cleared).length, 0);
-  assert.equal(elements.messagesList.querySelectorAll("mark.chat-find-match").length, 0);
+  assert.equal(pendingTimers.filter((t) => !t.cleared && !t.ran).length, 0);
 }
 
-// --- Test 7: Incremental per-message streaming does not unwrap or normalize unchanged historical messages ---
+// --- Test 7: Incremental per-message streaming re-indexing skips untouched historical .msg-body elements ---
 {
-  const h = createHarness();
-  const { document, context, elements, pendingTimers, observers } = h;
-  const body1 = addMessage(document, elements.messagesList, (body) => {
+  const h = createHarness({ enableTreeWalker: true });
+  const { document, context, elements, observers } = h;
+  const p1 = addMessage(document, elements.messagesList, (body) => {
     const p = document.createElement("p");
-    p.textContent = "Historical message one with token.";
+    p.textContent = "historical message one token";
     body.appendChild(p);
-  });
-  const body2 = addMessage(document, elements.messagesList, (body) => {
+  }).childNodes[0];
+  const p2 = addMessage(document, elements.messagesList, (body) => {
     const p = document.createElement("p");
-    p.textContent = "Historical message two with token.";
+    p.textContent = "historical message two token";
     body.appendChild(p);
-  });
+  }).childNodes[0];
   const body3 = addMessage(document, elements.messagesList, (body) => {
     const p = document.createElement("p");
-    p.textContent = "Streaming message three with token.";
+    p.textContent = "streaming message three token";
     body.appendChild(p);
   });
 
   context.openChatFindBar("token");
   assert.equal(elements.findCount.textContent, "1 of 3");
 
-  const p1 = body1.childNodes[0];
-  const p2 = body2.childNodes[0];
-  const origMark1 = body1.querySelectorAll("mark.chat-find-match")[0];
-  const origMark2 = body2.querySelectorAll("mark.chat-find-match")[0];
-  const p1NormBefore = p1.normalizeCalls || 0;
-  const p2NormBefore = p2.normalizeCalls || 0;
-  const body1NormBefore = body1.normalizeCalls || 0;
-  const body2NormBefore = body2.normalizeCalls || 0;
+  const mark1Before = p1.querySelectorAll("mark.chat-find-match")[0];
+  const mark2Before = p2.querySelectorAll("mark.chat-find-match")[0];
+  const norm1Before = p1.normalizeCalls || 0;
+  const norm2Before = p2.normalizeCalls || 0;
 
-  // Stream a new paragraph into body3 only
+  // Streaming appends a new paragraph to body3 only
   const streamedP = document.createElement("p");
-  streamedP.textContent = "Streamed chunk adds another token.";
+  streamedP.textContent = "appended streaming token";
   body3.appendChild(streamedP);
   observers[observers.length - 1].trigger([
-    { type: "childList", target: body3, addedNodes: [streamedP], removedNodes: [] },
+    {
+      type: "childList",
+      target: body3,
+      addedNodes: [streamedP],
+      removedNodes: [],
+    },
   ]);
-  flushPendingTimers(pendingTimers);
+  h.flushPendingTimers();
 
   assert.equal(elements.findCount.textContent, "1 of 4");
+  assert.equal(p1.normalizeCalls || 0, norm1Before, "Historical msg 1 must not be normalized on body3 stream");
+  assert.equal(p2.normalizeCalls || 0, norm2Before, "Historical msg 2 must not be normalized on body3 stream");
+  assert.strictEqual(
+    p1.querySelectorAll("mark.chat-find-match")[0],
+    mark1Before,
+    "Historical msg 1 <mark> node must remain untouched"
+  );
+  assert.strictEqual(
+    p2.querySelectorAll("mark.chat-find-match")[0],
+    mark2Before,
+    "Historical msg 2 <mark> node must remain untouched"
+  );
   assert.equal(body3.querySelectorAll("mark.chat-find-match").length, 2);
-  // Historical bodies must NOT be unwrapped, recreated, or normalized
-  assert.strictEqual(body1.querySelectorAll("mark.chat-find-match")[0], origMark1);
-  assert.strictEqual(body2.querySelectorAll("mark.chat-find-match")[0], origMark2);
-  assert.equal(p1.normalizeCalls || 0, p1NormBefore);
-  assert.equal(p2.normalizeCalls || 0, p2NormBefore);
-  assert.equal(body1.normalizeCalls || 0, body1NormBefore);
-  assert.equal(body2.normalizeCalls || 0, body2NormBefore);
 
-  // Appending a brand-new message element highlights only the new body without touching body1/body2
-  const body4 = addMessage(document, elements.messagesList, (body) => {
-    const p = document.createElement("p");
-    p.textContent = "New message four with token.";
-    body.appendChild(p);
-  });
-  const msg4 = body4.parentNode;
+  // CharacterData update inside body3 also stays scoped to body3
+  const charText = streamedP.childNodes[0];
+  charText.nodeValue = "appended streaming extra token ";
   observers[observers.length - 1].trigger([
-    { type: "childList", target: elements.messagesList, addedNodes: [msg4], removedNodes: [] },
+    {
+      type: "characterData",
+      target: charText,
+      addedNodes: [],
+      removedNodes: [],
+    },
   ]);
-  flushPendingTimers(pendingTimers);
-
+  h.flushPendingTimers();
+  assert.equal(p1.normalizeCalls || 0, norm1Before, "Historical msg 1 must remain untouched on characterData stream");
+  assert.equal(p2.normalizeCalls || 0, norm2Before, "Historical msg 2 must remain untouched on characterData stream");
   assert.equal(elements.findCount.textContent, "1 of 5");
-  assert.strictEqual(body1.querySelectorAll("mark.chat-find-match")[0], origMark1);
-  assert.strictEqual(body2.querySelectorAll("mark.chat-find-match")[0], origMark2);
-  assert.equal(p1.normalizeCalls || 0, p1NormBefore);
-  assert.equal(p2.normalizeCalls || 0, p2NormBefore);
 
-  // Removing a node triggers full-pass fallback so match count stays accurate
-  body3.removeChild(streamedP);
+  // Removed nodes fall back to a full pass so removed matches are dropped accurately
+  const body2 = p2.parentNode;
+  body2.removeChild(p2);
   observers[observers.length - 1].trigger([
-    { type: "childList", target: body3, addedNodes: [], removedNodes: [streamedP] },
+    {
+      type: "childList",
+      target: body2,
+      addedNodes: [],
+      removedNodes: [p2],
+    },
   ]);
-  flushPendingTimers(pendingTimers);
+  h.flushPendingTimers();
   assert.equal(elements.findCount.textContent, "1 of 4");
+  assert.ok((p1.normalizeCalls || 0) > norm1Before, "Expected full-pass fallback when nodes are removed");
 }
 
-// --- Test 8: scrollIntoView is deferred to requestAnimationFrame and cancels superseded frames ---
+// --- Test 8: scrollIntoView deferred via requestAnimationFrame with superseded-frame cancellation ---
 {
-  const h = createHarness({ withRaf: true });
+  const h = createHarness({ enableRaf: true });
   const { document, context, elements, pendingRafs, cancelledRafIds } = h;
   addMessage(document, elements.messagesList, (body) => {
     const p = document.createElement("p");
-    p.textContent = "alpha one, alpha two, alpha three";
+    p.textContent = "retry one, retry two, retry three";
     body.appendChild(p);
   });
 
-  context.openChatFindBar("alpha");
+  context.openChatFindBar("retry");
   const marks = elements.messagesList.querySelectorAll("mark.chat-find-match");
   assert.equal(marks.length, 3);
+  assert.equal(marks[0].scrollCalls.length, 0, "scrollIntoView must be deferred to rAF, not synchronous");
+  assert.equal(pendingRafs.length, 1);
 
-  // Must NOT call scrollIntoView synchronously; must schedule 1 rAF
-  assert.equal(marks[0].scrollCalls.length, 0);
-  assert.equal(pendingRafs.filter((r) => !r.cancelled).length, 1);
-  const firstRafId = pendingRafs[0].id;
-
-  // Stepping to next match before rAF fires must cancel the superseded frame
+  // Rapidly step to next match before the first rAF fires -> first rAF must be cancelled
   elements.findInput.dispatchEvent({ type: "keydown", key: "Enter", shiftKey: false });
-  assert.equal(cancelledRafIds.includes(firstRafId), true);
-  assert.equal(pendingRafs.filter((r) => !r.cancelled).length, 1);
+  assert.equal(cancelledRafIds.length, 1, "Superseded scroll rAF must be cancelled");
+  assert.equal(cancelledRafIds[0], pendingRafs[0].id);
   assert.equal(marks[0].scrollCalls.length, 0);
   assert.equal(marks[1].scrollCalls.length, 0);
 
-  // Flushing rAF scrolls only the active mark (marks[1])
-  assert.equal(flushPendingRafs(pendingRafs), 1);
-  assert.equal(marks[0].scrollCalls.length, 0);
-  assert.equal(marks[1].scrollCalls.length, 1);
+  // Flush the active rAF -> only marks[1] scrolls into view
+  h.flushPendingRafs();
+  assert.equal(marks[0].scrollCalls.length, 0, "Cancelled scroll frame must not scroll marks[0]");
+  assert.equal(marks[1].scrollCalls.length, 1, "Active rAF must scroll marks[1] into view");
   assert.equal(marks[1].scrollCalls[0].block, "center");
 
-  // Stepping again then closing the bar cancels the pending scroll frame
-  elements.findInput.dispatchEvent({ type: "keydown", key: "Enter", shiftKey: false });
-  assert.equal(pendingRafs.filter((r) => !r.cancelled).length, 1);
+  // Closing the find bar cancels any pending scroll frame
+  elements.nextBtn.dispatchEvent({ type: "click" });
+  const pendingBeforeClose = pendingRafs.filter((r) => !r.cancelled && !r.ran);
+  assert.equal(pendingBeforeClose.length, 1);
   context.closeChatFindBar({ restoreFocus: false });
-  assert.equal(pendingRafs.filter((r) => !r.cancelled).length, 0);
-  assert.equal(flushPendingRafs(pendingRafs), 0);
+  assert.equal(pendingBeforeClose[0].cancelled, true, "closeChatFindBar must cancel pending scroll rAF");
+  h.flushPendingRafs();
+  assert.equal(marks[2].scrollCalls.length, 0);
 }
 
-// --- Test 9: collectChatFindTextNodes works with TreeWalker and iterative fallbacks without Array.from ---
+// --- Test 9: collectChatFindTextNodes works with TreeWalker and iterative fallback without Array.from ---
 {
-  const h = createHarness();
-  const { document, context, elements } = h;
-  const body = addMessage(document, elements.messagesList, (b) => {
-    const p = document.createElement("p");
-    p.appendChild(document.createTextNode("Hello "));
-    const strong = document.createElement("strong");
-    strong.appendChild(document.createTextNode("world"));
+  // 9a: TreeWalker path
+  const hTw = createHarness({ enableTreeWalker: true });
+  const bodyTw = addMessage(hTw.document, hTw.elements.messagesList, (body) => {
+    const p = hTw.document.createElement("p");
+    p.appendChild(hTw.document.createTextNode("first "));
+    const strong = hTw.document.createElement("strong");
+    strong.appendChild(hTw.document.createTextNode("bold"));
     p.appendChild(strong);
-    p.appendChild(document.createTextNode(""));
-    const span = document.createElement("span");
-    span.appendChild(document.createTextNode("!"));
-    p.appendChild(span);
-    b.appendChild(p);
+    p.appendChild(hTw.document.createTextNode(" tail"));
+    body.appendChild(p);
 
-    const btn = document.createElement("button");
-    btn.appendChild(document.createTextNode("skip-button"));
-    b.appendChild(btn);
+    const script = hTw.document.createElement("script");
+    script.appendChild(hTw.document.createTextNode("ignored script"));
+    body.appendChild(script);
 
-    const openUi = document.createElement("div");
+    const editable = hTw.document.createElement("div");
+    editable.setAttribute("contenteditable", "true");
+    editable.appendChild(hTw.document.createTextNode("ignored editable"));
+    body.appendChild(editable);
+
+    const openUi = hTw.document.createElement("div");
     openUi.classList.add("openui-host");
-    openUi.appendChild(document.createTextNode("skip-openui"));
-    b.appendChild(openUi);
+    openUi.appendChild(hTw.document.createTextNode("ignored openui"));
+    body.appendChild(openUi);
   });
 
-  const origArrayFrom = context.Array.from;
-  context.Array.from = () => {
-    throw new Error("collectChatFindTextNodes must not call Array.from");
+  const twNodes = hTw.context.collectChatFindTextNodes(bodyTw);
+  assert.equal(hTw.getTreeWalkerCalls(), 1, "Expected document.createTreeWalker to be used when available");
+  assert.deepEqual(
+    Array.from(twNodes, (n) => n.nodeValue),
+    ["first ", "bold", " tail"]
+  );
+
+  // 9b: Iterative fallback without document.createTreeWalker and without Array.from child copying
+  const hFb = createHarness({ enableTreeWalker: false });
+  const bodyFb = addMessage(hFb.document, hFb.elements.messagesList, (body) => {
+    const p = hFb.document.createElement("p");
+    p.appendChild(hFb.document.createTextNode("alpha "));
+    const em = hFb.document.createElement("em");
+    em.appendChild(hFb.document.createTextNode("beta"));
+    p.appendChild(em);
+    p.appendChild(hFb.document.createTextNode(" gamma"));
+    body.appendChild(p);
+
+    const btn = hFb.document.createElement("button");
+    btn.appendChild(hFb.document.createTextNode("ignored button"));
+    body.appendChild(btn);
+  });
+
+  // Guard Array.from inside the VM context to prove zero Array.from(childNodes) copying
+  const origArrayFrom = hFb.context.Array.from;
+  let arrayFromCalledOnFallback = false;
+  hFb.context.Array.from = function guardedArrayFrom(...args) {
+    arrayFromCalledOnFallback = true;
+    return origArrayFrom.apply(this, args);
   };
-
   try {
-    // Part A: Iterative childNodes fallback (FakeNode has no nextSibling and no createTreeWalker)
-    const fallbackNodes = context.collectChatFindTextNodes(body);
+    // Index-stack fallback (no nextSibling property on FakeNode)
+    const fbStackNodes = hFb.context.collectChatFindTextNodes(bodyFb);
+    assert.equal(arrayFromCalledOnFallback, false, "Iterative fallback must not call Array.from");
     assert.deepEqual(
-      [...fallbackNodes].map((n) => n.nodeValue),
-      ["Hello ", "world", "!"]
+      origArrayFrom(fbStackNodes, (n) => n.nodeValue),
+      ["alpha ", "beta", " gamma"]
     );
 
-    // Part B: Iterative firstChild/nextSibling child-pointer fallback
-    const linkSiblings = (node) => {
-      for (let i = 0; i < node.childNodes.length; i++) {
-        const c = node.childNodes[i];
-        c.nextSibling = i + 1 < node.childNodes.length ? node.childNodes[i + 1] : null;
-        if (c.nodeType === 1) linkSiblings(c);
-      }
-    };
-    linkSiblings(body);
-    const pointerNodes = context.collectChatFindTextNodes(body);
-    assert.deepEqual(
-      [...pointerNodes].map((n) => n.nodeValue),
-      ["Hello ", "world", "!"]
-    );
-
-    // Part C: document.createTreeWalker path
-    let walkerCalls = 0;
-    document.createTreeWalker = (root, whatToShow, filter) => {
-      walkerCalls += 1;
-      const acceptFn = typeof filter === "function" ? filter : filter.acceptNode;
-      const stack = [];
-      for (let i = root.childNodes.length - 1; i >= 0; i--) {
-        stack.push(root.childNodes[i]);
-      }
-      return {
-        currentNode: root,
-        nextNode() {
-          while (stack.length > 0) {
-            const node = stack.pop();
-            const bit = node.nodeType === 1 ? 1 : node.nodeType === 3 ? 4 : 0;
-            let decision = 3; // FILTER_SKIP
-            if (bit & whatToShow) {
-              decision = acceptFn(node);
-            }
-            if (decision === 2) continue; // FILTER_REJECT
-            for (let i = node.childNodes.length - 1; i >= 0; i--) {
-              stack.push(node.childNodes[i]);
-            }
-            if (decision === 1) {
-              this.currentNode = node;
-              return node;
-            }
-          }
-          return null;
-        },
-      };
-    };
-    const walkerNodes = context.collectChatFindTextNodes(body);
-    assert.equal(walkerCalls, 1);
-    assert.deepEqual(
-      [...walkerNodes].map((n) => n.nodeValue),
-      ["Hello ", "world", "!"]
-    );
+    // Child-pointer fallback (with nextSibling getter defined on FakeNode prototype)
+    const proto = Object.getPrototypeOf(Object.getPrototypeOf(bodyFb));
+    Object.defineProperty(proto, "nextSibling", {
+      configurable: true,
+      get() {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx >= 0 && idx + 1 < this.parentNode.childNodes.length
+          ? this.parentNode.childNodes[idx + 1]
+          : null;
+      },
+    });
+    try {
+      const fbPtrNodes = hFb.context.collectChatFindTextNodes(bodyFb);
+      assert.equal(arrayFromCalledOnFallback, false, "Child-pointer fallback must not call Array.from");
+      assert.deepEqual(
+        origArrayFrom(fbPtrNodes, (n) => n.nodeValue),
+        ["alpha ", "beta", " gamma"]
+      );
+    } finally {
+      delete proto.nextSibling;
+    }
   } finally {
-    context.Array.from = origArrayFrom;
-    delete document.createTreeWalker;
+    hFb.context.Array.from = origArrayFrom;
   }
 }
 
