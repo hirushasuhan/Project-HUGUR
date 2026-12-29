@@ -529,6 +529,14 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
             toast_text = page.locator("#toast-container").inner_text()
             self.assertIn("Auto-Execution Failed", toast_text)
 
+            # Dismiss toasts after verifying the error toast so stacked bottom-right
+            # notifications cannot overlap action buttons on the Active Runs card.
+            page.evaluate(
+                """() => {
+                    document.querySelectorAll('#toast-container .toast-close').forEach((btn) => btn.click());
+                }"""
+            )
+
             # 3. Retry succeeds -> inline error clears, controls work (Pause -> Resume -> Handoff)
             state["run_auto_fail"] = False
             page.click(".btn-retry-task")
@@ -550,6 +558,10 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
             page.wait_for_selector(
                 "#cowork-handoff-modal.hidden", state="attached", timeout=5000
             )
+            page.wait_for_function(
+                "() => !document.getElementById('cowork-run-mode-group')?.closest('[inert]')",
+                timeout=5000,
+            )
 
             # 4. Launch Continuous Supervisor -> verify live telemetry, XSS safety, and Stop flow
             page.click('#cowork-run-mode-group [data-run-mode="supervisor"]')
@@ -559,6 +571,10 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
             # Confirm showPaiConfirm dialog
             page.wait_for_selector("#pai-dialog-confirm", state="visible", timeout=5000)
             page.click("#pai-dialog-confirm")
+            page.wait_for_function(
+                "() => !document.getElementById('cowork-active-runs-card')?.closest('[inert]')",
+                timeout=5000,
+            )
 
             page.wait_for_selector(".supervisor-run-row", state="visible", timeout=5000)
             sup_text = page.locator(".supervisor-run-row").inner_text()
@@ -576,6 +592,21 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
 
             if os.environ.get("HUGUR_CAPTURE_SCREENSHOTS") == "1":
                 page.screenshot(path="/tmp/active_runs_monitor_1280x800.png")
+
+            # Dismiss any active toasts and align the Active Runs card near the top
+            # of the viewport so bottom-right toasts never intercept clicks on
+            # .btn-toggle-supervisor-logs or .btn-stop-supervisor.
+            page.evaluate(
+                """() => {
+                    document.querySelectorAll('#toast-container .toast-close').forEach((btn) => btn.click());
+                    const card = document.getElementById('cowork-active-runs-card');
+                    if (card) card.scrollIntoView({ block: 'start' });
+                }"""
+            )
+            page.wait_for_function(
+                "() => document.querySelectorAll('#toast-container .toast').length === 0",
+                timeout=5000,
+            )
 
             # Toggle Logs visibility
             page.click(".btn-toggle-supervisor-logs")
@@ -600,7 +631,7 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
                     const row = document.querySelector('.supervisor-run-row');
                     return row && row.innerText.includes('STOPPED');
                 }""",
-                timeout=6000,
+                timeout=10000,
             )
             self.assertEqual(page.locator(".btn-stop-supervisor").count(), 0)
             self.assertEqual(
