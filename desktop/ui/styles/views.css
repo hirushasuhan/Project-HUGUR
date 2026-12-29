@@ -12717,6 +12717,8 @@
   .dev-card-header-compact {
     padding-bottom: 8px;
     border-bottom: none;
+    flex-wrap: wrap;
+    row-gap: 8px;
   }
 
   .dev-card-header h3,
@@ -12844,6 +12846,7 @@
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
+    white-space: nowrap;
     cursor: pointer;
     transition: background var(--trans-fast), color var(--trans-fast);
   }
