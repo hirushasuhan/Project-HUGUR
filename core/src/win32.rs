@@ -272,6 +272,17 @@ mod tests {
             assert!(snapshot.avail_ram_mb.is_some());
             assert!(snapshot.memory_load_pct.is_some());
         }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(snapshot.source, "unavailable");
+            assert_eq!(snapshot.platform, "other");
+            assert!(snapshot.total_ram_gb.is_none());
+            assert!(snapshot.avail_ram_gb.is_none());
+            assert!(snapshot.avail_ram_mb.is_none());
+            assert!(snapshot.memory_load_pct.is_none());
+            assert!(snapshot.cpu_load_pct.is_none());
+            assert!(snapshot.battery.is_none());
+        }
     }
 
     #[test]
@@ -284,6 +295,10 @@ mod tests {
             assert!(tot > 0);
             assert!(avail <= tot);
             assert!(load <= 100);
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(imp::read_memory().is_none());
         }
     }
 

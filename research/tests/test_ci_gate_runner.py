@@ -244,6 +244,72 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("zero skips are allowed", msg)
 
+    def test_all_allowlisted_skips_with_zero_executed_fails_closed(self):
+        floor = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        res = _make_result(
+            tests_run=floor,
+            skipped=[
+                (f"test_skipped_{i}", "Win32 sandbox tests run only on Windows")
+                for i in range(floor)
+            ],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (linux)",
+            min_tests=floor,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["linux"],
+            allow_any_skips=True,
+        )
+        self.assertFalse(ok)
+        self.assertIn("FATAL:", msg)
+        self.assertIn("executed 0 test(s)", msg)
+        self.assertIn(f"total={floor}", msg)
+        self.assertIn(f"skipped={floor}", msg)
+        self.assertIn(f"below required minimum floor of {floor}", msg)
+
+    def test_allowlisted_skips_dropping_executed_below_floor_fails_closed(self):
+        floor = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        res = _make_result(
+            tests_run=floor,
+            skipped=[("test_win_only", "Win32 sandbox tests run only on Windows")],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (linux)",
+            min_tests=floor,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["linux"],
+            allow_any_skips=True,
+        )
+        self.assertFalse(ok)
+        self.assertIn(f"executed {floor - 1} test(s)", msg)
+        self.assertIn(f"total={floor}", msg)
+        self.assertIn("skipped=1", msg)
+
+    def test_executed_count_meeting_floor_with_allowlisted_skips_reports_all_counts(
+        self,
+    ):
+        floor = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        skip_count = 5
+        res = _make_result(
+            tests_run=floor + skip_count,
+            skipped=[
+                (f"test_win_only_{i}", "Win32 sandbox tests run only on Windows")
+                for i in range(skip_count)
+            ],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (linux)",
+            min_tests=floor,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["linux"],
+            allow_any_skips=True,
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("SUCCESS:", msg)
+        self.assertIn(f"{floor} executed", msg)
+        self.assertIn(f"{floor + skip_count} total tests run", msg)
+        self.assertIn(f"{skip_count} allowed skips", msg)
+
 
 class TestCIGateRunnerModes(unittest.TestCase):
     def test_sandbox_probe_win32_failure_returns_nonzero(self):
@@ -703,6 +769,17 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
 
 
 class TestCIGateRunnerFloorDrift(unittest.TestCase):
+    def test_differential_modules_include_native_core_ext(self):
+        self.assertEqual(
+            ci_gate_runner.DIFFERENTIAL_MODULES,
+            (
+                "test_bridge_differential",
+                "test_ingest_differential",
+                "test_updater_differential",
+                "test_native_core_ext",
+            ),
+        )
+
     def test_default_min_tests_tracks_discovered_suite_counts(self):
         ci_gate_runner.ensure_research_paths()
         orig_cwd = os.getcwd()
@@ -761,6 +838,8 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
                 if sys.modules.get(mod_name) is not mod_obj:
                     sys.modules[mod_name] = mod_obj
 
+        js_suite_count = len(ci_gate_runner.discover_js_test_files())
+
         discovered_by_mode: dict[str, dict[str, int]] = {
             "sandbox-suite": sandbox_counts,
             "full-suite": {
@@ -782,6 +861,10 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             "tools-suite": {
                 "win32": tools_count,
                 "linux": tools_count,
+            },
+            "js-suite": {
+                "win32": js_suite_count,
+                "linux": js_suite_count,
             },
         }
 
@@ -1173,6 +1256,269 @@ class TestToolsSuiteDiscoveryAndGate(unittest.TestCase):
                 ["tools-suite", "--platform", "linux", "--verbosity", "0"]
             )
         self.assertNotEqual(rc_empty, 0)
+
+
+class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
+    @staticmethod
+    def _uncovered_js_tests(
+        repo_root: Path,
+        *,
+        discovered_js_files: list[Path],
+    ) -> list[str]:
+        covered = {p.resolve() for p in discovered_js_files}
+        candidates: list[Path] = []
+        for rel_dir, pattern in (
+            ("tests", "test_*.mjs"),
+            ("research/tests", "test_*.mjs"),
+            ("tools", "test_*_js.js"),
+        ):
+            base = repo_root / rel_dir
+            if not base.is_dir():
+                continue
+            for candidate in sorted(base.rglob(pattern)):
+                rel_parts = candidate.relative_to(base).parts
+                if (
+                    "__pycache__" in rel_parts
+                    or "node_modules" in rel_parts
+                    or "e2e_security" in rel_parts
+                ):
+                    continue
+                candidates.append(candidate)
+        return sorted(
+            p.relative_to(repo_root).as_posix()
+            for p in candidates
+            if p.resolve() not in covered
+        )
+
+    def test_discover_js_test_files_finds_all_expected_suites(self):
+        mjs_files = ci_gate_runner.discover_mjs_test_files()
+        tools_js_files = ci_gate_runner.discover_tools_js_test_files()
+        all_js_files = ci_gate_runner.discover_js_test_files()
+
+        mjs_rel = {
+            p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in mjs_files
+        }
+        tools_rel = {
+            p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in tools_js_files
+        }
+        all_rel = {
+            p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in all_js_files
+        }
+
+        self.assertGreaterEqual(len(mjs_files), 5)
+        self.assertGreaterEqual(len(tools_js_files), 13)
+        self.assertGreaterEqual(len(all_js_files), 18)
+        self.assertEqual(all_rel, mjs_rel | tools_rel)
+
+        # Threat-model and previously unwired suites must all be discovered.
+        for required_suite in (
+            "research/tests/test_markdown_worker.mjs",
+            "tests/test_desktop_ui_poller.mjs",
+            "tools/test_openui_host_js.js",
+            "tools/test_toast_timing_js.js",
+            "tools/test_compare_stream_js.js",
+            "tools/test_compare_streaming_js.js",
+            "tools/test_rich_render_js.js",
+            "tools/test_mcp_app_host_js.js",
+        ):
+            self.assertIn(required_suite, all_rel)
+
+    def test_js_tests_completeness_parity_guard(self):
+        discovered = ci_gate_runner.discover_js_test_files()
+        uncovered = self._uncovered_js_tests(
+            ci_gate_runner.REPO_ROOT,
+            discovered_js_files=discovered,
+        )
+        self.assertEqual(
+            uncovered,
+            [],
+            f"Node.js test file(s) omitted from CI discovery: {uncovered}",
+        )
+
+    def test_js_tests_auto_discovery_and_parity_negative_control(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tests").mkdir(parents=True)
+            (root / "research" / "tests").mkdir(parents=True)
+            (root / "tools" / "node_modules").mkdir(parents=True)
+
+            root_mjs = root / "tests" / "test_orphan_root.mjs"
+            root_mjs.write_text("import test from 'node:test';\n", encoding="utf-8")
+            research_mjs = root / "research" / "tests" / "test_orphan_worker.mjs"
+            research_mjs.write_text("import test from 'node:test';\n", encoding="utf-8")
+            tools_js = root / "tools" / "test_orphan_widget_js.js"
+            tools_js.write_text("console.log('ok');\n", encoding="utf-8")
+            # Ignored file inside node_modules must not be discovered.
+            ignored_nm = root / "tools" / "node_modules" / "test_ignored_js.js"
+            ignored_nm.write_text("console.log('ignored');\n", encoding="utf-8")
+
+            discovered = ci_gate_runner.discover_js_test_files(repo_root=root)
+            discovered_rel = {p.relative_to(root).as_posix() for p in discovered}
+            self.assertEqual(
+                discovered_rel,
+                {
+                    "tests/test_orphan_root.mjs",
+                    "research/tests/test_orphan_worker.mjs",
+                    "tools/test_orphan_widget_js.js",
+                },
+            )
+            self.assertEqual(
+                self._uncovered_js_tests(root, discovered_js_files=discovered),
+                [],
+            )
+
+            # Negative controls: omitting any of the three directories fails parity.
+            for omitted_path in (root_mjs, research_mjs, tools_js):
+                subset = [p for p in discovered if p != omitted_path]
+                self.assertEqual(
+                    self._uncovered_js_tests(root, discovered_js_files=subset),
+                    [omitted_path.relative_to(root).as_posix()],
+                )
+
+    def test_parse_node_tap_summary(self):
+        tap_ok = (
+            "TAP version 13\n"
+            "ok 1 - sample\n"
+            "1..1\n"
+            "# tests 59\n"
+            "# suites 0\n"
+            "# pass 59\n"
+            "# fail 0\n"
+            "# cancelled 0\n"
+            "# skipped 0\n"
+            "# todo 0\n"
+        )
+        parsed = ci_gate_runner.parse_node_tap_summary(tap_ok)
+        self.assertEqual(parsed["tests"], 59)
+        self.assertEqual(parsed["pass"], 59)
+        self.assertEqual(parsed["skipped"], 0)
+        self.assertEqual(parsed["todo"], 0)
+
+    def test_js_suite_enforces_floor_zero_skips_and_failures(self):
+        import subprocess
+
+        fake_mjs = [ci_gate_runner.REPO_ROOT / f"tests/test_m{i}.mjs" for i in range(5)]
+        fake_tools = [
+            ci_gate_runner.REPO_ROOT / f"tools/test_t{i}_js.js" for i in range(12)
+        ]
+        ok_tap = (
+            "# tests 10\n# pass 10\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n"
+        )
+        skip_tap = (
+            "# tests 10\n# pass 9\n# fail 0\n# cancelled 0\n# skipped 1\n# todo 0\n"
+        )
+
+        def _make_proc(rc: int = 0, stdout: str = "") -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess(
+                args=["node"], returncode=rc, stdout=stdout, stderr=""
+            )
+
+        # Passing run with exact floor (17 suites) succeeds.
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs
+            ),
+            mock.patch.object(
+                ci_gate_runner, "discover_tools_js_test_files", return_value=fake_tools
+            ),
+            mock.patch.object(ci_gate_runner.shutil, "which", return_value="node"),
+            mock.patch.object(
+                ci_gate_runner.subprocess,
+                "run",
+                side_effect=[_make_proc(0, ok_tap)]
+                + [_make_proc(0, "PASS\n") for _ in fake_tools],
+            ),
+        ):
+            rc_ok = ci_gate_runner.main(
+                ["js-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertEqual(rc_ok, 0)
+
+        # Sub-floor (< 17 suites) fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs
+            ),
+            mock.patch.object(
+                ci_gate_runner,
+                "discover_tools_js_test_files",
+                return_value=fake_tools[:-1],
+            ),
+        ):
+            rc_floor = ci_gate_runner.main(
+                ["js-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_floor, 0)
+
+        # Any skipped test in TAP output fails closed even with exit code 0.
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs
+            ),
+            mock.patch.object(
+                ci_gate_runner, "discover_tools_js_test_files", return_value=fake_tools
+            ),
+            mock.patch.object(ci_gate_runner.shutil, "which", return_value="node"),
+            mock.patch.object(
+                ci_gate_runner.subprocess,
+                "run",
+                return_value=_make_proc(0, skip_tap),
+            ),
+        ):
+            rc_skip = ci_gate_runner.main(
+                ["js-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_skip, 0)
+
+        # Failing standalone script fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs
+            ),
+            mock.patch.object(
+                ci_gate_runner, "discover_tools_js_test_files", return_value=fake_tools
+            ),
+            mock.patch.object(ci_gate_runner.shutil, "which", return_value="node"),
+            mock.patch.object(
+                ci_gate_runner.subprocess,
+                "run",
+                side_effect=[_make_proc(0, ok_tap), _make_proc(1, "FAIL\n")],
+            ),
+        ):
+            rc_fail = ci_gate_runner.main(
+                ["js-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+        self.assertNotEqual(rc_fail, 0)
+
+        # Timeout guard fails closed.
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs
+            ),
+            mock.patch.object(
+                ci_gate_runner, "discover_tools_js_test_files", return_value=fake_tools
+            ),
+            mock.patch.object(ci_gate_runner.shutil, "which", return_value="node"),
+            mock.patch.object(
+                ci_gate_runner.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd=["node"], timeout=1),
+            ),
+        ):
+            rc_timeout = ci_gate_runner.main(
+                [
+                    "js-suite",
+                    "--platform",
+                    "linux",
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "1",
+                ]
+            )
+        self.assertNotEqual(rc_timeout, 0)
 
 
 if __name__ == "__main__":

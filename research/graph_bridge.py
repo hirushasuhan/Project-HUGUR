@@ -984,11 +984,13 @@ class WorkspaceGraphBridge:
         self._exact_label: dict[str, set[str]] = {}
         self._symbol_index: dict[str, set[str]] = {}
         self._node_symbol_key: dict[str, str] = {}
+        self._nodes_by_source_file: dict[str, set[str]] = {}
         self._label_bigrams: dict[str, set[str]] = {}
         self._label_trigrams: dict[str, set[str]] = {}
         self._path_bigrams: dict[str, set[str]] = {}
         self._path_trigrams: dict[str, set[str]] = {}
         self._node_search_meta: dict[str, tuple[str, str, bool]] = {}
+        self._ngram_indexes_built: bool = False
 
         # Per-file incremental resolution & reverse dependency state
         self._file_nodes: dict[str, list[str]] = {}
@@ -1012,6 +1014,8 @@ class WorkspaceGraphBridge:
 
         # Non-blocking delta persistence & compaction state
         self._persist_gen: int = 0
+        self._persist_target_gen: int = 0
+        self._pending_partition_to_write: tuple[str, dict[str, int]] | None = None
         self._delta_entries: int = 0
         self._delta_bytes: int = 0
         self._compact_thread: threading.Thread | None = None
@@ -1046,11 +1050,77 @@ class WorkspaceGraphBridge:
         self._exact_label.clear()
         self._symbol_index.clear()
         self._node_symbol_key.clear()
+        self._nodes_by_source_file.clear()
         self._label_bigrams.clear()
         self._label_trigrams.clear()
         self._path_bigrams.clear()
         self._path_trigrams.clear()
         self._node_search_meta.clear()
+        self._ngram_indexes_built = False
+
+    def _add_label_ngrams(self, nid: str, lbl_low: str) -> None:
+        lbl_bi = self._label_bigrams
+        for bg in _unique_ngrams(lbl_low, 2):
+            b = lbl_bi.get(bg)
+            if b is None:
+                lbl_bi[bg] = {nid}
+            else:
+                b.add(nid)
+        lbl_tri = self._label_trigrams
+        for tg in _unique_ngrams(lbl_low, 3):
+            b = lbl_tri.get(tg)
+            if b is None:
+                lbl_tri[tg] = {nid}
+            else:
+                b.add(nid)
+
+    def _remove_label_ngrams(self, nid: str, lbl_low: str) -> None:
+        lbl_bi = self._label_bigrams
+        for bg in _unique_ngrams(lbl_low, 2):
+            b = lbl_bi.get(bg)
+            if b is not None:
+                b.discard(nid)
+                if not b:
+                    lbl_bi.pop(bg, None)
+        lbl_tri = self._label_trigrams
+        for tg in _unique_ngrams(lbl_low, 3):
+            b = lbl_tri.get(tg)
+            if b is not None:
+                b.discard(nid)
+                if not b:
+                    lbl_tri.pop(tg, None)
+
+    def _add_path_ngrams(self, sf_low: str) -> None:
+        path_bi = self._path_bigrams
+        for bg in _unique_ngrams(sf_low, 2):
+            b = path_bi.get(bg)
+            if b is None:
+                path_bi[bg] = {sf_low}
+            else:
+                b.add(sf_low)
+        path_tri = self._path_trigrams
+        for tg in _unique_ngrams(sf_low, 3):
+            b = path_tri.get(tg)
+            if b is None:
+                path_tri[tg] = {sf_low}
+            else:
+                b.add(sf_low)
+
+    def _remove_path_ngrams(self, sf_low: str) -> None:
+        path_bi = self._path_bigrams
+        for bg in _unique_ngrams(sf_low, 2):
+            b = path_bi.get(bg)
+            if b is not None:
+                b.discard(sf_low)
+                if not b:
+                    path_bi.pop(bg, None)
+        path_tri = self._path_trigrams
+        for tg in _unique_ngrams(sf_low, 3):
+            b = path_tri.get(tg)
+            if b is not None:
+                b.discard(sf_low)
+                if not b:
+                    path_tri.pop(tg, None)
 
     def _index_node_search(self, nid: str, nd: dict[str, Any]) -> None:
         raw_lbl = str(nd.get("label") or "")
@@ -1081,31 +1151,19 @@ class WorkspaceGraphBridge:
                 self._exact_label[lbl_low] = {nid}
             else:
                 bucket.add(nid)
-            for bg in _unique_ngrams(lbl_low, 2):
-                b = self._label_bigrams.get(bg)
-                if b is None:
-                    self._label_bigrams[bg] = {nid}
-                else:
-                    b.add(nid)
-            for tg in _unique_ngrams(lbl_low, 3):
-                b = self._label_trigrams.get(tg)
-                if b is None:
-                    self._label_trigrams[tg] = {nid}
-                else:
-                    b.add(nid)
+        sf_added = False
         if sf_low:
-            for bg in _unique_ngrams(sf_low, 2):
-                b = self._path_bigrams.get(bg)
-                if b is None:
-                    self._path_bigrams[bg] = {nid}
-                else:
-                    b.add(nid)
-            for tg in _unique_ngrams(sf_low, 3):
-                b = self._path_trigrams.get(tg)
-                if b is None:
-                    self._path_trigrams[tg] = {nid}
-                else:
-                    b.add(nid)
+            sf_bucket = self._nodes_by_source_file.get(sf_low)
+            if sf_bucket is None:
+                self._nodes_by_source_file[sf_low] = {nid}
+                sf_added = True
+            else:
+                sf_bucket.add(nid)
+        if self._ngram_indexes_built:
+            if lbl_low:
+                self._add_label_ngrams(nid, lbl_low)
+            if sf_added:
+                self._add_path_ngrams(sf_low)
 
     def _unindex_node_search(self, nid: str) -> None:
         prev = self._node_search_meta.pop(nid, None)
@@ -1125,36 +1183,40 @@ class WorkspaceGraphBridge:
                 bucket.discard(nid)
                 if not bucket:
                     self._exact_label.pop(lbl_low, None)
-            for bg in _unique_ngrams(lbl_low, 2):
-                b = self._label_bigrams.get(bg)
-                if b is not None:
-                    b.discard(nid)
-                    if not b:
-                        self._label_bigrams.pop(bg, None)
-            for tg in _unique_ngrams(lbl_low, 3):
-                b = self._label_trigrams.get(tg)
-                if b is not None:
-                    b.discard(nid)
-                    if not b:
-                        self._label_trigrams.pop(tg, None)
+        sf_removed = False
         if sf_low:
-            for bg in _unique_ngrams(sf_low, 2):
-                b = self._path_bigrams.get(bg)
-                if b is not None:
-                    b.discard(nid)
-                    if not b:
-                        self._path_bigrams.pop(bg, None)
-            for tg in _unique_ngrams(sf_low, 3):
-                b = self._path_trigrams.get(tg)
-                if b is not None:
-                    b.discard(nid)
-                    if not b:
-                        self._path_trigrams.pop(tg, None)
+            sf_bucket = self._nodes_by_source_file.get(sf_low)
+            if sf_bucket is not None:
+                sf_bucket.discard(nid)
+                if not sf_bucket:
+                    self._nodes_by_source_file.pop(sf_low, None)
+                    sf_removed = True
+        if self._ngram_indexes_built:
+            if lbl_low:
+                self._remove_label_ngrams(nid, lbl_low)
+            if sf_removed:
+                self._remove_path_ngrams(sf_low)
 
     def _rebuild_search_indexes(self) -> None:
         self._clear_search_indexes()
         for nid, nd in self.nodes.items():
             self._index_node_search(nid, nd)
+
+    def _ensure_ngram_indexes(self) -> None:
+        if len(self._node_search_meta) != len(self.nodes):
+            self._rebuild_search_indexes()
+        if self._ngram_indexes_built:
+            return
+        self._label_bigrams.clear()
+        self._label_trigrams.clear()
+        self._path_bigrams.clear()
+        self._path_trigrams.clear()
+        for nid, (lbl_low, _sf_low, _is_doc) in self._node_search_meta.items():
+            if lbl_low:
+                self._add_label_ngrams(nid, lbl_low)
+        for sf_low in self._nodes_by_source_file:
+            self._add_path_ngrams(sf_low)
+        self._ngram_indexes_built = True
 
     @staticmethod
     def _ngram_candidates(
@@ -2126,22 +2188,14 @@ class WorkspaceGraphBridge:
                     self.reflector.prune_stale_nodes(self.nodes.keys())
                     self._persist_gen += 1
                     gen = self._persist_gen
-                    cache_snap = dict(self._file_cache)
-                    nodes_snap = dict(self.nodes)
-                    edges_snap = list(self.edges)
-                    comms_snap = dict(self.communities)
                     total_nodes = len(self.nodes)
                     total_edges = len(self.edges)
                     total_communities = len(set(self.communities.values()))
+                    self._schedule_background_compaction(
+                        target_gen=gen,
+                        partition_to_write=partition_to_write,
+                    )
 
-                self._write_full_snapshots(
-                    gen,
-                    cache_snap,
-                    nodes_snap,
-                    edges_snap,
-                    comms_snap,
-                    partition_to_write,
-                )
                 dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 return GraphBuildReport(
                     workspace=str(self.root),
@@ -2174,23 +2228,21 @@ class WorkspaceGraphBridge:
             total_nodes = len(self.nodes)
             total_edges = len(self.edges)
             total_communities = len(set(self.communities.values()))
-            if not self.graph_path.is_file() or not self.cache_path.is_file():
-                need_full_snapshot = True
-                cache_snap = dict(self._file_cache)
-                nodes_snap = dict(self.nodes)
-                edges_snap = list(self.edges)
-                comms_snap = dict(self.communities)
-
-        if need_full_snapshot:
-            self._write_full_snapshots(
-                gen,
-                cache_snap,
-                nodes_snap,
-                edges_snap,
-                comms_snap,
-                partition_to_write,
+            snapshot_pending = self._persist_target_gen > 0 or (
+                self._compact_thread is not None and self._compact_thread.is_alive()
             )
-        else:
+            if (
+                snapshot_pending
+                or not self.graph_path.is_file()
+                or not self.cache_path.is_file()
+            ):
+                need_full_snapshot = True
+                self._schedule_background_compaction(
+                    target_gen=gen,
+                    partition_to_write=partition_to_write,
+                )
+
+        if not need_full_snapshot:
             self._append_delta_journal(upserts, deletes, partition_to_write)
 
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -2299,6 +2351,8 @@ class WorkspaceGraphBridge:
         partition_to_write: tuple[str, dict[str, int]] | None = None,
     ) -> None:
         with self._io_lock:
+            if not self.root.is_dir():
+                return
             if partition_to_write is not None:
                 try:
                     _atomic_write_json(
@@ -2397,8 +2451,18 @@ class WorkspaceGraphBridge:
         if should_compact:
             self._schedule_background_compaction()
 
-    def _schedule_background_compaction(self) -> None:
+    def _schedule_background_compaction(
+        self,
+        *,
+        target_gen: int | None = None,
+        partition_to_write: tuple[str, dict[str, int]] | None = None,
+    ) -> None:
         with self._lock:
+            req_gen = self._persist_gen if target_gen is None else target_gen
+            if req_gen > self._persist_target_gen:
+                self._persist_target_gen = req_gen
+            if partition_to_write is not None:
+                self._pending_partition_to_write = partition_to_write
             if self._compact_thread is not None and self._compact_thread.is_alive():
                 return
             t = threading.Thread(
@@ -2410,24 +2474,58 @@ class WorkspaceGraphBridge:
             t.start()
 
     def _compact_snapshots_safe(self) -> None:
-        try:
+        current = threading.current_thread()
+        while True:
             with self._lock:
+                if self._persist_target_gen <= 0:
+                    if self._compact_thread is current:
+                        self._compact_thread = None
+                    return
                 gen = self._persist_gen
+                target_gen = self._persist_target_gen
                 cache_snap = dict(self._file_cache)
                 nodes_snap = dict(self.nodes)
                 edges_snap = list(self.edges)
                 comms_snap = dict(self.communities)
-            self._write_full_snapshots(
-                gen, cache_snap, nodes_snap, edges_snap, comms_snap
-            )
-        except Exception:
-            pass
+                part_snap = self._pending_partition_to_write
+                self._pending_partition_to_write = None
+            try:
+                self._write_full_snapshots(
+                    gen,
+                    cache_snap,
+                    nodes_snap,
+                    edges_snap,
+                    comms_snap,
+                    part_snap,
+                )
+            except Exception:
+                with self._lock:
+                    if self._persist_target_gen <= target_gen:
+                        self._persist_target_gen = 0
+                        if self._compact_thread is current:
+                            self._compact_thread = None
+                        return
+                continue
+            with self._lock:
+                if self._persist_target_gen <= gen:
+                    self._persist_target_gen = 0
+                    if self._compact_thread is current:
+                        self._compact_thread = None
+                    return
 
     def flush_compaction(self, timeout: float = 5.0) -> None:
-        """Waits for any in-flight background snapshot compaction to finish."""
-        t = self._compact_thread
-        if t is not None and t.is_alive():
-            t.join(timeout=timeout)
+        """Waits for any in-flight background snapshot persistence or compaction to finish."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        cur_thread = threading.current_thread()
+        while True:
+            with self._lock:
+                t = self._compact_thread
+            if t is None or t is cur_thread or not t.is_alive():
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return
+            t.join(timeout=remaining)
 
     def _replay_delta_journal(self) -> bool:
         """Replays any uncompacted delta.jsonl entries on top of file_cache.json."""
@@ -2684,8 +2782,7 @@ class WorkspaceGraphBridge:
             if seeds:
                 seed_ids = [s for s in seeds if s in self.nodes]
             else:
-                if len(self._node_search_meta) != len(self.nodes):
-                    self._rebuild_search_indexes()
+                self._ensure_ngram_indexes()
                 term_counts = Counter(terms)
                 meta = self._node_search_meta
                 exact_idx = self._exact_label
@@ -2693,6 +2790,7 @@ class WorkspaceGraphBridge:
                 lbl_tri = self._label_trigrams
                 path_bi = self._path_bigrams
                 path_tri = self._path_trigrams
+                nodes_by_sf = self._nodes_by_source_file
 
                 for term, cnt in term_counts.items():
                     tlen = len(term)
@@ -2727,12 +2825,14 @@ class WorkspaceGraphBridge:
                     if path_cands:
                         add_path = 1.5 * cnt
                         if tlen <= 3:
-                            for nid in path_cands:
-                                scores[nid] = scores.get(nid, 0.0) + add_path
-                        else:
-                            for nid in path_cands:
-                                if term in meta[nid][1]:
+                            for sf_low in path_cands:
+                                for nid in nodes_by_sf.get(sf_low, ()):
                                     scores[nid] = scores.get(nid, 0.0) + add_path
+                        else:
+                            for sf_low in path_cands:
+                                if term in sf_low:
+                                    for nid in nodes_by_sf.get(sf_low, ()):
+                                        scores[nid] = scores.get(nid, 0.0) + add_path
 
                 for nid in scores:
                     if meta[nid][2]:

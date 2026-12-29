@@ -96,9 +96,6 @@
     background: var(--window-close-bg);
     color: var(--text-primary);
   }
-  body.tauri-native-titlebar .desktop-titlebar {
-    display: none;
-  }
   body.tauri-native-titlebar .app-container {
     height: 100vh;
   }
@@ -295,6 +292,7 @@
   }
 
   .sidebar-footer {
+    position: relative;
     padding: 14px 12px;
     border-top: 1px solid var(--border-subtle);
   }
@@ -405,9 +403,6 @@
   }
   .status-dot.online {
     background: var(--accent-green);
-  }
-  .status-dot.degraded {
-    background: var(--status-warn);
   }
   .status-dot.offline {
     background: var(--accent-red);
@@ -892,11 +887,6 @@
     background: var(--status-warn-bg);
     color: var(--status-warn-fg);
     border: 1px solid var(--status-warn-border);
-  }
-  .badge-info {
-    background: var(--status-info-bg);
-    color: var(--text-main);
-    border: 1px solid var(--border-strong);
   }
   #header-update-text {
     white-space: nowrap;
