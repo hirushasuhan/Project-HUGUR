@@ -822,6 +822,11 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             for test_file in root_unit_files:
                 mod = ci_gate_runner._load_root_unit_test_module(test_file)
                 root_unit_count += loader.loadTestsFromModule(mod).countTestCases()
+            tools_unit_files = ci_gate_runner.discover_tools_unit_test_files()
+            tools_unit_count = 0
+            for test_file in tools_unit_files:
+                mod = ci_gate_runner._load_root_unit_test_module(test_file)
+                tools_unit_count += loader.loadTestsFromModule(mod).countTestCases()
         finally:
             os.chdir(orig_cwd)
             for mod_name in list(sys.modules):
@@ -850,6 +855,10 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             "root-unit-suite": {
                 "win32": root_unit_count,
                 "linux": root_unit_count,
+            },
+            "tools-unit-suite": {
+                "win32": tools_unit_count,
+                "linux": tools_unit_count,
             },
             "js-suite": {
                 "win32": js_suite_count,
