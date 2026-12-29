@@ -102,6 +102,7 @@
 /desktop/ui/ @hirushasuhan
 /desktop/bin/ @hirushasuhan
 /desktop/openui_bundle/ @hirushasuhan
+/desktop/rich_bundle/ @hirushasuhan
 
 # --- Threat-Model Triggered Surfaces: CLI & Agent Commands ---
 /research/hugur.py @hirushasuhan

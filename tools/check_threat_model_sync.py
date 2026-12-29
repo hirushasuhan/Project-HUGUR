@@ -54,6 +54,7 @@ TRIGGER_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "desktop/src-tauri/*",
             "desktop/bin/*",
             "desktop/openui_bundle/*",
+            "desktop/rich_bundle/*",
         ),
     ),
     (
