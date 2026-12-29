@@ -156,6 +156,17 @@ class TestLiveRepositoryParity(unittest.TestCase):
                     ("@hirushasuhan",),
                 )
 
+        rich_bundle_files = [
+            f for f in tracked_files if f.startswith("desktop/rich_bundle/")
+        ]
+        self.assertGreaterEqual(len(rich_bundle_files), 5)
+        for rich_file in rich_bundle_files:
+            with self.subTest(rich_bundle_file=rich_file):
+                self.assertEqual(
+                    parity.resolve_owners(rules, rich_file),
+                    ("@hirushasuhan",),
+                )
+
 
 class TestCodeownersParityNegativeControls(unittest.TestCase):
     def setUp(self) -> None:
@@ -326,6 +337,25 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             "Uncovered TRIGGER_RULES tracked file must fail closed",
         )
         self.assertIn("desktop/ui/new_panel.js", report.uncovered_trigger)
+
+    def test_removing_rich_bundle_from_codeowners_fails_closed(self) -> None:
+        mutated_codeowners = "\n".join(
+            line
+            for line in self.codeowners_text.splitlines()
+            if not line.strip().startswith("/desktop/rich_bundle/ ")
+        )
+        report = parity.evaluate_parity(mutated_codeowners, self.tracked_files)
+        self.assertFalse(
+            report.passed,
+            "Removing /desktop/rich_bundle/ from CODEOWNERS must fail closed",
+        )
+        rich_bundle_files = [
+            f for f in self.tracked_files if f.startswith("desktop/rich_bundle/")
+        ]
+        self.assertGreaterEqual(len(rich_bundle_files), 5)
+        for rich_file in rich_bundle_files:
+            with self.subTest(rich_bundle_file=rich_file):
+                self.assertIn(rich_file, report.uncovered_trigger)
 
     def test_unowned_override_rule_fails_closed(self) -> None:
         mutated = self.codeowners_text + "\n/research/updater.py\n"

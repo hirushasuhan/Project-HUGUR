@@ -93,6 +93,8 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 "desktop/bridge_server.py",
                 "desktop/ui/app.js",
                 "desktop/src-tauri/src/lib.rs",
+                "desktop/rich_bundle/scripts/build.mjs",
+                "desktop/rich_bundle/package.json",
             ],
             "CLI & Agent Commands": [
                 "research/hugur.py",
@@ -184,6 +186,16 @@ class TestHistoricalCommitFileLists(unittest.TestCase):
         code, out, _ = _run_cli(["--changed-files", *COMMIT_7A3AF45_FILES])
         self.assertEqual(code, 0, out)
         self.assertIn("No boundary-triggering paths modified", out)
+
+    def test_negative_control_rich_bundle_build_edit_without_threat_docs_fails_closed(
+        self,
+    ) -> None:
+        code, out, _ = _run_cli(
+            ["--changed-files", "desktop/rich_bundle/scripts/build.mjs"]
+        )
+        self.assertEqual(code, 1, out)
+        for doc in ctms.REQUIRED_THREAT_DOCS:
+            self.assertIn(doc, out)
 
 
 class TestExemptions(unittest.TestCase):
@@ -294,6 +306,34 @@ class TestExemptions(unittest.TestCase):
                     "desktop/src-tauri/Cargo.lock",
                     "desktop/openui_bundle/package.json",
                     "desktop/openui_bundle/package-lock.json",
+                    "--github-event-path",
+                    str(event_file),
+                ]
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("Dependabot lockfile/manifest bump", out)
+
+    def test_dependabot_rich_bundle_lockfile_bump_passes_with_exempt_label(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "dependabot_rich_bundle_event.json"
+            payload = {
+                "pull_request": {
+                    "body": "Bumps mermaid in /desktop/rich_bundle.",
+                    "labels": [
+                        {"name": "dependencies"},
+                        {"name": "threat-model-exempt"},
+                    ],
+                    "user": {"login": "dependabot[bot]"},
+                }
+            }
+            event_file.write_text(json.dumps(payload), encoding="utf-8")
+            code, out, _ = _run_cli(
+                [
+                    "--changed-files",
+                    "desktop/rich_bundle/package.json",
+                    "desktop/rich_bundle/package-lock.json",
                     "--github-event-path",
                     str(event_file),
                 ]
