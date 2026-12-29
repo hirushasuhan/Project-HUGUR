@@ -9747,6 +9747,7 @@ def _prepare_local_rag_batch_embed_fn(
                 return res["embeddings"], emb_model
             return None, ""
 
+        _embed_gguf_batch.embedding_model = emb_model  # type: ignore[attr-defined]
         return _embed_gguf_batch
 
     ok_pre, _ = _preflight_local_ollama_embeddings(emb_model, active_sc)
@@ -9768,6 +9769,7 @@ def _prepare_local_rag_batch_embed_fn(
             return res["embeddings"], emb_model
         return None, ""
 
+    _embed_ollama_batch.embedding_model = emb_model  # type: ignore[attr-defined]
     return _embed_ollama_batch
 
 
@@ -9786,7 +9788,13 @@ def _compute_local_rag_embeddings(
     return None, ""
 
 
+def _get_local_rag_embedding_model_name() -> Optional[str]:
+    """Return the active local embedding model name without running inference."""
+    return detect_local_embedding_model()
+
+
 _compute_local_rag_embeddings.prepare_batch = _prepare_local_rag_batch_embed_fn  # type: ignore[attr-defined]
+_compute_local_rag_embeddings.get_model_name = _get_local_rag_embedding_model_name  # type: ignore[attr-defined]
 
 
 _LOCAL_MODELS_CACHE_LOCK = threading.Lock()

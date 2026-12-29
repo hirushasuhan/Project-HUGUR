@@ -2237,6 +2237,564 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_duplicate_reupload_via_bridge_skips_preflight_inference_and_text_reads(
+        self,
+    ):
+        """Duplicate re-upload via bridge skips /api/embed, /api/ps, preflight, and chunks.text reads."""
+        from research import memory_optimizer, service_manager
+
+        paragraph = (
+            "## Section Dedup\n"
+            + (
+                "Deterministic local RAG deduplication avoids redundant inference. "
+                * 18
+            )
+            + "\n\n"
+        )
+        doc_text = paragraph * 25
+
+        class _FakeSidecar:
+            _llama_proc = None
+
+            def __init__(self) -> None:
+                self.probe_calls = 0
+
+            def is_llama_server_running(self, timeout: float = 0.4) -> bool:
+                self.probe_calls += 1
+                return False
+
+            def stop_llama_server(self) -> None:
+                return None
+
+            def list_installed_gguf_models(self) -> list[dict]:
+                return []
+
+        srv, reqs, lock = self._start_mock_embed_server(legacy_404=False)
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        mgr = _FakeSidecar()
+        sql_queries: list[str] = []
+        orig_connect = self.store._connect
+
+        def _traced_connect():
+            conn = orig_connect()
+            conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+            return conn
+
+        try:
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server, "_get_active_sidecar_manager", return_value=mgr
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "detect_local_embedding_model",
+                    return_value="nomic-embed-text",
+                ),
+                mock.patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "prepare_memory_for_engine",
+                    wraps=memory_optimizer.prepare_memory_for_engine,
+                ) as mock_prep,
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ) as mock_adm,
+            ):
+                first = self.store.index_document(
+                    filename="dedup_bridge.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertFalse(first["deduplicated"])
+                self.assertEqual(first["embedding_model"], "nomic-embed-text")
+                self.assertEqual(first["retrieval_mode"], "vector")
+
+                with lock:
+                    reqs.clear()
+                mock_prep.reset_mock()
+                mock_adm.reset_mock()
+                mgr.probe_calls = 0
+                sql_queries.clear()
+
+                with mock.patch.object(
+                    self.store, "_connect", side_effect=_traced_connect
+                ):
+                    second = self.store.index_document(
+                        filename="dedup_bridge.md",
+                        text=doc_text,
+                        file_type="md",
+                        embed_fn=bridge_server._compute_local_rag_embeddings,
+                    )
+
+                self.assertEqual(second["id"], first["id"])
+                self.assertTrue(second["deduplicated"])
+                self.assertEqual(second["embedding_model"], "nomic-embed-text")
+                self.assertEqual(second["retrieval_mode"], "vector")
+                self.assertEqual(mock_prep.call_count, 0)
+                self.assertEqual(mock_adm.call_count, 0)
+                self.assertEqual(mgr.probe_calls, 0)
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                    ps_gets = [p for m, p in reqs if m == "GET" and p == "/api/ps"]
+                self.assertEqual(len(embed_posts), 0)
+                self.assertEqual(len(ps_gets), 0)
+                text_reads = [
+                    q
+                    for q in sql_queries
+                    if "FROM chunks" in q and "text" in q.lower().split("from")[0]
+                ]
+                self.assertEqual(len(text_reads), 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_duplicate_reupload_via_bridge_model_switch_triggers_batched_backfill(self):
+        """Switching active embedding model triggers clean batched backfill without a separate chunk-0 probe."""
+        from research import memory_optimizer, service_manager
+
+        paragraph = (
+            "## Section Switch\n"
+            + ("Model upgrade re-embeds existing chunks in full batches cleanly. " * 18)
+            + "\n\n"
+        )
+        doc_text = paragraph * 25
+        expected_chunks = len(chunk_document_text(doc_text))
+        self.assertGreater(expected_chunks, 16)
+
+        class _FakeSidecar:
+            _llama_proc = None
+
+            def is_llama_server_running(self, timeout: float = 0.4) -> bool:
+                return False
+
+            def stop_llama_server(self) -> None:
+                return None
+
+            def list_installed_gguf_models(self) -> list[dict]:
+                return []
+
+        srv, reqs, lock = self._start_mock_embed_server(legacy_404=False)
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        active_model = ["nomic-embed-text"]
+        try:
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_active_sidecar_manager",
+                    return_value=_FakeSidecar(),
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "detect_local_embedding_model",
+                    side_effect=lambda: active_model[0],
+                ),
+                mock.patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ),
+            ):
+                first = self.store.index_document(
+                    filename="switch_model.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertEqual(first["embedding_model"], "nomic-embed-text")
+
+                with lock:
+                    reqs.clear()
+                active_model[0] = "bge-m3"
+
+                second = self.store.index_document(
+                    filename="switch_model.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=bridge_server._compute_local_rag_embeddings,
+                )
+                self.assertEqual(second["id"], first["id"])
+                self.assertFalse(second["deduplicated"])
+                self.assertTrue(second["backfilled"])
+                self.assertEqual(second["embedding_model"], "bge-m3")
+                self.assertEqual(second["retrieval_mode"], "vector")
+
+                expected_batches = (expected_chunks + 15) // 16
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                self.assertEqual(len(embed_posts), expected_batches)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_prepare_local_rag_batch_embed_fn_exposes_model_name_for_ollama_and_gguf(
+        self,
+    ):
+        """Explicit model_name attaches embedding_model on Ollama and GGUF closures and avoids chunk-0 probes."""
+        from research import memory_optimizer, service_manager
+
+        class _FakeSidecar:
+            _llama_proc = None
+
+            def is_llama_server_running(self, timeout: float = 0.4) -> bool:
+                return False
+
+            def stop_llama_server(self) -> None:
+                return None
+
+            def list_installed_gguf_models(self) -> list[dict]:
+                return []
+
+        srv, reqs, lock = self._start_mock_embed_server(legacy_404=False)
+        port = srv.server_address[1]
+        endpoint = f"http://127.0.0.1:{port}"
+        orig_urlopen = bridge_server.urllib.request.urlopen
+
+        def _redirect_urlopen(req, *args, **kwargs):
+            if isinstance(req, str):
+                req = req.replace("127.0.0.1:11434", f"127.0.0.1:{port}")
+            elif hasattr(req, "full_url") and "127.0.0.1:11434" in req.full_url:
+                req.full_url = req.full_url.replace(
+                    "127.0.0.1:11434", f"127.0.0.1:{port}"
+                )
+            return orig_urlopen(req, *args, **kwargs)
+
+        doc_text = "## Explicit Model\n" + (
+            "Testing explicit batch embedding model metadata propagation. " * 250
+        )
+        expected_chunks = len(chunk_document_text(doc_text))
+        self.assertGreater(expected_chunks, 1)
+
+        try:
+            with (
+                mock.patch.object(
+                    service_manager, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(
+                    memory_optimizer, "OLLAMA_LOOPBACK_ENDPOINT", endpoint
+                ),
+                mock.patch.object(bridge_server, "OLLAMA_LOOPBACK_ENDPOINT", endpoint),
+                mock.patch.object(
+                    bridge_server,
+                    "_get_active_sidecar_manager",
+                    return_value=_FakeSidecar(),
+                ),
+                mock.patch.object(
+                    bridge_server.urllib.request,
+                    "urlopen",
+                    side_effect=_redirect_urlopen,
+                ),
+                mock.patch.object(
+                    memory_optimizer,
+                    "get_host_ram_stats",
+                    return_value={
+                        "total_ram_mb": 32768.0,
+                        "avail_ram_mb": 16384.0,
+                        "memory_load_pct": 50.0,
+                        "page_avail_mb": 8192.0,
+                    },
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "check_runtime_admission",
+                    return_value={"allowed": True, "recommended_ctx_size": 4096},
+                ),
+            ):
+                # GGUF closure exposes embedding_model
+                with mock.patch.object(
+                    bridge_server, "_is_gguf_sidecar_model", return_value=True
+                ):
+                    gguf_fn = bridge_server._prepare_local_rag_batch_embed_fn(
+                        model_name="nomic-embed.gguf"
+                    )
+                self.assertIsNotNone(gguf_fn)
+                self.assertEqual(
+                    getattr(gguf_fn, "embedding_model", None), "nomic-embed.gguf"
+                )
+
+                # Ollama closure exposes embedding_model
+                ollama_fn = bridge_server._prepare_local_rag_batch_embed_fn(
+                    model_name="custom-ollama-v1"
+                )
+                self.assertIsNotNone(ollama_fn)
+                self.assertEqual(
+                    getattr(ollama_fn, "embedding_model", None), "custom-ollama-v1"
+                )
+
+                first = self.store.index_document(
+                    filename="explicit_model.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=ollama_fn,
+                )
+                self.assertEqual(first["embedding_model"], "custom-ollama-v1")
+
+                # Wrapper without outer model metadata relies on batch_active_model fast path
+                def _opaque_wrapper_match(texts: list[str]):
+                    return None, ""
+
+                _opaque_wrapper_match.prepare_batch = (  # type: ignore[attr-defined]
+                    lambda: bridge_server._prepare_local_rag_batch_embed_fn(
+                        model_name="custom-ollama-v1"
+                    )
+                )
+
+                with lock:
+                    reqs.clear()
+                sql_queries: list[str] = []
+                orig_connect = self.store._connect
+
+                def _traced_connect():
+                    conn = orig_connect()
+                    conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+                    return conn
+
+                with mock.patch.object(
+                    self.store, "_connect", side_effect=_traced_connect
+                ):
+                    second = self.store.index_document(
+                        filename="explicit_model.md",
+                        text=doc_text,
+                        file_type="md",
+                        embed_fn=_opaque_wrapper_match,
+                    )
+                self.assertTrue(second["deduplicated"])
+                self.assertEqual(second["embedding_model"], "custom-ollama-v1")
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                self.assertEqual(len(embed_posts), 0)
+                text_reads = [
+                    q
+                    for q in sql_queries
+                    if "FROM chunks" in q and "text" in q.lower().split("from")[0]
+                ]
+                self.assertEqual(len(text_reads), 0)
+
+                # Wrapper with a different explicit model_name batches directly without a chunk-0 probe
+                def _opaque_wrapper_switch(texts: list[str]):
+                    return None, ""
+
+                _opaque_wrapper_switch.prepare_batch = (  # type: ignore[attr-defined]
+                    lambda: bridge_server._prepare_local_rag_batch_embed_fn(
+                        model_name="custom-ollama-v2"
+                    )
+                )
+
+                with lock:
+                    reqs.clear()
+                third = self.store.index_document(
+                    filename="explicit_model.md",
+                    text=doc_text,
+                    file_type="md",
+                    embed_fn=_opaque_wrapper_switch,
+                )
+                self.assertFalse(third["deduplicated"])
+                self.assertTrue(third["backfilled"])
+                self.assertEqual(third["embedding_model"], "custom-ollama-v2")
+                expected_batches = (expected_chunks + 15) // 16
+                with lock:
+                    embed_posts = [
+                        p for m, p in reqs if m == "POST" and p == "/api/embed"
+                    ]
+                self.assertEqual(len(embed_posts), expected_batches)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_duplicate_reupload_when_detect_model_none_or_raises_preserves_existing(
+        self,
+    ):
+        """Negative control: detect_local_embedding_model returning None or raising preserves existing_meta."""
+        doc_text = "# Fallback\nExisting vectors must remain intact when model discovery returns None."
+        first = self.store.index_document(
+            filename="none_model.md",
+            text=doc_text,
+            file_type="md",
+            embed_fn=lambda texts: (
+                [[0.6, 0.8] for _ in texts],
+                "nomic-embed-text",
+            ),
+        )
+        self.assertEqual(first["embedding_model"], "nomic-embed-text")
+        self.assertEqual(first["retrieval_mode"], "vector")
+
+        sql_queries: list[str] = []
+        orig_connect = self.store._connect
+
+        def _traced_connect():
+            conn = orig_connect()
+            conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+            return conn
+
+        with (
+            mock.patch.object(
+                bridge_server, "detect_local_embedding_model", return_value=None
+            ),
+            mock.patch.object(
+                bridge_server, "_execute_local_ollama_embeddings"
+            ) as mock_exec,
+            mock.patch.object(self.store, "_connect", side_effect=_traced_connect),
+        ):
+            second = self.store.index_document(
+                filename="none_model.md",
+                text=doc_text,
+                file_type="md",
+                embed_fn=bridge_server._compute_local_rag_embeddings,
+            )
+            self.assertTrue(second["deduplicated"])
+            self.assertEqual(second["embedding_model"], "nomic-embed-text")
+            self.assertEqual(second["retrieval_mode"], "vector")
+            mock_exec.assert_not_called()
+
+        text_reads = [
+            q
+            for q in sql_queries
+            if "FROM chunks" in q and "text" in q.lower().split("from")[0]
+        ]
+        self.assertEqual(len(text_reads), 0)
+
+        sql_queries.clear()
+        with (
+            mock.patch.object(
+                bridge_server,
+                "detect_local_embedding_model",
+                side_effect=RuntimeError("config unreadable"),
+            ),
+            mock.patch.object(
+                bridge_server, "_execute_local_ollama_embeddings"
+            ) as mock_exec,
+            mock.patch.object(self.store, "_connect", side_effect=_traced_connect),
+        ):
+            third = self.store.index_document(
+                filename="none_model.md",
+                text=doc_text,
+                file_type="md",
+                embed_fn=bridge_server._compute_local_rag_embeddings,
+            )
+            self.assertTrue(third["deduplicated"])
+            self.assertEqual(third["embedding_model"], "nomic-embed-text")
+            self.assertEqual(third["retrieval_mode"], "vector")
+            mock_exec.assert_not_called()
+
+        text_reads = [
+            q
+            for q in sql_queries
+            if "FROM chunks" in q and "text" in q.lower().split("from")[0]
+        ]
+        self.assertEqual(len(text_reads), 0)
+
+    def test_duplicate_backfill_handles_concurrent_delete_before_deferred_text_fetch(
+        self,
+    ):
+        """Concurrent document deletion before deferred chunk text fetch returns existing_meta cleanly."""
+        doc_text = "# Concurrent Delete\nDocument removed between metadata check and deferred text fetch."
+        first = self.store.index_document(
+            filename="concurrent_del.md",
+            text=doc_text,
+            file_type="md",
+            embed_fn=lambda texts: ([[0.6, 0.8] for _ in texts], "model-v1"),
+        )
+        embed_spy = mock.Mock(
+            side_effect=lambda texts: ([[0.8, 0.6] for _ in texts], "model-v2")
+        )
+
+        def _embed_v2(texts: list[str]):
+            return embed_spy(texts)
+
+        _embed_v2.embedding_model = "model-v2"  # type: ignore[attr-defined]
+
+        def _prepare_and_delete():
+            self.store.delete_document(first["id"])
+            return embed_spy
+
+        _embed_v2.prepare_batch = _prepare_and_delete  # type: ignore[attr-defined]
+
+        res = self.store.index_document(
+            filename="concurrent_del.md",
+            text=doc_text,
+            file_type="md",
+            embed_fn=_embed_v2,
+        )
+        self.assertEqual(res["id"], first["id"])
+        self.assertTrue(res["deduplicated"])
+        self.assertEqual(res["embedding_model"], "model-v1")
+        embed_spy.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
