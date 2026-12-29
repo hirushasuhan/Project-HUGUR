@@ -24179,7 +24179,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             extra_blocked_verify.append(_openai_p)
                     except (TypeError, ValueError):
                         pass
-            extra_blocked_verify: Tuple[int, ...] = tuple(extra_blocked_verify)
+            extra_blocked_verify: tuple[int, ...] = tuple(extra_blocked_verify)
             rep = webapp_verifier.verify_live_webapp(
                 target_url,
                 timeout_sec=float(body.get("timeout_sec") or 8.0),
