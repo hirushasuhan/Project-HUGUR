@@ -573,6 +573,22 @@ class TestMemoryManagerBrowserE2E(unittest.TestCase):
             page.evaluate("() => switchTab('chat')")
             page.click("#btn-chat-options")
             page.wait_for_selector("#chat-options-popover:not(.hidden)", timeout=5000)
+            # Regression check: tall popover must constrain max-height below trigger, never overlap it
+            rects = page.evaluate(
+                """() => {
+                    const trigger = document.getElementById('btn-chat-options').getBoundingClientRect();
+                    const popover = document.getElementById('chat-options-popover').getBoundingClientRect();
+                    return { triggerBottom: trigger.bottom, popoverTop: popover.top };
+                }"""
+            )
+            self.assertGreaterEqual(rects["popoverTop"], rects["triggerBottom"])
+            # Clicking #btn-chat-options again must close the popover without pointer interception
+            page.click("#btn-chat-options")
+            page.wait_for_selector(
+                "#chat-options-popover.hidden", state="attached", timeout=5000
+            )
+            page.click("#btn-chat-options")
+            page.wait_for_selector("#chat-options-popover:not(.hidden)", timeout=5000)
             self.assertFalse(page.is_checked("#chk-chat-memory-enabled"))
             page.click("#btn-chat-manage-memories")
             page.wait_for_selector("#memory-manager-modal:not(.hidden)", timeout=5000)

@@ -38677,9 +38677,11 @@ const CHAT_OPTION_MODE_CHIPS = [
 function positionHeaderFloatingPopover(triggerEl, panelEl) {
   if (!triggerEl || !panelEl || typeof window === "undefined") return;
   panelEl.classList.add("floating");
+  panelEl.style.maxHeight = "";
   const triggerRect = triggerEl.getBoundingClientRect();
   const panelRect = panelEl.getBoundingClientRect();
   const margin = 8;
+  const gap = 6;
   const vw = window.innerWidth || document.documentElement?.clientWidth || 1280;
   const vh = window.innerHeight || document.documentElement?.clientHeight || 800;
   const panelWidth = panelRect.width || 260;
@@ -38693,10 +38695,21 @@ function positionHeaderFloatingPopover(triggerEl, panelEl) {
     left = margin;
   }
 
-  let top = triggerRect.bottom + 6;
-  if (top + panelHeight > vh - margin && triggerRect.top - panelHeight - 6 >= margin) {
-    top = triggerRect.top - panelHeight - 6;
-  } else if (top + panelHeight > vh - margin) {
+  const spaceBelow = Math.max(0, vh - (triggerRect.bottom + gap) - margin);
+  const spaceAbove = Math.max(0, triggerRect.top - gap - margin);
+  let top = triggerRect.bottom + gap;
+  if (panelHeight <= spaceBelow) {
+    top = triggerRect.bottom + gap;
+  } else if (panelHeight <= spaceAbove) {
+    top = triggerRect.top - panelHeight - gap;
+  } else if (spaceBelow >= spaceAbove && spaceBelow > 0) {
+    top = triggerRect.bottom + gap;
+    panelEl.style.maxHeight = `${Math.floor(spaceBelow)}px`;
+  } else if (spaceAbove > 0) {
+    const cappedHeight = Math.floor(spaceAbove);
+    panelEl.style.maxHeight = `${cappedHeight}px`;
+    top = Math.max(margin, triggerRect.top - cappedHeight - gap);
+  } else {
     top = Math.max(margin, vh - panelHeight - margin);
   }
 
