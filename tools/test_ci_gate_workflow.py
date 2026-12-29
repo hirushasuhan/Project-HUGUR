@@ -2727,10 +2727,8 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         for required_tool_suite in (
             "tools/test_check_subprocess_win32.py",
             "tools/test_ci_gate_runner_timeout.py",
-            "tools/test_mypy_ratchet.py",
             "tools/test_release_gates.py",
             "tools/test_release_packaging.py",
-            "tools/test_ruff_typing_gate.py",
             "tools/test_stitch_sync.py",
             "tools/test_stitch_pr_review_sync.py",
             "tools/test_docs_supported_exts.py",
@@ -2742,6 +2740,15 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
             "tests/e2e_security/test_harness_smoke.py",
         ):
             self.assertIn(required_tool_suite, discovered_tools)
+        for lint_suite in (
+            "tools/test_mypy_ratchet.py",
+            "tools/test_ruff_typing_gate.py",
+        ):
+            self.assertIn(lint_suite, ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES)
+            self.assertIn(lint_suite, self.workflow_text)
+        self.assertIn(
+            "tools/test_ui_eslint_gate.py", ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES
+        )
 
         discovered_mjs = {
             p.relative_to(REPO_ROOT).as_posix()

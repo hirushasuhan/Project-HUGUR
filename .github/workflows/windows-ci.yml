@@ -82,6 +82,10 @@ jobs:
         run: |
           python tools/check_mypy_ratchet.py
 
+      - name: Run Mypy & Ruff Typing Gate Tests
+        run: |
+          python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v
+
       - name: Win32 Subprocess Lint Guard
         run: |
           python tools/check_subprocess_win32.py
