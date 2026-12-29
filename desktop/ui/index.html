@@ -958,6 +958,23 @@
                 <button type="button" id="btn-composer-privacy-action" class="composer-privacy-action-btn">Enable Online...</button>
               </div>
 
+              <!-- Inline Context Overflow Warning Banner -->
+              <div id="composer-overflow-banner" class="composer-overflow-banner hidden" role="status" aria-live="polite" aria-atomic="true" data-severity="warning">
+                <div class="composer-overflow-banner-copy">
+                  <svg class="composer-overflow-banner-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                  </svg>
+                  <span id="composer-overflow-banner-text" class="composer-overflow-banner-text"></span>
+                </div>
+                <div class="composer-overflow-banner-actions">
+                  <button type="button" id="btn-composer-overflow-switch-policy" class="composer-overflow-action-btn">Switch to Stop at limit</button>
+                  <button type="button" id="btn-composer-overflow-open-params" class="composer-overflow-action-btn">Increase Context Length</button>
+                  <button type="button" id="btn-composer-overflow-dismiss" class="composer-overflow-dismiss" aria-label="Dismiss context overflow warning" title="Dismiss">&times;</button>
+                </div>
+              </div>
+
               <!-- Composer Context-Window Usage Bar -->
               <div id="composer-context-bar" class="composer-context-bar hidden" data-level="normal">
                 <div class="composer-context-row">
@@ -996,7 +1013,7 @@
               </div>
 
               <!-- Inline Local Audio Status / Error Notice (Mic Denied / Missing Runtime / Recovery) -->
-              <div id="composer-audio-notice" class="composer-audio-notice hidden" role="status" aria-live="polite" aria-atomic="true">
+              <div id="composer-audio-notice" class="composer-audio-notice hidden" role="region" aria-label="Audio status notice">
                 <div class="composer-audio-notice-body">
                   <span id="composer-audio-notice-text" class="composer-audio-notice-text"></span>
                 </div>
@@ -1157,6 +1174,16 @@
                         </select>
                       </div>
                       <p class="params-helper-text">Clamped safely to local RAM/VRAM budget</p>
+                    </div>
+
+                    <div class="params-field">
+                      <span class="params-label" id="chat-param-overflow-policy-label">Context Overflow Policy</span>
+                      <div id="chat-param-overflow-policy" class="params-segmented params-segmented-3" role="group" aria-labelledby="chat-param-overflow-policy-label">
+                        <button type="button" id="btn-chat-overflow-truncate-middle" class="params-segmented-btn active" data-overflow-policy="truncate_middle" aria-pressed="true">Truncate middle</button>
+                        <button type="button" id="btn-chat-overflow-rolling-window" class="params-segmented-btn" data-overflow-policy="rolling_window" aria-pressed="false">Rolling window</button>
+                        <button type="button" id="btn-chat-overflow-stop-at-limit" class="params-segmented-btn" data-overflow-policy="stop_at_limit" aria-pressed="false">Stop at limit</button>
+                      </div>
+                      <p class="params-helper-text" id="chat-param-overflow-policy-helper">Keeps system prompt, first message, and recent turns when history exceeds the limit.</p>
                     </div>
 
                     <div class="params-field">
@@ -1468,10 +1495,14 @@
             </div>
             <div class="preview-drawer-toolbar">
               <div class="preview-mode-tabs" role="tablist" aria-label="Preview display mode">
-                <button type="button" id="btn-preview-tab-live" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-stage">Preview</button>
-                <button type="button" id="btn-preview-tab-source" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="artifact-preview-source">Source</button>
+                <button type="button" id="btn-preview-tab-live" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-stage" tabindex="0">Preview</button>
+                <button type="button" id="btn-preview-tab-source" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="artifact-preview-source" tabindex="-1">Source</button>
               </div>
-              <div class="preview-svg-controls hidden" id="preview-svg-controls" role="group" aria-label="SVG zoom controls">
+              <div class="preview-svg-controls hidden" id="preview-svg-controls" role="group" aria-label="SVG zoom and pan controls">
+                <button type="button" id="btn-preview-svg-pan-left" class="preview-toolbar-btn preview-zoom-btn preview-pan-btn" title="Pan SVG left" aria-label="Pan SVG left"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg></button>
+                <button type="button" id="btn-preview-svg-pan-up" class="preview-toolbar-btn preview-zoom-btn preview-pan-btn" title="Pan SVG up" aria-label="Pan SVG up"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg></button>
+                <button type="button" id="btn-preview-svg-pan-down" class="preview-toolbar-btn preview-zoom-btn preview-pan-btn" title="Pan SVG down" aria-label="Pan SVG down"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
+                <button type="button" id="btn-preview-svg-pan-right" class="preview-toolbar-btn preview-zoom-btn preview-pan-btn" title="Pan SVG right" aria-label="Pan SVG right"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg></button>
                 <button type="button" id="btn-preview-svg-zoom-out" class="preview-toolbar-btn preview-zoom-btn" title="Zoom out SVG" aria-label="Zoom out SVG">&minus;</button>
                 <button type="button" id="btn-preview-svg-zoom-reset" class="preview-toolbar-btn preview-zoom-reset" title="Reset SVG zoom and pan"><span id="preview-svg-zoom-label">100%</span><span class="sr-only"> Reset SVG zoom and pan</span></button>
                 <button type="button" id="btn-preview-svg-zoom-in" class="preview-toolbar-btn preview-zoom-btn" title="Zoom in SVG" aria-label="Zoom in SVG">+</button>
@@ -3219,7 +3250,7 @@
           <!-- Audio & Voice (Local-Only STT & TTS) Settings Card -->
           <div class="glass-card mb-4" id="audio-voice-settings-card" data-settings-card="audio-voice" data-settings-category="voice">
             <div class="flex-between mb-3">
-              <h3 class="card-title flex-center-gap">
+              <h3 class="card-title flex-center-gap" tabindex="-1">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
                   <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
@@ -3786,6 +3817,22 @@
               <button type="button" id="dev-use-alt-port-btn" class="btn btn-primary btn-sm">Use Alternate Port</button>
             </div>
 
+            <!-- Bridge Unreachable Banner -->
+            <div id="dev-bridge-error-banner" class="dev-bridge-error-banner hidden" role="alert">
+              <div class="dev-bridge-error-content">
+                <svg class="dev-bridge-error-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <div class="dev-bridge-error-text">
+                  <strong id="dev-bridge-error-title">Bridge Unreachable</strong>
+                  <span id="dev-bridge-error-msg">Could not reach the local server bridge. Status and logs may be out of date.</span>
+                </div>
+              </div>
+              <button type="button" id="dev-retry-bridge-btn" class="dev-bridge-retry-btn">Retry Connection</button>
+            </div>
+
             <!-- Two-Column Workspace -->
             <div class="dev-workspace-grid">
               <!-- Left Column (Configuration + Quick Connect) -->
@@ -3814,7 +3861,14 @@
                     <div class="dev-inline-row">
                       <input type="text" id="dev-api-key-input" class="dev-mono-input" readonly value="sk-hugur-••••••••" aria-label="Masked Bearer API key" />
                       <button type="button" id="dev-copy-key-btn" class="dev-secondary-btn">Copy</button>
-                      <button type="button" id="dev-rotate-key-btn" class="dev-secondary-btn">Rotate</button>
+                      <button type="button" id="dev-rotate-key-btn" class="dev-secondary-btn" aria-expanded="false" aria-controls="dev-rotate-confirm-strip">Rotate</button>
+                    </div>
+                    <div id="dev-rotate-confirm-strip" class="dev-rotate-confirm-strip hidden" role="region" aria-label="Confirm API key rotation">
+                      <p class="dev-rotate-confirm-msg">Rotating invalidates keys in Cursor, Continue, and local scripts.</p>
+                      <div class="dev-rotate-confirm-actions">
+                        <button type="button" id="dev-rotate-cancel-btn" class="dev-secondary-btn">Cancel</button>
+                        <button type="button" id="dev-rotate-confirm-btn" class="dev-primary-btn">Confirm Rotate</button>
+                      </div>
                     </div>
                   </div>
 
@@ -3845,8 +3899,11 @@
                     </div>
                   </div>
                   <pre class="dev-code-block" id="dev-quick-connect-code" role="tabpanel" aria-labelledby="dev-tab-cursor" tabindex="0"></pre>
-                  <div class="dev-card-footer-right">
-                    <button type="button" id="dev-copy-snippet-btn" class="dev-secondary-btn">Copy Snippet</button>
+                  <div class="dev-quick-connect-footer">
+                    <p id="dev-quick-connect-note" class="dev-quick-connect-note">Key is masked on screen and included when copied.</p>
+                    <div class="dev-card-footer-right">
+                      <button type="button" id="dev-copy-snippet-btn" class="dev-primary-btn">Copy Snippet</button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -4158,6 +4215,9 @@
                   </div>
                   <div class="office-hire-catalog-empty text-xs text-muted p-2" id="hire-catalog-empty">Loading specialist catalog...</div>
                   <div class="office-hire-catalog-list hidden" id="hire-catalog-results" role="listbox" aria-label="Catalog specialist roles"></div>
+                  <div class="office-hire-catalog-footer hidden" id="hire-catalog-footer">
+                    <button type="button" class="btn btn-secondary btn-xs office-hire-load-more-btn" id="btn-hire-catalog-load-more">Load 60 more roles</button>
+                  </div>
                 </div>
                 <div class="office-hire-grid">
                   <div class="form-group mb-0">
@@ -4214,8 +4274,16 @@
                   </div>
                   <div class="flex-center-gap">
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this specialist desk">Pause Desk</button>
+                    <button type="button" class="btn btn-danger-outline btn-xs hidden" id="btn-office-remove-agent" title="Remove this custom specialist desk from the office">Remove Desk</button>
                     <span class="office-role-status-pill" id="office-insp-status" role="status" aria-live="polite" aria-atomic="true">WAITING</span>
                     <span class="font-mono text-xs" id="office-insp-pct">0%</span>
+                  </div>
+                </div>
+                <div class="office-inspector-remove-confirm hidden" id="office-remove-confirm-bar" role="region" aria-label="Confirm desk removal">
+                  <span class="office-inspector-remove-confirm-text" id="office-remove-confirm-text">Remove this specialist from the office floor? This specialist can be re-hired anytime.</span>
+                  <div class="office-inspector-remove-confirm-actions">
+                    <button type="button" class="btn btn-danger btn-xs" id="btn-office-confirm-remove">Confirm Remove</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-cancel-remove">Cancel</button>
                   </div>
                 </div>
                 <div class="office-inspector-charter" id="office-insp-charter"></div>

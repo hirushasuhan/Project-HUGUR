@@ -74,6 +74,14 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
+      - name: Core Rust Format Check (core)
+        working-directory: core
+        run: cargo fmt --all --check
+
+      - name: Core Rust Clippy (core)
+        working-directory: core
+        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+
       - name: Rust Test Suite & Release Core Build
         working-directory: core
         run: |
@@ -92,9 +100,10 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test
 
-      - name: Validate Tauri Config and Capabilities Schema
+      - name: Validate Tauri Config, Capabilities Schema, and IPC Parity
         run: |
           python desktop/scripts/validate_tauri_config.py
+          python desktop/scripts/validate_tauri_ipc.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
@@ -136,7 +145,7 @@ jobs:
           python-version: '3.12'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
           cache: 'npm'
@@ -237,6 +246,47 @@ jobs:
           npm ci
           npm run build
 
+      - name: Verify OpenUI & Rich Bundle Assets Are Up To Date
+        shell: python
+        run: |
+          import subprocess
+          import sys
+
+          paths = [
+              "desktop/ui/assets/openui",
+              "desktop/ui/assets/vendor",
+              "research/openui_spec.json",
+          ]
+          diff_proc = subprocess.run(
+              ["git", "diff", "--exit-code", "--", *paths],
+              check=False,
+          )
+          if diff_proc.returncode != 0:
+              print(
+                  "ERROR: Tracked bundle assets or research/openui_spec.json drifted after release build.",
+                  file=sys.stderr,
+              )
+              print(
+                  "Rebuild desktop/openui_bundle and desktop/rich_bundle, commit the outputs, and refresh the research/ freeze pin if research/openui_spec.json changed.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          untracked_proc = subprocess.run(
+              ["git", "ls-files", "--others", "--exclude-standard", "--", *paths],
+              capture_output=True,
+              text=True,
+              check=True,
+          )
+          untracked = untracked_proc.stdout.strip()
+          if untracked:
+              print(
+                  "ERROR: Untracked files detected under bundle outputs after release build:",
+                  file=sys.stderr,
+              )
+              print(untracked, file=sys.stderr)
+              sys.exit(1)
+
       - name: Build Rust Policy Core & Native Launcher Binaries
         working-directory: core
         run: |
@@ -252,7 +302,7 @@ jobs:
           python tools/check_pins.py --require-binary
 
       - name: Download Built Desktop Studio & Win32 Helpers
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-desktop-binaries
           path: desktop
