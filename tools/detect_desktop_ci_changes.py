@@ -54,6 +54,7 @@ EXPLICIT_PREFIX_RULES: tuple[tuple[str, str], ...] = (
     ("desktop/", "explicit:desktop/**"),
     ("core/", "explicit:core/**"),
     ("tools/axe/", "explicit:tools/axe/**"),
+    ("tools/eslint/", "explicit:tools/eslint/**"),
 )
 
 # Explicit shared dependency glob patterns.
@@ -66,6 +67,7 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
     ("VERSION", "explicit:VERSION"),
     ("packaging/release_artifacts.json", "explicit:packaging/release_artifacts.json"),
     ("docs/CONSTITUTION.md", "explicit:docs/CONSTITUTION.md"),
+    ("eslint.config.mjs", "explicit:eslint.config.mjs"),
     ("tools/package_release.py", "explicit:tools/package_release.py"),
     ("tools/release_manifest.py", "explicit:tools/release_manifest.py"),
     ("tools/verify_release_archive.py", "explicit:tools/verify_release_archive.py"),
@@ -79,6 +81,10 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
     ("tools/playwright_test_helper.py", "explicit:desktop-playwright-helper"),
     (
         "tools/test_header_model_memory_popover_js.js",
+        "explicit:desktop-frontend-test",
+    ),
+    (
+        "tools/test_ui_eslint_gate.py",
         "explicit:desktop-frontend-test",
     ),
 )

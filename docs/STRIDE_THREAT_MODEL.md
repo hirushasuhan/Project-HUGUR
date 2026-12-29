@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Unchecked desktop UI JavaScript runtime ReferenceErrors & unpinned linter supply-chain drift (B1/B8)
+- **Spoofing:** Pinning `actions/checkout`, `actions/setup-node`, and `actions/setup-python` by full 40-character commit SHA in `.github/workflows/desktop-ci.yml` (`desktop-frontend-and-config`) prevents mutable Git tag substitution during CI linting.
+- **Tampering:** Exact semver pinning and a committed `tools/eslint/package-lock.json` installed exclusively via `npm ci --prefix tools/eslint` (never floating `npx --yes`) prevents unverified npm package resolution during offline pre-commit or CI execution; `tools/detect_desktop_ci_changes.py` registers `tools/eslint/`, `eslint.config.mjs`, and `tools/test_ui_eslint_gate.py` so linter config or lockfile edits cannot bypass `Desktop CI Gate`.
+- **Repudiation:** Both `.pre-commit-config.yaml` (`ui-eslint`) and `.github/workflows/desktop-ci.yml` fail closed with explicit rule diagnostics or an actionable `npm ci --prefix tools/eslint` installation hint when `tools/eslint/node_modules` is absent.
+- **Information disclosure:** The locked ESLint binary runs completely offline after `npm ci --prefix tools/eslint`, honoring `AIRGAP_OFFLINE` mode without outbound telemetry or runtime network calls; no new secrets, endpoints, or storage paths are introduced in `desktop/ui/app.js`.
+- **Denial of service:** Enforcing `no-undef`, `no-dupe-keys`, `no-unreachable`, `no-const-assign`, `no-redeclare`, `use-isnan`, `valid-typeof`, and `no-func-assign` across all 14 first-party JS files in `desktop/ui/` eliminates confirmed `ReferenceError` crashes in secret-backed MCP installation, model storage path selection, team message regeneration, and memory optimization (`executeMemoryOptimization`), and resolves dead memory-optimizer triggers and inner-scoped `setChatHistoryCollapsed`.
+- **Elevation of privilege:** No new browser capabilities, Tauri IPC commands, or workflow write permissions are added; `desktop/ui/assets/vendor/**` and `desktop/ui/assets/openui/**` remain isolated from first-party lint overrides.
+Residual: `no-unused-vars` and `no-shadow` remain non-blocking warnings during initial rollout so existing debt does not block crash-prevention enforcement, and static linting does not replace runtime Playwright checks for dynamic DOM or API regressions. Verified by `tools/test_ui_eslint_gate.py`.
 
 ## 4. Feature-Change Sync Protocol
 

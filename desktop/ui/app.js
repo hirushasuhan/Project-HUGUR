@@ -3161,12 +3161,12 @@ function switchTab(tab) {
   if (tab === "team" || tab === "cowork") {
     loadCoworkData();
     loadTeamRoster();
-    if (typeof populateCoworkRunComposerSelectors === "function") {
-      populateCoworkRunComposerSelectors();
+    if (typeof window.populateCoworkRunComposerSelectors === "function") {
+      window.populateCoworkRunComposerSelectors();
     }
-    if (requestedSupervisorMode && typeof setCoworkRunMode === "function") {
+    if (requestedSupervisorMode && typeof window.setCoworkRunMode === "function") {
       window.switchCoworkSubnav?.("sessions");
-      setCoworkRunMode("supervisor");
+      window.setCoworkRunMode("supervisor");
     }
     if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
       flushVirtualOfficeRender({ forceWires: true });
@@ -8875,7 +8875,7 @@ async function renderPresetAgencyPickerList(query = "") {
   const listEl = document.getElementById("preset-agency-picker-list");
   if (!listEl) return;
   let items = [];
-  if (typeof getFilteredAgencyAgents === "function" && typeof agencyCatalogCache !== "undefined" && Array.isArray(agencyCatalogCache) && agencyCatalogCache.length > 0) {
+  if (typeof getFilteredAgencyAgents === "function" && Array.isArray(agencyCatalog) && agencyCatalog.length > 0) {
     items = getFilteredAgencyAgents(query, "all", 25);
   } else {
     try {
@@ -10986,6 +10986,35 @@ function handleSidebarSearchBackfillUpdate() {
   }
 }
 
+function setChatHistoryCollapsed(collapsed, options = {}) {
+  if (!chatHistorySidebar) return;
+  const { persist = false, restoreFocus = true } = options;
+  const shouldCollapse = Boolean(collapsed);
+  const focusWasInsideSidebar =
+    shouldCollapse && chatHistorySidebar.contains(document.activeElement);
+
+  chatHistorySidebar.classList.toggle("collapsed", shouldCollapse);
+  chatHistorySidebar.inert = shouldCollapse;
+  chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
+
+  if (btnToggleChatHistory) {
+    btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
+  }
+
+  if (persist) {
+    localStorage.setItem("pai_history_collapsed", String(shouldCollapse));
+  }
+
+  if (
+    focusWasInsideSidebar &&
+    restoreFocus &&
+    btnToggleChatHistory &&
+    typeof btnToggleChatHistory.focus === "function"
+  ) {
+    btnToggleChatHistory.focus();
+  }
+}
+
 function initChatHistory() {
   if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
 
@@ -11011,35 +11040,6 @@ function initChatHistory() {
         }
       }
     });
-  }
-
-  function setChatHistoryCollapsed(collapsed, options = {}) {
-    if (!chatHistorySidebar) return;
-    const { persist = false, restoreFocus = true } = options;
-    const shouldCollapse = Boolean(collapsed);
-    const focusWasInsideSidebar =
-      shouldCollapse && chatHistorySidebar.contains(document.activeElement);
-
-    chatHistorySidebar.classList.toggle("collapsed", shouldCollapse);
-    chatHistorySidebar.inert = shouldCollapse;
-    chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
-
-    if (btnToggleChatHistory) {
-      btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
-    }
-
-    if (persist) {
-      localStorage.setItem("pai_history_collapsed", String(shouldCollapse));
-    }
-
-    if (
-      focusWasInsideSidebar &&
-      restoreFocus &&
-      btnToggleChatHistory &&
-      typeof btnToggleChatHistory.focus === "function"
-    ) {
-      btnToggleChatHistory.focus();
-    }
   }
 
   const shouldAutoCollapseNarrow = window.innerWidth <= 900;
@@ -20915,7 +20915,7 @@ function setupChat() {
       chatInput.value = "";
       switchTab("cowork");
       window.switchCoworkSubnav?.("sessions");
-      if (typeof setCoworkRunMode === "function") setCoworkRunMode("team");
+      if (typeof window.setCoworkRunMode === "function") window.setCoworkRunMode("team");
       setTimeout(() => teamTaskInput?.focus(), 60);
       return;
     }
@@ -25345,7 +25345,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof currentOpenFile !== "undefined" ? currentOpenFile : "")) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : "")) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -27259,8 +27259,8 @@ function updateActiveProjectUI() {
       teamTargetProjNote.textContent = "Target: Active project directory";
     }
   }
-  if (typeof populateCoworkRunComposerSelectors === "function") {
-    populateCoworkRunComposerSelectors();
+  if (typeof window.populateCoworkRunComposerSelectors === "function") {
+    window.populateCoworkRunComposerSelectors();
   }
 }
 
@@ -27565,7 +27565,7 @@ function renderFileTree(files, basePath) {
   fileTreeContainer.innerHTML = "";
   const fragment = document.createDocumentFragment();
   const isDirtyOpen = typeof hasUnsavedProjectEditorChanges === "function" ? hasUnsavedProjectEditorChanges() : false;
-  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof currentOpenFile !== "undefined" ? currentOpenFile : "");
+  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : "");
   const openEditorProj = typeof projectEditorState !== "undefined" ? projectEditorState.projectPath : "";
 
   files.forEach((f) => {
@@ -27631,8 +27631,8 @@ async function openProjectFile(basePath, filename, itemElem, options = {}) {
     editorState.isLoading = true;
     editorState.isSaving = false;
     editorState.loadError = "";
-  } else if (typeof currentOpenFile !== "undefined") {
-    currentOpenFile = relFile;
+  } else if (typeof window.currentOpenFile !== "undefined") {
+    window.currentOpenFile = relFile;
   }
 
   if (codeEditorTextarea) {
@@ -27876,8 +27876,8 @@ function setupTeam() {
       const willOpen = advancedPanel.classList.contains("hidden");
       advancedPanel.classList.toggle("hidden", !willOpen);
       advancedToggle.setAttribute("aria-expanded", String(willOpen));
-      if (willOpen && typeof populateCoworkRunComposerSelectors === "function") {
-        populateCoworkRunComposerSelectors();
+      if (willOpen && typeof window.populateCoworkRunComposerSelectors === "function") {
+        window.populateCoworkRunComposerSelectors();
       }
     });
   }
@@ -31351,10 +31351,14 @@ function renderMcpVerifiedRegistry() {
       btnAdd.addEventListener("click", async () => {
         if (item.requires_secret_ref) {
           // Pre-fill form so user can enter a vaulted secret cleanly
-          if (mcpNameInput) mcpNameInput.value = item.name || "";
-          if (mcpTransportSelect) mcpTransportSelect.value = item.transport || "stdio";
-          if (mcpCmdInput) mcpCmdInput.value = item.command || "";
-          if (mcpDescInput) mcpDescInput.value = item.description || "";
+          const mcpNameEl = document.getElementById("mcp-name-input");
+          const mcpTransportEl = document.getElementById("mcp-transport-select");
+          const mcpCmdEl = document.getElementById("mcp-cmd-input");
+          const mcpDescEl = document.getElementById("mcp-desc-input");
+          if (mcpNameEl) mcpNameEl.value = item.name || "";
+          if (mcpTransportEl) mcpTransportEl.value = item.transport || "stdio";
+          if (mcpCmdEl) mcpCmdEl.value = item.command || "";
+          if (mcpDescEl) mcpDescEl.value = item.description || "";
           const tsEl = document.getElementById("mcp-toolsets-input");
           const roEl = document.getElementById("mcp-readonly-check");
           const ldEl = document.getElementById("mcp-lockdown-check");
@@ -34001,7 +34005,8 @@ function setupModels() {
       btnChangePath.disabled = true;
       btnChangePath.textContent = "Browsing...";
       try {
-        const initPath = currentInstallTargetPath || (modelStoragePathValue ? modelStoragePathValue.textContent.trim() : "");
+        const modelStoragePathEl = document.getElementById("model-storage-path-display");
+        const initPath = currentInstallTargetPath || (modelStoragePathEl ? modelStoragePathEl.textContent.trim() : "");
         const picked = await openNativeFolderDialog("Select Custom Model Storage Directory", initPath);
         if (picked && picked.path) {
           try {
@@ -44260,7 +44265,7 @@ function regeneratePrompt(promptOrTarget, targetOpts = {}) {
   const historyCutoff = userIdx >= 0 ? userIdx : (targetIdx >= 0 ? targetIdx : messages.length);
   const effectiveHistory = buildCleanHistoryFromMessages(messages, historyCutoff);
   const attachments = (userRecord && Array.isArray(userRecord.attachments)) ? userRecord.attachments : [];
-  const isTeam = typeof opts.isTeam === "boolean" ? opts.isTeam : !!(targetRecord && targetRecord.is_team) || !!(toggleTeamMode && toggleTeamMode.checked);
+  const isTeam = typeof opts.isTeam === "boolean" ? opts.isTeam : !!(targetRecord && targetRecord.is_team) || !!(typeof toggleAgTeamMode !== "undefined" && toggleAgTeamMode && toggleAgTeamMode.checked);
 
   // Locate or reuse existing assistant bubble DOM element
   let botMsgId = opts.botMsgId || "";
@@ -47438,8 +47443,16 @@ async function executeMemoryOptimization({ stopAllEngines = true } = {}) {
   if (!res.ok || !data || !data.success) {
     throw new Error((data && data.error) || "Memory optimization failed");
   }
-  hwFitCache.memoryStatus = data;
-  renderMemoryOptimizerModalState(data);
+  _latestMemoryStatus = data;
+  if (typeof hwFitCache !== "undefined") {
+    hwFitCache.memoryStatus = data;
+  }
+  if (typeof updateUnifiedHeaderTrigger === "function") {
+    updateUnifiedHeaderTrigger();
+  }
+  if (typeof renderUnifiedMemoryPane === "function") {
+    renderUnifiedMemoryPane(data);
+  }
   await refreshMemoryOptimizerPill(false);
   await refreshHardwareFitCache({ force: true });
   showToast(
@@ -47450,6 +47463,32 @@ async function executeMemoryOptimization({ stopAllEngines = true } = {}) {
     "Memory Optimized"
   );
   return data;
+}
+
+function openMemoryOptimizerModal(options = {}) {
+  const triggerBtn = options && options.triggerBtn ? options.triggerBtn : null;
+  const idleLabel = (options && options.idleLabel) || (triggerBtn ? triggerBtn.textContent.trim() : "Optimize RAM / VRAM");
+  const refreshSettings = Boolean(options && options.refreshSettings);
+  return runSharedMemoryOptimization({
+    triggerBtn,
+    idleLabel,
+    busyLabel: "Optimizing RAM & VRAM...",
+    refreshSettings,
+  });
+}
+
+function closeMemoryOptimizerModal() {
+  const legacyModal = document.getElementById("memory-optimizer-modal");
+  if (legacyModal) {
+    legacyModal.classList.add("hidden");
+    legacyModal.setAttribute("aria-hidden", "true");
+  }
+  if (typeof closeCustomModelMenu === "function") {
+    const menu = document.getElementById("custom-model-menu");
+    if (menu && !menu.classList.contains("hidden")) {
+      closeCustomModelMenu({ restoreFocus: false });
+    }
+  }
 }
 
 function setupMemoryOptimizer() {
@@ -47474,31 +47513,38 @@ function setupMemoryOptimizer() {
   if (pill && !pill._boundMemOpt) {
     pill._boundMemOpt = true;
     pill.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({ triggerBtn: pill });
     });
   }
   if (btnModelsOpt && !btnModelsOpt._boundMemOpt) {
     btnModelsOpt._boundMemOpt = true;
     btnModelsOpt.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({
+        triggerBtn: btnModelsOpt,
+        idleLabel: btnModelsOpt.textContent.trim() || "Optimize RAM / VRAM",
+      });
     });
   }
   if (btnSettingsOpt && !btnSettingsOpt._boundMemOpt) {
     btnSettingsOpt._boundMemOpt = true;
     btnSettingsOpt.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({
+        triggerBtn: btnSettingsOpt,
+        idleLabel: "Optimize RAM / VRAM",
+        refreshSettings: true,
+      });
     });
   }
   if (btnClose && !btnClose._boundMemOpt) {
     btnClose._boundMemOpt = true;
     btnClose.addEventListener("click", () => {
-      if (typeof closeMemoryOptimizerModal === "function") closeMemoryOptimizerModal();
+      closeMemoryOptimizerModal();
     });
   }
   if (btnCancel && !btnCancel._boundMemOpt) {
     btnCancel._boundMemOpt = true;
     btnCancel.addEventListener("click", () => {
-      if (typeof closeMemoryOptimizerModal === "function") closeMemoryOptimizerModal();
+      closeMemoryOptimizerModal();
     });
   }
   if (btnRun && !btnRun._boundMemOpt) {
@@ -51830,7 +51876,7 @@ function _findActiveLocalGgufModel() {
   const indexed = (typeof _hubState !== "undefined" && Array.isArray(_hubState.indexedModels))
     ? _hubState.indexedModels
     : [];
-  const curName = (typeof currentModel === "string" && currentModel) ? currentModel.toLowerCase() : "";
+  const curName = (typeof activeModel === "string" && activeModel) ? activeModel.toLowerCase() : "";
   if (curName) {
     const matchInst = models.find((m) => _isLocalGgufModelEntry(m) && String(m.name || "").toLowerCase() === curName);
     if (matchInst) return matchInst.name;
@@ -53072,8 +53118,8 @@ function _renderCompareMarkdownInto(el, rawText) {
   const txt = String(rawText || "");
   if (typeof formatMarkdown === "function") {
     el.innerHTML = formatMarkdown(txt);
-  } else if (typeof renderMarkdown === "function") {
-    el.innerHTML = renderMarkdown(txt);
+  } else if (typeof globalThis.renderMarkdown === "function") {
+    el.innerHTML = globalThis.renderMarkdown(txt);
   } else {
     el.textContent = txt;
   }
