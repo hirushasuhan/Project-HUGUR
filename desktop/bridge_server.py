@@ -1057,6 +1057,7 @@ resolve_local_virtual_model = _LazySymbolProxy(
     _cloud_ai_mod, "resolve_local_virtual_model"
 )
 run_model_fusion = _LazySymbolProxy(_cloud_ai_mod, "run_model_fusion")
+_sanitize_response_format = _LazySymbolProxy(_cloud_ai_mod, "sanitize_response_format")
 set_active_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "set_active_cloud_model")
 set_custom_endpoint = _LazySymbolProxy(_cloud_ai_mod, "set_custom_endpoint")
 set_provider_key = _LazySymbolProxy(_cloud_ai_mod, "set_provider_key")
@@ -15195,72 +15196,6 @@ def _sanitize_top_p(raw: Any, *, default: float | None = 0.9) -> float | None:
     return round(min(1.0, p_val), 4)
 
 
-_MAX_RESPONSE_FORMAT_SCHEMA_BYTES = 32768
-_MAX_RESPONSE_FORMAT_SCHEMA_DEPTH = 16
-
-
-def _json_nesting_depth(obj: Any, current: int = 0) -> int:
-    """Return maximum nesting depth of a JSON-compatible object, bounded early."""
-    if current > _MAX_RESPONSE_FORMAT_SCHEMA_DEPTH:
-        return current
-    if isinstance(obj, dict):
-        if not obj:
-            return current + 1
-        return max(_json_nesting_depth(v, current + 1) for v in obj.values())
-    if isinstance(obj, list):
-        if not obj:
-            return current + 1
-        return max(_json_nesting_depth(v, current + 1) for v in obj)
-    return current
-
-
-def _sanitize_response_format(raw: Any) -> dict[str, Any] | None:
-    """Validate and normalize OpenAI-compatible response_format (json_object or json_schema)."""
-    if not isinstance(raw, dict):
-        return None
-    rf_type = str(raw.get("type") or "").strip().lower()
-    if rf_type == "json_object":
-        return {"type": "json_object"}
-    if rf_type != "json_schema":
-        return None
-
-    js = raw.get("json_schema")
-    if isinstance(js, dict):
-        schema_obj = js.get("schema")
-        raw_name = js.get("name")
-        strict_val = js.get("strict", True)
-    else:
-        schema_obj = raw.get("schema")
-        raw_name = raw.get("name")
-        strict_val = raw.get("strict", True)
-
-    if not isinstance(schema_obj, dict):
-        return None
-    if _json_nesting_depth(schema_obj) > _MAX_RESPONSE_FORMAT_SCHEMA_DEPTH:
-        return None
-    try:
-        encoded = json.dumps(schema_obj, ensure_ascii=False, allow_nan=False).encode(
-            "utf-8"
-        )
-    except (TypeError, ValueError):
-        return None
-    if len(encoded) > _MAX_RESPONSE_FORMAT_SCHEMA_BYTES:
-        return None
-
-    clean_name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw_name or "").strip())[:64]
-    if not clean_name:
-        clean_name = "response_schema"
-
-    return {
-        "type": "json_schema",
-        "json_schema": {
-            "name": clean_name,
-            "strict": bool(strict_val) if isinstance(strict_val, bool) else True,
-            "schema": schema_obj,
-        },
-    }
-
-
 def _sanitize_repeat_penalty(raw: Any, *, default: float | None = None) -> float | None:
     """Return a finite repeat_penalty clamped to [0.5, 2.0], or default on Auto/invalid."""
     if raw is None or isinstance(raw, bool):
@@ -15480,7 +15415,12 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
 
     raw_sys = src.get("custom_system_prompt")
     custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
-    response_format = _sanitize_response_format(src.get("response_format"))
+    raw_response_format = src.get("response_format")
+    response_format = (
+        _sanitize_response_format(raw_response_format)
+        if raw_response_format is not None
+        else None
+    )
 
     return {
         "temperature": temperature,
@@ -15530,7 +15470,11 @@ def _execute_local_ollama_query(
     safe_temp = _sanitize_temperature(temperature, default=0.3)
     safe_top_p = _sanitize_top_p(top_p, default=None)
     safe_max_tokens = _sanitize_bounded_int(max_tokens, cap=131072, default=None)
-    safe_response_format = _sanitize_response_format(response_format)
+    safe_response_format = (
+        _sanitize_response_format(response_format)
+        if response_format is not None
+        else None
+    )
     safe_repeat_penalty = _sanitize_repeat_penalty(repeat_penalty, default=None)
     safe_min_p = _sanitize_min_p(min_p, default=None)
     safe_top_k = _sanitize_top_k(top_k, default=None)
