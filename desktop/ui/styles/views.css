@@ -16543,6 +16543,23 @@
     background: var(--bg-base);
     border-color: var(--border-subtle);
   }
+  .preset-import-row-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .preset-import-meta-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-base);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+  }
   .preset-import-warning {
     display: flex;
     align-items: flex-start;
@@ -16624,10 +16641,58 @@
     border-color: var(--border-control);
     background: var(--bg-surface-hover);
   }
+  .preset-cloned-draft-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+  }
+  .preset-cloned-draft-text {
+    font-size: var(--text-2xs);
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .btn-preset-revert-clone {
+    flex-shrink: 0;
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    background: var(--bg-base);
+    border: 1px solid var(--border-frost);
+    color: var(--text-main);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color var(--trans-fast), background var(--trans-fast);
+  }
+  .btn-preset-revert-clone:hover {
+    border-color: var(--border-control);
+    background: var(--bg-surface-hover);
+  }
+  .btn-preset-revert-clone:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: 1px;
+  }
   .preset-field-group {
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+  .preset-field-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .preset-checklist-sync-status {
+    font-size: var(--text-2xs);
+    color: var(--text-dim);
   }
   .preset-field-label {
     display: block;

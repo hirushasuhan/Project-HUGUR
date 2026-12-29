@@ -2729,6 +2729,9 @@ class AssistantPresetStore:
             "max_tokens": _sanitize_bounded_int(
                 preset.get("max_tokens"), cap=131072, default=None
             ),
+            "reasoning_effort": _sanitize_reasoning_effort(
+                preset.get("reasoning_effort"), default="auto"
+            ),
             "collection_ids": cls._clean_str_list(preset.get("collection_ids")),
             "mcp_server_names": cls._clean_str_list(preset.get("mcp_server_names")),
             "source_agency_id": str(preset.get("source_agency_id") or "").strip()[
@@ -2889,6 +2892,13 @@ class AssistantPresetStore:
             if raw_max_tokens <= 0:
                 raw_max_tokens = None
 
+        raw_reasoning_effort = _first_present(
+            entry.get("reasoning_effort"),
+            params.get("reasoning_effort"),
+            inf_params.get("reasoning_effort"),
+            op_fields.get("llm.prediction.reasoningEffort"),
+        )
+
         raw_collections: List[str] = []
         if isinstance(entry.get("collection_ids"), list):
             raw_collections.extend(str(c) for c in entry["collection_ids"] if c)
@@ -2920,6 +2930,9 @@ class AssistantPresetStore:
             "temperature": raw_temp if raw_temp is not None else 0.3,
             "top_p": raw_top_p if raw_top_p is not None else 0.9,
             "max_tokens": raw_max_tokens,
+            "reasoning_effort": (
+                raw_reasoning_effort if raw_reasoning_effort is not None else "auto"
+            ),
             "collection_ids": raw_collections,
             "mcp_server_names": raw_mcps,
             "source_agency_id": entry.get("source_agency_id") or "",
@@ -3001,8 +3014,9 @@ class AssistantPresetStore:
                                 """
                                 UPDATE assistant_presets
                                 SET name = ?, description = ?, base_model = ?, system_prompt = ?,
-                                    temperature = ?, top_p = ?, max_tokens = ?, collection_ids = ?,
-                                    mcp_server_names = ?, source_agency_id = ?, updated_at = ?
+                                    temperature = ?, top_p = ?, max_tokens = ?, reasoning_effort = ?,
+                                    collection_ids = ?, mcp_server_names = ?, source_agency_id = ?,
+                                    updated_at = ?
                                 WHERE id = ?
                                 """,
                                 (
@@ -3013,6 +3027,7 @@ class AssistantPresetStore:
                                     fields["temperature"],
                                     fields["top_p"],
                                     fields["max_tokens"],
+                                    fields["reasoning_effort"],
                                     json.dumps(fields["collection_ids"]),
                                     json.dumps(fields["mcp_server_names"]),
                                     fields["source_agency_id"],
@@ -3043,9 +3058,9 @@ class AssistantPresetStore:
                         """
                         INSERT INTO assistant_presets (
                             id, name, description, base_model, system_prompt,
-                            temperature, top_p, max_tokens, collection_ids,
+                            temperature, top_p, max_tokens, reasoning_effort, collection_ids,
                             mcp_server_names, source_agency_id, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             preset_id,
@@ -3056,6 +3071,7 @@ class AssistantPresetStore:
                             fields["temperature"],
                             fields["top_p"],
                             fields["max_tokens"],
+                            fields["reasoning_effort"],
                             json.dumps(fields["collection_ids"]),
                             json.dumps(fields["mcp_server_names"]),
                             fields["source_agency_id"],
