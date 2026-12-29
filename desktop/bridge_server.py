@@ -5522,12 +5522,16 @@ class ChatJobManager:
             ):
                 return None
 
-            loaded = self.load_flat_session(clean_sid)
-            if not isinstance(loaded, dict):
-                dag = self.load_or_migrate_session_dag(clean_sid)
-                loaded = self._build_flat_session_payload(
-                    clean_sid, dag, now_iso=ts_iso
-                )
+            def _load_snapshot() -> Dict[str, Any]:
+                snap = self.load_flat_session(clean_sid)
+                if not isinstance(snap, dict):
+                    dag = self.load_or_migrate_session_dag(clean_sid)
+                    snap = self._build_flat_session_payload(
+                        clean_sid, dag, now_iso=ts_iso
+                    )
+                return snap
+
+            loaded = _load_snapshot()
 
             current_archived = bool(loaded.get("archived", False))
             target_archived = (
@@ -5536,6 +5540,8 @@ class ChatJobManager:
             cancelled_jobs = 0
             if target_archived:
                 cancelled_jobs = self.cancel_session_jobs(clean_sid)
+                if cancelled_jobs > 0:
+                    loaded = _load_snapshot()
 
             updated = dict(loaded)
             updated["archived"] = target_archived
