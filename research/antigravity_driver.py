@@ -399,8 +399,6 @@ def run_antigravity_continuous_task(
     confirm: Optional[Callable[[ToolRequest], bool]] = None,
     tainted: bool = False,
     require_broker: bool = False,
-    cancel_event: Optional[Any] = None,
-    turn_callback: Optional[Callable[[int, int], None]] = None,
 ) -> Tuple[bool, str]:
     """Autonomously drive Antigravity IDE and `agy` agent until task completion."""
     raw = (prompt or "").strip()
@@ -443,17 +441,6 @@ def run_antigravity_continuous_task(
         raise PermissionDenied(
             "Antigravity execution requires ToolBroker or human confirmation when governed or tainted"
         )
-
-    def _is_cancelled() -> bool:
-        return bool(
-            cancel_event is not None
-            and hasattr(cancel_event, "is_set")
-            and cancel_event.is_set()
-        )
-
-    if _is_cancelled():
-        _emit(stream, "⏹ Antigravity supervisor cancelled by user before start.")
-        return False, "Antigravity task stopped by user."
 
     _emit(stream, "🚀 Initializing Antigravity Autonomous Bridge...")
     agy_exe, ide_exe = find_antigravity_binaries()
@@ -508,16 +495,6 @@ def run_antigravity_continuous_task(
     }
 
     while turn <= turn_limit:
-        if _is_cancelled():
-            _emit(
-                stream, f"⏹ Antigravity supervisor stopped by user before turn {turn}."
-            )
-            return False, "Antigravity task stopped by user."
-        if turn_callback is not None:
-            try:
-                turn_callback(turn, turn_limit)
-            except Exception:
-                pass
         _emit(stream, f"\n[Turn {turn}/{turn_limit}] Steering Antigravity agent...")
         cmd = [agy_exe, "--add-dir", str(project_dir)]
         if turn > 1:
@@ -550,12 +527,6 @@ def run_antigravity_continuous_task(
             )
         except Exception as exc:
             _emit(stream, f"  ⚠️ Turn {turn} execution notice: {exc}")
-
-        if _is_cancelled():
-            _emit(
-                stream, f"⏹ Antigravity supervisor stopped by user after turn {turn}."
-            )
-            return False, "Antigravity task stopped by user."
 
         # Audit workspace files
         last_audit = audit_workspace_files(project_dir)

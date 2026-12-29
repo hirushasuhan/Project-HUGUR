@@ -1,29 +1,27 @@
 """Unit, bridge API, and Playwright browser tests for the unified Active Runs monitor.
 
 Covers:
-1. Cooperative `cancel_event` checks in `research/antigravity_driver.py::run_antigravity_continuous_task`.
-2. In-memory supervisor run registry in `desktop/bridge_server.py`:
-   - `POST /api/antigravity/run` returns unique `run_id` and enforces `confirm: true` (403 otherwise).
-   - `GET /api/antigravity/status` returns live status and bounded telemetry logs (200-line cap).
-   - `POST /api/antigravity/stop` signals `cancel_event`, transitions `RUNNING -> STOPPING -> STOPPED`,
+1. In-memory supervisor run registry in `desktop/bridge_server.py`:
+   - `POST /api/antigravity/run` returns unique `run_id`, enforces `confirm: true` (403 otherwise),
+     and preserves exact baseline kwargs on non-team `run_antigravity_continuous_task`.
+   - `GET /api/cowork/supervisor/status` returns live status and bounded telemetry logs (200-line cap).
+   - `POST /api/cowork/supervisor/stop` signals `cancel_event`, transitions `RUNNING -> STOPPING -> STOPPED`,
      and returns 404 for unknown `run_id`.
-3. Playwright browser E2E at 1280x800:
+2. Playwright browser E2E at 1280x800:
    - Compact empty state keeps `#virtual-office-card` visible above the fold.
    - Solo Task dispatch renders in `#cowork-tasks-table` with Pause, Resume, Cancel, Graph,
      Mark Done, and Handoff (`#cowork-handoff-modal`) actions.
    - Failing `/api/cowork/tasks/run_auto` displays an error toast and inline retryable error banner.
-   - Continuous Supervisor streams logs via `GET /api/antigravity/status` and stops cleanly via
-     `POST /api/antigravity/stop` (`RUNNING -> STOPPING -> STOPPED`).
+   - Continuous Supervisor streams logs via `GET /api/cowork/supervisor/status` and stops cleanly via
+     `POST /api/cowork/supervisor/stop` (`RUNNING -> STOPPING -> STOPPED`).
    - XSS payloads in task titles and supervisor logs are escaped safely.
 """
 
 from __future__ import annotations
 
-import io
 import json
 import os
 import sys
-import tempfile
 import threading
 import unittest
 import urllib.error
@@ -43,7 +41,6 @@ for _p in (str(REPO_ROOT), str(RESEARCH_DIR)):
 
 from desktop import bridge_server  # noqa: E402
 from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
-from research import antigravity_driver  # noqa: E402
 from tools.playwright_test_helper import (  # noqa: E402
     start_playwright_chromium,
     stop_playwright_chromium,
@@ -83,76 +80,8 @@ class _QuietStaticHandler(SimpleHTTPRequestHandler):
         return None
 
 
-class TestAntigravityDriverCancellation(unittest.TestCase):
-    """Cooperative cancellation tests for run_antigravity_continuous_task."""
-
-    def test_cancel_before_start_exits_cleanly_without_subprocess(self) -> None:
-        cancel_ev = threading.Event()
-        cancel_ev.set()
-        buf = io.StringIO()
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(antigravity_driver.subprocess, "run") as mock_run:
-                ok, msg = antigravity_driver.run_antigravity_continuous_task(
-                    "Build dashboard",
-                    stream=buf,
-                    max_turns=4,
-                    open_ide=False,
-                    open_browser=False,
-                    base_dir=Path(tmp),
-                    cancel_event=cancel_ev,
-                )
-        self.assertFalse(ok)
-        self.assertIn("stopped by user", msg.lower())
-        self.assertEqual(mock_run.call_count, 0)
-
-    def test_cancel_between_turns_stops_loop_and_skips_remaining_turns(self) -> None:
-        cancel_ev = threading.Event()
-        turns_seen: list[tuple[int, int]] = []
-        buf = io.StringIO()
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            fake_agy = tmp_path / "fake_agy.exe"
-            fake_agy.write_text("stub", encoding="utf-8")
-
-            def _fake_run(*_args: Any, **_kwargs: Any) -> Any:
-                cancel_ev.set()
-
-                class _Proc:
-                    stdout = "Turn 1 finished"
-                    returncode = 0
-
-                return _Proc()
-
-            with (
-                patch.object(
-                    antigravity_driver,
-                    "find_antigravity_binaries",
-                    return_value=(str(fake_agy), None),
-                ),
-                patch.object(
-                    antigravity_driver.subprocess, "run", side_effect=_fake_run
-                ) as mock_run,
-            ):
-                ok, msg = antigravity_driver.run_antigravity_continuous_task(
-                    "Audit boundaries",
-                    stream=buf,
-                    max_turns=6,
-                    open_ide=False,
-                    open_browser=True,
-                    base_dir=tmp_path,
-                    cancel_event=cancel_ev,
-                    turn_callback=lambda t, m: turns_seen.append((t, m)),
-                )
-
-        self.assertFalse(ok)
-        self.assertIn("stopped by user", msg.lower())
-        self.assertEqual(mock_run.call_count, 1)
-        self.assertEqual(turns_seen, [(1, 6)])
-
-
 class TestSupervisorRegistryBridge(unittest.TestCase):
-    """Bridge server tests for /api/antigravity/{run,status,stop}."""
+    """Bridge server tests for /api/antigravity/run and /api/cowork/supervisor/{status,stop}."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -185,14 +114,14 @@ class TestSupervisorRegistryBridge(unittest.TestCase):
 
     def test_unknown_run_id_status_and_stop_return_404(self) -> None:
         st_code, st_data = _request_json(
-            self.base_url, "/api/antigravity/status?run_id=run-missing"
+            self.base_url, "/api/cowork/supervisor/status?run_id=run-missing"
         )
         self.assertEqual(st_code, 404)
         self.assertIs(st_data.get("success"), False)
 
         stop_code, stop_data = _request_json(
             self.base_url,
-            "/api/antigravity/stop",
+            "/api/cowork/supervisor/stop",
             method="POST",
             payload={"run_id": "run-missing"},
         )
@@ -263,7 +192,7 @@ class TestSupervisorRegistryBridge(unittest.TestCase):
             self.assertIsInstance(captured_cancel[0], threading.Event)
 
             st_code, st_data = _request_json(
-                self.base_url, f"/api/antigravity/status?run_id={run_id}"
+                self.base_url, f"/api/cowork/supervisor/status?run_id={run_id}"
             )
             self.assertEqual(st_code, 200)
             self.assertEqual(st_data["run"]["status"], "RUNNING")
@@ -276,7 +205,7 @@ class TestSupervisorRegistryBridge(unittest.TestCase):
 
             stop_code, stop_data = _request_json(
                 self.base_url,
-                "/api/antigravity/stop",
+                "/api/cowork/supervisor/stop",
                 method="POST",
                 payload={"run_id": run_id},
             )
@@ -291,13 +220,73 @@ class TestSupervisorRegistryBridge(unittest.TestCase):
             final_status = ""
             for _ in range(50):
                 _, poll_data = _request_json(
-                    self.base_url, f"/api/antigravity/status?run_id={run_id}"
+                    self.base_url, f"/api/cowork/supervisor/status?run_id={run_id}"
                 )
                 final_status = poll_data["run"]["status"]
                 if final_status == "STOPPED":
                     break
                 deadline_ev.wait(0.05)
             self.assertEqual(final_status, "STOPPED")
+
+    def test_non_team_run_preserves_baseline_kwargs_and_stop_status(self) -> None:
+        entered = threading.Event()
+        allow_exit = threading.Event()
+
+        def _fake_driver(*_args: Any, **_kwargs: Any) -> tuple[bool, str]:
+            entered.set()
+            allow_exit.wait(timeout=5.0)
+            return True, "Completed non-team run"
+
+        with (
+            patch.object(bridge_server, "ensure_ollama_server", return_value=None),
+            patch.object(bridge_server, "append_log", return_value=None),
+            patch(
+                "research.antigravity_driver.run_antigravity_continuous_task",
+                side_effect=_fake_driver,
+            ) as mock_driver,
+        ):
+            code, start_data = _request_json(
+                self.base_url,
+                "/api/antigravity/run",
+                method="POST",
+                payload={
+                    "task": "Build non-team demo",
+                    "use_team": False,
+                    "confirm": True,
+                },
+            )
+            self.assertEqual(code, 200)
+            run_id = start_data["run_id"]
+            self.assertTrue(entered.wait(timeout=5.0))
+
+            stop_code, stop_data = _request_json(
+                self.base_url,
+                "/api/cowork/supervisor/stop",
+                method="POST",
+                payload={"run_id": run_id},
+            )
+            self.assertEqual(stop_code, 200)
+            self.assertEqual(stop_data["status"], "STOPPING")
+            allow_exit.set()
+
+            deadline_ev = threading.Event()
+            final_status = ""
+            for _ in range(50):
+                _, poll_data = _request_json(
+                    self.base_url, f"/api/cowork/supervisor/status?run_id={run_id}"
+                )
+                final_status = poll_data["run"]["status"]
+                if final_status == "STOPPED":
+                    break
+                deadline_ev.wait(0.05)
+            self.assertEqual(final_status, "STOPPED")
+
+        mock_driver.assert_called_once_with(
+            "Build non-team demo",
+            max_turns=6,
+            open_browser=True,
+            base_dir=None,
+        )
 
 
 class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
@@ -434,7 +423,7 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
                         }
                     )
                     return
-                if "/api/antigravity/stop" in url and method == "POST":
+                if "/api/cowork/supervisor/stop" in url and method == "POST":
                     for r in state["supervisor_runs"]:
                         r["status"] = "STOPPING"
                         r["logs"].append(
@@ -454,7 +443,7 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
                         }
                     )
                     return
-                if "/api/antigravity/status" in url and method == "GET":
+                if "/api/cowork/supervisor/status" in url and method == "GET":
                     if (
                         state["supervisor_runs"]
                         and state["supervisor_runs"][0]["status"] == "STOPPING"

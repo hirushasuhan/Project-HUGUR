@@ -38977,7 +38977,7 @@ async function loadSupervisorRuns({ fromPoller = false } = {}) {
     if (fromPoller) _supervisorPoller.stop();
     return;
   }
-  const res = await fetchBridgeJson("/api/antigravity/status");
+  const res = await fetchBridgeJson("/api/cowork/supervisor/status");
   if (!res.ok || !res.data || res.data.success === false) {
     if (fromPoller && !_supervisorRuns.some((r) => _isSupervisorActiveStatus(r.status))) {
       _supervisorPoller.stop();
@@ -39006,7 +39006,7 @@ async function stopSupervisorRun(runId, triggerBtn = null) {
     triggerBtn.textContent = "Stopping...";
   }
   try {
-    const res = await fetch(`${API_BASE}/api/antigravity/stop`, {
+    const res = await fetch(`${API_BASE}/api/cowork/supervisor/stop`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ run_id: rid }),

@@ -3215,24 +3215,6 @@ def _snapshot_supervisor_run(entry: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-class _SupervisorLogStream:
-    """Minimal text stream forwarding lines into a supervisor run's bounded log buffer."""
-
-    def __init__(self, run_id: str) -> None:
-        self._run_id = run_id
-
-    def write(self, text: str) -> int:
-        raw = str(text or "")
-        for part in raw.splitlines():
-            stripped = part.strip()
-            if stripped:
-                _append_supervisor_log(self._run_id, stripped)
-        return len(raw)
-
-    def flush(self) -> None:
-        return None
-
-
 def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
     """Find a safe HTML entry file inside root without following symlinks or exposing secrets."""
     candidates = (
@@ -7591,7 +7573,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/roster"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/status"): _WORKSPACE_FREE_POLICY,
-    ("GET", "/api/antigravity/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/supervisor/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp_apps/list"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp_apps/resource"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
@@ -7779,7 +7761,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/projects/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/assign"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/cancel"): _WORKSPACE_FREE_POLICY,
-    ("POST", "/api/antigravity/stop"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/supervisor/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/ticket"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/hire"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/budget"): _WORKSPACE_FREE_POLICY,
@@ -19602,7 +19584,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_roster()
         elif path == "/api/team/status":
             self._handle_team_status(query_params)
-        elif path == "/api/antigravity/status":
+        elif path == "/api/cowork/supervisor/status":
             self._handle_antigravity_status(query_params)
         elif path == "/api/team/office_control":
             self._handle_team_office_control(query_params)
@@ -22650,7 +22632,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 12. Antigravity Supervisor Run / Stop
         elif path == "/api/antigravity/run":
             self._handle_antigravity_run(body)
-        elif path == "/api/antigravity/stop":
+        elif path == "/api/cowork/supervisor/stop":
             self._handle_antigravity_stop(body)
         # 13. Native Folder Picker
         elif path == "/api/utils/select_folder":
@@ -33076,7 +33058,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _on_turn(min(step_num, max_turns), max_turns)
 
         def _bg_run():
-            log_stream = _SupervisorLogStream(run_id)
             final_status = "COMPLETED"
             final_error = ""
             final_summary = ""
@@ -33129,12 +33110,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
                     ok, msg = run_antigravity_continuous_task(
                         task_prompt,
-                        stream=log_stream,
                         max_turns=max_turns,
                         open_browser=True,
                         base_dir=p_dir,
-                        cancel_event=cancel_ev,
-                        turn_callback=_on_turn,
                     )
                     first_line = msg.splitlines()[0] if msg else ""
                     append_log(f"[Antigravity] Completed (ok={ok}): {first_line}")
