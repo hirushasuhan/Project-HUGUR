@@ -28,6 +28,14 @@ import sys
 import tempfile
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.request
 import zlib
@@ -661,7 +669,7 @@ class TestBridgeServerEphemeralHttpEndToEnd(unittest.TestCase):
         self.assertEqual(_count_rag_documents(self.rag_db), 1)
 
     def test_frontend_app_js_wires_ephemeral_parse_file_and_close(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn("ephemeral: isEphemeralUpload", app_js)
         self.assertIn("/api/chat/sessions/ephemeral/close", app_js)
 

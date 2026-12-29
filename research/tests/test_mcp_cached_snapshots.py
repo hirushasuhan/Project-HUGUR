@@ -10,6 +10,14 @@ import sys
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -378,7 +386,7 @@ class TestBridgeMCPCacheAndRefreshRoutes(unittest.TestCase):
 
 class TestAppJsPromptSyncCoalescing(unittest.TestCase):
     def test_no_duplicate_adjacent_sync_calls_and_in_flight_coalescing(self) -> None:
-        app_js = (DESKTOP_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         # Duplicate adjacent calls after loadSkills() must not exist
         self.assertNotIn(

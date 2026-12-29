@@ -2381,7 +2381,13 @@ def get_pai_version() -> str:
         if rel_dir is not None:
             return rel_dir.name
 
-    search_roots = [Path(__file__).resolve().parent.parent]
+    override = globals().get("_BRIDGE_SERVER_FILE")
+    base_root = (
+        Path(override).resolve().parent
+        if override
+        else Path(__file__).resolve().parent.parent
+    )
+    search_roots = [base_root]
     local_app = os.environ.get("LOCALAPPDATA", "").strip()
     if local_app:
         for prog_name in ("HUGUR", "PAI"):

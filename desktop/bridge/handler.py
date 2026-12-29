@@ -49,6 +49,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         "base-uri 'self'; "
         "object-src 'none'"
     )
+    _MAX_TOOL_TEXT_CHARS = 120_000
 
     def do_GET(self) -> None:
         BRIDGE_ROUTER.dispatch(self, "GET")

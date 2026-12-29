@@ -28,6 +28,14 @@ import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -554,7 +562,7 @@ class TemporaryChatBackendTests(unittest.TestCase):
         self.assertTrue((self.sessions_dir / f"{sid}.json").is_file())
 
     def test_reconcile_backend_chat_jobs_skips_ephemeral_jobs_in_app_js(self) -> None:
-        app_js = (_REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         m = re.search(
             r"async function reconcileBackendChatJobs\(\)\s*\{.*?\n\}",
             app_js,

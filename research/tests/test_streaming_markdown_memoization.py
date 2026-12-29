@@ -18,10 +18,18 @@ import os
 import shutil
 import subprocess
 import unittest
+
+try:
+    from research.tests._desktop_sources import get_combined_ui_js_path
+except ImportError:
+    try:
+        from tests._desktop_sources import get_combined_ui_js_path
+    except ImportError:
+        from _desktop_sources import get_combined_ui_js_path
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS = get_combined_ui_js_path()
 MARKDOWN_CORE_JS = REPO_ROOT / "desktop" / "ui" / "markdown_core.js"
 OPENUI_HOST_JS = REPO_ROOT / "desktop" / "ui" / "openui_host.js"
 SSE_STREAM_JS = REPO_ROOT / "desktop" / "ui" / "sse_stream.js"

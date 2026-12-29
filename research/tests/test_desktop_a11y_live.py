@@ -7,6 +7,23 @@ import re
 import shutil
 import subprocess
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        read_desktop_bridge_py,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            read_desktop_bridge_py,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            read_desktop_bridge_py,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -27,12 +44,10 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
         cls.splash_html = (UI_DIR / "splash.html").read_text(encoding="utf-8")
         cls.splash_js = (UI_DIR / "splash.js").read_text(encoding="utf-8")
-        cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        cls.app_js = read_desktop_ui_js()
         cls.mcp_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.openui_js = (UI_DIR / "openui_host.js").read_text(encoding="utf-8")
-        cls.bridge_py = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(
-            encoding="utf-8"
-        )
+        cls.bridge_py = read_desktop_bridge_py()
 
     def test_a11y_module_exists_and_exposes_shared_api(self):
         self.assertIn("global.HugurA11y = HugurA11y", self.a11y_js)
@@ -54,7 +69,9 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         a11y_pos = self.index_html.find('src="a11y_live.js')
         openui_pos = self.index_html.find('src="openui_host.js')
         mcp_pos = self.index_html.find('src="mcp_app_host.js')
-        app_pos = self.index_html.find('src="app.js')
+        app_pos = self.index_html.find('src="modules/main.js')
+        if app_pos < 0:
+            app_pos = self.index_html.find('src="app.js')
         self.assertGreater(a11y_pos, 0, "a11y_live.js script tag missing in index.html")
         self.assertLess(
             a11y_pos, openui_pos, "a11y_live.js must load before openui_host.js"

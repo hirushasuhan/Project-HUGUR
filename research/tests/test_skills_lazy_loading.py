@@ -5,10 +5,27 @@ import re
 import shutil
 import subprocess
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS_PATH = get_combined_ui_js_path()
 
 
 def _extract_js_block(source: str, pattern: str, label: str) -> str:
@@ -21,7 +38,7 @@ def _extract_js_block(source: str, pattern: str, label: str) -> str:
 class TestSkillsLazyLoadingAndCaching(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.app_js = APP_JS_PATH.read_text(encoding="utf-8")
+        cls.app_js = read_desktop_ui_js()
 
     def test_startup_and_setup_chat_do_not_eagerly_fetch_skills_or_agency_catalogs(
         self,

@@ -11,6 +11,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -41,6 +42,7 @@ def _safe_asdict(val: Any) -> Any:
 
 
 # Add app directory, research directory and repository root to sys.path
+_BRIDGE_SERVER_FILE: Optional[str] = None
 CURR_DIR = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = (
     CURR_DIR

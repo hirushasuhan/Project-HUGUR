@@ -5,8 +5,8 @@
  */
 
 import "./state/store.js";
-import "./api/bridge.js";
-import "./api/lifecycle.js";
+import "./client/bridge.js";
+import "./client/lifecycle.js";
 import "./chat/followups.js";
 import "./chat/inference_params.js";
 import "./ui/drawers.js";
@@ -39,8 +39,8 @@ import "./chat/compare.js";
 
 export const LOADED_UI_MODULES = Object.freeze([
   "state/store.js",
-  "api/bridge.js",
-  "api/lifecycle.js",
+  "client/bridge.js",
+  "client/lifecycle.js",
   "chat/followups.js",
   "chat/inference_params.js",
   "ui/drawers.js",

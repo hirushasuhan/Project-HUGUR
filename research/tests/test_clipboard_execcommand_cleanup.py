@@ -8,11 +8,28 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS_PATH = get_combined_ui_js_path()
 
 EXEC_COMMAND_RE = re.compile(r"\bexecCommand\s*\(")
 FALLBACK_COPY_RE = re.compile(r"\bfallbackCopy\b")
@@ -33,7 +50,7 @@ def _run_node_harness(script: str) -> dict:
     if not node_bin:
         raise unittest.SkipTest("node binary is not available on PATH")
     proc = subprocess.run(
-        [node_bin, "-e", script],
+        [node_bin, "-e", script, str(APP_JS_PATH)],
         cwd=str(REPO_ROOT),
         capture_output=True,
         text=True,
@@ -53,7 +70,7 @@ const fs = require("fs");
 const vm = require("vm");
 const path = require("path");
 
-const appPath = path.join(process.cwd(), "desktop", "ui", "app.js");
+const appPath = process.argv[1] || path.join(process.cwd(), "desktop", "ui", "app.js");
 const appSrc = fs.readFileSync(appPath, "utf8");
 
 function extractFunction(src, name) {
@@ -151,7 +168,7 @@ class TestClipboardExecCommandCleanup(unittest.TestCase):
     """Static and behavioral tests for deprecated execCommand('copy') removal."""
 
     def test_app_js_has_no_execcommand_or_fallback_copy_and_single_helper(self) -> None:
-        source = APP_JS_PATH.read_text(encoding="utf-8")
+        source = read_desktop_ui_js()
         counts = scan_deprecated_clipboard_patterns(source)
         self.assertEqual(
             counts["execCommand"],

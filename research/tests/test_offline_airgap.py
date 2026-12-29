@@ -19,6 +19,14 @@ import os
 import sys
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1390,7 +1398,7 @@ class TestDesktopLocalFirstDefaultsAndPersistence(unittest.TestCase):
     def test_ui_local_first_markup_and_consent_controls(self):
         ui_dir = REPO_ROOT / "desktop" / "ui"
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         # Toggles ship unchecked by default
         self.assertIn('<input type="checkbox" id="toggle-internet" />', index_html)
@@ -1418,7 +1426,7 @@ class TestDesktopLocalFirstDefaultsAndPersistence(unittest.TestCase):
     def test_ui_unified_consent_routing_and_inline_offline_recovery(self):
         ui_dir = REPO_ROOT / "desktop" / "ui"
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        app_js = (ui_dir / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         # 1. Shared top-level consent modal helper accessible across views
         self.assertIn("\nfunction openOnlineConsentModal(mode, options)", app_js)

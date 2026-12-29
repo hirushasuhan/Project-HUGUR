@@ -29,6 +29,9 @@ _TOP_LEVEL_JS_ROUTES = (
 
 
 def _desktop_dir() -> Path:
+    override = globals().get("_BRIDGE_SERVER_FILE")
+    if override:
+        return Path(override).resolve().parent
     return Path(__file__).resolve().parent.parent.parent
 
 

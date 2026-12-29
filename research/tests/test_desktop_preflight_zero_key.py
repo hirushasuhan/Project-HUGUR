@@ -8,6 +8,23 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -142,7 +159,7 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         self.assertNotIn(fake_secret, str(data))
 
     def test_ui_startup_defers_catalogs_and_includes_inline_banner(self):
-        app_js = (DESKTOP_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         index_html = (DESKTOP_DIR / "ui" / "index.html").read_text(encoding="utf-8")
 
         dom_start = app_js.index('document.addEventListener("DOMContentLoaded"')
@@ -302,7 +319,7 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         if not node_bin:
             self.skipTest("node is not installed in this environment")
 
-        app_js_path = DESKTOP_DIR / "ui" / "app.js"
+        app_js_path = get_combined_ui_js_path()
         harness = r"""
 const fs = require('fs');
 const vm = require('vm');

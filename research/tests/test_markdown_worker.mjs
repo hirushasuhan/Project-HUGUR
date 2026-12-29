@@ -15,7 +15,20 @@ const require = createRequire(import.meta.url);
 const MarkdownCore = require(path.join(UI_DIR, "markdown_core.js"));
 const markdownCoreSrc = fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8");
 const workerSrc = fs.readFileSync(path.join(UI_DIR, "markdown_worker.js"), "utf8");
-const appJsSrc = fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8");
+function readCombinedUiJs() {
+  const parts = [fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8")];
+  const modulesDir = path.join(UI_DIR, "modules");
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".js")) parts.push(fs.readFileSync(full, "utf8"));
+    }
+  };
+  if (fs.existsSync(modulesDir)) walk(modulesDir);
+  return parts.join("\n").replace(/^\s*export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)/gm, "");
+}
+const appJsSrc = readCombinedUiJs();
 const openuiHostSrc = fs.readFileSync(path.join(UI_DIR, "openui_host.js"), "utf8");
 
 /**

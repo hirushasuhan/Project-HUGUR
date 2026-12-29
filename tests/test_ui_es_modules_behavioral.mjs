@@ -66,7 +66,7 @@ globalThis.createManagedPoller ??= () => ({
 globalThis.addEventListener ??= () => {};
 
 const mainMod = await import("../desktop/ui/modules/main.js");
-const bridgeMod = await import("../desktop/ui/modules/api/bridge.js");
+const bridgeMod = await import("../desktop/ui/modules/client/bridge.js");
 const inferenceMod = await import("../desktop/ui/modules/chat/inference_params.js");
 const importMod = await import("../desktop/ui/modules/chat/import_modal.js");
 const historyMod = await import("../desktop/ui/modules/chat/history_db.js");

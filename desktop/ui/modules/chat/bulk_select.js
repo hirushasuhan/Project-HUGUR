@@ -371,7 +371,7 @@ export async function exportSelectedChatSessions() {
   const filename =
     sanitizeExportFilename(`hugur-chats-selected-${dateTag}`, "hugur-chats-selected") + ".json";
   const jsonText = formatAllSessionsAsJson(selected, referencedFolders);
-  triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
+  (globalThis.triggerBlobDownload || triggerBlobDownload)(jsonText, filename, "application/json;charset=utf-8");
   const msg = `Exported ${selected.length} selected conversation${selected.length === 1 ? "" : "s"} as JSON`;
   announceChatHistorySearchStatus(msg);
   if (typeof showToast === "function") {
@@ -2341,11 +2341,11 @@ export async function exportChatSession(sessionId, format = "md") {
   const baseName = sanitizeExportFilename(session.title, "hugur-chat");
   if (format === "json") {
     const jsonText = formatSessionAsJson(session);
-    triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
+    (globalThis.triggerBlobDownload || triggerBlobDownload)(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
     showToast(`Exported "${session.title || "Conversation"}" as JSON`, "success");
   } else {
     const mdText = formatSessionAsMarkdown(session);
-    triggerBlobDownload(mdText, `${baseName}.md`, "text/markdown;charset=utf-8");
+    (globalThis.triggerBlobDownload || triggerBlobDownload)(mdText, `${baseName}.md`, "text/markdown;charset=utf-8");
     showToast(`Exported "${session.title || "Conversation"}" as Markdown`, "success");
   }
 }
@@ -2362,7 +2362,7 @@ export async function exportAllChatSessions() {
   const filename = sanitizeExportFilename(`hugur-chats-backup-${dateTag}`, "hugur-chats-backup") + ".json";
   const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
   const jsonText = formatAllSessionsAsJson(savedSessions, foldersArg);
-  triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
+  (globalThis.triggerBlobDownload || triggerBlobDownload)(jsonText, filename, "application/json;charset=utf-8");
   showToast(`Exported ${savedSessions.length} saved conversation${savedSessions.length === 1 ? "" : "s"} as JSON`, "success");
 }
 

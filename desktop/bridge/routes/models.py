@@ -849,5 +849,9 @@ def register_routes(registry: RouteRegistry) -> None:
         "POST", "/api/local-server/logs/clear", _post_route_222, namespace="models"
     )
     registry.register(
-        "DELETE", "/api/models/gguf_roots", _delete_route_235, namespace="models"
+        "DELETE",
+        "/api/models/gguf_roots",
+        _delete_route_235,
+        namespace="models",
+        enforce_workspace=False,
     )

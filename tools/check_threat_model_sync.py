@@ -63,7 +63,7 @@ TRIGGER_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "desktop/ui/sse_stream.js",
             "desktop/ui/modules/main.js",
             "desktop/ui/modules/compat/*",
-            "desktop/ui/modules/api/*",
+            "desktop/ui/modules/client/*",
             "desktop/ui/modules/security/*",
             "desktop/ui/modules/settings/preflight_runtime.js",
             "desktop/ui/modules/settings/updater_controller.js",

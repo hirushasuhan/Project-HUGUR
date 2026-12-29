@@ -47,7 +47,7 @@ class RouteSpec:
     require_token: Optional[bool] = None
     enforce_workspace: Optional[bool] = None
     parse_json_body: bool = False
-    max_body_bytes: Optional[int] = None
+    max_body_bytes: Optional[int | Callable[[], int]] = None
 
 
 class RouteRegistry:
@@ -69,7 +69,7 @@ class RouteRegistry:
         require_token: Optional[bool] = None,
         enforce_workspace: Optional[bool] = None,
         parse_json_body: Optional[bool] = None,
-        max_body_bytes: Optional[int] = None,
+        max_body_bytes: Optional[int | Callable[[], int]] = None,
     ) -> RouteSpec:
         """Register an exact or custom-matched route."""
         norm_method = method.upper()
@@ -109,7 +109,7 @@ class RouteRegistry:
         require_token: Optional[bool] = None,
         enforce_workspace: Optional[bool] = None,
         parse_json_body: Optional[bool] = None,
-        max_body_bytes: Optional[int] = None,
+        max_body_bytes: Optional[int | Callable[[], int]] = None,
     ) -> None:
         """Register multiple exact paths pointing to the same handler."""
         for p in paths:
@@ -180,7 +180,12 @@ class RouteRegistry:
         )
         if should_parse_body:
             if spec is not None and spec.max_body_bytes is not None:
-                body = req_handler._read_json_body(max_bytes=spec.max_body_bytes)
+                limit = (
+                    spec.max_body_bytes()
+                    if callable(spec.max_body_bytes)
+                    else spec.max_body_bytes
+                )
+                body = req_handler._read_json_body(max_bytes=limit)
             else:
                 body = req_handler._read_json_body()
             if body is None:

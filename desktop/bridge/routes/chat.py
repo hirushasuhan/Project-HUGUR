@@ -866,7 +866,7 @@ def register_routes(registry: RouteRegistry) -> None:
         "/api/chat/parse_file",
         _post_route_102,
         namespace="chat",
-        max_body_bytes=70000000,
+        max_body_bytes=lambda: _MAX_PARSE_FILE_BODY,
     )
     registry.register("POST", "/api/chat/attach_url", _post_route_103, namespace="chat")
     registry.register(

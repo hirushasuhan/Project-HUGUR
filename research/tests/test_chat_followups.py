@@ -18,6 +18,23 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        read_desktop_ui_js,
+        read_desktop_views_css,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            read_desktop_ui_js,
+            read_desktop_views_css,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            read_desktop_ui_js,
+            read_desktop_views_css,
+        )
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -297,9 +314,7 @@ class TestFollowupFrontendContract(unittest.TestCase):
         self.assertIn('class="chat-followup-ghost-kbd">Tab</kbd>', html)
 
     def test_views_css_defines_wcag_target_and_focus_tokens_for_chips(self):
-        css = (REPO_ROOT / "desktop" / "ui" / "styles" / "views.css").read_text(
-            encoding="utf-8"
-        )
+        css = read_desktop_views_css()
         self.assertIn(".msg-followups-row", css)
         self.assertIn(".followup-chip-btn", css)
         self.assertIn("var(--target-min-size", css)
@@ -308,7 +323,7 @@ class TestFollowupFrontendContract(unittest.TestCase):
         self.assertIn(".chat-followup-ghost", css)
 
     def test_app_js_wires_async_followups_abort_and_tab_completion(self):
-        js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        js = read_desktop_ui_js()
         self.assertIn("/api/chat/followups", js)
         self.assertIn("requestAndRenderFollowups", js)
         self.assertIn("abortPendingFollowupRequest", js)

@@ -112,7 +112,7 @@
 /desktop/ui/sse_stream.js @hirushasuhan
 /desktop/ui/modules/main.js @hirushasuhan
 /desktop/ui/modules/compat/ @hirushasuhan
-/desktop/ui/modules/api/ @hirushasuhan
+/desktop/ui/modules/client/ @hirushasuhan
 /desktop/ui/modules/security/ @hirushasuhan
 /desktop/ui/modules/settings/preflight_runtime.js @hirushasuhan
 /desktop/ui/modules/settings/updater_controller.js @hirushasuhan

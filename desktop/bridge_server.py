@@ -70,21 +70,47 @@ BridgeEventBus = _bridge_pkg.BridgeEventBus
 run_bridge_server = _bridge_pkg.run_bridge_server
 
 
+_LIVE_COUNTER_MODULES = {
+    "_ACTIVE_CHAT_SSE_CLIENTS": "chat_pipeline",
+    "_ACTIVE_RUNTIME_SSE_CLIENTS": "events",
+}
+
+
 class _BridgeFacadeModule(types.ModuleType):
     """Module subclass that forwards attribute patches into ``desktop.bridge``."""
 
+    def __getattribute__(self, name: str) -> Any:
+        mod_name = _LIVE_COUNTER_MODULES.get(name)
+        if mod_name is not None:
+            target = getattr(_bridge_pkg, mod_name, None)
+            if target is not None and name in target.__dict__:
+                return target.__dict__[name]
+        return super().__getattribute__(name)
+
     def __setattr__(self, name: str, value: Any) -> None:
         super().__setattr__(name, value)
-        if not name.startswith("__"):
+        if name == "__file__":
+            _bridge_pkg.propagate_attr("_BRIDGE_SERVER_FILE", value)
+        elif not name.startswith("__"):
             _bridge_pkg.propagate_attr(name, value)
 
     def __delattr__(self, name: str) -> None:
         super().__delattr__(name)
-        if not name.startswith("__"):
+        if name == "__file__":
+            _bridge_pkg.propagate_attr("_BRIDGE_SERVER_FILE", None)
+        elif not name.startswith("__"):
             _bridge_pkg.delete_propagated_attr(name)
 
 
 _self_mod = sys.modules.get(__name__)
+if _self_mod is None or _self_mod.__dict__ is not globals():
+    _self_mod = None
+    import gc
+
+    for _ref in gc.get_referrers(globals()):
+        if isinstance(_ref, types.ModuleType) and _ref.__dict__ is globals():
+            _self_mod = _ref
+            break
 if _self_mod is not None and not isinstance(_self_mod, _BridgeFacadeModule):
     _self_mod.__class__ = _BridgeFacadeModule
 

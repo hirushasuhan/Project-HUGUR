@@ -313,19 +313,24 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
 
     def test_adding_uncovered_trigger_rules_file_fails_closed(self) -> None:
         # Simulate a new file matched by TRIGGER_RULES under a glob-matched
-        # security-boundary directory (`/desktop/ui/modules/api/`) without CODEOWNERS coverage.
+        # security-boundary directory (`/desktop/ui/modules/client/`) without CODEOWNERS coverage.
         mutated_codeowners = "\n".join(
             line
             for line in self.codeowners_text.splitlines()
-            if not line.strip().startswith("/desktop/ui/modules/api/ ")
+            if not line.strip().startswith("/desktop/ui/modules/client/ ")
         )
-        tracked_with_new = [*self.tracked_files, "desktop/ui/modules/api/new_client.js"]
+        tracked_with_new = [
+            *self.tracked_files,
+            "desktop/ui/modules/client/new_client.js",
+        ]
         report = parity.evaluate_parity(mutated_codeowners, tracked_with_new)
         self.assertFalse(
             report.passed,
             "Uncovered TRIGGER_RULES tracked file must fail closed",
         )
-        self.assertIn("desktop/ui/modules/api/new_client.js", report.uncovered_trigger)
+        self.assertIn(
+            "desktop/ui/modules/client/new_client.js", report.uncovered_trigger
+        )
 
     def test_unowned_override_rule_fails_closed(self) -> None:
         mutated = self.codeowners_text + "\n/research/updater.py\n"

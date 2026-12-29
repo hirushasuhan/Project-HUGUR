@@ -10,12 +10,29 @@ import socketserver
 import sys
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
-APP_JS_PATH = UI_DIR / "app.js"
+APP_JS_PATH = get_combined_ui_js_path()
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -100,7 +117,7 @@ class TestDesktopDagReconciliationStatic(unittest.TestCase):
     """Static invariants that run everywhere without browser dependencies."""
 
     def setUp(self):
-        self.app_js = APP_JS_PATH.read_text(encoding="utf-8")
+        self.app_js = read_desktop_ui_js()
 
     def test_no_broken_messages_scroll_lookup(self):
         self.assertNotIn(
