@@ -1126,10 +1126,14 @@ const AriaTabController = (() => {
         const currentIndex = tabs.indexOf(document.activeElement);
         if (currentIndex === -1) return;
 
+        const isVertical =
+          options.orientation === "vertical" ||
+          container.getAttribute("aria-orientation") === "vertical";
+
         let nextIndex = null;
-        if (e.key === "ArrowRight") {
+        if (e.key === "ArrowRight" || (isVertical && e.key === "ArrowDown")) {
           nextIndex = (currentIndex + 1) % tabs.length;
-        } else if (e.key === "ArrowLeft") {
+        } else if (e.key === "ArrowLeft" || (isVertical && e.key === "ArrowUp")) {
           nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
         } else if (e.key === "Home") {
           nextIndex = 0;
@@ -3115,6 +3119,9 @@ function switchTab(tab) {
   } else if (tab === "humanizer" || tab === "tools") {
     if (!isLabEnabled("humanizer")) {
       tab = "settings";
+      if (typeof switchSettingsCategoryTab === "function") {
+        switchSettingsCategoryTab("integrations");
+      }
       showToast("Enable Humanizer & AI Detector under Settings → Labs & Optional Modules.", "info", "Labs Module");
     } else {
       tab = "tools";
@@ -20454,6 +20461,9 @@ function clearPendingDictationRecovery() {
 function openAudioSettings() {
   if (typeof switchTab === "function") {
     switchTab("settings");
+  }
+  if (typeof switchSettingsCategoryTab === "function") {
+    switchSettingsCategoryTab("voice");
   }
   loadAudioRuntimeStatus();
   const card = document.getElementById("audio-voice-settings-card");
@@ -39626,6 +39636,9 @@ function appendLog(line) {
 function setupHumanizerTool() {
   document.getElementById("btn-tools-back-humanizer")?.addEventListener("click", () => {
     switchTab("settings");
+    if (typeof switchSettingsCategoryTab === "function") {
+      switchSettingsCategoryTab("integrations");
+    }
   });
   const inputEl = document.getElementById("humanizer-input-text");
   const outputEl = document.getElementById("humanizer-output-text");
@@ -42066,6 +42079,7 @@ function setupSettings() {
 
   const resetModal = document.getElementById("settings-reset-confirm-modal");
   const resetScopeAppearance = document.getElementById("reset-scope-appearance");
+  const resetScopeTitleGeneration = document.getElementById("reset-scope-title-generation");
   const resetScopeAudio = document.getElementById("reset-scope-audio");
   const resetScopeLifecycle = document.getElementById("reset-scope-lifecycle");
   const btnCloseResetModal = document.getElementById("btn-close-settings-reset-modal");
@@ -42076,6 +42090,7 @@ function setupSettings() {
     if (!btnConfirmResetModal) return;
     const anyChecked = Boolean(
       resetScopeAppearance?.checked ||
+      resetScopeTitleGeneration?.checked ||
       resetScopeAudio?.checked ||
       resetScopeLifecycle?.checked
     );
@@ -42085,6 +42100,7 @@ function setupSettings() {
   function openSettingsResetModal() {
     if (!resetModal) return;
     if (resetScopeAppearance) resetScopeAppearance.checked = true;
+    if (resetScopeTitleGeneration) resetScopeTitleGeneration.checked = false;
     if (resetScopeAudio) resetScopeAudio.checked = false;
     if (resetScopeLifecycle) resetScopeLifecycle.checked = false;
     syncSettingsResetConfirmState();
@@ -42104,7 +42120,7 @@ function setupSettings() {
 
   window._closeSettingsResetModal = closeSettingsResetModal;
 
-  [resetScopeAppearance, resetScopeAudio, resetScopeLifecycle].forEach((chk) => {
+  [resetScopeAppearance, resetScopeTitleGeneration, resetScopeAudio, resetScopeLifecycle].forEach((chk) => {
     chk?.addEventListener("change", syncSettingsResetConfirmState);
   });
 
@@ -42117,6 +42133,7 @@ function setupSettings() {
 
   btnConfirmResetModal?.addEventListener("click", () => {
     const resetAppearance = Boolean(resetScopeAppearance?.checked);
+    const resetTitleGeneration = Boolean(resetScopeTitleGeneration?.checked);
     const resetAudio = Boolean(resetScopeAudio?.checked);
     const resetLifecycle = Boolean(resetScopeLifecycle?.checked);
     const resetGroups = [];
@@ -42133,6 +42150,12 @@ function setupSettings() {
         localStorage.removeItem("pai_reduced_motion");
       } catch (_) {}
       resetGroups.push("Appearance & Developer Fonts");
+    }
+
+    if (resetTitleGeneration) {
+      if (typeof setAutoTitleEnabled === "function") setAutoTitleEnabled(true);
+      if (typeof setTitleGenerationModel === "function") setTitleGenerationModel("");
+      resetGroups.push("Title Generation");
     }
 
     if (resetAudio) {
@@ -42156,8 +42179,6 @@ function setupSettings() {
       if (chkNotifyReset) chkNotifyReset.checked = true;
       const chkTempReset = document.getElementById("setting-temp-chat-default");
       if (chkTempReset) chkTempReset.checked = false;
-      if (typeof setAutoTitleEnabled === "function") setAutoTitleEnabled(true);
-      if (typeof setTitleGenerationModel === "function") setTitleGenerationModel("");
       resetGroups.push("Lifecycle & Chat Privacy");
     }
 
@@ -42166,6 +42187,9 @@ function setupSettings() {
       showToast(`Reset ${resetGroups.join(", ")} to defaults`, "info", "Settings Reset");
     }
   });
+
+  // Settings Category Tabs & Cross-Category Search
+  setupSettingsCategoryNavigation();
 
   document.getElementById("setting-auto-generate-titles")?.addEventListener("change", (e) => {
     const enabled = Boolean(e.target && e.target.checked);
@@ -42777,12 +42801,186 @@ function initRuntimeDiagnosticsConsole() {
 
 function navigateToSettingsDiagnostics() {
   switchTab("settings");
+  if (typeof switchSettingsCategoryTab === "function") {
+    switchSettingsCategoryTab("updates");
+  }
   const card = document.getElementById("settings-system-health-card");
   if (card && typeof card.scrollIntoView === "function") {
     requestAnimationFrame(() => {
       card.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
+}
+
+const SETTINGS_ACTIVE_TAB_STORAGE_KEY = "pai_settings_active_tab";
+const SETTINGS_VALID_TABS = ["general", "voice", "integrations", "updates"];
+let _settingsTabsController = null;
+let _settingsActiveCategory = "general";
+
+function switchSettingsCategoryTab(categoryKey, opts = {}) {
+  const normalized = SETTINGS_VALID_TABS.includes(categoryKey) ? categoryKey : "general";
+  _settingsActiveCategory = normalized;
+  try {
+    sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, normalized);
+  } catch (_) {}
+
+  const searchInput = document.getElementById("settings-search-input");
+  if (searchInput && searchInput.value) {
+    searchInput.value = "";
+    applySettingsSearchFilter("");
+  }
+
+  if (_settingsTabsController) {
+    _settingsTabsController.sync(normalized);
+  } else {
+    document.querySelectorAll(".settings-category-tab").forEach((btn) => {
+      const isSelected = btn.getAttribute("data-settings-tab") === normalized;
+      btn.classList.toggle("active", isSelected);
+      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+      btn.setAttribute("tabindex", isSelected ? "0" : "-1");
+    });
+    document.querySelectorAll(".settings-tab-panel").forEach((panel) => {
+      const isSelected = panel.getAttribute("data-settings-panel") === normalized;
+      panel.classList.toggle("hidden", !isSelected);
+    });
+  }
+
+  if (opts.focus) {
+    document.getElementById(`settings-tab-${normalized}`)?.focus();
+  }
+  return normalized;
+}
+
+window.switchSettingsCategoryTab = switchSettingsCategoryTab;
+
+function applySettingsSearchFilter(rawQuery) {
+  const query = String(rawQuery || "").trim().toLowerCase();
+  const clearBtn = document.getElementById("btn-clear-settings-search");
+  const emptyState = document.getElementById("settings-search-empty");
+  const emptyTitle = document.getElementById("settings-search-empty-title");
+  const statusEl = document.getElementById("settings-search-status");
+  const panels = Array.from(document.querySelectorAll("#settings-content-pane .settings-tab-panel"));
+  const cards = Array.from(document.querySelectorAll("#settings-content-pane [data-settings-card]"));
+
+  if (clearBtn) {
+    clearBtn.classList.toggle("hidden", !query);
+  }
+
+  if (!query) {
+    cards.forEach((card) => card.classList.remove("hidden"));
+    if (emptyState) emptyState.classList.add("hidden");
+    panels.forEach((panel) => {
+      const isSelected = panel.getAttribute("data-settings-panel") === _settingsActiveCategory;
+      panel.classList.toggle("hidden", !isSelected);
+    });
+    if (statusEl) statusEl.textContent = "";
+    return;
+  }
+
+  let matchCount = 0;
+  panels.forEach((panel) => {
+    const panelCards = Array.from(panel.querySelectorAll("[data-settings-card]"));
+    let panelHasMatch = false;
+    panelCards.forEach((card) => {
+      const haystack = (card.textContent || "").toLowerCase();
+      const matched = haystack.includes(query);
+      card.classList.toggle("hidden", !matched);
+      if (matched) {
+        panelHasMatch = true;
+        matchCount += 1;
+      }
+    });
+    panel.classList.toggle("hidden", !panelHasMatch);
+  });
+
+  if (emptyState) {
+    emptyState.classList.toggle("hidden", matchCount > 0);
+  }
+  if (emptyTitle && matchCount === 0) {
+    emptyTitle.textContent = `No settings match "${String(rawQuery || "").trim()}".`;
+  }
+  if (statusEl) {
+    statusEl.textContent = matchCount === 0
+      ? `No settings match ${String(rawQuery || "").trim()}.`
+      : `Showing ${matchCount} matching settings section${matchCount === 1 ? "" : "s"}.`;
+  }
+}
+
+function setupSettingsCategoryNavigation() {
+  const tablist = document.getElementById("settings-category-tabs");
+  if (!tablist || tablist._settingsNavWired) return;
+  tablist._settingsNavWired = true;
+
+  let savedTab = "general";
+  try {
+    const stored = sessionStorage.getItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY);
+    if (stored && SETTINGS_VALID_TABS.includes(stored)) {
+      savedTab = stored;
+    }
+  } catch (_) {}
+  _settingsActiveCategory = savedTab;
+
+  if (typeof AriaTabController !== "undefined" && AriaTabController && typeof AriaTabController.createTablist === "function") {
+    _settingsTabsController = AriaTabController.createTablist({
+      container: "#settings-category-tabs",
+      tabSelector: ".settings-category-tab",
+      idPrefix: "settings-tab",
+      label: "Settings categories",
+      orientation: "vertical",
+      getKey: (btn) => btn.getAttribute("data-settings-tab"),
+      getPanel: (key) => document.getElementById(`settings-panel-${key}`),
+      onSelect: (key) => {
+        _settingsActiveCategory = SETTINGS_VALID_TABS.includes(key) ? key : "general";
+        try {
+          sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, _settingsActiveCategory);
+        } catch (_) {}
+        const searchInput = document.getElementById("settings-search-input");
+        if (searchInput && searchInput.value) {
+          searchInput.value = "";
+          applySettingsSearchFilter("");
+        }
+      },
+    });
+    if (_settingsTabsController) {
+      _settingsTabsController.sync(savedTab);
+    }
+  } else {
+    document.querySelectorAll(".settings-category-tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        switchSettingsCategoryTab(btn.getAttribute("data-settings-tab") || "general");
+      });
+    });
+    switchSettingsCategoryTab(savedTab);
+  }
+
+  const searchInput = document.getElementById("settings-search-input");
+  const clearBtn = document.getElementById("btn-clear-settings-search");
+  const resetEmptyBtn = document.getElementById("btn-reset-settings-search");
+
+  searchInput?.addEventListener("input", (e) => {
+    applySettingsSearchFilter(e.target ? e.target.value : "");
+  });
+  searchInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && searchInput.value) {
+      e.preventDefault();
+      searchInput.value = "";
+      applySettingsSearchFilter("");
+    }
+  });
+  clearBtn?.addEventListener("click", () => {
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.focus();
+    }
+    applySettingsSearchFilter("");
+  });
+  resetEmptyBtn?.addEventListener("click", () => {
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.focus();
+    }
+    applySettingsSearchFilter("");
+  });
 }
 
 // Server Health Heartbeat
@@ -43480,9 +43678,17 @@ function updateActiveVersionDisplay(version) {
   if (!version) return;
   const cleanV = String(version).trim().replace(/^v/, "");
   const badgeVer = document.getElementById("badge-current-version");
+  const statusTitle = document.getElementById("update-status-title");
   const modalCurrVer = document.getElementById("modal-curr-ver");
   if (badgeVer) {
     badgeVer.textContent = `v${cleanV} (Installed)`;
+  }
+  if (
+    statusTitle &&
+    (statusTitle.textContent.trim() === "Checking update status..." ||
+      /^HUGUR Studio v/.test(statusTitle.textContent.trim()))
+  ) {
+    statusTitle.textContent = `HUGUR Studio v${cleanV}`;
   }
   if (modalCurrVer) {
     modalCurrVer.textContent = `v${cleanV}`;
@@ -43515,11 +43721,14 @@ function setupUpdateSystem() {
   const btnFloatingUpdateClose = document.getElementById("btn-floating-update-close");
   const headerUpdatePill = document.getElementById("header-update-pill");
 
-  // Restore saved preferences & sync channel visibility
+  // Restore saved preferences & sync developer update simulator visibility
   function syncTestFlowVisibility() {
     if (!btnSimulateUpdateDev) return;
-    const currentChannel = selectChannel ? selectChannel.value : (localStorage.getItem("pai_update_channel") || "stable");
-    if (currentChannel === "beta") {
+    let devSimEnabled = false;
+    try {
+      devSimEnabled = localStorage.getItem("pai_dev_update_sim") === "true";
+    } catch (_) {}
+    if (devSimEnabled) {
       btnSimulateUpdateDev.classList.remove("hidden");
     } else {
       btnSimulateUpdateDev.classList.add("hidden");
