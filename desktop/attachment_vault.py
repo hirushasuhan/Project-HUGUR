@@ -27,10 +27,13 @@ import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-_REPO_ROOT_FOR_XML = str(Path(__file__).resolve().parent.parent)
-if _REPO_ROOT_FOR_XML not in sys.path:
-    sys.path.insert(0, _REPO_ROOT_FOR_XML)
-from research.safe_xml import UnsafeXMLError, safe_fromstring  # noqa: E402
+
+def _ensure_repo_root_on_path() -> None:
+    """Ensure repository root is on sys.path before lazily importing research.* helpers."""
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
 
 _log = logging.getLogger(__name__)
 
@@ -427,6 +430,9 @@ def _resolve_xlsx_sheet_names(
     z: zipfile.ZipFile, max_meta_bytes: int = 2 * 1024 * 1024
 ) -> Dict[str, str]:
     """Map archive worksheet paths (e.g. 'xl/worksheets/sheet9.xml') to human-readable sheet names."""
+    _ensure_repo_root_on_path()
+    from research.safe_xml import UnsafeXMLError, safe_fromstring
+
     mapping: Dict[str, str] = {}
     try:
         rels: Dict[str, str] = {}
@@ -475,6 +481,9 @@ def _parse_xlsx_structured(
     sheets (in numeric worksheet order) are parsed. Returns
     ``(full_text, sections, total_sheets, parsed_sheets)``.
     """
+    _ensure_repo_root_on_path()
+    from research.safe_xml import safe_fromstring
+
     sections: List[Dict[str, Any]] = []
     full_parts: List[str] = []
     remaining_budget = max_decomp_bytes
@@ -1542,6 +1551,9 @@ def _parse_docx_structured(
     raw_bytes: bytes, max_decomp_bytes: int = MAX_ARCHIVE_ENTRY_DECOMP_BYTES
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """Parse .docx XML paragraphs with streaming zip-bomb decompression cap."""
+    _ensure_repo_root_on_path()
+    from research.safe_xml import safe_fromstring
+
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
         if "word/document.xml" not in z.namelist():
             return "", []
