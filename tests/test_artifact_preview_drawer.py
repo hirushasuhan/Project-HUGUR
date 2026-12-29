@@ -35,10 +35,12 @@ UI_DIR = REPO_ROOT / "desktop" / "ui"
 REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
 
 try:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
 
     HAS_PLAYWRIGHT = True
 except Exception:
+    PlaywrightTimeoutError = TimeoutError
     HAS_PLAYWRIGHT = False
 
 
@@ -1014,22 +1016,38 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
             stage = frame.locator("#svg-stage")
             stage.wait_for(state="visible")
 
+            def _wait_for_svg_transform(expected: str) -> str:
+                iframe_handle = page.locator(
+                    "#artifact-preview-iframe"
+                ).element_handle()
+                content_frame = iframe_handle.content_frame() if iframe_handle else None
+                if content_frame is not None:
+                    try:
+                        content_frame.wait_for_function(
+                            "(expected) => { const el = document.getElementById('svg-viewport'); return Boolean(el && el.style.transform.includes(expected)); }",
+                            arg=expected,
+                            timeout=3000,
+                        )
+                    except PlaywrightTimeoutError:
+                        return frame.locator("#svg-viewport").evaluate(
+                            "el => el.style.transform"
+                        )
+                return frame.locator("#svg-viewport").evaluate(
+                    "el => el.style.transform"
+                )
+
             self.assertEqual(stage.get_attribute("tabindex"), "0")
             stage.focus()
 
             # Keyboard pan (24px default, 64px with Shift), zoom (+ / -), and reset (0 / Home)
             page.keyboard.press("ArrowRight")
             page.keyboard.press("Shift+ArrowDown")
-            transform_kb = frame.locator("#svg-viewport").evaluate(
-                "el => el.style.transform"
-            )
+            transform_kb = _wait_for_svg_transform("translate(-24px, -64px)")
             self.assertIn("translate(-24px, -64px)", transform_kb)
 
             page.keyboard.press("ArrowLeft")
             page.keyboard.press("ArrowUp")
-            transform_kb2 = frame.locator("#svg-viewport").evaluate(
-                "el => el.style.transform"
-            )
+            transform_kb2 = _wait_for_svg_transform("translate(0px, -40px)")
             self.assertIn("translate(0px, -40px)", transform_kb2)
 
             page.keyboard.press("+")
@@ -1041,24 +1059,24 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
                 "() => document.getElementById('preview-svg-zoom-label').textContent === '100%'"
             )
             page.keyboard.press("Home")
-            transform_reset = frame.locator("#svg-viewport").evaluate(
-                "el => el.style.transform"
-            )
+            transform_reset = _wait_for_svg_transform("translate(0px, 0px) scale(1)")
             self.assertIn("translate(0px, 0px) scale(1)", transform_reset)
 
-            # Single-pointer pan buttons
+            # Single-pointer pan buttons (parent -> iframe postMessage is asynchronous)
             page.click("#btn-preview-svg-pan-left")
+            transform_btn_left = _wait_for_svg_transform("translate(24px, 0px)")
+            self.assertIn("translate(24px, 0px)", transform_btn_left)
+
             page.click("#btn-preview-svg-pan-up")
-            transform_btn = frame.locator("#svg-viewport").evaluate(
-                "el => el.style.transform"
-            )
+            transform_btn = _wait_for_svg_transform("translate(24px, 24px)")
             self.assertIn("translate(24px, 24px)", transform_btn)
 
             page.click("#btn-preview-svg-pan-right")
+            transform_btn_right = _wait_for_svg_transform("translate(0px, 24px)")
+            self.assertIn("translate(0px, 24px)", transform_btn_right)
+
             page.click("#btn-preview-svg-pan-down")
-            transform_btn2 = frame.locator("#svg-viewport").evaluate(
-                "el => el.style.transform"
-            )
+            transform_btn2 = _wait_for_svg_transform("translate(0px, 0px)")
             self.assertIn("translate(0px, 0px)", transform_btn2)
 
             # Narrow viewport wrapping check (540px and 380px)
