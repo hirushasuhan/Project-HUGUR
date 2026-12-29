@@ -8081,6 +8081,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/cowork/folders/disconnect"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/memory/save"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/memory/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/clear"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/github/token"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/voice/analyze"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/voice/delete"): _WORKSPACE_FREE_POLICY,
@@ -12614,6 +12615,24 @@ def _sync_privacy_skills_catalog() -> None:
             s["enabled"] = factcheck_on
 
 
+_MEMORY_ENABLED_LOCK = threading.Lock()
+_MEMORY_ENABLED: bool = True
+
+
+def is_memory_enabled() -> bool:
+    """Return whether persistent auto-memory extraction and prompt injection are enabled."""
+    with _MEMORY_ENABLED_LOCK:
+        return bool(_MEMORY_ENABLED)
+
+
+def set_memory_enabled(enabled: bool) -> bool:
+    """Set whether persistent auto-memory extraction and prompt injection are enabled."""
+    global _MEMORY_ENABLED
+    with _MEMORY_ENABLED_LOCK:
+        _MEMORY_ENABLED = bool(enabled)
+        return _MEMORY_ENABLED
+
+
 def _persist_privacy_preferences(
     internet_enabled: bool, factcheck_enabled: bool
 ) -> bool:
@@ -12652,6 +12671,9 @@ def init_desktop_privacy_state() -> Tuple[bool, bool]:
         saved_factcheck = cfg.get("factcheck_enabled")
         factcheck_on = saved_factcheck if isinstance(saved_factcheck, bool) else False
     set_factcheck_enabled(factcheck_on)
+    saved_memory = cfg.get("memory_enabled")
+    memory_on = saved_memory if isinstance(saved_memory, bool) else True
+    set_memory_enabled(memory_on)
     _sync_privacy_skills_catalog()
     return is_internet_enabled(), is_factcheck_enabled()
 
@@ -20993,7 +21015,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             m_type = query_params.get("type", [None])[0]
             mems = _auto_memory_mgr.list_all(mem_type=m_type)
             serializable = {k: [asdict(e) for e in v] for k, v in mems.items()}
-            self._send_json({"success": True, "memory": serializable})
+            self._send_json(
+                {
+                    "success": True,
+                    "memory": serializable,
+                    "memory_enabled": is_memory_enabled(),
+                }
+            )
         # 14d. Cowork Writing Voice Profile
         elif path == "/api/cowork/voice":
             profile = _stylometry_analyzer.load_profile()
@@ -23492,6 +23520,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         {"success": True, "factcheck_enabled": is_factcheck_enabled()}
                     )
+            elif feature == "memory":
+                prev_memory = is_memory_enabled()
+                set_memory_enabled(val)
+                if not _save_desktop_config({"memory_enabled": is_memory_enabled()}):
+                    set_memory_enabled(prev_memory)
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Failed to persist memory preference.",
+                            "memory_enabled": is_memory_enabled(),
+                        },
+                        status=500,
+                    )
+                else:
+                    self._send_json(
+                        {"success": True, "memory_enabled": is_memory_enabled()}
+                    )
             else:
                 self._send_json(
                     {"success": False, "error": f"Unknown feature: {feature}"},
@@ -25943,10 +25988,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
             else:
-                entry = _auto_memory_mgr.save(
-                    mem_type=mt or "user", key=k, content=c, source=src or "user"
-                )
-                self._send_json({"success": True, "entry": asdict(entry)})
+                try:
+                    entry = _auto_memory_mgr.save(
+                        mem_type=mt or "user", key=k, content=c, source=src or "user"
+                    )
+                    self._send_json({"success": True, "entry": asdict(entry)})
+                except ValueError as exc:
+                    self._send_json(
+                        {"success": False, "error": str(exc)},
+                        status=400,
+                    )
         # 25. Cowork Auto-Memory Delete
         elif path == "/api/cowork/memory/delete":
             mt, mt_err = _extract_cowork_str(
@@ -25967,6 +26018,32 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "success": False,
                             "key": k,
                             "error": f"Memory entry not found: {k}",
+                        }
+                    )
+        # 25b. Cowork Auto-Memory Clear
+        elif path == "/api/cowork/memory/clear":
+            mt, mt_err = _extract_cowork_str(
+                body, "mem_type", required=False, default="", allow_null=True
+            )
+            if mt_err:
+                self._send_json({"success": False, "error": mt_err}, status=400)
+            else:
+                clean_mt = (mt or "").strip() or None
+                valid_types = tuple(_auto_memory_mod.VALID_MEMORY_TYPES)
+                if clean_mt is not None and clean_mt not in valid_types:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Invalid memory type: {clean_mt}",
+                        },
+                        status=400,
+                    )
+                else:
+                    _auto_memory_mgr.clear(clean_mt)
+                    self._send_json(
+                        {
+                            "success": True,
+                            "cleared": clean_mt or "all",
                         }
                     )
         elif path == "/api/github/token":
@@ -26758,6 +26835,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "memory_enabled": is_memory_enabled(),
             "bridge_ok": True,
             "ollama_online": ollama_online,
             "ollama_probe_state": ollama_probe_state,
@@ -27098,6 +27176,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "profile": prof_val,
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "memory_enabled": is_memory_enabled(),
             "active_model": get_current_model(),
         }
         if include_fit:
@@ -30685,10 +30764,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             append_log(f"[Diagnostics] Error running PC diagnostic: {diag_exc}")
 
         # Check auto-memory intent: explicit directives ("remember that...", "don't use...") + implicit workflow preferences
-        # Guard: ephemeral/temporary chat sessions must never write to _auto_memory_mgr
+        # Guard: ephemeral/temporary chat sessions or disabled global memory must never write to _auto_memory_mgr
         is_ephemeral = _is_ephemeral_request(body)
         auto_saved_memory = None
-        if not is_ephemeral:
+        if not is_ephemeral and is_memory_enabled():
             mem_intent = detect_memory_intent(raw_prompt)
             if mem_intent:
                 m_type, m_key, m_content = mem_intent
@@ -30997,8 +31076,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     exc_info=True,
                 )
 
-        # Load active persistent memory context
-        active_mem_ctx = _auto_memory_mgr.format_context_for_prompt()
+        # Load active persistent memory context (skipped when global memory toggle is off)
+        active_mem_ctx = (
+            _auto_memory_mgr.format_context_for_prompt() if is_memory_enabled() else ""
+        )
 
         # Load user writing voice profile
         voice_prof = _stylometry_analyzer.load_profile()
