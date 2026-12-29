@@ -17,8 +17,9 @@ import concurrent.futures
 import re
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 try:
     from research.internet_service import (
@@ -58,11 +59,11 @@ class FactualClaim:
     """A single factual claim extracted from model output."""
 
     statement: str
-    entities: List[str]
-    keywords: List[str]
+    entities: list[str]
+    keywords: list[str]
     verdict: str  # 'VERIFIED', 'UNVERIFIED', 'CONTRADICTED'
     confidence: float  # 0.0 to 1.0
-    citations: List[Dict[str, str]]  # [{'title': ..., 'url': ..., 'snippet': ...}]
+    citations: list[dict[str, str]]  # [{'title': ..., 'url': ..., 'snippet': ...}]
     notes: str = ""
 
 
@@ -199,7 +200,7 @@ STOPWORDS = {
 }
 
 
-def extract_verifiable_claims(text: str, max_claims: int = 3) -> List[str]:
+def extract_verifiable_claims(text: str, max_claims: int = 3) -> list[str]:
     """Extract candidate factual sentences from generated text.
 
     Filters out greetings, conversational meta-commentary, code blocks,
@@ -221,7 +222,7 @@ def extract_verifiable_claims(text: str, max_claims: int = 3) -> List[str]:
     )
     lines = [ln.strip() for ln in clean_text.splitlines() if ln.strip()]
 
-    candidate_sentences: List[str] = []
+    candidate_sentences: list[str] = []
     for line in lines:
         # Protect single letter initials (e.g. Donald J. Trump, U.S.) and common titles/abbreviations
         safe = re.sub(r"\b([A-Z])\.\s+", r"\1.<PROTECTED_SPACE>", line)
@@ -296,16 +297,16 @@ def extract_verifiable_claims(text: str, max_claims: int = 3) -> List[str]:
     return [s[1] for s in candidate_sentences[:max_claims]]
 
 
-def extract_keywords_and_entities(sentence: str) -> Tuple[List[str], List[str]]:
+def extract_keywords_and_entities(sentence: str) -> tuple[list[str], list[str]]:
     """Extract search terms and named entities from a sentence."""
     tokens = re.findall(r"[A-Za-z0-9_\-]+", sentence)
-    keywords: List[str] = []
+    keywords: list[str] = []
 
     # Proper noun phrases (consecutive capitalized words: e.g. 'Sri Lanka', 'Albert Einstein')
     raw_entities = re.findall(
         r"\b[A-Z][a-z0-9_\-]+(?:\s+[A-Z][a-z0-9_\-]+)*\b", sentence
     )
-    entities: List[str] = []
+    entities: list[str] = []
     for e in raw_entities:
         clean_e = re.sub(r"^(The|A|An)\s+", "", e.strip(), flags=re.I).strip()
         if (
@@ -326,9 +327,9 @@ def extract_keywords_and_entities(sentence: str) -> Tuple[List[str], List[str]]:
 
 def evaluate_entailment(
     claim: str,
-    evidence_snippets: List[Dict[str, str]],
-    entities: Optional[List[str]] = None,
-) -> Tuple[str, float, List[Dict[str, str]], str]:
+    evidence_snippets: list[dict[str, str]],
+    entities: list[str] | None = None,
+) -> tuple[str, float, list[dict[str, str]], str]:
     """Evaluate whether evidence supports, is neutral towards, or refutes a claim.
 
     Returns:
@@ -345,8 +346,8 @@ def evaluate_entailment(
     claim_entities = [e.lower() for e in (entities or []) if len(e) > 2]
 
     best_score = 0.0
-    matched_citations: List[Dict[str, str]] = []
-    refuting_citations: List[Dict[str, str]] = []
+    matched_citations: list[dict[str, str]] = []
+    refuting_citations: list[dict[str, str]] = []
     conflicting_signals = False
     missing_key_entity = False
     temporal_contradiction = False
@@ -515,7 +516,7 @@ _MONTHS_AND_DAYS = frozenset(
     }
 )
 
-_OPENALEX_TRIGGER_KEYWORDS: Tuple[str, ...] = (
+_OPENALEX_TRIGGER_KEYWORDS: tuple[str, ...] = (
     "algorithm",
     "quantum",
     "paper",
@@ -534,9 +535,9 @@ class _PreparedClaim:
     """Sequential pre-extracted metadata for a single candidate claim."""
 
     statement: str
-    entities: List[str]
-    keywords: List[str]
-    filtered_entities: List[str]
+    entities: list[str]
+    keywords: list[str]
+    filtered_entities: list[str]
     search_query: str
 
 
@@ -545,7 +546,7 @@ class _SingleFlightCache:
 
     def __init__(self, stop_event: threading.Event) -> None:
         self._cond = threading.Condition()
-        self._entries: Dict[str, List[Any]] = {}
+        self._entries: dict[str, list[Any]] = {}
         self._stop_event = stop_event
 
     def wake_all(self) -> None:
@@ -555,9 +556,9 @@ class _SingleFlightCache:
     def get_or_fetch(
         self,
         key: str,
-        fetch_fn: Callable[[], List[Dict[str, str]]],
+        fetch_fn: Callable[[], list[dict[str, str]]],
         remaining_fn: Callable[[], float],
-    ) -> List[Dict[str, str]]:
+    ) -> list[dict[str, str]]:
         with self._cond:
             entry = self._entries.get(key)
             if entry is None:
@@ -568,7 +569,7 @@ class _SingleFlightCache:
                 is_owner = False
 
         if is_owner:
-            fetched: List[Dict[str, str]] = []
+            fetched: list[dict[str, str]] = []
             try:
                 res = fetch_fn()
                 if res:
@@ -592,7 +593,7 @@ class _SingleFlightCache:
             return list(entry[1])
 
 
-def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
+def verify_text_claims(text: str, max_claims: int = 3) -> list[FactualClaim]:
     """Perform full fact-checking workflow on a block of text."""
     if not is_internet_enabled():
         return []
@@ -603,8 +604,8 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
 
     # Pass 1: Fast sequential preparation so pronoun referent inheritance
     # (`last_known_subject_entities`) stays identical to serial execution.
-    prepared_claims: List[_PreparedClaim] = []
-    last_known_subject_entities: List[str] = []
+    prepared_claims: list[_PreparedClaim] = []
+    last_known_subject_entities: list[str] = []
 
     for stmt in candidate_statements:
         entities, keywords = extract_keywords_and_entities(stmt)
@@ -678,12 +679,12 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
         rem = deadline - time.monotonic()
         return rem if rem > 0.0 else 0.0
 
-    def _fetch_wikidata_cached(entity: str) -> List[Dict[str, str]]:
+    def _fetch_wikidata_cached(entity: str) -> list[dict[str, str]]:
         key = entity.strip().lower()
         if not key:
             return []
 
-        def _call() -> List[Dict[str, str]]:
+        def _call() -> list[dict[str, str]]:
             rem = _remaining_budget()
             if rem <= 0.0:
                 return []
@@ -695,12 +696,12 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
 
         return wikidata_cache.get_or_fetch(key, _call, _remaining_budget)
 
-    def _fetch_openalex_cached(keyword_query: str) -> List[Dict[str, str]]:
+    def _fetch_openalex_cached(keyword_query: str) -> list[dict[str, str]]:
         key = keyword_query.strip().lower()
         if not key:
             return []
 
-        def _call() -> List[Dict[str, str]]:
+        def _call() -> list[dict[str, str]]:
             rem = _remaining_budget()
             if rem <= 0.0:
                 return []
@@ -720,7 +721,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
         search_query = prepared.search_query
 
         success = False
-        evidence: List[Dict[str, str]] = []
+        evidence: list[dict[str, str]] = []
 
         rem = _remaining_budget()
         if rem > 0.0:
@@ -762,7 +763,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
         has_wikidata = "Wikidata Knowledge Base" in existing_sources
         has_openalex = "OpenAlex Scholarly Index" in existing_sources
 
-        supplemental_tasks: List[Callable[[], List[Dict[str, str]]]] = []
+        supplemental_tasks: list[Callable[[], list[dict[str, str]]]] = []
         if not has_wikidata and filtered_entities:
             for ent in filtered_entities[:2]:
                 if len(ent) > 3:
@@ -776,7 +777,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
                 supplemental_tasks.append(lambda q=kw_query: _fetch_openalex_cached(q))
 
         if supplemental_tasks and _remaining_budget() > 0.0:
-            supplemental_batches: List[List[Dict[str, str]]] = []
+            supplemental_batches: list[list[dict[str, str]]] = []
             if len(supplemental_tasks) == 1:
                 try:
                     supplemental_batches.append(supplemental_tasks[0]())
@@ -786,7 +787,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
                 sup_executor = concurrent.futures.ThreadPoolExecutor(
                     max_workers=len(supplemental_tasks)
                 )
-                sup_futures: List[concurrent.futures.Future[List[Dict[str, str]]]] = []
+                sup_futures: list[concurrent.futures.Future[list[dict[str, str]]]] = []
                 try:
                     for task in supplemental_tasks:
                         sup_futures.append(sup_executor.submit(task))
@@ -893,7 +894,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
 
     max_workers = min(len(prepared_claims), _VERIFY_CLAIMS_MAX_WORKERS)
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
-    futures: List[concurrent.futures.Future[FactualClaim]] = []
+    futures: list[concurrent.futures.Future[FactualClaim]] = []
     try:
         for prepared in prepared_claims:
             futures.append(executor.submit(_verify_single_claim, prepared))
@@ -919,7 +920,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
                 fut.cancel()
         executor.shutdown(wait=False, cancel_futures=True)
 
-    results: List[FactualClaim] = []
+    results: list[FactualClaim] = []
     for prepared, fut in zip(prepared_claims, futures):
         if fut.done() and not fut.cancelled():
             try:
@@ -943,8 +944,8 @@ def verify_text_claims(text: str, max_claims: int = 3) -> List[FactualClaim]:
 
 
 def calculate_information_trust_score(
-    claims: List[FactualClaim],
-    citations: Optional[List[Dict[str, Any]]] = None,
+    claims: list[FactualClaim],
+    citations: list[dict[str, Any]] | None = None,
     is_council: bool = False,
     council_agreement_ratio: float = 1.0,
     is_temporally_unstable: bool = False,
@@ -965,7 +966,7 @@ def calculate_information_trust_score(
             base_trust = min(0.92, base_trust + 0.08)
         return round(base_trust, 2)
 
-    claim_scores: List[float] = []
+    claim_scores: list[float] = []
     contradiction_count = 0
     verified_count = 0
 
@@ -1050,7 +1051,7 @@ def calculate_information_trust_score(
 
 
 def format_factcheck_report(
-    claims: List[FactualClaim], trust_score: Optional[float] = None
+    claims: list[FactualClaim], trust_score: float | None = None
 ) -> str:
     """Format verification claims into a readable user-facing audit block."""
     if not claims:

@@ -19,9 +19,10 @@ import stat
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any
 
 if __package__ == "research":
     from research import (
@@ -50,6 +51,21 @@ def estimate_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4)
 
 
+VALID_OVERFLOW_POLICIES: tuple[str, ...] = (
+    "truncate_middle",
+    "rolling_window",
+    "stop_at_limit",
+)
+
+
+def normalize_overflow_policy(policy: str | None) -> str:
+    """Normalize a context overflow policy string against the allowlist."""
+    cleaned = str(policy or "").strip().lower()
+    if cleaned in VALID_OVERFLOW_POLICIES:
+        return cleaned
+    return "truncate_middle"
+
+
 @dataclass
 class ContextTelemetry:
     num_ctx: int
@@ -57,16 +73,20 @@ class ContextTelemetry:
     total_tokens_est: int
     utilization_pct: float
     compacted_turns: int
-    sections: Dict[str, int] = field(default_factory=dict)
+    sections: dict[str, int] = field(default_factory=dict)
     context_mode: str = "chat"
     kv_prefix_chars: int = 0
     saved_tokens_est: int = 0
-    ccr_refs: List[str] = field(default_factory=list)
+    ccr_refs: list[str] = field(default_factory=list)
     topic_decision: str = "same_topic"
     topic_id: str = "main"
     workspace_attached: bool = False
+    overflow_policy: str = "truncate_middle"
+    context_length_exceeded: bool = False
+    dropped_turns: int = 0
+    stages_applied: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -74,29 +94,75 @@ class ContextWindowAssembler:
     """Packs prompt layers into `ContextBudget.num_ctx` with Observation Masking, Strategic Compaction & KV stability."""
 
     @staticmethod
-    def compact_history_with_observation_masking(
-        history_turns: List[Dict[str, str]],
+    def _compact_history_with_policy(
+        history_turns: list[dict[str, str]],
         max_chars: int = 5600,
         recent_full_turns: int = 4,
         bulky_threshold: int = 1100,
-    ) -> Tuple[str, int]:
-        """Compacts older verbose tool/code outputs and summarizes prior phases when turns grow long."""
+        overflow_policy: str = "truncate_middle",
+    ) -> tuple[str, int, int]:
+        """Policy-aware history trimmer returning (rendered_text, compacted_turns, dropped_turns)."""
         if not history_turns:
-            return "", 0
-        compacted_count = 0
-        total = len(history_turns)
-        older_summaries: List[str] = []
-        rendered: List[str] = []
+            return "", 0, 0
 
-        # Strategic phase compaction: keep recent 4 messages (2 exchanges) verbatim; condense earlier turns up to 14 bullets
+        policy = normalize_overflow_policy(overflow_policy)
+        total = len(history_turns)
+
+        if policy == "stop_at_limit":
+            verbatim_lines = [
+                f"{str(turn.get('role', 'user')).capitalize()}: {str(turn.get('content', '')).strip()}"
+                for turn in history_turns
+            ]
+            return "\n".join(verbatim_lines), 0, 0
+
+        if policy == "rolling_window":
+            # Drop oldest turns first while keeping recent exchanges verbatim.
+            formatted = [
+                f"{str(turn.get('role', 'user')).capitalize()}: {str(turn.get('content', '')).strip()}"
+                for turn in history_turns
+            ]
+            kept = list(formatted)
+            dropped_count = 0
+            marker = "... [earlier turns dropped to fit rolling window] ...\n"
+            while len(kept) > 1:
+                candidate = (marker if dropped_count > 0 else "") + "\n".join(kept)
+                if len(candidate) <= max_chars:
+                    break
+                kept.pop(0)
+                dropped_count += 1
+            joined = (marker if dropped_count > 0 else "") + "\n".join(kept)
+            if len(joined) > max_chars:
+                keep_tail = max(120, max_chars - len(marker))
+                joined = marker + joined[-keep_tail:]
+                if dropped_count == 0:
+                    dropped_count = 1
+            return joined, 0, dropped_count
+
+        # Default policy: truncate_middle — preserve first user message + newest turns; compact/drop middle.
+        compacted_count = 0
+        dropped_count = 0
+        first_user_idx = next(
+            (
+                i
+                for i, t in enumerate(history_turns)
+                if str(t.get("role", "")).strip().lower() == "user"
+            ),
+            0,
+        )
         use_phase_summary = total >= 5
         recent_cutoff = max(0, total - max(2, recent_full_turns))
-
         mask_cutoff = max(0, total - min(2, recent_full_turns))
+
+        anchor_line = ""
+        older_summaries: list[str] = []
+        rendered_recent: list[str] = []
 
         for idx, turn in enumerate(history_turns):
             role = str(turn.get("role", "user")).capitalize()
             content = str(turn.get("content", "")).strip()
+            if idx == first_user_idx and idx < recent_cutoff:
+                anchor_line = f"{role}: {content}"
+                continue
             is_older = idx < recent_cutoff
             if use_phase_summary and is_older:
                 snippet = re.sub(r"\s+", " ", content)[:240].strip()
@@ -104,32 +170,98 @@ class ContextWindowAssembler:
                     older_summaries.append(f"- {role}: {snippet}")
                 compacted_count += 1
                 continue
-            if idx < mask_cutoff and len(content) > bulky_threshold:
-                content, meta = prompt_optimizer.smart_crush_text(
+            if (
+                idx != first_user_idx
+                and idx < mask_cutoff
+                and len(content) > bulky_threshold
+            ):
+                content, _meta = prompt_optimizer.smart_crush_text(
                     content,
                     max_chars=max(560, bulky_threshold),
                     label=f"turn_{idx}",
                 )
                 compacted_count += 1
-            rendered.append(f"{role}: {content}")
+            rendered_recent.append(f"{role}: {content}")
 
-        parts_out: List[str] = []
-        if older_summaries:
-            summary_block = (
-                "<compacted_phase_summary>\n"
-                + "\n".join(older_summaries[-14:])
-                + "\n</compacted_phase_summary>"
-            )
-            parts_out.append(summary_block)
-        if rendered:
-            parts_out.append("\n".join(rendered))
+        def _join_middle(
+            anchor: str, summaries: list[str], recent: list[str], had_drop: bool
+        ) -> str:
+            parts_out: list[str] = []
+            if anchor:
+                parts_out.append(anchor)
+            if summaries:
+                summary_block = (
+                    "<compacted_phase_summary>\n"
+                    + "\n".join(summaries[-14:])
+                    + "\n</compacted_phase_summary>"
+                )
+                parts_out.append(summary_block)
+            elif had_drop:
+                parts_out.append(
+                    "... [middle turns truncated to fit context budget] ..."
+                )
+            if recent:
+                parts_out.append("\n".join(recent))
+            return "\n\n".join(parts_out)
 
-        joined = "\n\n".join(parts_out)
+        if len(older_summaries) > 14:
+            dropped_count += len(older_summaries) - 14
+            older_summaries = older_summaries[-14:]
+
+        joined = _join_middle(
+            anchor_line, older_summaries, rendered_recent, dropped_count > 0
+        )
+
+        # If still over budget, drop middle summary lines first, then oldest recent turns (never dropping anchor or newest turn)
+        while len(joined) > max_chars and older_summaries:
+            older_summaries.pop(0)
+            dropped_count += 1
+            joined = _join_middle(anchor_line, older_summaries, rendered_recent, True)
+
+        while len(joined) > max_chars and len(rendered_recent) > 1:
+            # Keep first_user_idx if it landed inside rendered_recent
+            if not anchor_line and len(rendered_recent) > 2:
+                rendered_recent.pop(1)
+            else:
+                rendered_recent.pop(0)
+            dropped_count += 1
+            joined = _join_middle(anchor_line, older_summaries, rendered_recent, True)
+
         if len(joined) > max_chars:
-            joined = (
-                "... [earlier turns truncated to fit context budget] ...\n"
-                + joined[-(max_chars - 60) :]
+            marker = "\n... [middle turns truncated to fit context budget] ...\n"
+            avail = max(160, max_chars - len(marker))
+            if anchor_line:
+                head_budget = min(len(anchor_line), max(80, avail // 2))
+                tail_budget = max(80, avail - head_budget)
+                tail_src = "\n".join(rendered_recent) if rendered_recent else joined
+                joined = anchor_line[:head_budget] + marker + tail_src[-tail_budget:]
+            else:
+                head_budget = avail // 3
+                tail_budget = avail - head_budget
+                joined = joined[:head_budget] + marker + joined[-tail_budget:]
+            if dropped_count == 0:
+                dropped_count = 1
+
+        return joined, compacted_count, dropped_count
+
+    @staticmethod
+    def compact_history_with_observation_masking(
+        history_turns: list[dict[str, str]],
+        max_chars: int = 5600,
+        recent_full_turns: int = 4,
+        bulky_threshold: int = 1100,
+        overflow_policy: str = "truncate_middle",
+    ) -> tuple[str, int]:
+        """Compacts older verbose tool/code outputs and summarizes prior phases when turns grow long."""
+        joined, compacted_count, _dropped_count = (
+            ContextWindowAssembler._compact_history_with_policy(
+                history_turns=history_turns,
+                max_chars=max_chars,
+                recent_full_turns=recent_full_turns,
+                bulky_threshold=bulky_threshold,
+                overflow_policy=overflow_policy,
             )
+        )
         return joined, compacted_count
 
     @classmethod
@@ -143,13 +275,15 @@ class ContextWindowAssembler:
         grounding_context: str = "",
         project_context: str = "",
         extra_guidance: str = "",
-        history_turns: Optional[List[Dict[str, str]]] = None,
-        budget_shares: Optional[Dict[str, float]] = None,
+        history_turns: list[dict[str, str]] | None = None,
+        budget_shares: dict[str, float] | None = None,
         context_mode: str = "chat",
         topic_decision: str = "same_topic",
         topic_id: str = "main",
-    ) -> Tuple[str, ContextTelemetry]:
+        overflow_policy: str = "truncate_middle",
+    ) -> tuple[str, ContextTelemetry]:
         """Assembles prompt sections strictly bounded within `budget.num_ctx` tokens."""
+        policy = normalize_overflow_policy(overflow_policy)
         max_total_chars = max(
             4000, (budget.num_ctx - min(budget.max_tokens, budget.num_ctx // 3)) * 4
         )
@@ -160,14 +294,14 @@ class ContextWindowAssembler:
         op_idx = sys_str.find("<operational_parameters>")
         kv_prefix_chars = op_idx if op_idx > 0 else len(sys_str)
 
-        sections: Dict[str, int] = {
+        sections: dict[str, int] = {
             "system_core": estimate_tokens(sys_str),
             "user_query": estimate_tokens(usr_str),
         }
         shares = budget_shares or {}
 
         saved_tokens_est = 0
-        ccr_refs: List[str] = []
+        ccr_refs: list[str] = []
 
         effective_history = (
             [] if topic_decision == "isolated_side_branch" else (history_turns or [])
@@ -179,7 +313,12 @@ class ContextWindowAssembler:
         def _take(label: str, raw: str, share: float) -> str:
             nonlocal allocatable, saved_tokens_est
             clean = (raw or "").strip()
-            if not clean or allocatable <= 120:
+            if not clean:
+                return ""
+            if policy == "stop_at_limit":
+                sections[label] = estimate_tokens(clean)
+                return clean
+            if allocatable <= 120:
                 return ""
             cap = min(allocatable, max(300, int(allocatable * share)))
             if len(clean) > cap:
@@ -209,12 +348,16 @@ class ContextWindowAssembler:
         )
 
         hist_budget_chars = max(600, allocatable + history_reserve)
-        hist_text, compacted_turns = cls.compact_history_with_observation_masking(
+        hist_text, compacted_turns, dropped_turns = cls._compact_history_with_policy(
             effective_history,
             max_chars=hist_budget_chars,
+            overflow_policy=policy,
         )
         if hist_text:
             sections["history"] = estimate_tokens(hist_text)
+
+        context_length_exceeded = False
+        stages_applied: list[str] = []
 
         # Enforce Overmind reserve_output() + 4-stage Context Pressure Cascader + canonical Zone-2 order
         if os.environ.get("HUGUR_CANONICAL_PREFIX_ORDER", "1") != "0":
@@ -233,6 +376,7 @@ class ContextWindowAssembler:
                 max_output_tokens=min(
                     int(budget.max_tokens), max(512, int(budget.num_ctx) // 3)
                 ),
+                overflow_policy=policy,
             )
             c_sec = cascade["sections"]
             tool_blk = c_sec["mcp_tool_index"]
@@ -240,6 +384,44 @@ class ContextWindowAssembler:
             web_blk = c_sec["grounded_web"]
             proj_blk = c_sec["project_files"]
             hist_text = c_sec["history"]
+            context_length_exceeded = bool(
+                cascade.get("context_length_exceeded", False)
+            )
+            stages_applied = list(cascade.get("stages_applied") or [])
+            if hist_text:
+                sections["history"] = estimate_tokens(hist_text)
+        elif policy == "stop_at_limit":
+            deployed_ctx = max(1024, int(budget.num_ctx))
+            reserve = max(
+                256,
+                min(
+                    min(int(budget.max_tokens), max(512, deployed_ctx // 3)),
+                    max(256, deployed_ctx // 2),
+                ),
+            )
+            available_input = max(
+                256,
+                deployed_ctx - reserve - model_resource_manager.CONTEXT_HEADROOM,
+            )
+            raw_chars = sum(
+                len(x)
+                for x in (
+                    sys_str,
+                    tool_blk,
+                    res_blk,
+                    web_blk,
+                    proj_blk,
+                    hist_text,
+                    extra_guidance.strip(),
+                    usr_str,
+                )
+            )
+            if estimate_tokens("x" * raw_chars) > available_input:
+                context_length_exceeded = True
+                stages_applied = [
+                    "stage4_context_budget_exceeded",
+                    "stop_at_limit_halt",
+                ]
 
         parts = [sys_str]
         if tool_blk:
@@ -277,6 +459,10 @@ class ContextWindowAssembler:
             topic_decision=topic_decision,
             topic_id=topic_id,
             workspace_attached=bool(proj_blk),
+            overflow_policy=policy,
+            context_length_exceeded=context_length_exceeded,
+            dropped_turns=dropped_turns,
+            stages_applied=stages_applied,
         )
         return assembled, telemetry
 
@@ -329,7 +515,7 @@ _RETRIEVAL_CACHE_MAX_ENTRIES = 2000
 class _CachedFileEntry:
     """Compact, immutable stat-validated cache record for workspace retrieval."""
 
-    stat_sig: Tuple[int, int, int]  # (st_mtime_ns, st_size, st_ino)
+    stat_sig: tuple[int, int, int]  # (st_mtime_ns, st_size, st_ino)
     rejected: bool = False
     reject_reason: str = ""
     rel: str = ""
@@ -340,9 +526,9 @@ class _CachedFileEntry:
     head_low: str = ""
     head_trigrams: frozenset[str] = frozenset()
     snippet_2800: str = ""
-    symbols: Tuple[str, ...] = ()
+    symbols: tuple[str, ...] = ()
     sym_low: str = ""
-    imports: Tuple[str, ...] = ()
+    imports: tuple[str, ...] = ()
 
 
 class _CandidateIndexCache:
@@ -353,9 +539,7 @@ class _CandidateIndexCache:
         self._lock = threading.RLock()
         self._entries: OrderedDict[str, _CachedFileEntry] = OrderedDict()
 
-    def get(
-        self, key: str, stat_sig: Tuple[int, int, int]
-    ) -> Optional[_CachedFileEntry]:
+    def get(self, key: str, stat_sig: tuple[int, int, int]) -> _CachedFileEntry | None:
         with self._lock:
             entry = self._entries.get(key)
             if entry is None:
@@ -412,8 +596,8 @@ class _SnapshotCandidateRef:
 
 @dataclass(frozen=True, slots=True)
 class _WorkspaceTreeSnapshot:
-    dir_sigs: Tuple[Tuple[str, Tuple[int, int, int, int]], ...]
-    candidate_refs: Tuple[_SnapshotCandidateRef, ...]
+    dir_sigs: tuple[tuple[str, tuple[int, int, int, int]], ...]
+    candidate_refs: tuple[_SnapshotCandidateRef, ...]
     truncated: bool
 
 
@@ -425,7 +609,7 @@ class _WorkspaceTreeCache:
         self._lock = threading.RLock()
         self._entries: OrderedDict[str, _WorkspaceTreeSnapshot] = OrderedDict()
 
-    def get(self, key: str) -> Optional[_WorkspaceTreeSnapshot]:
+    def get(self, key: str) -> _WorkspaceTreeSnapshot | None:
         with self._lock:
             snap = self._entries.get(key)
             if snap is None:
@@ -516,7 +700,7 @@ def _load_or_cache_candidate_entry(
         return entry
 
     symbols = tuple(_SYMBOL_DEF_RE.findall(text[:8000])[:24])
-    imports_list: List[str] = []
+    imports_list: list[str] = []
     for im in _IMPORT_REF_RE.findall(text[:4000]):
         for grp in im:
             if grp:
@@ -550,7 +734,7 @@ def _load_or_cache_candidate_entry(
     return entry
 
 
-def _entry_to_candidate_dict(entry: _CachedFileEntry, rel_str: str) -> Dict[str, Any]:
+def _entry_to_candidate_dict(entry: _CachedFileEntry, rel_str: str) -> dict[str, Any]:
     cand_rel = entry.rel if entry.rel == rel_str else rel_str
     cand_rel_low = entry.rel_low if entry.rel == rel_str else rel_str.lower()
     return {
@@ -571,15 +755,15 @@ def _entry_to_candidate_dict(entry: _CachedFileEntry, rel_str: str) -> Dict[str,
 
 def _scan_workspace_tree_scandir(
     folder_str: str,
-) -> Tuple[List[Dict[str, Any]], _WorkspaceTreeSnapshot]:
+) -> tuple[list[dict[str, Any]], _WorkspaceTreeSnapshot]:
     """Single-pass pre-order os.scandir traversal matching sorted os.walk order."""
-    candidates: List[Dict[str, Any]] = []
-    dir_sigs: List[Tuple[str, Tuple[int, int, int, int]]] = []
-    candidate_refs: List[_SnapshotCandidateRef] = []
+    candidates: list[dict[str, Any]] = []
+    dir_sigs: list[tuple[str, tuple[int, int, int, int]]] = []
+    candidate_refs: list[_SnapshotCandidateRef] = []
     truncated = False
 
     # Stack holds (dir_path, rel_prefix) in reverse sorted order for pre-order DFS
-    stack: List[Tuple[str, str]] = [(folder_str, "")]
+    stack: list[tuple[str, str]] = [(folder_str, "")]
     while stack:
         root, rel_prefix = stack.pop()
         try:
@@ -592,8 +776,8 @@ def _scan_workspace_tree_scandir(
             (root, (st_dir.st_mode, st_dir.st_mtime_ns, st_dir.st_size, st_dir.st_ino))
         )
 
-        subdirs: List[Tuple[str, str]] = []
-        files: List[Tuple[str, os.DirEntry[str]]] = []
+        subdirs: list[tuple[str, str]] = []
+        files: list[tuple[str, os.DirEntry[str]]] = []
         try:
             with os.scandir(root) as it:
                 for de in it:
@@ -694,10 +878,10 @@ def iterative_retrieve_workspace_context(
 
     # Pass 1 (DISPATCH): Discover safe files + extract lightweight symbol indexes
     root_key = os.path.normcase(os.path.abspath(folder_str))
-    candidates: Optional[List[Dict[str, Any]]] = None
+    candidates: list[dict[str, Any]] | None = None
     snapshot = _WORKSPACE_TREE_CACHE.get(root_key)
     if snapshot is not None and _is_tree_snapshot_valid(snapshot):
-        warm_candidates: List[Dict[str, Any]] = []
+        warm_candidates: list[dict[str, Any]] = []
         snapshot_stale = False
         for ref in snapshot.candidate_refs:
             try:
@@ -768,7 +952,7 @@ def iterative_retrieve_workspace_context(
             )
     else:
         target_tokens = set(q_tokens)
-        delta_pairs: Tuple[Tuple[str, str], ...] = tuple(
+        delta_pairs: tuple[tuple[str, str], ...] = tuple(
             (t, t[:3] if len(t) >= 3 else "") for t in target_tokens
         )
         n_cands = len(candidates)
@@ -809,7 +993,7 @@ def iterative_retrieve_workspace_context(
     candidates.sort(key=lambda c: (-float(c["score"]), c["text_len"], c["rel"]))
 
     # Pass 4 (PACK): Budgeted progressive snippet assembly (highest-signal files first)
-    snippets: List[str] = []
+    snippets: list[str] = []
     used = 0
     per_file_cap = 2800 if len(candidates) <= 6 else 2200
     for cand in candidates:
@@ -848,7 +1032,7 @@ Once you have enough evidence, reply directly to the user WITHOUT emitting <tool
 class PendingHITLToolAction:
     server: str
     tool: str
-    arguments: Dict[str, Any]
+    arguments: dict[str, Any]
     risk: str
     tainted: bool
     reason: str
@@ -857,9 +1041,9 @@ class PendingHITLToolAction:
 @dataclass
 class ToolLoopOutcome:
     final_reply: str
-    tool_trace: List[Dict[str, Any]] = field(default_factory=list)
+    tool_trace: list[dict[str, Any]] = field(default_factory=list)
     context_tainted: bool = False
-    pending_hitl: Optional[PendingHITLToolAction] = None
+    pending_hitl: PendingHITLToolAction | None = None
     turns_used: int = 0
 
 
@@ -869,23 +1053,23 @@ class AgentToolLoop:
     def __init__(
         self,
         hub: mcp_hub.MCPHubManager,
-        llm_fn: Callable[[str, str], Tuple[bool, str]],
+        llm_fn: Callable[[str, str], tuple[bool, str]],
         max_turns: int = 5,
-        crash: Optional[crash_reasoning_mcp.CRASHTracker] = None,
-        allowed_servers: Optional[Iterable[str]] = None,
+        crash: crash_reasoning_mcp.CRASHTracker | None = None,
+        allowed_servers: Iterable[str] | None = None,
     ) -> None:
         self.hub = hub
         self.llm_fn = llm_fn
         self.max_turns = max(1, min(10, int(max_turns)))
         self.crash = crash
-        self.allowed_servers: Optional[Set[str]] = (
+        self.allowed_servers: set[str] | None = (
             {str(s).strip() for s in allowed_servers if str(s).strip()}
             if allowed_servers is not None
             else None
         )
 
     @staticmethod
-    def parse_tool_call(raw_output: str) -> Optional[Dict[str, Any]]:
+    def parse_tool_call(raw_output: str) -> dict[str, Any] | None:
         m = _TOOL_CALL_RE.search(raw_output or "")
         if not m:
             return None
@@ -902,7 +1086,7 @@ class AgentToolLoop:
         system_prompt: str,
         user_prompt: str,
         initial_tainted: bool = False,
-        confirm_fn: Optional[Callable[[ToolRequest], bool]] = None,
+        confirm_fn: Callable[[ToolRequest], bool] | None = None,
     ) -> ToolLoopOutcome:
         """Runs bounded multi-turn discovery + tool execution when live MCP servers exist."""
         live_clients = self.hub.get_live_clients()
@@ -921,8 +1105,8 @@ class AgentToolLoop:
             )
 
         tainted = bool(initial_tainted)
-        trace: List[Dict[str, Any]] = []
-        scratch: List[str] = []
+        trace: list[dict[str, Any]] = []
+        scratch: list[str] = []
         augmented_sys = f"{system_prompt}\n\n{_META_TOOL_PROTOCOL}"
 
         last_reply = ""
