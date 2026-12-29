@@ -7094,6 +7094,9 @@ function initChatParamsInspector() {
       onClose: () => {
         const btn = document.getElementById("btn-toggle-params-inspector");
         if (btn) btn.setAttribute("aria-pressed", "false");
+        if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.afterClose === "function") {
+          RightDrawerCoordinator.afterClose("params");
+        }
       },
     });
   }
@@ -7461,25 +7464,118 @@ function hasOpenModalForDrawerEscape() {
 
 const RightDrawerCoordinator = {
   _drawers: new Map(),
+  _autoCollapsedHistory: false,
+  _switchingToId: null,
+  _activeDrawerId: null,
+  _splitHistoryMaxWidth: 1440,
 
   register(id, descriptor) {
     if (!id || !descriptor || typeof descriptor.close !== "function") return;
     this._drawers.set(String(id), {
       isOpen: typeof descriptor.isOpen === "function" ? descriptor.isOpen : () => false,
       close: descriptor.close,
+      autoCollapseHistory: Boolean(descriptor.autoCollapseHistory),
     });
+  },
+
+  _hasOpenSplitDrawer(excludeId = "") {
+    const excluded = String(excludeId || "");
+    for (const [id, entry] of this._drawers.entries()) {
+      if (id === excluded || !entry.autoCollapseHistory) continue;
+      try {
+        if (entry.isOpen()) return true;
+      } catch (_) {}
+    }
+    return false;
+  },
+
+  _setHistoryCollapsed(collapsed) {
+    if (typeof window !== "undefined" && typeof window.setChatHistoryCollapsed === "function") {
+      window.setChatHistoryCollapsed(collapsed, { persist: false, restoreFocus: false });
+      return;
+    }
+    const sidebar = document.getElementById("chat-history-sidebar");
+    if (!sidebar) return;
+    const shouldCollapse = Boolean(collapsed);
+    sidebar.classList.toggle("collapsed", shouldCollapse);
+    sidebar.inert = shouldCollapse;
+    sidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
+    const toggleBtn = document.getElementById("btn-toggle-chat-history");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
+    }
+  },
+
+  notifyHistoryManualToggle() {
+    this._autoCollapsedHistory = false;
   },
 
   beforeOpen(openingId) {
     const target = String(openingId || "");
-    this._drawers.forEach((entry, id) => {
-      if (id === target) return;
-      try {
-        if (entry.isOpen()) {
-          entry.close({ restoreFocus: false });
+    const targetEntry = this._drawers.get(target);
+    this._switchingToId = target;
+    try {
+      this._drawers.forEach((entry, id) => {
+        if (id === target) return;
+        try {
+          if (entry.isOpen()) {
+            entry.close({ restoreFocus: false });
+          }
+        } catch (_) {}
+      });
+    } finally {
+      this._switchingToId = null;
+    }
+
+    this._activeDrawerId = target || null;
+
+    if (targetEntry && targetEntry.autoCollapseHistory) {
+      if (typeof window !== "undefined" && window.innerWidth < this._splitHistoryMaxWidth) {
+        const sidebar = document.getElementById("chat-history-sidebar");
+        if (sidebar && !sidebar.classList.contains("collapsed")) {
+          this._autoCollapsedHistory = true;
+          this._setHistoryCollapsed(true);
         }
-      } catch (_) {}
-    });
+      }
+    } else if (this._autoCollapsedHistory) {
+      this.afterClose(target);
+    }
+
+    if (typeof syncChatHeaderCompactMode === "function") {
+      syncChatHeaderCompactMode();
+    }
+  },
+
+  afterClose(closingId) {
+    if (this._switchingToId) return;
+    const closing = String(closingId || "");
+    if (this._activeDrawerId && closing && this._activeDrawerId !== closing) {
+      return;
+    }
+    if (this._activeDrawerId === closing) {
+      this._activeDrawerId = null;
+    }
+    if (!this._autoCollapsedHistory) {
+      if (typeof syncChatHeaderCompactMode === "function") {
+        syncChatHeaderCompactMode();
+      }
+      return;
+    }
+    if (this._hasOpenSplitDrawer(closing)) return;
+
+    this._autoCollapsedHistory = false;
+    const sidebar = document.getElementById("chat-history-sidebar");
+    if (
+      sidebar &&
+      sidebar.classList.contains("collapsed") &&
+      typeof window !== "undefined" &&
+      window.innerWidth > 900
+    ) {
+      this._setHistoryCollapsed(false);
+    }
+    if (typeof syncChatHeaderCompactMode === "function") {
+      syncChatHeaderCompactMode();
+    }
   },
 };
 
@@ -7488,6 +7584,7 @@ if (typeof window !== "undefined") {
 }
 
 RightDrawerCoordinator.register("params", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("chat-params-inspector");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -7512,6 +7609,7 @@ RightDrawerCoordinator.register("security", {
 });
 
 RightDrawerCoordinator.register("branches", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("branches-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -7524,6 +7622,7 @@ RightDrawerCoordinator.register("branches", {
 });
 
 RightDrawerCoordinator.register("documents", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("documents-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -7564,6 +7663,7 @@ RightDrawerCoordinator.register("mcp-app", {
 });
 
 RightDrawerCoordinator.register("artifact-preview", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("artifact-preview-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -7576,6 +7676,7 @@ RightDrawerCoordinator.register("artifact-preview", {
 });
 
 RightDrawerCoordinator.register("prompts", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("prompts-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -7604,6 +7705,7 @@ RightDrawerCoordinator.register("model-load-settings", {
 });
 
 RightDrawerCoordinator.register("preset-editor", {
+  autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("preset-editor-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -7988,6 +8090,11 @@ function initDocumentsDrawer() {
       restoreFocusFallback: "#btn-chat-tools",
       closeOnOutsideClick: false,
       closeOnEscape: true,
+      onClose: () => {
+        if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.afterClose === "function") {
+          RightDrawerCoordinator.afterClose("documents");
+        }
+      },
     });
   }
   if (btnToggle) {
@@ -8886,6 +8993,7 @@ function closePresetEditorDrawer(options = {}) {
   _presetDrawerOpenToken += 1;
   _setPresetChecklistSyncing(false);
   _clearPresetClonedDraftBanner();
+  const wasOpen = !drawer.classList.contains("collapsed");
   const hadFocusInside = drawer.contains(document.activeElement);
   drawer.classList.add("collapsed");
   drawer.setAttribute("inert", "");
@@ -8897,6 +9005,9 @@ function closePresetEditorDrawer(options = {}) {
   closePresetImportPreview({ restoreFocus: false });
   const headerNewBtn = document.getElementById("btn-new-preset-header");
   if (headerNewBtn) headerNewBtn.setAttribute("aria-expanded", "false");
+  if (wasOpen && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.afterClose === "function") {
+    RightDrawerCoordinator.afterClose("preset-editor");
+  }
   if (options.restoreFocus !== false && (options.restoreFocus || hadFocusInside)) {
     const toolsBtn = document.getElementById("btn-chat-tools");
     const candidates = [_presetDrawerReturnFocusEl, headerNewBtn, toolsBtn];
@@ -11428,6 +11539,10 @@ function initChatHistory() {
     }
   }
 
+  if (typeof window !== "undefined") {
+    window.setChatHistoryCollapsed = setChatHistoryCollapsed;
+  }
+
   const shouldAutoCollapseNarrow = window.innerWidth <= 900;
   const initialCollapsed =
     localStorage.getItem("pai_history_collapsed") === "true" || shouldAutoCollapseNarrow;
@@ -11435,6 +11550,9 @@ function initChatHistory() {
 
   const btnCloseHistoryDrawer = document.getElementById("btn-close-history-drawer");
   btnCloseHistoryDrawer?.addEventListener("click", () => {
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.notifyHistoryManualToggle === "function") {
+      RightDrawerCoordinator.notifyHistoryManualToggle();
+    }
     setChatHistoryCollapsed(true, { persist: window.innerWidth > 900 });
   });
 
@@ -11805,6 +11923,9 @@ function initChatHistory() {
 
   btnToggleChatHistory?.addEventListener("click", () => {
     closeAllChatExportMenus();
+    if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.notifyHistoryManualToggle === "function") {
+      RightDrawerCoordinator.notifyHistoryManualToggle();
+    }
     if (chatHistorySidebar) {
       setChatHistoryCollapsed(!chatHistorySidebar.classList.contains("collapsed"), { persist: true });
     }
@@ -12011,6 +12132,11 @@ function initBranchesDrawer() {
       restoreFocusFallback: "#btn-chat-tools",
       closeOnOutsideClick: false,
       closeOnEscape: true,
+      onClose: () => {
+        if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.afterClose === "function") {
+          RightDrawerCoordinator.afterClose("branches");
+        }
+      },
     });
   }
   if (btnToggle && !btnToggle.dataset.bound) {
@@ -16424,7 +16550,9 @@ function syncChatHeaderTagsUi(session) {
   }
   btn.classList.remove("hidden");
   const tags = normalizeChatTags(target.tags);
-  label.textContent = tags.length > 0 ? `Tags (${tags.length})` : "Tags";
+  const labelText = tags.length > 0 ? `Tags (${tags.length})` : "Tags";
+  label.textContent = labelText;
+  btn.setAttribute("aria-label", labelText);
   btn.classList.toggle("has-tags", tags.length > 0);
   const isOpen = Boolean(
     typeof activeTagPopover !== "undefined" &&
@@ -40172,7 +40300,9 @@ function syncChatHeaderCompactMode() {
     window.innerWidth <= 1024 ||
     (barWidth > 0 && barWidth <= 760) ||
     (anyRightDrawerOpen &&
-      ((barWidth > 0 && barWidth <= 920) || (mainColWidth > 0 && mainColWidth <= 760)));
+      (window.innerWidth < 1440 ||
+        (barWidth > 0 && barWidth <= 920) ||
+        (mainColWidth > 0 && mainColWidth <= 760)));
   headerBar.classList.toggle("is-compact", shouldCompact);
 }
 
@@ -58456,6 +58586,11 @@ function setupPromptsDrawer() {
       restoreFocusFallback: "#btn-chat-tools",
       closeOnOutsideClick: false,
       closeOnEscape: true,
+      onClose: () => {
+        if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.afterClose === "function") {
+          RightDrawerCoordinator.afterClose("prompts");
+        }
+      },
     });
   }
 
