@@ -848,7 +848,7 @@ class LocalRAGStore:
         norm_col_id = (collection_id or "").strip() or None
 
         existing_meta: dict[str, Any] | None = None
-        existing_chunks: list[tuple[int, str, int, int, str]] = []
+        existing_chunk_count = 0
         chunks_complete = False
         existing_dim = 0
 
@@ -876,20 +876,18 @@ class LocalRAGStore:
                 if existing:
                     existing_model = (existing["embedding_model"] or "").strip()
                     chunk_rows_db = conn.execute(
-                        "SELECT id, text, LENGTH(embedding) AS embedding_bytes, "
+                        "SELECT id, LENGTH(embedding) AS embedding_bytes, "
                         "embedding_dim, embedding_model "
                         "FROM chunks WHERE doc_id = ? ORDER BY chunk_index ASC",
                         (existing["id"],),
                     ).fetchall()
+                    existing_chunk_count = len(chunk_rows_db)
                     dims_seen: set[int] = set()
                     all_valid = bool(chunk_rows_db) and bool(existing_model)
                     for cr in chunk_rows_db:
                         c_bytes = int(cr["embedding_bytes"] or 0)
                         c_dim = int(cr["embedding_dim"] or 0)
                         c_model = (cr["embedding_model"] or "").strip()
-                        existing_chunks.append(
-                            (int(cr["id"]), str(cr["text"]), c_bytes, c_dim, c_model)
-                        )
                         if (
                             c_dim <= 0
                             or c_bytes != c_dim * 4
@@ -919,7 +917,7 @@ class LocalRAGStore:
                 conn.close()
 
         if existing_meta is not None:
-            if not callable(embed_fn) or not existing_chunks:
+            if not callable(embed_fn) or existing_chunk_count == 0:
                 return existing_meta
 
             existing_model = existing_meta["embedding_model"]
@@ -930,6 +928,7 @@ class LocalRAGStore:
                     return existing_meta
 
             # Compute backfill embeddings outside self._lock so concurrent reads stay responsive
+            backfill_chunks: list[tuple[int, str]] = []
             backfill_vectors: list[list[float]] | None = None
             backfill_model = ""
             try:
@@ -939,13 +938,27 @@ class LocalRAGStore:
 
                 if chunks_complete:
                     batch_active_model = _resolve_active_embed_model(batch_embed_fn)
-                    if (
-                        batch_active_model is not None
-                        and batch_active_model == existing_model
-                    ):
-                        return existing_meta
+                    if batch_active_model is not None:
+                        if batch_active_model == existing_model:
+                            return existing_meta
+                        active_model = batch_active_model
 
-                chunk_texts = [c[1] for c in existing_chunks]
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        text_rows_db = conn.execute(
+                            "SELECT id, text FROM chunks WHERE doc_id = ? ORDER BY chunk_index ASC",
+                            (existing_meta["id"],),
+                        ).fetchall()
+                    finally:
+                        conn.close()
+                if not text_rows_db:
+                    return existing_meta
+
+                backfill_chunks = [
+                    (int(tr["id"]), str(tr["text"])) for tr in text_rows_db
+                ]
+                chunk_texts = [c[1] for c in backfill_chunks]
                 if chunks_complete and active_model is None:
                     # Probe the first chunk to detect whether the active model/dimension changed
                     probe_vecs, probe_model = batch_embed_fn([chunk_texts[0]])
@@ -986,13 +999,13 @@ class LocalRAGStore:
 
             if (
                 backfill_vectors is None
-                or len(backfill_vectors) != len(existing_chunks)
+                or len(backfill_vectors) != len(backfill_chunks)
                 or not backfill_model
             ):
                 return existing_meta
 
             update_rows: list[tuple[bytes, int, float, str, int]] = []
-            for (cid, _txt, _b, _d, _m), vec in zip(existing_chunks, backfill_vectors):
+            for (cid, _txt), vec in zip(backfill_chunks, backfill_vectors):
                 if not vec:
                     return existing_meta
                 norm = _vector_norm(vec)
