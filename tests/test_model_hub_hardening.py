@@ -25,7 +25,7 @@ import time
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
@@ -47,11 +47,21 @@ class _ModelHubMockState:
     def reset(self):
         with self.lock:
             self.search_mode = "ok"  # ok | http_503_html | ok_200_html | api_error
+            self.search_delays_by_query = {}
+            self.search_models_by_query = {}
+            self.detail_delays_by_id = {}
+            self.detail_models_by_id = {}
+            self.watch_folders_get_mode = "ok"  # ok | http_500_html | api_error
+            self.queue_get_mode = "ok"  # ok | http_500_html | api_error
+            self.queue_get_count = 0
             self.queue_post_mode = "ok"  # ok | http_500 | api_error
             self.queue_post_delay = 0.0
             self.queue_actions = []
             self.runtime_post_mode = "ok"  # ok | http_500_html | api_error
             self.runtime_post_delay = 0.0
+            self.unlink_post_mode = "ok"  # ok | http_500_html | api_error
+            self.unlink_post_delay = 0.0
+            self.unlink_actions = []
             self.switch_mode = "ok"  # ok | http_500 | api_error
             self.indexed_models = [
                 {
@@ -104,11 +114,14 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
 
     def _send_json(self, payload, status=200):
         raw = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _send_html(self, html_text, status=200):
         raw = html_text.encode("utf-8")
@@ -159,8 +172,14 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                     }
                 )
             if path == "/api/hub/search":
+                qs = parse_qs(parsed.query)
+                query = (qs.get("q") or [""])[0]
                 with st.lock:
                     mode = st.search_mode
+                    delay = st.search_delays_by_query.get(query, 0.0)
+                    custom_models = st.search_models_by_query.get(query)
+                if delay > 0:
+                    time.sleep(delay)
                 if mode == "http_503_html":
                     return self._send_html(
                         "<!DOCTYPE html><html><body>503 Bridge Offline</body></html>",
@@ -176,25 +195,127 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                         {"success": False, "error": "Catalog index unavailable"},
                         status=200,
                     )
+                models = (
+                    list(custom_models)
+                    if custom_models is not None
+                    else [
+                        {
+                            "id": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+                            "name": "Qwen2.5 Coder 7B",
+                            "registry": "huggingface",
+                            "params": "7B",
+                            "downloads": 125000,
+                            "capabilities": ["code"],
+                            "fit": {"fit_badge": "FITS GPU", "fit_level": "good"},
+                        },
+                        {
+                            "id": "deepseek-r1:1.5b",
+                            "name": "deepseek-r1:1.5b",
+                            "registry": "ollama",
+                            "params": "1.5B",
+                            "downloads": 2400000,
+                            "capabilities": ["reasoning"],
+                            "fit": {"fit_badge": "FULL GPU", "fit_level": "good"},
+                        },
+                    ]
+                )
                 return self._send_json(
                     {
                         "success": True,
                         "offline": False,
-                        "models": [
-                            {
-                                "id": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
-                                "name": "Qwen2.5 Coder 7B",
-                                "registry": "huggingface",
-                                "downloads": 125000,
-                                "capabilities": ["code"],
-                                "fit": {"fit_badge": "FITS GPU", "fit_level": "good"},
-                            }
-                        ],
+                        "models": models,
+                    }
+                )
+            if path == "/api/hub/model_detail":
+                qs = parse_qs(parsed.query)
+                model_id = (qs.get("id") or [""])[0]
+                registry = (qs.get("registry") or ["huggingface"])[0]
+                with st.lock:
+                    delay = st.detail_delays_by_id.get(model_id, 0.0)
+                    custom_detail = st.detail_models_by_id.get(model_id)
+                if delay > 0:
+                    time.sleep(delay)
+                if custom_detail is not None:
+                    return self._send_json({"success": True, "model": custom_detail})
+                if registry == "ollama":
+                    return self._send_json(
+                        {
+                            "success": True,
+                            "model": {
+                                "id": model_id,
+                                "name": model_id,
+                                "registry": "ollama",
+                                "arch": "qwen2",
+                                "num_layers": 28,
+                                "native_ctx": 32768,
+                                "desc": "DeepSeek R1 distilled reasoning model",
+                                "fit": {
+                                    "fit_badge": "FULL GPU",
+                                    "fit_level": "good",
+                                    "gpu_layers": 28,
+                                    "total_layers": 28,
+                                    "estimated_vram_gb": 1.4,
+                                },
+                                "quantizations": [
+                                    {
+                                        "quant": "Q4_K_M",
+                                        "tag": model_id,
+                                        "size_gb": 1.1,
+                                    }
+                                ],
+                                "mmproj_files": [],
+                            },
+                        }
+                    )
+                return self._send_json(
+                    {
+                        "success": True,
+                        "model": {
+                            "id": model_id,
+                            "name": "Qwen2.5 Coder 7B",
+                            "registry": "huggingface",
+                            "arch": "qwen2",
+                            "num_layers": 28,
+                            "native_ctx": 32768,
+                            "fit": {
+                                "fit_badge": "FULL GPU",
+                                "fit_level": "good",
+                                "gpu_layers": 28,
+                                "total_layers": 28,
+                                "estimated_vram_gb": 4.9,
+                            },
+                            "quantizations": [
+                                {
+                                    "quant": "Q4_K_M",
+                                    "size_gb": 4.7,
+                                    "shards": [
+                                        {
+                                            "filename": "qwen2.5-coder-7b-q4_k_m.gguf",
+                                            "url": "https://example.invalid/qwen2.5-coder-7b-q4_k_m.gguf",
+                                            "size_bytes": 4700000000,
+                                            "sha256": "abc123",
+                                        }
+                                    ],
+                                }
+                            ],
+                            "mmproj_files": [],
+                        },
                     }
                 )
             if path == "/api/hub/watch_folders":
                 with st.lock:
+                    mode = st.watch_folders_get_mode
                     indexed = list(st.indexed_models)
+                if mode == "http_500_html":
+                    return self._send_html(
+                        "<!DOCTYPE html><html><body>500 Watch Folder Error</body></html>",
+                        status=500,
+                    )
+                if mode == "api_error":
+                    return self._send_json(
+                        {"success": False, "error": "Watch folder index locked"},
+                        status=200,
+                    )
                 return self._send_json(
                     {
                         "success": True,
@@ -207,7 +328,19 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                 )
             if path == "/api/hub/queue":
                 with st.lock:
+                    st.queue_get_count += 1
+                    mode = st.queue_get_mode
                     jobs = list(st.queue_jobs)
+                if mode == "http_500_html":
+                    return self._send_html(
+                        "<!DOCTYPE html><html><body>500 Queue Error</body></html>",
+                        status=500,
+                    )
+                if mode == "api_error":
+                    return self._send_json(
+                        {"success": False, "error": "Queue service unavailable"},
+                        status=200,
+                    )
                 return self._send_json({"success": True, "jobs": jobs})
             if path == "/api/models":
                 return self._send_json({"models": [], "active": "llama3.2:3b"})
@@ -252,9 +385,15 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
             return self._send_json({"success": True})
 
         if path == "/api/hub/watch_folders":
+            action = body.get("action", "")
             with st.lock:
-                delay = st.runtime_post_delay
-                mode = st.runtime_post_mode
+                if action == "remove":
+                    delay = st.unlink_post_delay
+                    mode = st.unlink_post_mode
+                    st.unlink_actions.append(body)
+                else:
+                    delay = st.runtime_post_delay
+                    mode = st.runtime_post_mode
             if delay > 0:
                 time.sleep(delay)
             if mode == "http_500_html":
@@ -263,8 +402,13 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                     status=500,
                 )
             if mode == "api_error":
+                err_msg = (
+                    "Failed to remove watch folder"
+                    if action == "remove"
+                    else "Runtime unavailable"
+                )
                 return self._send_json(
-                    {"success": False, "error": "Runtime unavailable"},
+                    {"success": False, "error": err_msg},
                     status=200,
                 )
             return self._send_json({"success": True})
@@ -555,6 +699,247 @@ class TestModelHubHardening(unittest.TestCase):
         self.assertNotIn("q8_0 KV", popover_label)
         self.assertNotIn("q8_0 KV", hub_label)
         self.assertNotIn("q8_0 KV", mcp_label)
+
+    def test_inspector_locks_ollama_runtime_and_syncs_hf_cta(self):
+        self._open_model_manager()
+        self.page.wait_for_selector(
+            '.hub-model-card[data-model-id="deepseek-r1:1.5b"]', timeout=10000
+        )
+
+        # Select Ollama model -> locked Ollama runtime, no misleading llama.cpp dropdown
+        self.page.click('.hub-model-card[data-model-id="deepseek-r1:1.5b"]')
+        self.page.wait_for_selector("#hub-runtime-locked", timeout=10000)
+        self.assertEqual(self.page.locator("#hub-runtime-select").count(), 0)
+        locked_text = self.page.locator("#hub-runtime-locked").inner_text()
+        self.assertIn("Ollama", locked_text)
+        self.assertIn("Native registry pull", locked_text)
+        helper_text = self.page.locator(".hub-runtime-helper").inner_text()
+        self.assertIn("local Ollama engine", helper_text)
+        self.assertEqual(
+            self.page.locator("#btn-hub-queue-download").inner_text().strip(),
+            "Pull with Ollama",
+        )
+
+        # Select Hugging Face model -> interactive dropdown, CTA updates and submits chosen runtime
+        self.page.click(
+            '.hub-model-card[data-model-id="Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"]'
+        )
+        self.page.wait_for_selector("#hub-runtime-select", timeout=10000)
+        self.assertEqual(self.page.locator("#hub-runtime-locked").count(), 0)
+        self.assertEqual(
+            self.page.locator("#btn-hub-queue-download").inner_text().strip(),
+            "Queue Download (llama.cpp)",
+        )
+
+        self.page.select_option("#hub-runtime-select", "ollama")
+        self.assertEqual(
+            self.page.locator("#btn-hub-queue-download").inner_text().strip(),
+            "Queue Download (Ollama)",
+        )
+
+        self.page.click("#btn-hub-queue-download")
+        self.page.wait_for_selector("#hub-panel-queue.active", timeout=10000)
+        with self.mock_state.lock:
+            enqueue_reqs = [
+                a for a in self.mock_state.queue_actions if a.get("action") == "enqueue"
+            ]
+        self.assertTrue(enqueue_reqs)
+        self.assertEqual(enqueue_reqs[-1].get("runtime"), "ollama")
+
+    def test_rapid_search_and_model_switch_discard_stale_responses(self):
+        self.mock_state.search_delays_by_query = {"slow": 0.45, "fast": 0.02}
+        self.mock_state.search_models_by_query = {
+            "slow": [
+                {
+                    "id": "stale/slow-model-gguf",
+                    "name": "Stale Slow Model",
+                    "registry": "huggingface",
+                    "params": "7B",
+                    "downloads": 100,
+                    "fit": {"fit_badge": "FITS GPU", "fit_level": "good"},
+                }
+            ],
+            "fast": [
+                {
+                    "id": "fresh/fast-model-gguf",
+                    "name": "Fresh Fast Model",
+                    "registry": "huggingface",
+                    "params": "3B",
+                    "downloads": 9000,
+                    "fit": {"fit_badge": "FULL GPU", "fit_level": "good"},
+                },
+                {
+                    "id": "fresh/second-model-gguf",
+                    "name": "Fresh Second Model",
+                    "registry": "huggingface",
+                    "params": "8B",
+                    "downloads": 5000,
+                    "fit": {"fit_badge": "FULL GPU", "fit_level": "good"},
+                },
+            ],
+        }
+        self.mock_state.detail_delays_by_id = {
+            "fresh/fast-model-gguf": 0.45,
+            "fresh/second-model-gguf": 0.02,
+        }
+        self.mock_state.detail_models_by_id = {
+            "fresh/fast-model-gguf": {
+                "id": "fresh/fast-model-gguf",
+                "name": "Fresh Fast Model Detail",
+                "registry": "huggingface",
+                "arch": "llama",
+                "num_layers": 24,
+                "native_ctx": 8192,
+                "quantizations": [],
+                "mmproj_files": [],
+            },
+            "fresh/second-model-gguf": {
+                "id": "fresh/second-model-gguf",
+                "name": "Fresh Second Model Detail",
+                "registry": "huggingface",
+                "arch": "llama",
+                "num_layers": 32,
+                "native_ctx": 16384,
+                "quantizations": [],
+                "mmproj_files": [],
+            },
+        }
+
+        self._open_model_manager()
+        self.page.wait_for_selector("#hub-model-list .hub-model-card", timeout=10000)
+
+        # Trigger a slow search followed immediately by a fast search
+        self.page.evaluate(
+            """() => {
+                _hubState.query = 'slow';
+                loadHubSearch();
+                _hubState.query = 'fast';
+                loadHubSearch();
+            }"""
+        )
+        self.page.wait_for_selector(
+            '.hub-model-card[data-model-id="fresh/fast-model-gguf"]', timeout=10000
+        )
+        # Wait longer than the slow query delay to confirm stale response does not overwrite list
+        self.page.wait_for_timeout(600)
+        self.assertEqual(
+            self.page.locator(
+                '.hub-model-card[data-model-id="fresh/fast-model-gguf"]'
+            ).count(),
+            1,
+        )
+        self.assertEqual(
+            self.page.locator(
+                '.hub-model-card[data-model-id="stale/slow-model-gguf"]'
+            ).count(),
+            0,
+        )
+
+        # Rapidly switch from a slow detail fetch to a fast detail fetch
+        self.page.click('.hub-model-card[data-model-id="fresh/fast-model-gguf"]')
+        self.page.click('.hub-model-card[data-model-id="fresh/second-model-gguf"]')
+        self.page.wait_for_function(
+            """() => {
+                const t = document.querySelector('#hub-model-inspector .hub-inspector-title');
+                return t && t.textContent.trim() === 'Fresh Second Model Detail';
+            }""",
+            timeout=10000,
+        )
+        self.page.wait_for_timeout(600)
+        self.assertEqual(
+            self.page.locator("#hub-model-inspector .hub-inspector-title")
+            .inner_text()
+            .strip(),
+            "Fresh Second Model Detail",
+        )
+
+    def test_local_libraries_and_queue_inline_error_retry_and_poller_pause(self):
+        self._open_model_manager()
+
+        # Simulate HTTP 500 on /api/hub/watch_folders -> inline error + working Retry
+        self.mock_state.watch_folders_get_mode = "http_500_html"
+        self.page.click("#hub-tab-local")
+        self.page.wait_for_selector("#btn-hub-local-retry", timeout=10000)
+        local_err_text = self.page.locator(
+            "#hub-indexed-gguf-list .hub-empty-state"
+        ).inner_text()
+        self.assertIn("Unable to load Local Libraries", local_err_text)
+        self.assertNotIn("<!DOCTYPE", local_err_text)
+        self.assertNotIn("Unexpected token", local_err_text)
+
+        self.mock_state.watch_folders_get_mode = "ok"
+        self.page.click("#btn-hub-local-retry")
+        self.page.wait_for_selector(
+            "#hub-indexed-gguf-list .hub-local-card", timeout=10000
+        )
+
+        # Simulate HTTP 500 on /api/hub/queue -> inline error, poller pauses, Retry resumes
+        self.page.click("#hub-tab-queue")
+        self.page.wait_for_selector("#hub-queue-list .hub-queue-card", timeout=10000)
+
+        self.mock_state.queue_get_mode = "http_500_html"
+        self.page.evaluate("() => loadHubQueue()")
+        self.page.wait_for_selector("#btn-hub-queue-retry", timeout=10000)
+        queue_err_text = self.page.locator(
+            "#hub-queue-list .hub-empty-state"
+        ).inner_text()
+        self.assertIn("Unable to load Download Queue", queue_err_text)
+        self.assertNotIn("<!DOCTYPE", queue_err_text)
+
+        with self.mock_state.lock:
+            count_after_err = self.mock_state.queue_get_count
+        # Wait > 1 poller interval (1200ms) to confirm polling is paused while failed
+        self.page.wait_for_timeout(1500)
+        with self.mock_state.lock:
+            self.assertEqual(self.mock_state.queue_get_count, count_after_err)
+
+        # Click Retry after recovery -> queue reloads and poller resumes for active jobs
+        self.mock_state.queue_get_mode = "ok"
+        self.page.click("#btn-hub-queue-retry")
+        self.page.wait_for_selector("#hub-queue-list .hub-queue-card", timeout=10000)
+        with self.mock_state.lock:
+            count_after_retry = self.mock_state.queue_get_count
+        self.page.wait_for_timeout(1500)
+        with self.mock_state.lock:
+            self.assertGreater(self.mock_state.queue_get_count, count_after_retry)
+
+    def test_unlink_watch_folder_disables_button_and_toasts_on_failure(self):
+        self._open_model_manager()
+        self.page.click("#hub-tab-local")
+        self.page.wait_for_selector(".btn-unlink-wf", timeout=10000)
+        unlink_btn = self.page.locator(".btn-unlink-wf").first
+
+        # HTTP 500 HTML with delay -> disables while in flight, re-enables, sanitized error toast
+        self._clear_toasts()
+        self.mock_state.unlink_post_mode = "http_500_html"
+        self.mock_state.unlink_post_delay = 0.25
+        unlink_btn.click()
+        self.assertTrue(unlink_btn.is_disabled())
+
+        self.page.wait_for_selector(".toast-error", timeout=10000)
+        self.page.wait_for_function(
+            """() => {
+                const b = document.querySelector('.btn-unlink-wf');
+                return Boolean(b) && !b.disabled;
+            }""",
+            timeout=10000,
+        )
+        toast_text = self.page.locator(".toast-error").first.inner_text()
+        self.assertIn("Could not unlink watch folder", toast_text)
+        self.assertNotIn("<!DOCTYPE", toast_text)
+        self.assertNotIn("Unexpected token", toast_text)
+
+        # API { success: false } -> re-enables and displays sanitized API error message
+        self._clear_toasts()
+        self.mock_state.unlink_post_mode = "api_error"
+        self.mock_state.unlink_post_delay = 0.0
+        unlink_btn.click()
+        self.page.wait_for_selector(".toast-error", timeout=10000)
+        self.assertIn(
+            "Failed to remove watch folder",
+            self.page.locator(".toast-error").first.inner_text(),
+        )
+        self.assertFalse(unlink_btn.is_disabled())
 
 
 if __name__ == "__main__":
