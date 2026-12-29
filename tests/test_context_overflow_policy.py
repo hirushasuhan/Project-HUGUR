@@ -425,6 +425,159 @@ console.log(JSON.stringify(res));
         self.assertTrue(data["hasOverrideStop"])
         self.assertEqual(data["resetNorm"], "truncate_middle")
 
+    def test_ui_overflow_banner_escaping_and_context_bar_isolation(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node not available")
+
+        js_probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const src = fs.readFileSync(process.argv[1], "utf8");
+
+function extractFn(name) {
+  const start = src.indexOf(`function ${name}(`);
+  if (start < 0) throw new Error(`Missing function ${name}`);
+  let depth = 0, i = src.indexOf("{", start);
+  for (; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error(`Unclosed function ${name}`);
+}
+
+const validPoliciesMatch = src.match(/const VALID_CONTEXT_OVERFLOW_POLICIES = Object\.freeze\(\[[\s\S]*?\]\);/);
+if (!validPoliciesMatch) throw new Error("Missing VALID_CONTEXT_OVERFLOW_POLICIES");
+
+function makeEl(id) {
+  const attrs = {};
+  const classes = new Set(["hidden"]);
+  return {
+    id,
+    attrs,
+    dataset: {},
+    children: [],
+    style: {},
+    _text: "",
+    _innerHTML: "",
+    set textContent(v) { this._text = String(v); },
+    get textContent() { return this._text; },
+    set innerHTML(v) { this._innerHTML = String(v); this.children = []; },
+    get innerHTML() { return this._innerHTML; },
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)),
+      contains: (c) => classes.has(c),
+    },
+    setAttribute: (k, v) => { attrs[k] = String(v); },
+    getAttribute: (k) => attrs[k],
+    appendChild: function (child) { this.children.push(child); return child; },
+    addEventListener: () => {},
+    contains: () => false,
+  };
+}
+
+const els = {
+  "composer-overflow-banner": makeEl("composer-overflow-banner"),
+  "composer-overflow-banner-text": makeEl("composer-overflow-banner-text"),
+  "btn-composer-overflow-switch-policy": makeEl("btn-composer-overflow-switch-policy"),
+  "composer-context-bar": makeEl("composer-context-bar"),
+  "composer-context-popover": makeEl("composer-context-popover"),
+  "composer-context-summary": makeEl("composer-context-summary"),
+  "composer-context-fill": makeEl("composer-context-fill"),
+  "composer-context-track": makeEl("composer-context-track"),
+  "composer-context-popover-meta": makeEl("composer-context-popover-meta"),
+  "composer-context-sections": makeEl("composer-context-sections"),
+  "composer-context-footer": makeEl("composer-context-footer"),
+};
+
+const ctx = vm.createContext({
+  activeSessionId: "sess-1",
+  _dismissedOverflowBannerSig: "",
+  _activeOverflowBannerNextPolicy: "stop_at_limit",
+  composerOverflowBannerEventsBound: true,
+  composerContextBarEventsBound: true,
+  initComposerOverflowBannerEvents: () => {},
+  initComposerContextBarEvents: () => {},
+  setComposerContextPopoverOpen: () => {},
+  formatContextSectionLabel: (k) => String(k),
+  document: {
+    getElementById: (id) => els[id] || null,
+    createElement: (tag) => makeEl(tag),
+    addEventListener: () => {},
+  },
+});
+
+vm.runInContext(
+  [
+    validPoliciesMatch[0],
+    extractFn("normalizeContextOverflowPolicy"),
+    extractFn("updateComposerOverflowBanner"),
+    extractFn("updateComposerContextBar"),
+  ].join("\n"),
+  ctx
+);
+
+ctx.updateComposerContextBar(
+  {
+    num_ctx: 4096,
+    total_tokens_est: 4200,
+    overflow_policy: '<img src=x onerror=alert(1)>',
+    compacted_turns: 3,
+    dropped_turns: 1,
+    sections: { history: 3500 },
+  },
+  { finishReason: "<script>alert(2)</script>" }
+);
+
+const bannerEl = els["composer-overflow-banner"];
+const textEl = els["composer-overflow-banner-text"];
+const switchBtn = els["btn-composer-overflow-switch-policy"];
+if (bannerEl.classList.contains("hidden")) {
+  throw new Error("Expected overflow banner to be visible");
+}
+if (textEl._innerHTML !== "" || switchBtn._innerHTML !== "") {
+  throw new Error("Overflow banner unexpectedly used innerHTML");
+}
+if (textEl.textContent.includes("<script>") || textEl.textContent.includes("<img")) {
+  throw new Error("Unexpected raw HTML payload in banner text: " + textEl.textContent);
+}
+if (bannerEl.getAttribute("data-severity") !== "warning") {
+  throw new Error("Expected warning severity for compacted turns");
+}
+
+ctx.updateComposerOverflowBanner(
+  {
+    num_ctx: 4096,
+    total_tokens_est: 4200,
+    overflow_policy: "stop_at_limit",
+    context_length_exceeded: true,
+  },
+  { finishReason: "context_length_reached" }
+);
+if (bannerEl.getAttribute("data-severity") !== "danger" || bannerEl.getAttribute("role") !== "alert") {
+  throw new Error("Expected danger/alert attributes for stop_at_limit");
+}
+console.log("OK");
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", js_probe, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node overflow banner escaping probe failed:\nstdout={proc.stdout}\nstderr={proc.stderr}",
+        )
+        self.assertEqual(proc.stdout.strip(), "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

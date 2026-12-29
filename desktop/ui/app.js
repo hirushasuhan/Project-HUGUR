@@ -24695,7 +24695,9 @@ function updateComposerContextBar(ctxTelemetry, options) {
   if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
     bar.classList.add("hidden");
     setComposerContextPopoverOpen(false, { restoreFocus: false });
-    updateComposerOverflowBanner(null, options);
+    if (typeof updateComposerOverflowBanner === "function") {
+      updateComposerOverflowBanner(null, options);
+    }
     return;
   }
 
@@ -24703,11 +24705,15 @@ function updateComposerContextBar(ctxTelemetry, options) {
   if (!Number.isFinite(numCtx) || numCtx <= 0) {
     bar.classList.add("hidden");
     setComposerContextPopoverOpen(false, { restoreFocus: false });
-    updateComposerOverflowBanner(null, options);
+    if (typeof updateComposerOverflowBanner === "function") {
+      updateComposerOverflowBanner(null, options);
+    }
     return;
   }
 
-  updateComposerOverflowBanner(ctxTelemetry, options);
+  if (typeof updateComposerOverflowBanner === "function") {
+    updateComposerOverflowBanner(ctxTelemetry, options);
+  }
 
   const usedRaw = Number(ctxTelemetry.total_tokens_est);
   const used = Number.isFinite(usedRaw) && usedRaw >= 0 ? Math.round(usedRaw) : 0;
