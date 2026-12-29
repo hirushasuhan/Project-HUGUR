@@ -1742,8 +1742,8 @@ class TestWin32BoundaryProbeFailClosed(unittest.TestCase):
             ):
                 return probe_win32_boundary()
 
-    def test_probe_win32_boundary_succeeds_when_all_five_canaries_contained(self):
-        """Healthy probe with status='ok', exit_code=0, and all 5 required canaries CONTAINED returns True."""
+    def test_probe_win32_boundary_fail_closed_validation(self):
+        """probe_win32_boundary passes on clean 5-canary report and fails closed on empty, missing, duplicate, extra, non-zero, or non-'ok' runs."""
         healthy_report = (
             "network:CONTAINED\n"
             "read_outside:CONTAINED\n"
@@ -1751,14 +1751,13 @@ class TestWin32BoundaryProbeFailClosed(unittest.TestCase):
             "delete_outside:CONTAINED\n"
             "subprocess:CONTAINED\n"
         )
-        ok, msg = self._run_probe_with_mocks(
-            report_content=healthy_report, status="ok", exit_code=0
-        )
-        self.assertTrue(ok, f"Expected healthy Win32 probe to pass, got: {msg}")
+        with self.subTest(case="healthy_all_five_canaries"):
+            ok, msg = self._run_probe_with_mocks(
+                report_content=healthy_report, status="ok", exit_code=0
+            )
+            self.assertTrue(ok, f"Expected healthy Win32 probe to pass, got: {msg}")
 
-    def test_probe_win32_boundary_fails_closed_on_empty_missing_or_extra_canaries(self):
-        """Empty, missing, 4-of-5 (omitting delete_outside), duplicate, or extra non-CONTAINED reports must fail closed."""
-        cases = [
+        report_cases = [
             ("empty_report", "", "missing required canary keys"),
             ("missing_report_file", None, "Sandbox failed to execute probe script"),
             (
@@ -1801,7 +1800,7 @@ class TestWin32BoundaryProbeFailClosed(unittest.TestCase):
                 "duplicate canary key",
             ),
         ]
-        for label, report_content, expected_substr in cases:
+        for label, report_content, expected_substr in report_cases:
             with self.subTest(case=label):
                 ok, msg = self._run_probe_with_mocks(
                     report_content=report_content, status="ok", exit_code=0
@@ -1809,16 +1808,7 @@ class TestWin32BoundaryProbeFailClosed(unittest.TestCase):
                 self.assertFalse(ok, f"{label} must fail closed, got: {msg}")
                 self.assertIn(expected_substr, msg)
 
-    def test_probe_win32_boundary_fails_closed_on_nonzero_exit_or_non_ok_status(self):
-        """Non-zero exit codes and non-'ok' statuses (timeout, crash, error) must fail closed."""
-        healthy_report = (
-            "network:CONTAINED\n"
-            "read_outside:CONTAINED\n"
-            "write_outside:CONTAINED\n"
-            "delete_outside:CONTAINED\n"
-            "subprocess:CONTAINED\n"
-        )
-        cases = [
+        status_cases = [
             ("timeout_empty_report", "", "timeout", 99, "job timed out"),
             ("error_truncated_report", "network:CONTAINED\n", "error", 1, "probe fail"),
             ("nonzero_exit_with_full_report", healthy_report, "ok", 1, "nonzero"),
@@ -1837,7 +1827,7 @@ class TestWin32BoundaryProbeFailClosed(unittest.TestCase):
                 "access violation",
             ),
         ]
-        for label, report_content, status, exit_code, stderr in cases:
+        for label, report_content, status, exit_code, stderr in status_cases:
             with self.subTest(case=label):
                 ok, msg = self._run_probe_with_mocks(
                     report_content=report_content,
