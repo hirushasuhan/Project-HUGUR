@@ -3104,6 +3104,46 @@ _skill_learner = _LazySingletonProxy(
     lambda: SkillDistiller(plugin_mgr=_plugin_mgr._lazy_resolve())
 )
 _office_control = _LazySingletonProxy(lambda: OfficeControlPlane())
+
+
+def _remove_office_agent(office_control: Any, role: str) -> Dict[str, Any]:
+    """Remove a custom specialist role from the Virtual Office org chart."""
+    slug = (role or "").strip().lower()
+    valid_slug_re = _office_control_plane_mod.VALID_SLUG_RE
+    if not slug or not valid_slug_re.match(slug):
+        return {
+            "success": False,
+            "error": "Invalid agent role slug.",
+        }
+    defaults = _office_control_plane_mod.default_org_roster()
+    if slug in defaults:
+        return {
+            "success": False,
+            "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
+        }
+    roster = office_control.load_org_roster()
+    if slug not in roster:
+        return {"success": False, "error": f"Unknown office role '{slug}'."}
+    if not roster[slug].get("custom"):
+        return {
+            "success": False,
+            "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
+        }
+    removed = roster.pop(slug)
+    reassigned_reports: List[str] = []
+    for other_role, cfg in roster.items():
+        if cfg.get("reports_to") == slug:
+            cfg["reports_to"] = "project_manager"
+            reassigned_reports.append(other_role)
+    office_control._save_org_roster(roster)
+    return {
+        "success": True,
+        "agent": removed,
+        "roster": roster,
+        "reassigned_reports": reassigned_reports,
+    }
+
+
 _backlog_ticket_board = _LazySingletonProxy(
     lambda: TicketBoard(goal_title="Office Task & Issue Queue")
 )
@@ -27293,7 +27333,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=409,
                 )
                 return
-            res = _office_control.remove_agent(role_slug)
+            res = _remove_office_agent(_office_control, role_slug)
             if not res.get("success"):
                 self._send_json(
                     {"success": False, "error": res.get("error", "Remove failed.")},

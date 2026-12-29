@@ -823,41 +823,6 @@ class OfficeControlPlane:
         self._save_org_roster(roster)
         return {"success": True, "agent": roster[role]}
 
-    def remove_agent(self, role: str) -> Dict[str, Any]:
-        slug = (role or "").strip().lower()
-        if not slug or not VALID_SLUG_RE.match(slug):
-            return {
-                "success": False,
-                "error": "Invalid agent role slug.",
-            }
-        defaults = default_org_roster()
-        if slug in defaults:
-            return {
-                "success": False,
-                "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
-            }
-        roster = self.load_org_roster()
-        if slug not in roster:
-            return {"success": False, "error": f"Unknown office role '{slug}'."}
-        if not roster[slug].get("custom"):
-            return {
-                "success": False,
-                "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
-            }
-        removed = roster.pop(slug)
-        reassigned_reports: List[str] = []
-        for other_role, cfg in roster.items():
-            if cfg.get("reports_to") == slug:
-                cfg["reports_to"] = "project_manager"
-                reassigned_reports.append(other_role)
-        self._save_org_roster(roster)
-        return {
-            "success": True,
-            "agent": removed,
-            "roster": roster,
-            "reassigned_reports": reassigned_reports,
-        }
-
     def load_budget_config(self) -> Dict[str, int]:
         cfg = {"calls_limit": 28, "token_budget": 120_000}
         with _LOCK:

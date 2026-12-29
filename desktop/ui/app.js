@@ -28839,6 +28839,7 @@ function setOfficeHireDrawerOpen(open, options = {}) {
     triggerBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
   }
   if (isOpen) {
+    _hireCatalogVisibleLimit = HIRE_CATALOG_PAGE_SIZE;
     loadAgencyCatalog().then(() => {
       renderHireCatalogDivisionOptions();
       renderHireCatalogResults();
@@ -29079,6 +29080,7 @@ function bindOfficeControlPlaneEvents() {
       closeOnOutsideClick: false,
       closeOnEscape: true,
       onOpen: () => {
+        _hireCatalogVisibleLimit = HIRE_CATALOG_PAGE_SIZE;
         loadAgencyCatalog().then(() => {
           renderHireCatalogDivisionOptions();
           renderHireCatalogResults();

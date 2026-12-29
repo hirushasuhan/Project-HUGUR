@@ -64,7 +64,7 @@ def _build_165_mock_catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]
 
 
 class TestOfficeControlPlaneRemoveAgent(unittest.TestCase):
-    """Unit tests and negative controls for OfficeControlPlane.remove_agent."""
+    """Unit tests and negative controls for bridge_server._remove_office_agent."""
 
     def test_remove_custom_agent_and_reassign_orphaned_reports(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -86,7 +86,7 @@ class TestOfficeControlPlaneRemoveAgent(unittest.TestCase):
             )
             self.assertTrue(res_child["success"])
 
-            res_remove = cp.remove_agent("security_auditor")
+            res_remove = bridge_server._remove_office_agent(cp, "security_auditor")
             self.assertTrue(res_remove["success"])
             self.assertEqual(res_remove["agent"]["role"], "security_auditor")
             self.assertEqual(res_remove["reassigned_reports"], ["csp_reviewer"])
@@ -111,14 +111,14 @@ class TestOfficeControlPlaneRemoveAgent(unittest.TestCase):
             before_text = cp.org_file.read_text(encoding="utf-8")
 
             for core_role in office_control_plane.default_org_roster():
-                res = cp.remove_agent(core_role)
+                res = bridge_server._remove_office_agent(cp, core_role)
                 self.assertFalse(
                     res["success"], f"Core role {core_role} must not be removable"
                 )
                 self.assertIn("core role", res["error"].lower())
 
             for bad_role in ("", "unknown_role", "../evil", "bad role!"):
-                res = cp.remove_agent(bad_role)
+                res = bridge_server._remove_office_agent(cp, bad_role)
                 self.assertFalse(res["success"])
 
             self.assertEqual(cp.org_file.read_text(encoding="utf-8"), before_text)
@@ -637,6 +637,23 @@ class TestOfficeCatalogPaginationAndRemovalE2E(unittest.TestCase):
             }"""
         )
         self.assertEqual(second_idx, 1)
+
+        # Closing and reopening the hire drawer resets visible limit back to 60
+        page.click("#btn-cancel-hire-agent")
+        page.wait_for_selector("#office-hire-drawer.hidden", state="hidden")
+        page.click("#btn-office-hire-agent")
+        page.wait_for_selector("#hire-catalog-results:not(.hidden)")
+        self.assertEqual(
+            page.locator('#hire-catalog-results [role="option"]').count(), 60
+        )
+        self.assertEqual(
+            (page.text_content("#hire-catalog-meta") or "").strip(),
+            "Showing 60 of 165 roles",
+        )
+        page.click("#btn-hire-catalog-load-more")
+        self.assertEqual(
+            page.locator('#hire-catalog-results [role="option"]').count(), 120
+        )
 
         # Changing division resets visible limit back to 60 (and back to All Divisions shows 60 of 165 again)
         page.select_option("#hire-catalog-division", "engineering")
