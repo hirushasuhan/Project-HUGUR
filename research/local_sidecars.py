@@ -1563,6 +1563,8 @@ class SidecarRuntimeManager:
             Path(str(r)) for r in (external_gguf_roots or []) if str(r or "").strip()
         ]
         self._llama_lock = threading.RLock()
+        self._llama_startup_lock = threading.Lock()
+        self._stop_generation: int = 0
         self._llama_proc: Optional[subprocess.Popen] = None
         self._loaded_model_path: Optional[Path] = None
         self._loaded_mmproj_path: Optional[Path] = None
@@ -1610,6 +1612,7 @@ class SidecarRuntimeManager:
             return 300.0
 
     def _reap_idle_llama_once(self, idle_timeout_sec: Optional[float] = None) -> bool:
+        should_stop = False
         with self._llama_lock:
             effective_timeout = self._resolve_idle_timeout_sec(idle_timeout_sec)
             if effective_timeout <= 0.0:
@@ -1623,9 +1626,11 @@ class SidecarRuntimeManager:
                 and self._last_llama_used_ts > 0.0
                 and (time.time() - self._last_llama_used_ts) > effective_timeout
             ):
-                self.stop_llama_server()
-                return True
-            return False
+                should_stop = True
+        if should_stop:
+            self.stop_llama_server()
+            return True
+        return False
 
     def _start_idle_reaper(self, idle_timeout_sec: Optional[float] = None) -> None:
         with self._llama_lock:
@@ -1816,21 +1821,27 @@ class SidecarRuntimeManager:
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
+    @staticmethod
+    def _terminate_llama_proc(proc: Optional[subprocess.Popen]) -> None:
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
     def stop_llama_server(self) -> None:
         with self._llama_lock:
+            self._stop_generation += 1
             proc = self._llama_proc
             self._llama_proc = None
             self._loaded_model_path = None
+            self._loaded_model_name = None
             self._loaded_mmproj_path = None
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+        self._terminate_llama_proc(proc)
 
     def _gguf_search_dirs(self) -> List[Path]:
         dirs = [get_gguf_models_dir(self.storage_root)]
@@ -2092,13 +2103,18 @@ class SidecarRuntimeManager:
             self._canonical_model_path(mmproj_path) if mmproj_path is not None else None
         )
 
+        should_force_stop = False
         with self._llama_lock:
             self._starting_count += 1
             if force_restart and self._llama_proc is not None:
-                self.stop_llama_server()
+                should_force_stop = True
         try:
+            if should_force_stop:
+                self.stop_llama_server()
+
             # 1. Check if server is already running & healthy
             if not force_restart and self.is_llama_server_running(timeout=0.8):
+                stop_mismatched = False
                 with self._llama_lock:
                     if (
                         self._llama_proc is not None
@@ -2106,6 +2122,7 @@ class SidecarRuntimeManager:
                     ):
                         self._llama_proc = None
                         self._loaded_model_path = None
+                        self._loaded_model_name = None
                         self._loaded_mmproj_path = None
                     if canonical_target is None:
                         self._last_llama_used_ts = time.time()
@@ -2132,10 +2149,13 @@ class SidecarRuntimeManager:
                             )
                     else:
                         # Managed server has a different (or unknown) loaded model -> stop before switching
-                        self.stop_llama_server()
+                        stop_mismatched = True
+                if stop_mismatched:
+                    self.stop_llama_server()
 
             # 2. If a previously spawned server is still warming up, wait for it instead of double-spawning
             warming_proc: Optional[subprocess.Popen] = None
+            stop_mismatched_warming = False
             with self._llama_lock:
                 proc = self._llama_proc
                 if proc is not None and proc.poll() is None:
@@ -2147,13 +2167,16 @@ class SidecarRuntimeManager:
                             or self._loaded_mmproj_path != canonical_mmproj
                         )
                     ):
-                        self.stop_llama_server()
+                        stop_mismatched_warming = True
                     else:
                         warming_proc = proc
                 elif proc is not None:
                     self._llama_proc = None
                     self._loaded_model_path = None
+                    self._loaded_model_name = None
                     self._loaded_mmproj_path = None
+            if stop_mismatched_warming:
+                self.stop_llama_server()
 
             if warming_proc is not None:
                 deadline = time.time() + max(5.0, timeout)
@@ -2170,31 +2193,46 @@ class SidecarRuntimeManager:
                         if warming_proc.poll() is not None:
                             self._llama_proc = None
                             self._loaded_model_path = None
+                            self._loaded_model_name = None
                             self._loaded_mmproj_path = None
                             break
                     time.sleep(0.5)
                 else:
+                    should_stop_warming = False
                     with self._llama_lock:
                         if self._llama_proc is warming_proc:
-                            self.stop_llama_server()
+                            should_stop_warming = True
                         else:
                             return False, "llama-server was stopped during startup."
-
-            # 3. Serialize admission check and process launch under _llama_lock
-            with self._llama_lock:
-                existing_proc: Optional[subprocess.Popen] = None
-                if self._llama_proc is not None and self._llama_proc.poll() is None:
-                    if canonical_target is None or (
-                        self._loaded_model_path == canonical_target
-                        and self._loaded_mmproj_path == canonical_mmproj
-                    ):
-                        existing_proc = self._llama_proc
-                    else:
+                    if should_stop_warming:
                         self.stop_llama_server()
-                elif self._llama_proc is not None:
-                    self._llama_proc = None
-                    self._loaded_model_path = None
-                    self._loaded_mmproj_path = None
+
+            # 3. Serialize discovery, eviction, admission check, and process launch
+            # under _llama_startup_lock (always acquired before _llama_lock) so
+            # _llama_lock stays restricted to short in-memory state updates.
+            with self._llama_startup_lock:
+                existing_proc: Optional[subprocess.Popen] = None
+                stop_mismatched_existing = False
+                with self._llama_lock:
+                    if self._llama_proc is not None and self._llama_proc.poll() is None:
+                        if canonical_target is None or (
+                            self._loaded_model_path == canonical_target
+                            and self._loaded_mmproj_path == canonical_mmproj
+                        ):
+                            existing_proc = self._llama_proc
+                        else:
+                            stop_mismatched_existing = True
+                    elif self._llama_proc is not None:
+                        self._llama_proc = None
+                        self._loaded_model_path = None
+                        self._loaded_model_name = None
+                        self._loaded_mmproj_path = None
+                    start_gen = self._stop_generation
+
+                if stop_mismatched_existing:
+                    self.stop_llama_server()
+                    with self._llama_lock:
+                        start_gen = self._stop_generation
 
                 if existing_proc is None:
                     target_gguf = Path(model_path) if model_path is not None else None
@@ -2241,6 +2279,10 @@ class SidecarRuntimeManager:
                         )
                     except Exception:
                         pass
+
+                    with self._llama_lock:
+                        if self._stop_generation != start_gen:
+                            return False, "llama-server was stopped during startup."
 
                     adm = check_runtime_admission(
                         target_gguf.name, size_gb, gguf_path=target_gguf
@@ -2291,33 +2333,59 @@ class SidecarRuntimeManager:
                         cmd.extend(["--cache-ram", str(int(adm["cache_ram_mb"]))])
                     if adm.get("fit_target_mb"):
                         cmd.extend(["--fit-target", str(int(adm["fit_target_mb"]))])
-                    try:
-                        proc = subprocess.Popen(
-                            cmd,
-                            **no_window_kwargs(
-                                {
-                                    "stdin": subprocess.DEVNULL,
-                                    "stdout": subprocess.DEVNULL,
-                                    "stderr": subprocess.DEVNULL,
-                                }
-                            ),
-                        )
-                        self._llama_proc = proc
-                        self._loaded_model_path = canonical_target
-                        self._loaded_model_name = target_gguf.name
-                        self._loaded_mmproj_path = canonical_mmproj
-                        self._last_llama_used_ts = time.time()
+
+                    with self._llama_lock:
+                        if self._stop_generation != start_gen:
+                            return False, "llama-server was stopped during startup."
+                        if (
+                            self._llama_proc is not None
+                            and self._llama_proc.poll() is None
+                            and self._loaded_model_path == canonical_target
+                            and self._loaded_mmproj_path == canonical_mmproj
+                        ):
+                            existing_proc = self._llama_proc
+
+                    if existing_proc is None:
+                        try:
+                            proc = subprocess.Popen(
+                                cmd,
+                                **no_window_kwargs(
+                                    {
+                                        "stdin": subprocess.DEVNULL,
+                                        "stdout": subprocess.DEVNULL,
+                                        "stderr": subprocess.DEVNULL,
+                                    }
+                                ),
+                            )
+                        except Exception as exc:
+                            with self._llama_lock:
+                                if self._llama_proc is None:
+                                    self._loaded_model_path = None
+                                    self._loaded_model_name = None
+                                    self._loaded_mmproj_path = None
+                            return False, f"Failed to launch llama-server: {exc}"
+
+                        stopped_during_popen = False
+                        with self._llama_lock:
+                            if self._stop_generation != start_gen:
+                                stopped_during_popen = True
+                            else:
+                                self._llama_proc = proc
+                                self._loaded_model_path = canonical_target
+                                self._loaded_model_name = target_gguf.name
+                                self._loaded_mmproj_path = canonical_mmproj
+                                self._last_llama_used_ts = time.time()
+                        if stopped_during_popen:
+                            self._terminate_llama_proc(proc)
+                            return False, "llama-server was stopped during startup."
                         self._start_idle_reaper()
-                    except Exception as exc:
-                        self._llama_proc = None
-                        self._loaded_model_path = None
-                        self._loaded_model_name = None
-                        self._loaded_mmproj_path = None
-                        return False, f"Failed to launch llama-server: {exc}"
-                    ready_msg = (
-                        f"Started llama-server on 127.0.0.1:{port} "
-                        f"({adm['fit_mode']}, ngl={adm['recommended_gpu_layers']}, ctx={adm['recommended_ctx_size']})."
-                    )
+                        ready_msg = (
+                            f"Started llama-server on 127.0.0.1:{port} "
+                            f"({adm['fit_mode']}, ngl={adm['recommended_gpu_layers']}, ctx={adm['recommended_ctx_size']})."
+                        )
+                    else:
+                        proc = existing_proc
+                        ready_msg = f"Started llama-server on 127.0.0.1:{port}."
                 else:
                     proc = existing_proc
                     ready_msg = f"Started llama-server on 127.0.0.1:{port}."
@@ -2337,15 +2405,19 @@ class SidecarRuntimeManager:
                     if proc.poll() is not None:
                         self._llama_proc = None
                         self._loaded_model_path = None
+                        self._loaded_model_name = None
                         self._loaded_mmproj_path = None
                         return (
                             False,
                             "llama-server exited during startup (check model compatibility / RAM).",
                         )
                 time.sleep(0.5)
+            should_stop_timed_out = False
             with self._llama_lock:
                 if self._llama_proc is proc:
-                    self.stop_llama_server()
+                    should_stop_timed_out = True
+            if should_stop_timed_out:
+                self.stop_llama_server()
             return False, "Timed out waiting for llama-server loopback readiness."
         finally:
             with self._llama_lock:
