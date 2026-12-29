@@ -213,12 +213,15 @@ class TestBridgeChatArchivingAPI(unittest.TestCase):
             self.assertEqual(body["cancelled_jobs"], 1)
             self.assertTrue(ev_abort.is_set())
 
-            # Verify existing messages and cancelled partial reply are preserved on disk
+            # Verify original messages and cancelled partial turn are preserved on disk
+            self.assertEqual(len(body["session"]["messages"]), 4)
             saved = json.loads(sess_path.read_text(encoding="utf-8"))
             self.assertTrue(saved["archived"])
             self.assertEqual(len(saved["messages"]), 4)
+            self.assertEqual(saved["messages"][-1]["role"], "assistant")
             self.assertEqual(saved["messages"][-1]["text"], "partial reply")
-            self.assertTrue(saved["messages"][-1].get("aborted"))
+            self.assertTrue(saved["messages"][-1]["stopped"])
+            self.assertTrue(saved["messages"][-1]["aborted"])
 
             # Toggle back to active by omitting `archived`
             code, body = _http_request(
@@ -231,6 +234,239 @@ class TestBridgeChatArchivingAPI(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertFalse(body["archived"])
             self.assertIsNone(body["archivedAt"])
+            self.assertEqual(len(body["session"]["messages"]), 4)
+        finally:
+            with bridge_server._chat_job_manager.lock:
+                bridge_server._chat_job_manager.jobs.pop(task_id, None)
+                bridge_server._chat_job_manager._abort_events.pop(task_id, None)
+
+    def test_archive_active_job_partial_text_stays_synced_with_dag_and_flat_json(
+        self,
+    ) -> None:
+        sess_path = self._write_legacy_session("sess_partial_dag", "Streaming Thread")
+        task_id = "task_archive_partial_text_dag"
+        ev_abort = threading.Event()
+        with bridge_server._chat_job_manager.lock:
+            bridge_server._chat_job_manager.jobs[task_id] = {
+                "task_id": task_id,
+                "session_id": "sess_partial_dag",
+                "prompt": "Hello again from Streaming Thread",
+                "model": "qwen2.5-coder:7b",
+                "status": "running",
+                "partial_text": "WAL entries are replayed on load...",
+                "partial_thinking": "Checking flat snapshot sync",
+                "events": [],
+                "turn_persisted": False,
+                "terminal_published": False,
+            }
+            bridge_server._chat_job_manager._abort_events[task_id] = ev_abort
+
+        try:
+            code, body = _http_request(
+                self.port,
+                "POST",
+                "/api/sessions/sess_partial_dag/archive",
+                token=self.token,
+                body={"archived": True},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(body["success"])
+            self.assertTrue(body["archived"])
+            self.assertEqual(body["cancelled_jobs"], 1)
+            self.assertTrue(ev_abort.is_set())
+
+            resp_msgs = body["session"]["messages"]
+            saved = json.loads(sess_path.read_text(encoding="utf-8"))
+            dag = bridge_server._chat_job_manager.load_or_migrate_session_dag(
+                "sess_partial_dag"
+            )
+            dag_active = dag.get_active_path()
+
+            self.assertEqual(len(dag.turns), 4)
+            self.assertEqual(len(dag_active), 4)
+            self.assertEqual(len(resp_msgs), 4)
+            self.assertEqual(len(saved["messages"]), 4)
+            self.assertEqual(resp_msgs, saved["messages"])
+            self.assertEqual(saved["messages"][-2]["role"], "user")
+            self.assertEqual(
+                saved["messages"][-2]["text"], "Hello again from Streaming Thread"
+            )
+            self.assertEqual(saved["messages"][-1]["role"], "assistant")
+            self.assertEqual(
+                saved["messages"][-1]["text"], "WAL entries are replayed on load..."
+            )
+            self.assertEqual(
+                saved["messages"][-1]["thinking"], "Checking flat snapshot sync"
+            )
+            self.assertTrue(saved["messages"][-1]["stopped"])
+            self.assertTrue(saved["messages"][-1]["aborted"])
+        finally:
+            with bridge_server._chat_job_manager.lock:
+                bridge_server._chat_job_manager.jobs.pop(task_id, None)
+                bridge_server._chat_job_manager._abort_events.pop(task_id, None)
+
+    def test_archive_active_job_without_partial_output_keeps_existing_messages(
+        self,
+    ) -> None:
+        sess_path = self._write_legacy_session("sess_empty_partial", "Quiet Stream")
+        task_id = "task_archive_empty_partial"
+        ev_abort = threading.Event()
+        with bridge_server._chat_job_manager.lock:
+            bridge_server._chat_job_manager.jobs[task_id] = {
+                "task_id": task_id,
+                "session_id": "sess_empty_partial",
+                "prompt": "Pending prompt",
+                "model": "qwen2.5-coder:7b",
+                "status": "running",
+                "partial_text": "",
+                "partial_thinking": "",
+                "events": [],
+                "turn_persisted": False,
+                "terminal_published": False,
+            }
+            bridge_server._chat_job_manager._abort_events[task_id] = ev_abort
+
+        try:
+            code, body = _http_request(
+                self.port,
+                "POST",
+                "/api/sessions/sess_empty_partial/archive",
+                token=self.token,
+                body={"archived": True},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(body["success"])
+            self.assertTrue(body["archived"])
+            self.assertEqual(body["cancelled_jobs"], 1)
+            self.assertTrue(ev_abort.is_set())
+
+            saved = json.loads(sess_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(body["session"]["messages"]), 2)
+            self.assertEqual(len(saved["messages"]), 2)
+        finally:
+            with bridge_server._chat_job_manager.lock:
+                bridge_server._chat_job_manager.jobs.pop(task_id, None)
+                bridge_server._chat_job_manager._abort_events.pop(task_id, None)
+
+    def test_archive_active_job_partial_thinking_only_preserves_cancelled_turn(
+        self,
+    ) -> None:
+        sess_path = self._write_legacy_session(
+            "sess_partial_thinking", "Thinking Thread"
+        )
+        task_id = "task_archive_partial_thinking_only"
+        ev_abort = threading.Event()
+        with bridge_server._chat_job_manager.lock:
+            bridge_server._chat_job_manager.jobs[task_id] = {
+                "task_id": task_id,
+                "session_id": "sess_partial_thinking",
+                "prompt": "Derive the recurrence",
+                "model": "qwen2.5-coder:7b",
+                "status": "running",
+                "partial_text": "",
+                "partial_thinking": "Step 1: inspect base case...",
+                "events": [],
+                "turn_persisted": False,
+                "terminal_published": False,
+            }
+            bridge_server._chat_job_manager._abort_events[task_id] = ev_abort
+
+        try:
+            code, body = _http_request(
+                self.port,
+                "POST",
+                "/api/sessions/sess_partial_thinking/archive",
+                token=self.token,
+                body={"archived": True},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(body["success"])
+            self.assertTrue(body["archived"])
+            self.assertEqual(body["cancelled_jobs"], 1)
+            self.assertTrue(ev_abort.is_set())
+
+            saved = json.loads(sess_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(body["session"]["messages"]), 4)
+            self.assertEqual(len(saved["messages"]), 4)
+            self.assertEqual(saved["messages"][-2]["text"], "Derive the recurrence")
+            self.assertEqual(
+                saved["messages"][-1]["thinking"], "Step 1: inspect base case..."
+            )
+            self.assertTrue(saved["messages"][-1]["stopped"])
+            self.assertTrue(saved["messages"][-1]["aborted"])
+        finally:
+            with bridge_server._chat_job_manager.lock:
+                bridge_server._chat_job_manager.jobs.pop(task_id, None)
+                bridge_server._chat_job_manager._abort_events.pop(task_id, None)
+
+    def test_archive_all_preserves_active_job_partial_turn_without_regressing_idle(
+        self,
+    ) -> None:
+        active_path = self._write_legacy_session("sess_bulk_active", "Bulk Active")
+        idle_path = self._write_legacy_session("sess_bulk_idle", "Bulk Idle")
+        task_id = "task_archive_all_partial"
+        ev_abort = threading.Event()
+        with bridge_server._chat_job_manager.lock:
+            bridge_server._chat_job_manager.jobs[task_id] = {
+                "task_id": task_id,
+                "session_id": "sess_bulk_active",
+                "prompt": "Summarize benchmark results",
+                "model": "qwen2.5-coder:7b",
+                "status": "running",
+                "partial_text": "Throughput improved by 2x...",
+                "partial_thinking": "",
+                "events": [],
+                "turn_persisted": False,
+                "terminal_published": False,
+            }
+            bridge_server._chat_job_manager._abort_events[task_id] = ev_abort
+
+        try:
+            code, body = _http_request(
+                self.port,
+                "POST",
+                "/api/sessions/archive-all",
+                token=self.token,
+                body={},
+            )
+            self.assertEqual(code, 200)
+            self.assertTrue(body["success"])
+            self.assertEqual(body["archived_count"], 2)
+            self.assertEqual(body["cancelled_jobs"], 1)
+            self.assertTrue(ev_abort.is_set())
+
+            saved_active = json.loads(active_path.read_text(encoding="utf-8"))
+            saved_idle = json.loads(idle_path.read_text(encoding="utf-8"))
+            dag_active = bridge_server._chat_job_manager.load_or_migrate_session_dag(
+                "sess_bulk_active"
+            ).get_active_path()
+
+            self.assertTrue(saved_active["archived"])
+            self.assertEqual(len(dag_active), 4)
+            self.assertEqual(len(saved_active["messages"]), 4)
+            self.assertEqual(
+                saved_active["messages"][-1]["text"], "Throughput improved by 2x..."
+            )
+            self.assertTrue(saved_active["messages"][-1]["aborted"])
+
+            # Idle session retains exact original 2 messages and archived metadata
+            self.assertTrue(saved_idle["archived"])
+            self.assertIsInstance(saved_idle["archivedAt"], str)
+            self.assertEqual(len(saved_idle["messages"]), 2)
+
+            # Unarchive flow remains intact and preserves all 4 messages
+            code, unarch_body = _http_request(
+                self.port,
+                "POST",
+                "/api/sessions/sess_bulk_active/archive",
+                token=self.token,
+                body={"archived": False},
+            )
+            self.assertEqual(code, 200)
+            self.assertFalse(unarch_body["archived"])
+            self.assertIsNone(unarch_body["archivedAt"])
+            self.assertEqual(unarch_body["cancelled_jobs"], 0)
+            self.assertEqual(len(unarch_body["session"]["messages"]), 4)
         finally:
             with bridge_server._chat_job_manager.lock:
                 bridge_server._chat_job_manager.jobs.pop(task_id, None)
