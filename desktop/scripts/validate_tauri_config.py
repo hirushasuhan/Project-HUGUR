@@ -17,6 +17,90 @@ DEFAULT_CAPABILITIES = (
 DEFAULT_CARGO_TOML = REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml"
 
 
+ALLOWED_LOOPBACK_WILDCARD_SOURCES = frozenset(
+    {
+        "http://127.0.0.1:*",
+        "ws://127.0.0.1:*",
+    }
+)
+
+# Documented exception: desktop/ui/index.html uses inline style= attributes and
+# vendored renderers apply inline styles for offline UI rendering.
+ALLOWED_UNSAFE_INLINE_DIRECTIVES = frozenset({"style-src"})
+
+
+def parse_csp_directives(csp: str) -> tuple[dict[str, list[str]], list[str]]:
+    """Parse a CSP header string into {directive_name: [source_tokens, ...]}."""
+    directives: dict[str, list[str]] = {}
+    parse_errors: list[str] = []
+    for raw_part in csp.split(";"):
+        part = raw_part.strip()
+        if not part:
+            continue
+        tokens = part.split()
+        name = tokens[0].lower()
+        sources = tokens[1:]
+        if name in directives:
+            parse_errors.append(
+                f"tauri.conf.json CSP defines duplicate directive '{name}'"
+            )
+            continue
+        directives[name] = sources
+    return directives, parse_errors
+
+
+def _validate_csp_directives(csp: str) -> list[str]:
+    """Enforce directive-level CSP rules for the Tauri desktop shell."""
+    errors: list[str] = []
+    directives, parse_errors = parse_csp_directives(csp)
+    errors.extend(parse_errors)
+
+    for required_dir in ("default-src", "script-src", "connect-src"):
+        sources = directives.get(required_dir)
+        if not sources or "'self'" not in sources:
+            errors.append(
+                f"tauri.conf.json CSP must restrict {required_dir} with 'self'"
+            )
+
+    for directive, sources in directives.items():
+        lowered = [s.lower() for s in sources]
+
+        if "'unsafe-eval'" in lowered:
+            errors.append(
+                f"tauri.conf.json CSP directive '{directive}' must not allow 'unsafe-eval'"
+            )
+
+        if (
+            "'unsafe-inline'" in lowered
+            and directive not in ALLOWED_UNSAFE_INLINE_DIRECTIVES
+        ):
+            errors.append(
+                f"tauri.conf.json CSP directive '{directive}' must not allow 'unsafe-inline' "
+                "(only 'style-src' is permitted as a documented offline UI exception)"
+            )
+
+        if directive == "script-src":
+            wildcards = [s for s in sources if "*" in s]
+            if wildcards:
+                errors.append(
+                    "tauri.conf.json CSP directive 'script-src' must not allow wildcard "
+                    f"sources: {', '.join(wildcards)}"
+                )
+        elif directive in ("default-src", "connect-src"):
+            disallowed_wildcards = [
+                s
+                for s in sources
+                if "*" in s and s.lower() not in ALLOWED_LOOPBACK_WILDCARD_SOURCES
+            ]
+            if disallowed_wildcards:
+                errors.append(
+                    f"tauri.conf.json CSP directive '{directive}' must not allow wildcard "
+                    f"sources: {', '.join(disallowed_wildcards)}"
+                )
+
+    return errors
+
+
 def _parse_cargo_package_version(cargo_toml_path: Path) -> str | None:
     if not cargo_toml_path.is_file():
         return None
@@ -94,15 +178,34 @@ def validate_desktop_config(
                             f"tauri.conf.json build.frontendDist does not exist: {frontend_dir}"
                         )
 
+            configured_window_labels: set[str] = set()
             app_cfg = conf.get("app")
             if not isinstance(app_cfg, dict):
                 errors.append("tauri.conf.json missing 'app' object")
             else:
-                if app_cfg.get("withGlobalTauri") is True:
-                    warnings.append(
-                        "tauri.conf.json enables app.withGlobalTauri=true; "
-                        "consider migrating to bundled @tauri-apps/api imports."
+                with_global_tauri = app_cfg.get("withGlobalTauri")
+                if with_global_tauri is not None and not isinstance(
+                    with_global_tauri, bool
+                ):
+                    errors.append(
+                        "tauri.conf.json 'app.withGlobalTauri' must be a boolean"
                     )
+                elif with_global_tauri is True:
+                    # Explicit bundler-free static frontend policy: desktop/ui/ is served
+                    # as plain static assets without a top-level frontend bundler, so
+                    # window.__TAURI__ is intentionally enabled alongside strict script-src
+                    # CSP and explicit least-privilege window capabilities.
+                    before_build = (
+                        build_cfg.get("beforeBuildCommand")
+                        if isinstance(build_cfg, dict)
+                        else None
+                    )
+                    if isinstance(before_build, str) and before_build.strip():
+                        errors.append(
+                            "tauri.conf.json enables app.withGlobalTauri=true while "
+                            "build.beforeBuildCommand is set; use bundled @tauri-apps/api "
+                            "imports when a frontend build step is enabled."
+                        )
 
                 windows = app_cfg.get("windows")
                 if not isinstance(windows, list) or not windows:
@@ -142,6 +245,7 @@ def validate_desktop_config(
                                     f"Window '{label}' references missing frontend file: {local_target}"
                                 )
 
+                    configured_window_labels = labels
                     for required_label in ("main", "splash"):
                         if required_label not in labels:
                             errors.append(
@@ -158,23 +262,7 @@ def validate_desktop_config(
                             "tauri.conf.json missing non-empty 'app.security.csp'"
                         )
                     else:
-                        if "default-src 'self'" not in csp:
-                            errors.append(
-                                "tauri.conf.json CSP must restrict default-src with 'self'"
-                            )
-                        if "connect-src 'self'" not in csp:
-                            errors.append(
-                                "tauri.conf.json CSP must restrict connect-src with 'self'"
-                            )
-                        if "default-src *" in csp or "connect-src *" in csp:
-                            errors.append(
-                                "tauri.conf.json CSP must not allow wildcard default-src or connect-src"
-                            )
-                        if "'unsafe-eval'" in csp or "'unsafe-inline'" in csp:
-                            warnings.append(
-                                "tauri.conf.json CSP permits 'unsafe-eval' or 'unsafe-inline'; "
-                                "tracked for future hardening."
-                            )
+                        errors.extend(_validate_csp_directives(csp))
 
             bundle = conf.get("bundle")
             if not isinstance(bundle, dict):
@@ -212,22 +300,60 @@ def validate_desktop_config(
             if not isinstance(caps, dict):
                 errors.append("capabilities.json root must be a JSON object")
             elif not caps:
-                warnings.append(
-                    "desktop/src-tauri/gen/schemas/capabilities.json is currently empty ({}); "
-                    "add explicit Tauri 2.0 capability definitions when migrating permissions."
+                errors.append(
+                    "desktop/src-tauri/gen/schemas/capabilities.json must not be empty ({}); "
+                    "define explicit Tauri 2.0 capability manifests for 'main' and 'splash'."
                 )
             else:
+                covered_windows: set[str] = set()
                 for cap_name, cap_def in caps.items():
                     if not isinstance(cap_def, dict):
                         errors.append(
                             f"capabilities.json entry '{cap_name}' must be an object"
                         )
                         continue
+                    missing_req = False
                     for req_key in ("identifier", "windows", "permissions"):
                         if req_key not in cap_def:
                             errors.append(
                                 f"capabilities.json entry '{cap_name}' missing required key '{req_key}'"
                             )
+                            missing_req = True
+                    if missing_req:
+                        continue
+
+                    cap_windows = cap_def.get("windows")
+                    if (
+                        not isinstance(cap_windows, list)
+                        or not cap_windows
+                        or not all(
+                            isinstance(w, str) and w.strip() for w in cap_windows
+                        )
+                    ):
+                        errors.append(
+                            f"capabilities.json entry '{cap_name}' must define a non-empty list of window labels"
+                        )
+                    else:
+                        for w in cap_windows:
+                            if "*" in w:
+                                errors.append(
+                                    f"capabilities.json entry '{cap_name}' must not use wildcard window pattern '{w}'"
+                                )
+                            else:
+                                covered_windows.add(w)
+
+                    cap_perms = cap_def.get("permissions")
+                    if not isinstance(cap_perms, list) or not cap_perms:
+                        errors.append(
+                            f"capabilities.json entry '{cap_name}' must define a non-empty 'permissions' list"
+                        )
+
+                required_windows = {"main", "splash"} | configured_window_labels
+                for req_win in sorted(required_windows):
+                    if req_win not in covered_windows:
+                        errors.append(
+                            f"capabilities.json missing explicit capability coverage for window '{req_win}'"
+                        )
 
     return errors, warnings
 

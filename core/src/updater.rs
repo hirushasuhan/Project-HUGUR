@@ -171,19 +171,6 @@ pub fn parse_version(v: &str) -> Result<SemVer, UpdaterError> {
     })
 }
 
-fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, UpdaterError> {
-    if !hex_str.len().is_multiple_of(2) {
-        return Err(UpdaterError::new("invalid hex length"));
-    }
-    let mut out = Vec::with_capacity(hex_str.len() / 2);
-    for i in 0..hex_str.len() / 2 {
-        let byte = u8::from_str_radix(&hex_str[i * 2..i * 2 + 2], 16)
-            .map_err(|_| UpdaterError::new("invalid hex digit"))?;
-        out.push(byte);
-    }
-    Ok(out)
-}
-
 pub fn sha256_from_file(file: fs::File, path: &Path) -> Result<String, UpdaterError> {
     use std::io::Read;
     let mut reader = std::io::BufReader::with_capacity(1024 * 1024, file);
@@ -234,18 +221,11 @@ pub fn parse_signature_bytes(raw_sig: &[u8]) -> Result<[u8; 64], UpdaterError> {
                     .strip_suffix("\r\n")
                     .or_else(|| s.strip_suffix('\n'))
                     .unwrap_or(s);
-                if trimmed.len() == 128 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-                    let decoded = hex_to_bytes(trimmed)?;
-                    if decoded.len() == 64 {
-                        Ok(decoded.try_into().unwrap())
-                    } else {
-                        Err(UpdaterError::new("invalid signature length"))
-                    }
-                } else {
-                    Err(UpdaterError::new(
+                crate::sha256::decode_hex_array::<64>(trimmed).ok_or_else(|| {
+                    UpdaterError::new(
                         "invalid signature format (must be 64 raw bytes or 128 hex digits)",
-                    ))
-                }
+                    )
+                })
             }
             Err(_) => Err(UpdaterError::new("invalid signature encoding")),
         }
@@ -263,22 +243,10 @@ pub fn validate_trust_config(trust: &TrustConfig) -> Result<(), UpdaterError> {
         return Err(UpdaterError::new("trust config contains no keys"));
     }
     for key in &trust.keys {
-        if key.public_hex.len() != 64 || !key.public_hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(UpdaterError::new(format!(
-                "invalid trust key hex for key {}",
-                key.id
-            )));
-        }
-        let pub_bytes_vec = hex_to_bytes(&key.public_hex)
-            .map_err(|_| UpdaterError::new(format!("invalid trust key hex for key {}", key.id)))?;
-        if pub_bytes_vec.len() != 32 {
-            return Err(UpdaterError::new(format!(
-                "invalid trust key length for key {}",
-                key.id
-            )));
-        }
-        let mut pub_bytes = [0u8; 32];
-        pub_bytes.copy_from_slice(&pub_bytes_vec);
+        let pub_bytes =
+            crate::sha256::decode_hex_array::<32>(&key.public_hex).ok_or_else(|| {
+                UpdaterError::new(format!("invalid trust key hex for key {}", key.id))
+            })?;
 
         if !ed25519::validate_trust_public_key(&pub_bytes) {
             return Err(UpdaterError::new(format!(
@@ -382,9 +350,10 @@ pub fn verify_signed_manifest(
         if key.revoked {
             continue;
         }
-        let mut pub_bytes = [0u8; 32];
-        let pub_bytes_vec = hex_to_bytes(&key.public_hex).unwrap();
-        pub_bytes.copy_from_slice(&pub_bytes_vec);
+        let pub_bytes =
+            crate::sha256::decode_hex_array::<32>(&key.public_hex).ok_or_else(|| {
+                UpdaterError::new(format!("invalid trust key hex for key {}", key.id))
+            })?;
 
         if ed25519::verify(&pub_bytes, &manifest_bytes, &sig_bytes) {
             verified_key_id = Some(key.id.clone());
@@ -976,5 +945,416 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base_dir);
+    }
+
+    struct TestTempDir {
+        path: PathBuf,
+    }
+
+    impl TestTempDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "pai_updater_{}_{}_{}",
+                label,
+                std::process::id(),
+                id
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    const TEST_CONSTITUTION_SHA256: &str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn trust_for_seeds(keys: &[(&str, [u8; 32], bool)]) -> TrustConfig {
+        TrustConfig {
+            constitution_sha256: TEST_CONSTITUTION_SHA256.to_string(),
+            keys: keys
+                .iter()
+                .map(|(id, seed, revoked)| {
+                    let pk = ed25519::test_signing::public_key_from_seed(seed);
+                    TrustKey {
+                        id: (*id).to_string(),
+                        public_hex: ed25519::test_signing::hex_encode(&pk),
+                        revoked: *revoked,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn write_signed_release(
+        dir: &Path,
+        seed: &[u8; 32],
+        product: &str,
+        version: &str,
+        constitution_sha256: &str,
+        payloads: &[(&str, &[u8])],
+        hex_sig: bool,
+    ) -> Vec<u8> {
+        let mut files = BTreeMap::new();
+        for (rel, content) in payloads {
+            let mut full = dir.to_path_buf();
+            for part in rel.split('/') {
+                full.push(part);
+            }
+            if let Some(parent) = full.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&full, content).unwrap();
+            let digest = crate::sha256::hex_encode(&crate::sha256::sha256(content));
+            files.insert(
+                (*rel).to_string(),
+                FileMeta {
+                    sha256: digest,
+                    size: content.len() as u64,
+                },
+            );
+        }
+
+        let manifest = Manifest {
+            format: 1,
+            product: product.to_string(),
+            version: version.to_string(),
+            constitution_sha256: constitution_sha256.to_string(),
+            files,
+        };
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        let sig = ed25519::test_signing::sign(seed, &manifest_bytes);
+
+        fs::write(dir.join(MANIFEST), &manifest_bytes).unwrap();
+        if hex_sig {
+            let sig_hex = format!("{}\r\n", ed25519::test_signing::hex_encode(&sig));
+            fs::write(dir.join(SIGNATURE), sig_hex.as_bytes()).unwrap();
+        } else {
+            fs::write(dir.join(SIGNATURE), sig).unwrap();
+        }
+        manifest_bytes
+    }
+
+    #[test]
+    fn test_verify_release_valid_raw_and_hex_signatures() {
+        let seed = [0x11u8; 32];
+        let trust = trust_for_seeds(&[("rel-test-1", seed, false)]);
+
+        for (label, hex_sig) in [("raw_sig", false), ("hex_sig", true)] {
+            let tmp = TestTempDir::new(label);
+            write_signed_release(
+                tmp.path(),
+                &seed,
+                "pai-core",
+                "1.2.3",
+                TEST_CONSTITUTION_SHA256,
+                &[
+                    ("bin/hugur-core.bin", b"release-binary-payload"),
+                    ("README.txt", b"release notes"),
+                ],
+                hex_sig,
+            );
+
+            let verified = verify_release(tmp.path(), &trust, "pai-core", true, Some("1.2.2"))
+                .expect("valid signed release must verify");
+            assert_eq!(verified.version, "1.2.3");
+            assert_eq!(verified.key_id, "rel-test-1");
+            assert_eq!(
+                verified.files,
+                vec!["README.txt".to_string(), "bin/hugur-core.bin".to_string()]
+            );
+            assert_eq!(verified.manifest["product"], "pai-core");
+        }
+    }
+
+    #[test]
+    fn test_verify_release_rejects_forged_signature() {
+        let trusted_seed = [0x21u8; 32];
+        let attacker_seed = [0x22u8; 32];
+        let trust = trust_for_seeds(&[("rel-trusted", trusted_seed, false)]);
+
+        // Case 1: bit-flipped signature over valid release
+        let tmp_flip = TestTempDir::new("forged_flip");
+        write_signed_release(
+            tmp_flip.path(),
+            &trusted_seed,
+            "pai-core",
+            "1.0.0",
+            TEST_CONSTITUTION_SHA256,
+            &[("payload.bin", b"authentic")],
+            false,
+        );
+        // Positive control before forging
+        assert!(verify_release(tmp_flip.path(), &trust, "pai-core", false, None).is_ok());
+
+        let mut forged = fs::read(tmp_flip.path().join(SIGNATURE)).unwrap();
+        forged[0] ^= 0x01;
+        fs::write(tmp_flip.path().join(SIGNATURE), &forged).unwrap();
+        let err = verify_release(tmp_flip.path(), &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err.0.contains("signature invalid"),
+            "expected signature invalid error, got: {}",
+            err.0
+        );
+
+        // Case 2: signed by an untrusted key
+        let tmp_unknown = TestTempDir::new("forged_unknown_key");
+        write_signed_release(
+            tmp_unknown.path(),
+            &attacker_seed,
+            "pai-core",
+            "1.0.0",
+            TEST_CONSTITUTION_SHA256,
+            &[("payload.bin", b"authentic")],
+            false,
+        );
+        let err_unknown =
+            verify_release(tmp_unknown.path(), &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err_unknown.0.contains("signature invalid"),
+            "expected signature invalid error for unknown key, got: {}",
+            err_unknown.0
+        );
+    }
+
+    #[test]
+    fn test_verify_release_rejects_revoked_key() {
+        let active_seed = [0x31u8; 32];
+        let revoked_seed = [0x32u8; 32];
+        let tmp = TestTempDir::new("revoked_key");
+        write_signed_release(
+            tmp.path(),
+            &revoked_seed,
+            "pai-core",
+            "1.0.0",
+            TEST_CONSTITUTION_SHA256,
+            &[("payload.bin", b"signed-by-revoked")],
+            false,
+        );
+
+        // Positive control: succeeds when key is not revoked
+        let unrevoked_trust = trust_for_seeds(&[
+            ("rel-active", active_seed, false),
+            ("rel-old", revoked_seed, false),
+        ]);
+        assert!(verify_release(tmp.path(), &unrevoked_trust, "pai-core", false, None).is_ok());
+
+        // Negative control: rejected once key is marked revoked
+        let revoked_trust = trust_for_seeds(&[
+            ("rel-active", active_seed, false),
+            ("rel-old", revoked_seed, true),
+        ]);
+        let err = verify_release(tmp.path(), &revoked_trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err.0.contains("unknown/revoked key"),
+            "expected revoked key rejection, got: {}",
+            err.0
+        );
+    }
+
+    #[test]
+    fn test_verify_release_rejects_version_downgrade_and_replay() {
+        let seed = [0x41u8; 32];
+        let trust = trust_for_seeds(&[("rel-k1", seed, false)]);
+
+        let tmp = TestTempDir::new("anti_rollback");
+        write_signed_release(
+            tmp.path(),
+            &seed,
+            "pai-core",
+            "1.5.0",
+            TEST_CONSTITUTION_SHA256,
+            &[("app.bin", b"v1.5.0")],
+            false,
+        );
+
+        // Positive control: strictly newer version succeeds
+        assert!(verify_release(tmp.path(), &trust, "pai-core", true, Some("1.4.9")).is_ok());
+        assert!(verify_release(tmp.path(), &trust, "pai-core", true, Some("1.5.0-rc.1")).is_ok());
+
+        // Negative control: replay (same version) fails
+        let err_replay =
+            verify_release(tmp.path(), &trust, "pai-core", true, Some("1.5.0")).unwrap_err();
+        assert!(
+            err_replay.0.contains("anti-rollback"),
+            "expected anti-rollback error on replay, got: {}",
+            err_replay.0
+        );
+
+        // Negative control: downgrade (older than highest seen) fails
+        let err_downgrade =
+            verify_release(tmp.path(), &trust, "pai-core", true, Some("1.5.1")).unwrap_err();
+        assert!(
+            err_downgrade.0.contains("anti-rollback"),
+            "expected anti-rollback error on downgrade, got: {}",
+            err_downgrade.0
+        );
+
+        // Negative control: prerelease downgrade relative to stable release fails
+        let tmp_pre = TestTempDir::new("anti_rollback_pre");
+        write_signed_release(
+            tmp_pre.path(),
+            &seed,
+            "pai-core",
+            "1.5.0-rc.2",
+            TEST_CONSTITUTION_SHA256,
+            &[("app.bin", b"v1.5.0-rc.2")],
+            false,
+        );
+        let err_pre =
+            verify_release(tmp_pre.path(), &trust, "pai-core", true, Some("1.5.0")).unwrap_err();
+        assert!(
+            err_pre.0.contains("anti-rollback"),
+            "expected anti-rollback error on prerelease downgrade, got: {}",
+            err_pre.0
+        );
+    }
+
+    #[test]
+    fn test_verify_release_rejects_constitution_hash_mismatch() {
+        let seed = [0x51u8; 32];
+        let trust = trust_for_seeds(&[("rel-k1", seed, false)]);
+        let wrong_constitution = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+        let tmp = TestTempDir::new("constitution_mismatch");
+        write_signed_release(
+            tmp.path(),
+            &seed,
+            "pai-core",
+            "1.0.0",
+            wrong_constitution,
+            &[("payload.bin", b"data")],
+            false,
+        );
+
+        let err = verify_release(tmp.path(), &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err.0.contains("Constitution hash differs"),
+            "expected constitution hash mismatch error, got: {}",
+            err.0
+        );
+    }
+
+    #[test]
+    fn test_verify_release_rejects_tampered_file_hash_and_size() {
+        let seed = [0x61u8; 32];
+        let trust = trust_for_seeds(&[("rel-k1", seed, false)]);
+
+        let tmp = TestTempDir::new("tampered_payload");
+        write_signed_release(
+            tmp.path(),
+            &seed,
+            "pai-core",
+            "1.0.0",
+            TEST_CONSTITUTION_SHA256,
+            &[("payload.bin", b"12345678")],
+            false,
+        );
+
+        // Positive control before tampering
+        assert!(verify_release(tmp.path(), &trust, "pai-core", false, None).is_ok());
+
+        // Same size, different bytes -> SHA-256 mismatch
+        fs::write(tmp.path().join("payload.bin"), b"12345679").unwrap();
+        let err_hash = verify_release(tmp.path(), &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err_hash.0.contains("SHA-256 mismatch"),
+            "expected SHA-256 mismatch error, got: {}",
+            err_hash.0
+        );
+
+        // Different size -> size mismatch
+        fs::write(tmp.path().join("payload.bin"), b"1234567890").unwrap();
+        let err_size = verify_release(tmp.path(), &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err_size.0.contains("size mismatch"),
+            "expected size mismatch error, got: {}",
+            err_size.0
+        );
+    }
+
+    #[test]
+    fn test_verify_release_rejects_product_mismatch() {
+        let seed = [0x71u8; 32];
+        let trust = trust_for_seeds(&[("rel-k1", seed, false)]);
+
+        let tmp = TestTempDir::new("product_mismatch");
+        write_signed_release(
+            tmp.path(),
+            &seed,
+            "other-product",
+            "1.0.0",
+            TEST_CONSTITUTION_SHA256,
+            &[("payload.bin", b"data")],
+            false,
+        );
+
+        // Positive control: matches when expected_product matches manifest
+        assert!(verify_release(tmp.path(), &trust, "other-product", false, None).is_ok());
+
+        // Negative control: fails when expected_product differs
+        let err = verify_release(tmp.path(), &trust, "pai-core", false, None).unwrap_err();
+        assert!(
+            err.0.contains("wrong manifest format or product"),
+            "expected product mismatch error, got: {}",
+            err.0
+        );
+    }
+
+    #[test]
+    fn test_verify_release_rejects_manifest_path_traversal() {
+        let seed = [0x81u8; 32];
+        let trust = trust_for_seeds(&[("rel-k1", seed, false)]);
+        let dummy_sha = crate::sha256::hex_encode(&crate::sha256::sha256(b"x"));
+
+        for bad_path in [
+            "../escape.txt",
+            "sub/../../escape.txt",
+            "/etc/passwd",
+            "sub\\file.txt",
+            "C:drive.txt",
+            "./dot.txt",
+        ] {
+            let tmp = TestTempDir::new("path_traversal");
+            let mut files = BTreeMap::new();
+            files.insert(
+                bad_path.to_string(),
+                FileMeta {
+                    sha256: dummy_sha.clone(),
+                    size: 1,
+                },
+            );
+            let manifest = Manifest {
+                format: 1,
+                product: "pai-core".to_string(),
+                version: "1.0.0".to_string(),
+                constitution_sha256: TEST_CONSTITUTION_SHA256.to_string(),
+                files,
+            };
+            let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+            let sig = ed25519::test_signing::sign(&seed, &manifest_bytes);
+            fs::write(tmp.path().join(MANIFEST), &manifest_bytes).unwrap();
+            fs::write(tmp.path().join(SIGNATURE), sig).unwrap();
+
+            let err = verify_release(tmp.path(), &trust, "pai-core", false, None).unwrap_err();
+            assert!(
+                err.0.contains("unsafe path in manifest"),
+                "expected unsafe path rejection for {:?}, got: {}",
+                bad_path,
+                err.0
+            );
+        }
     }
 }

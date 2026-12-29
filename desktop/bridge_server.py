@@ -1604,6 +1604,11 @@ def _get_enriched_mcp_servers() -> list[dict[str, Any]]:
         client = live.get(s.get("name", ""))
         item["live_connected"] = client is not None
         item["tools_count"] = len(client.available_tools) if client else 0
+        item["discovered_tools_count"] = (
+            len(getattr(client, "discovered_tools", None) or client.available_tools)
+            if client
+            else 0
+        )
         item["resources_count"] = len(client.available_resources) if client else 0
         item["prompts_count"] = len(client.available_prompts) if client else 0
         secret_env_refs = item.get("secret_env_refs")
@@ -3127,6 +3132,46 @@ _skill_learner = _LazySingletonProxy(
     lambda: SkillDistiller(plugin_mgr=_plugin_mgr._lazy_resolve())
 )
 _office_control = _LazySingletonProxy(lambda: OfficeControlPlane())
+
+
+def _remove_office_agent(office_control: Any, role: str) -> dict[str, Any]:
+    """Remove a custom specialist role from the Virtual Office org chart."""
+    slug = (role or "").strip().lower()
+    valid_slug_re = _office_control_plane_mod.VALID_SLUG_RE
+    if not slug or not valid_slug_re.match(slug):
+        return {
+            "success": False,
+            "error": "Invalid agent role slug.",
+        }
+    defaults = _office_control_plane_mod.default_org_roster()
+    if slug in defaults:
+        return {
+            "success": False,
+            "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
+        }
+    roster = office_control.load_org_roster()
+    if slug not in roster:
+        return {"success": False, "error": f"Unknown office role '{slug}'."}
+    if not roster[slug].get("custom"):
+        return {
+            "success": False,
+            "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
+        }
+    removed = roster.pop(slug)
+    reassigned_reports: list[str] = []
+    for other_role, cfg in roster.items():
+        if cfg.get("reports_to") == slug:
+            cfg["reports_to"] = "project_manager"
+            reassigned_reports.append(other_role)
+    office_control._save_org_roster(roster)
+    return {
+        "success": True,
+        "agent": removed,
+        "roster": roster,
+        "reassigned_reports": reassigned_reports,
+    }
+
+
 _backlog_ticket_board = _LazySingletonProxy(
     lambda: TicketBoard(goal_title="Office Task & Issue Queue")
 )
@@ -6927,6 +6972,25 @@ def _shutdown_runtime_telemetry_resources() -> None:
 
 
 atexit.register(_shutdown_runtime_telemetry_resources)
+
+
+def _flush_graph_bridge_cache_on_shutdown() -> None:
+    """Flushes any pending background graph snapshots for cached bridges on clean exit."""
+    with _GRAPH_BRIDGE_LOCK:
+        bridges = list(_GRAPH_BRIDGE_CACHE.values())
+    for bridge in bridges:
+        try:
+            flush_fn = getattr(bridge, "flush_compaction", None)
+            if callable(flush_fn):
+                flush_fn(timeout=5.0)
+        except Exception:
+            _log.debug(
+                "_flush_graph_bridge_cache_on_shutdown: failed to flush graph bridge",
+                exc_info=True,
+            )
+
+
+atexit.register(_flush_graph_bridge_cache_on_shutdown)
 
 
 def _is_cloud_or_auto_model_name(model_name: str) -> bool:
@@ -15281,6 +15345,11 @@ def _sanitize_stop_sequences(raw: Any) -> list[str] | None:
 
 
 VALID_REASONING_EFFORT_LEVELS = ("auto", "off", "low", "medium", "high")
+VALID_CONTEXT_OVERFLOW_POLICIES = (
+    "truncate_middle",
+    "rolling_window",
+    "stop_at_limit",
+)
 
 
 def _sanitize_reasoning_effort(val: Any, default: str = "auto") -> str:
@@ -15289,6 +15358,18 @@ def _sanitize_reasoning_effort(val: Any, default: str = "auto") -> str:
         return default
     cleaned = val.strip().lower()
     if cleaned in VALID_REASONING_EFFORT_LEVELS:
+        return cleaned
+    return default
+
+
+def _sanitize_context_overflow_policy(
+    val: Any, default: str = "truncate_middle"
+) -> str:
+    """Validate context_overflow_policy against the allowlist; fall back to default ('truncate_middle')."""
+    if not isinstance(val, str):
+        return default
+    cleaned = val.strip().lower()
+    if cleaned in VALID_CONTEXT_OVERFLOW_POLICIES:
         return cleaned
     return default
 
@@ -15375,6 +15456,7 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
       - seed: signed 64-bit integer or None (Random)
       - stop: list of up to 8 non-empty strings (max 64 chars each) or None
       - reasoning_effort: one of 'auto', 'off', 'low', 'medium', 'high' (default 'auto')
+      - context_overflow_policy: one of 'truncate_middle', 'rolling_window', 'stop_at_limit' (default 'truncate_middle')
       - custom_system_prompt: trimmed string up to 8000 chars
       - response_format: validated json_object or json_schema dict (schema <= 32 KiB, depth <= 16) or None
     """
@@ -15392,6 +15474,9 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
     reasoning_effort = _sanitize_reasoning_effort(
         src.get("reasoning_effort"), default="auto"
     )
+    context_overflow_policy = _sanitize_context_overflow_policy(
+        src.get("context_overflow_policy"), default="truncate_middle"
+    )
 
     raw_sys = src.get("custom_system_prompt")
     custom_system_prompt = raw_sys.strip()[:8000] if isinstance(raw_sys, str) else ""
@@ -15408,6 +15493,7 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
         "seed": seed,
         "stop": stop,
         "reasoning_effort": reasoning_effort,
+        "context_overflow_policy": context_overflow_policy,
         "custom_system_prompt": custom_system_prompt,
         "response_format": response_format,
     }
@@ -20506,6 +20592,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 client = live.get(s.get("name", ""))
                 item["live_connected"] = client is not None
                 item["tools_count"] = len(client.available_tools) if client else 0
+                item["discovered_tools_count"] = (
+                    len(
+                        getattr(client, "discovered_tools", None)
+                        or client.available_tools
+                    )
+                    if client
+                    else 0
+                )
                 item["resources_count"] = (
                     len(client.available_resources) if client else 0
                 )
@@ -20568,13 +20662,20 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/mcp/tools":
             q = query_params.get("q", [""])[0]
             srv = query_params.get("server", [""])[0] or None
+            include_disabled = query_params.get("include_disabled", ["0"])[
+                0
+            ].strip().lower() in ("1", "true", "yes")
             default_lim = "100" if srv else "60"
             try:
                 lim = max(1, min(int(query_params.get("limit", [default_lim])[0]), 100))
             except ValueError:
                 lim = 100 if srv else 60
             tools = _mcp_hub.tool_index.search_tools(
-                query=q, server=srv, limit=lim, include_schema=True
+                query=q,
+                server=srv,
+                limit=lim,
+                include_schema=True,
+                include_disabled=include_disabled,
             )
             self._send_json(
                 {
@@ -25189,6 +25290,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 16. MCP Toggle Server
         elif path == "/api/mcp/toggle":
             name = body.get("name", "").strip()
+            has_enabled = "enabled" in body
             val = bool(body.get("enabled", True))
             is_confirm = bool(body.get("confirm") or body.get("confirmed"))
             if not is_confirm:
@@ -25200,29 +25302,73 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=403,
                 )
                 return
+
+            def _parse_tool_name_list(field_name: str) -> list[str] | None:
+                if field_name not in body:
+                    return None
+                raw_val = body.get(field_name)
+                if not isinstance(raw_val, list):
+                    raise ValueError(f"'{field_name}' must be a list of tool names.")
+                if len(raw_val) > 500:
+                    raise ValueError(f"'{field_name}' exceeds maximum of 500 entries.")
+                cleaned: list[str] = []
+                seen: set[str] = set()
+                for entry in raw_val:
+                    if not isinstance(entry, str):
+                        raise ValueError(f"'{field_name}' entries must be strings.")
+                    tok = entry.strip()
+                    if not tok:
+                        continue
+                    if any(ch in tok for ch in ("\x00", "\r", "\n")):
+                        raise ValueError(
+                            f"'{field_name}' entry contains invalid control characters."
+                        )
+                    if tok not in seen:
+                        seen.add(tok)
+                        cleaned.append(tok)
+                return cleaned
+
+            try:
+                parsed_allowed = _parse_tool_name_list("allowed_tools")
+                parsed_excluded = _parse_tool_name_list("excluded_tools")
+            except ValueError as exc:
+                self._send_json({"success": False, "error": str(exc)}, status=400)
+                return
+
             servers = load_mcp_servers()
             target_cfg = None
             for s in servers:
                 if s.get("name") == name:
-                    s["enabled"] = val
+                    if has_enabled:
+                        s["enabled"] = val
+                    else:
+                        val = bool(s.get("enabled", True))
                     if "read_only" in body:
                         s["read_only"] = bool(body["read_only"])
                     if "lockdown_mode" in body:
                         s["lockdown_mode"] = bool(body["lockdown_mode"])
+                    if parsed_allowed is not None:
+                        s["allowed_tools"] = parsed_allowed
+                    if parsed_excluded is not None:
+                        s["excluded_tools"] = parsed_excluded
                     target_cfg = s
             ok_t = save_mcp_servers(servers)
             if not val:
                 _mcp_hub.disconnect_server(name)
-            elif target_cfg and bool(body.get("connect_now", False)):
-                try:
-                    _mcp_hub.connect_server_config(
-                        target_cfg, confirm_fn=lambda _req: True, allow_unpinned=True
-                    )
-                except Exception:
-                    _log.debug(
-                        "PAIBridgeHandler.do_POST (line 5569) suppressed exception",
-                        exc_info=True,
-                    )
+            elif target_cfg is not None:
+                _mcp_hub.update_server_policy(name, target_cfg)
+                if bool(body.get("connect_now", False)):
+                    try:
+                        _mcp_hub.connect_server_config(
+                            target_cfg,
+                            confirm_fn=lambda _req: True,
+                            allow_unpinned=True,
+                        )
+                    except Exception:
+                        _log.debug(
+                            "PAIBridgeHandler.do_POST (line 5569) suppressed exception",
+                            exc_info=True,
+                        )
             self._send_json({"success": ok_t, "servers": servers})
         elif path == "/api/mcp/connect":
             name = body.get("name", "").strip()
@@ -25273,7 +25419,31 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
             )
             is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+            is_deny = bool(
+                body.get("deny")
+                or str(body.get("decision") or "").strip().lower() == "deny"
+            )
+            allow_session = bool(body.get("allow_session", False)) and is_confirm
             tainted = bool(body.get("tainted", False))
+            if is_deny:
+                deny_reason = str(body.get("reason") or "").strip() or "Denied by user"
+                _mcp_hub.record_tool_denial(
+                    server=srv,
+                    tool_name=tool_name,
+                    tainted=tainted,
+                    reason=deny_reason,
+                )
+                self._send_json(
+                    {
+                        "success": True,
+                        "denied": True,
+                        "status": "denied",
+                        "server": srv,
+                        "tool": tool_name,
+                        "message": f"Denied {srv}:{tool_name}",
+                    }
+                )
+                return
             try:
                 res = _mcp_hub.execute_tool(
                     server=srv,
@@ -25281,6 +25451,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     arguments=args,
                     tainted=tainted,
                     confirm=(lambda _req: True) if is_confirm else None,
+                    allow_session=allow_session,
                 )
                 self._send_json(
                     {
@@ -25288,6 +25459,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         "result": res.sanitized_text or res.raw_text,
                         "tainted": res.tainted,
                         "secret_redacted": res.secret_redacted,
+                        "session_approved": _mcp_hub.is_tool_session_approved(
+                            srv, tool_name
+                        ),
                     }
                 )
             except Exception as exc:
@@ -28289,6 +28463,72 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
             entry = res.get("agent") or {}
+        elif action == "remove":
+            role_slug = role.strip().lower()
+            roster_snap = _office_control.load_org_roster()
+            roster_entry = roster_snap.get(role_slug) or {}
+            role_is_working = False
+            with _TEAM_RUNS_LOCK:
+                for run_snap in _TEAM_RUNS.values():
+                    if str(run_snap.get("status") or "").upper() != "RUNNING":
+                        continue
+                    r_map = run_snap.get("roles") or {}
+                    r_state = r_map.get(role_slug)
+                    is_paused = (
+                        isinstance(r_state, dict)
+                        and (
+                            r_state.get("lifecycle_state") == "paused"
+                            or str(r_state.get("status") or "").upper() == "PAUSED"
+                        )
+                    ) or roster_entry.get("lifecycle_state") == "paused"
+                    if is_paused:
+                        continue
+                    if (
+                        isinstance(r_state, dict)
+                        and str(r_state.get("status") or "").upper() == "WORKING"
+                    ) or run_snap.get("active_role") == role_slug:
+                        role_is_working = True
+                        break
+            if role_is_working:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": f"Role '{role_slug}' is currently working. Pause the desk before removing it.",
+                    },
+                    status=409,
+                )
+                return
+            res = _remove_office_agent(_office_control, role_slug)
+            if not res.get("success"):
+                self._send_json(
+                    {"success": False, "error": res.get("error", "Remove failed.")},
+                    status=400,
+                )
+                return
+            entry = res.get("agent") or {}
+            with _TEAM_RUNS_LOCK:
+                if _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
+                    latest_run = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+                    r_map = latest_run.get("roles")
+                    if isinstance(r_map, dict):
+                        r_map.pop(role_slug, None)
+                        for other_state in r_map.values():
+                            if (
+                                isinstance(other_state, dict)
+                                and other_state.get("reports_to") == role_slug
+                            ):
+                                other_state["reports_to"] = "project_manager"
+                    latest_org = latest_run.get("org_chart")
+                    if isinstance(latest_org, dict):
+                        latest_org.pop(role_slug, None)
+                        for other_cfg in latest_org.values():
+                            if (
+                                isinstance(other_cfg, dict)
+                                and other_cfg.get("reports_to") == role_slug
+                            ):
+                                other_cfg["reports_to"] = "project_manager"
+                    if latest_run.get("active_role") == role_slug:
+                        latest_run["active_role"] = "project_manager"
         else:
             self._send_json(
                 {"success": False, "error": f"Unknown hire action: {action}"},
@@ -31297,6 +31537,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         seed_override = inf_params["seed"]
         stop_override = inf_params["stop"]
         reasoning_effort_val = inf_params["reasoning_effort"]
+        context_overflow_policy_val = inf_params["context_overflow_policy"]
         custom_sys_prompt = inf_params["custom_system_prompt"]
         response_format_override = inf_params["response_format"]
 
@@ -31351,6 +31592,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if max_tokens_override is not None
             else ctx_budget.max_tokens
         )
+        if num_ctx_override is not None or max_tokens_override is not None:
+            from dataclasses import replace as _dc_replace
+
+            ctx_budget = _dc_replace(
+                ctx_budget,
+                num_ctx=ctx_size,
+                max_tokens=cloud_max_tokens,
+            )
 
         # Deferred Local SQLite RAG retrieval (runs after all slash-command, tool, memory, and topic routers)
         attachment_retrieval_query = mention_clean_query or raw_prompt
@@ -31583,7 +31832,53 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             context_mode=context_mode_eval.mode,
             topic_decision=topic_routing.decision if topic_routing else "same_topic",
             topic_id=topic_routing.target_topic_id if topic_routing else "main",
+            overflow_policy=context_overflow_policy_val,
         )
+
+        if (
+            context_overflow_policy_val == "stop_at_limit"
+            and ctx_telemetry is not None
+            and bool(getattr(ctx_telemetry, "context_length_exceeded", False))
+        ):
+            append_log(
+                f"[ContextOverflow] Halted before model inference under stop_at_limit "
+                f"(est={ctx_telemetry.total_tokens_est}, num_ctx={ctx_telemetry.num_ctx})"
+            )
+            halt_msg = (
+                f"Context length limit reached ({ctx_telemetry.total_tokens_est:,} / "
+                f"{ctx_telemetry.num_ctx:,} tokens). Inference stopped because Context Overflow Policy "
+                f"is set to Stop at limit. Increase Context Length or switch overflow policy to continue."
+            )
+            halt_telemetry = _normalize_inference_telemetry(
+                {"finish_reason": "context_length_reached"},
+                fallback_elapsed_ms=0.0,
+                model=actual_model_used,
+                engine="policy_guard",
+            )
+            return {
+                "success": True,
+                "response": halt_msg,
+                "thinking": "",
+                "finish_reason": "context_length_reached",
+                "deep_think_used": False,
+                "thought_graph_mermaid": "",
+                "context_budget": _safe_asdict(ctx_budget),
+                "context_telemetry": _safe_asdict(ctx_telemetry),
+                "inference_telemetry": halt_telemetry,
+                "structured_output": bool(response_format_override),
+                "response_format": response_format_override,
+                "context_mode": context_mode_eval.mode
+                if "context_mode_eval" in locals()
+                else "chat",
+                "evaluator_refined": False,
+                "verification_report": None,
+                "tool_trace": [],
+                "pending_mcp_confirmation": None,
+                "pending_confirmation": None,
+                "visual_data": None,
+                "pending_question": None,
+                "model": actual_model_used,
+            }
 
         reply_text = ""
         think_text = ""
@@ -32743,7 +33038,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         )
         resolved_finish_reason = (
             raw_finish_reason
-            if raw_finish_reason in ("stop", "length", "tool_calls")
+            if raw_finish_reason
+            in ("stop", "length", "tool_calls", "context_length_reached")
             else "stop"
         )
 
@@ -33237,7 +33533,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         )
                         res["finish_reason"] = (
                             tel_reason
-                            if tel_reason in ("stop", "length", "tool_calls")
+                            if tel_reason
+                            in (
+                                "stop",
+                                "length",
+                                "tool_calls",
+                                "context_length_reached",
+                            )
                             else "stop"
                         )
                     if continue_turn_id:
