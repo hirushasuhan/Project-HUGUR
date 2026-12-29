@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across nine gate modes:
+structured pass (0) and fail (1) exit codes across eleven gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -33,6 +33,10 @@ structured pass (0) and fail (1) exit codes across nine gate modes:
   `research/tests/` and all standalone `tools/test_*_js.js` scripts, runs `.mjs`
   suites via `node --test --test-reporter=tap` and standalone scripts via `node`,
   enforcing a minimum suite floor (`>= 17`), timeout guard, and zero skips.
+- terminal-security-suite: Runs `test_security_and_bug_fixes` and
+  `test_desktop_security` under `research/` with zero-skip enforcement.
+- packaging-suite: Runs a named packaging test module under `tools/`
+  (`--module`), emitting `::error` annotations and supporting `--allow-skip`.
 """
 
 from __future__ import annotations
@@ -235,6 +239,8 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "tools-suite": 600,
     "tools-unit-suite": 600,
     "js-suite": 300,
+    "terminal-security-suite": 600,
+    "packaging-suite": 600,
 }
 
 # Explicit exclusion registry for tools-unit-suite: packaging, OS-specific,
@@ -262,6 +268,38 @@ JS_MJS_EXCLUDED_FILES: dict[str, str] = {}
 
 _AUDIT_IGNORED_DIRS: frozenset[str] = frozenset(
     {".git", "node_modules", "target", "dist", "__pycache__", ".venv", "venv"}
+)
+
+TERMINAL_SECURITY_MODULES: tuple[str, ...] = (
+    "test_security_and_bug_fixes",
+    "test_desktop_security",
+)
+
+PACKAGING_MODULES: tuple[str, ...] = (
+    "test_rust_verifier_e2e",
+    "test_build_payload",
+    "test_launcher_and_zip",
+    "test_installer_p5",
+)
+
+BRIDGE_ENV_KEYS: tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
+    "PAI_REQUIRE_RUST_CORE",
+    "HUGUR_REQUIRE_RUST_CORE",
+)
+
+BRIDGE_ATTR_KEYS: tuple[str, ...] = (
+    "PAI_USE_RUST_CORE",
+    "HUGUR_USE_RUST_CORE",
+    "PAI_RUST_FALLBACK_PYTHON",
+    "HUGUR_RUST_FALLBACK_PYTHON",
+    "PAI_SHADOW_COMPARE",
+    "HUGUR_SHADOW_COMPARE",
 )
 
 DIFFERENTIAL_MODULES: tuple[str, ...] = (
@@ -1655,12 +1693,173 @@ def run_js_suite(
     return 0
 
 
+def _format_traceback_summary(tb: str) -> str:
+    """Formats the tail of a unittest traceback into a single-line GitHub Actions annotation message."""
+    return " | ".join(tb.strip().splitlines()[-4:])[:500]
+
+
+def _emit_github_error_annotations(
+    result: unittest.TestResult,
+    *,
+    title_prefix: str,
+    allowed_skips: Sequence[str] | None = None,
+    allow_any_skips: bool = False,
+) -> None:
+    """Emits GitHub Actions ::error annotations for failures, errors, and unauthorized skips."""
+    for test, tb in list(result.failures) + list(result.errors):
+        msg = _format_traceback_summary(tb)
+        print(f"::error title={title_prefix} {test}::{msg}")
+
+    allowlist = tuple(allowed_skips or ())
+    for test, reason in getattr(result, "skipped", []):
+        reason_str = str(reason).strip()
+        if allow_any_skips and any(allowed in reason_str for allowed in allowlist):
+            continue
+        print(f"::error title={title_prefix} skipped {test}::{reason_str}")
+
+
+def run_terminal_security_suite(
+    *,
+    min_tests: int | None = None,
+    extra_allowed_skips: Sequence[str] | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+) -> int:
+    """Runs terminal and desktop security regression suites under research/ with zero-skip enforcement."""
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["terminal-security-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    ensure_research_paths()
+    floor = max(1, min_tests if min_tests is not None else 1)
+    allowlist = tuple(extra_allowed_skips or ())
+    allow_any_skips = bool(allowlist)
+
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(RESEARCH_DIR))
+        loader = unittest.TestLoader()
+        suite = unittest.TestSuite(
+            [loader.loadTestsFromName(mod) for mod in TERMINAL_SECURITY_MODULES]
+        )
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(suite)
+    except Exception as exc:
+        msg = f"FATAL: Failed to load or execute terminal/desktop security suite: {exc}"
+        print(f"::error title=terminal_security_suite::{msg}")
+        print(msg, file=sys.stderr)
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+
+    passed, msg = validate_test_result(
+        result,
+        gate_label="Terminal & desktop security suite",
+        min_tests=floor,
+        allowed_skips=allowlist,
+        allow_any_skips=allow_any_skips,
+    )
+    if not passed:
+        _emit_github_error_annotations(
+            result,
+            title_prefix="terminal_security_suite",
+            allowed_skips=allowlist,
+            allow_any_skips=allow_any_skips,
+        )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
+def run_packaging_suite(
+    *,
+    module_name: str,
+    min_tests: int | None = None,
+    extra_allowed_skips: Sequence[str] | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Runs a named packaging test module under tools/ with ::error annotations and skip enforcement."""
+    if module_name not in PACKAGING_MODULES:
+        print(
+            f"FATAL: Unknown packaging module '{module_name}' "
+            f"(expected one of: {', '.join(PACKAGING_MODULES)})",
+            file=sys.stderr,
+        )
+        return 1
+
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["packaging-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    tools_dir = str(repo_root / "tools")
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+
+    floor = max(1, min_tests if min_tests is not None else 1)
+    allowlist = tuple(extra_allowed_skips or ())
+    allow_any_skips = bool(allowlist)
+
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(repo_root))
+        loader = unittest.TestLoader()
+        suite = loader.loadTestsFromName(module_name)
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(suite)
+    except Exception as exc:
+        msg = f"FATAL: Failed to load or execute {module_name}: {exc}"
+        print(f"::error title={module_name}::{msg}")
+        print(msg, file=sys.stderr)
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+
+    passed, msg = validate_test_result(
+        result,
+        gate_label=f"Packaging suite ({module_name})",
+        min_tests=floor,
+        allowed_skips=allowlist,
+        allow_any_skips=allow_any_skips,
+    )
+    if not passed:
+        _emit_github_error_annotations(
+            result,
+            title_prefix=module_name,
+            allowed_skips=allowlist,
+            allow_any_skips=allow_any_skips,
+        )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
-            "browser-suite, root-unit-suite, tools-suite, tools-unit-suite, js-suite)."
+            "browser-suite, root-unit-suite, tools-suite, tools-unit-suite, js-suite, "
+            "terminal-security-suite, packaging-suite)."
         )
     )
     parser.add_argument(
@@ -1675,8 +1874,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "tools-suite",
             "tools-unit-suite",
             "js-suite",
+            "terminal-security-suite",
+            "packaging-suite",
         ),
         help="CI gate mode to execute.",
+    )
+    parser.add_argument(
+        "--module",
+        default="",
+        help="Named packaging test module under tools/ (required for packaging-suite).",
     )
     parser.add_argument(
         "--platform",
@@ -1715,7 +1921,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
             "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
-            "browser-suite=600, root-unit-suite=600, tools-suite=600, tools-unit-suite=600, js-suite=300)."
+            "browser-suite=600, root-unit-suite=600, tools-suite=600, "
+            "tools-unit-suite=600, js-suite=300, terminal-security-suite=600, "
+            "packaging-suite=600)."
         ),
     )
     return parser
@@ -1784,6 +1992,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_js_suite(
             platform_name=args.platform,
             min_tests=args.min_tests,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "terminal-security-suite":
+        return run_terminal_security_suite(
+            min_tests=args.min_tests,
+            extra_allowed_skips=args.allow_skip,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "packaging-suite":
+        if not args.module:
+            print("FATAL: packaging-suite requires --module <name>", file=sys.stderr)
+            return 2
+        return run_packaging_suite(
+            module_name=args.module,
+            min_tests=args.min_tests,
+            extra_allowed_skips=args.allow_skip,
             verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )

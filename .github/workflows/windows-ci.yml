@@ -512,21 +512,8 @@ jobs:
           python tools/ci_gate_runner.py js-suite
 
       - name: Run Terminal & Desktop Security Regression Suite (Zero Skips)
-        working-directory: research
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, '.')
-          sys.path.insert(0, 'tests')
-          loader = unittest.TestLoader()
-          suite = unittest.TestSuite([
-              loader.loadTestsFromName('test_security_and_bug_fixes'),
-              loader.loadTestsFromName('test_desktop_security'),
-          ])
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py terminal-security-suite
 
       - name: Run Core Tooling & Security Control Suites (Zero Skips)
         run: |
@@ -731,21 +718,8 @@ jobs:
           python tools/ci_gate_runner.py js-suite
 
       - name: Run Terminal & Desktop Security Regression Suite on Linux (Zero Skips)
-        working-directory: research
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, '.')
-          sys.path.insert(0, 'tests')
-          loader = unittest.TestLoader()
-          suite = unittest.TestSuite([
-              loader.loadTestsFromName('test_security_and_bug_fixes'),
-              loader.loadTestsFromName('test_desktop_security'),
-          ])
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py terminal-security-suite
 
       - name: Run Core Tooling & Security Control Suites on Linux (Zero Skips)
         run: |
