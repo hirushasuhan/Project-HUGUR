@@ -714,8 +714,164 @@ pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bo
 }
 
 #[cfg(test)]
+pub(crate) mod test_signing {
+    use super::*;
+
+    fn reduce_512_modq(h: &[u64; 8]) -> [u64; 4] {
+        let mut rem = [0u64; 4];
+        for bit_pos in (0..512).rev() {
+            let limb_idx = bit_pos / 64;
+            let bit_idx = bit_pos % 64;
+            let bit = (h[limb_idx] >> bit_idx) & 1;
+
+            let mut carry = bit;
+            for item in &mut rem {
+                let next_carry = *item >> 63;
+                *item = (*item << 1) | carry;
+                carry = next_carry;
+            }
+            if scalar_ge(&rem, &Q) {
+                rem = scalar_sub(&rem, &Q);
+            }
+        }
+        rem
+    }
+
+    fn clamp_scalar(hash_lo: &[u8]) -> [u64; 4] {
+        let mut clamped = [0u8; 32];
+        clamped.copy_from_slice(&hash_lo[..32]);
+        clamped[0] &= 248;
+        clamped[31] &= 127;
+        clamped[31] |= 64;
+
+        let mut limbs = [0u64; 4];
+        for (i, limb) in limbs.iter_mut().enumerate() {
+            *limb = u64::from_le_bytes(clamped[i * 8..(i + 1) * 8].try_into().unwrap());
+        }
+        limbs
+    }
+
+    pub(crate) fn compress_point(p: &Point) -> [u8; 32] {
+        let z_inv = p.z.invert();
+        let x = p.x.mul(&z_inv);
+        let y = p.y.mul(&z_inv);
+        let mut out = y.to_bytes();
+        if (x.0[0] & 1) != 0 {
+            out[31] |= 0x80;
+        }
+        out
+    }
+
+    pub(crate) fn public_key_from_seed(seed: &[u8; 32]) -> [u8; 32] {
+        let digest = sha512(seed);
+        let a = clamp_scalar(&digest[..32]);
+        let a_point = point_mul(&a, &BASE_POINT_G);
+        compress_point(&a_point)
+    }
+
+    pub(crate) fn sign(seed: &[u8; 32], message: &[u8]) -> [u8; 64] {
+        let digest = sha512(seed);
+        let a = clamp_scalar(&digest[..32]);
+        let prefix = &digest[32..64];
+        let public_key = compress_point(&point_mul(&a, &BASE_POINT_G));
+
+        let mut r_input = Vec::with_capacity(32 + message.len());
+        r_input.extend_from_slice(prefix);
+        r_input.extend_from_slice(message);
+        let r = sha512_modq(&r_input);
+
+        let r_bytes = compress_point(&point_mul(&r, &BASE_POINT_G));
+
+        let mut k_input = Vec::with_capacity(32 + 32 + message.len());
+        k_input.extend_from_slice(&r_bytes);
+        k_input.extend_from_slice(&public_key);
+        k_input.extend_from_slice(message);
+        let k = sha512_modq(&k_input);
+
+        // Compute s = (r + k * a) mod Q in 512 bits (k < Q < 2^253, a < 2^255 => k * a + r < 2^508).
+        let mut acc = [0u64; 8];
+        for (i, &k_limb) in k.iter().enumerate() {
+            let mut carry = 0u128;
+            for (j, &a_limb) in a.iter().enumerate() {
+                let prod = (k_limb as u128) * (a_limb as u128) + (acc[i + j] as u128) + carry;
+                acc[i + j] = prod as u64;
+                carry = prod >> 64;
+            }
+            let mut idx = i + 4;
+            while carry > 0 && idx < 8 {
+                let sum = (acc[idx] as u128) + carry;
+                acc[idx] = sum as u64;
+                carry = sum >> 64;
+                idx += 1;
+            }
+        }
+
+        let mut add_carry = 0u128;
+        for (i, &r_limb) in r.iter().enumerate() {
+            let sum = (acc[i] as u128) + (r_limb as u128) + add_carry;
+            acc[i] = sum as u64;
+            add_carry = sum >> 64;
+        }
+        let mut idx = 4;
+        while add_carry > 0 && idx < 8 {
+            let sum = (acc[idx] as u128) + add_carry;
+            acc[idx] = sum as u64;
+            add_carry = sum >> 64;
+            idx += 1;
+        }
+
+        let s = reduce_512_modq(&acc);
+
+        let mut sig = [0u8; 64];
+        sig[..32].copy_from_slice(&r_bytes);
+        for (i, limb) in s.iter().enumerate() {
+            sig[32 + i * 8..32 + (i + 1) * 8].copy_from_slice(&limb.to_le_bytes());
+        }
+        sig
+    }
+
+    pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len() * 2);
+        for b in bytes {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{:02x}", b);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_signing_helper_matches_rfc8032_vector_1_and_rejects_tamper() {
+        let seed_hex = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+        let expected_pk_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        let expected_sig_hex = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
+
+        let mut seed = [0u8; 32];
+        for (i, byte) in seed.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&seed_hex[i * 2..i * 2 + 2], 16).unwrap();
+        }
+
+        let pk = test_signing::public_key_from_seed(&seed);
+        assert_eq!(test_signing::hex_encode(&pk), expected_pk_hex);
+        assert!(validate_trust_public_key(&pk));
+
+        let sig = test_signing::sign(&seed, b"");
+        assert_eq!(test_signing::hex_encode(&sig), expected_sig_hex);
+        assert!(verify(&pk, b"", &sig));
+
+        // Negative control: signing a non-empty message must verify for that message and fail if altered
+        let msg = b"hugur-release-manifest-v1";
+        let msg_sig = test_signing::sign(&seed, msg);
+        assert!(verify(&pk, msg, &msg_sig));
+        assert!(
+            !verify(&pk, b"hugur-release-manifest-v2", &msg_sig),
+            "tampered message must fail Ed25519 verification"
+        );
+    }
 
     #[test]
     fn test_sha512_empty_and_abc() {
@@ -739,15 +895,8 @@ mod tests {
         let pk_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
         let sig_hex = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
 
-        let mut pk = [0u8; 32];
-        for i in 0..32 {
-            pk[i] = u8::from_str_radix(&pk_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
-
-        let mut sig = [0u8; 64];
-        for i in 0..64 {
-            sig[i] = u8::from_str_radix(&sig_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
+        let pk = crate::sha256::decode_hex_array::<32>(pk_hex).unwrap();
+        let sig = crate::sha256::decode_hex_array::<64>(sig_hex).unwrap();
 
         assert!(verify(&pk, b"", &sig), "RFC 8032 vector 1 must verify");
         assert!(
@@ -761,14 +910,8 @@ mod tests {
         let pk_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
         let sig_hex = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
 
-        let mut pk = [0u8; 32];
-        for i in 0..32 {
-            pk[i] = u8::from_str_radix(&pk_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
-        let mut sig = [0u8; 64];
-        for i in 0..64 {
-            sig[i] = u8::from_str_radix(&sig_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
+        let pk = crate::sha256::decode_hex_array::<32>(pk_hex).unwrap();
+        let mut sig = crate::sha256::decode_hex_array::<64>(sig_hex).unwrap();
 
         // Add Q to s
         let mut s_limbs = [0u64; 4];
@@ -798,10 +941,7 @@ mod tests {
 
         // Order 2 point: y = p - 1, x = 0
         let p2_hex = "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f";
-        let mut p2_pk = [0u8; 32];
-        for i in 0..32 {
-            p2_pk[i] = u8::from_str_radix(&p2_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
+        let p2_pk = crate::sha256::decode_hex_array::<32>(p2_hex).unwrap();
         assert!(
             !validate_trust_public_key(&p2_pk),
             "Order-2 key must be rejected by trust validator"
@@ -849,22 +989,9 @@ mod tests {
             let sig_hex = c["signature_hex"].as_str().expect("sig hex");
             let expected = c["expected"].as_bool().expect("expected bool");
 
-            let mut pk = [0u8; 32];
-            for i in 0..32 {
-                pk[i] = u8::from_str_radix(&pk_hex[i * 2..i * 2 + 2], 16).expect("valid pk hex");
-            }
-
-            let mut sig = [0u8; 64];
-            for i in 0..64 {
-                sig[i] = u8::from_str_radix(&sig_hex[i * 2..i * 2 + 2], 16).expect("valid sig hex");
-            }
-
-            let mut msg = Vec::with_capacity(msg_hex.len() / 2);
-            for i in 0..msg_hex.len() / 2 {
-                msg.push(
-                    u8::from_str_radix(&msg_hex[i * 2..i * 2 + 2], 16).expect("valid msg hex"),
-                );
-            }
+            let pk = crate::sha256::decode_hex_array::<32>(pk_hex).expect("valid pk hex");
+            let sig = crate::sha256::decode_hex_array::<64>(sig_hex).expect("valid sig hex");
+            let msg = crate::sha256::decode_hex_bytes(msg_hex).expect("valid msg hex");
 
             let result = verify(&pk, &msg, &sig);
             assert_eq!(

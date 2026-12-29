@@ -18,6 +18,22 @@
 
   const AUTO_OPEN_STORAGE_KEY = "hugur_artifact_preview_auto_open";
   const MAX_DIAGNOSTICS_PER_RENDER = 50;
+  const SVG_PAN_STEP_PX = 24;
+  const SVG_PAN_SHIFT_STEP_PX = 64;
+  const FOCUSABLE_SELECTOR = [
+    "a[href]",
+    "area[href]",
+    "button:not([disabled])",
+    'input:not([disabled]):not([type="hidden"])',
+    "select:not([disabled])",
+    "textarea:not([disabled])",
+    "iframe",
+    "object",
+    "embed",
+    '[contenteditable]:not([contenteditable="false"])',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(", ");
+  const SKIP_INERT_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"]);
   let _renderTokenSeq = 0;
 
   // Strict local-only CSP: blocks outbound network & nested frames, permits inline scripts/styles & data: images.
@@ -78,6 +94,11 @@
       `else{try{msg=JSON.stringify(r);}catch(_){msg=String(r);}}` +
       `post({kind:"unhandledrejection",message:tr(msg||"Unhandled promise rejection",320),lineNumber:ln,columnNumber:0});` +
       `},false);` +
+      `window.__hugurEscapeBridgeInstalled=true;` +
+      `window.addEventListener("keydown",function(e){` +
+      `if(!e||e.key!=="Escape"||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;` +
+      `try{window.parent.postMessage({type:"hugur-preview-escape",token:T},"*");}catch(_){}` +
+      `});` +
       `window.addEventListener("message",function(ev){` +
       `if(ev.source!==window.parent)return;` +
       `var d=ev&&ev.data;if(!d||d.type!=="hugur-preview-theme")return;` +
@@ -90,6 +111,7 @@
       `root.style.setProperty("--hugur-preview-fg",light?"#111111":"#e5e5e5");` +
       `root.style.setProperty("--hugur-svg-bg",light?"#f7f7f7":"#0a0a0a");` +
       `root.style.setProperty("--hugur-svg-grid",light?"rgba(0,0,0,0.06)":"rgba(255,255,255,0.05)");` +
+      `root.style.setProperty("--hugur-svg-focus",light?"#000000":"#ffffff");` +
       `});` +
       `})();`;
     return `<script data-hugur-bridge="1">${body}</script>`;
@@ -248,6 +270,7 @@ html, body {
     const isDark = _getHostTheme() !== "light";
     const bg = isDark ? "#0a0a0a" : "#f7f7f7";
     const grid = isDark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.06)";
+    const focusColor = isDark ? "#ffffff" : "#000000";
     return `<!DOCTYPE html>
 <html lang="en" data-theme="${isDark ? "dark" : "light"}">
 <head>
@@ -258,6 +281,7 @@ html, body {
     color-scheme: ${isDark ? "dark" : "light"};
     --hugur-svg-bg: ${bg};
     --hugur-svg-grid: ${grid};
+    --hugur-svg-focus: ${focusColor};
   }
   *, *::before, *::after { box-sizing: border-box; }
   html, body {
@@ -282,6 +306,10 @@ html, body {
     cursor: grab;
     overflow: hidden;
   }
+  #svg-stage:focus-visible {
+    outline: 2px solid var(--hugur-svg-focus);
+    outline-offset: -2px;
+  }
   #svg-stage.dragging { cursor: grabbing; }
   #svg-viewport {
     transform-origin: center center;
@@ -300,7 +328,7 @@ html, body {
 </style>
 </head>
 <body>
-<div id="svg-stage" role="application" aria-label="Interactive SVG preview canvas">
+<div id="svg-stage" tabindex="0" role="application" aria-label="Interactive SVG preview canvas">
   <div id="svg-viewport">${cleanSvg}</div>
 </div>
 <script>
@@ -316,6 +344,11 @@ html, body {
 
   function clampScale(s) {
     return Math.max(0.25, Math.min(8, Math.round(s * 100) / 100));
+  }
+
+  function clampPanDelta(delta) {
+    if (typeof delta !== "number" || !isFinite(delta)) return 0;
+    return Math.max(-2000, Math.min(2000, delta));
   }
 
   function applyTransform() {
@@ -358,6 +391,50 @@ html, body {
     applyTransform();
   }, { passive: false });
 
+  stage.addEventListener("keydown", function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    var step = e.shiftKey ? 64 : 24;
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      panY += step;
+      applyTransform();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      panY -= step;
+      applyTransform();
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      panX += step;
+      applyTransform();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      panX -= step;
+      applyTransform();
+    } else if (e.key === "+" || e.key === "=") {
+      e.preventDefault();
+      scale = clampScale(scale * 1.25);
+      applyTransform();
+    } else if (e.key === "-" || e.key === "_") {
+      e.preventDefault();
+      scale = clampScale(scale / 1.25);
+      applyTransform();
+    } else if (e.key === "0" || e.key === "Home") {
+      e.preventDefault();
+      scale = 1;
+      panX = 0;
+      panY = 0;
+      applyTransform();
+    }
+  });
+
+  window.addEventListener("keydown", function (e) {
+    if (window.__hugurEscapeBridgeInstalled) return;
+    if (!e || e.key !== "Escape" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    try {
+      window.parent.postMessage({ type: "hugur-preview-escape" }, "*");
+    } catch (_) {}
+  });
+
   window.addEventListener("message", function (ev) {
     var msg = ev && ev.data;
     if (!msg || msg.type !== "hugur-svg-zoom") return;
@@ -371,6 +448,11 @@ html, body {
       panY = 0;
     } else if (msg.action === "set" && typeof msg.scale === "number") {
       scale = clampScale(msg.scale);
+    } else if (msg.action === "pan") {
+      panX += clampPanDelta(msg.dx);
+      panY += clampPanDelta(msg.dy);
+    } else {
+      return;
     }
     applyTransform();
   });
@@ -482,6 +564,8 @@ html, body {
     _diagnosticsExpanded: false,
     _diagnosticsDismissed: false,
     _copyResetTimer: null,
+    _modeTablistController: null,
+    _fullscreenInertedElements: new Set(),
 
     _normalizeCspHeader,
     _injectCspMeta,
@@ -551,6 +635,10 @@ html, body {
       const btnReload = document.getElementById("btn-preview-reload");
       const btnFullscreen = document.getElementById("btn-preview-fullscreen");
       const btnDownload = document.getElementById("btn-preview-download");
+      const btnPanLeft = document.getElementById("btn-preview-svg-pan-left");
+      const btnPanUp = document.getElementById("btn-preview-svg-pan-up");
+      const btnPanDown = document.getElementById("btn-preview-svg-pan-down");
+      const btnPanRight = document.getElementById("btn-preview-svg-pan-right");
       const btnZoomIn = document.getElementById("btn-preview-svg-zoom-in");
       const btnZoomOut = document.getElementById("btn-preview-svg-zoom-out");
       const btnZoomReset = document.getElementById("btn-preview-svg-zoom-reset");
@@ -559,6 +647,7 @@ html, body {
       const btnDiagSource = document.getElementById("btn-preview-diagnostics-source");
       const btnDiagDismiss = document.getElementById("btn-preview-diagnostics-dismiss");
       const frame = document.getElementById("artifact-preview-iframe");
+      const modeTablist = document.querySelector("#artifact-preview-drawer .preview-mode-tabs");
 
       if (btnToggle) {
         btnToggle.addEventListener("click", () => {
@@ -586,6 +675,20 @@ html, body {
       }
       if (tabSource) {
         tabSource.addEventListener("click", () => this.setTab("source"));
+      }
+      if (
+        modeTablist &&
+        global.HugurKeyboardMenu &&
+        typeof global.HugurKeyboardMenu.createRovingTablistController === "function"
+      ) {
+        this._modeTablistController = global.HugurKeyboardMenu.createRovingTablistController({
+          tablist: modeTablist,
+          tabSelector: '[role="tab"]',
+          onSelectTab: (tabEl) => {
+            if (!tabEl) return;
+            this.setTab(tabEl.id === "btn-preview-tab-source" ? "source" : "preview");
+          },
+        });
       }
       if (btnCopy) {
         btnCopy.addEventListener("click", () => this.copyCurrent());
@@ -621,6 +724,30 @@ html, body {
           }
         });
       }
+      if (btnPanLeft) {
+        btnPanLeft.addEventListener("click", (e) => {
+          const step = e && e.shiftKey ? SVG_PAN_SHIFT_STEP_PX : SVG_PAN_STEP_PX;
+          this._sendSvgPan(step, 0);
+        });
+      }
+      if (btnPanUp) {
+        btnPanUp.addEventListener("click", (e) => {
+          const step = e && e.shiftKey ? SVG_PAN_SHIFT_STEP_PX : SVG_PAN_STEP_PX;
+          this._sendSvgPan(0, step);
+        });
+      }
+      if (btnPanDown) {
+        btnPanDown.addEventListener("click", (e) => {
+          const step = e && e.shiftKey ? SVG_PAN_SHIFT_STEP_PX : SVG_PAN_STEP_PX;
+          this._sendSvgPan(0, -step);
+        });
+      }
+      if (btnPanRight) {
+        btnPanRight.addEventListener("click", (e) => {
+          const step = e && e.shiftKey ? SVG_PAN_SHIFT_STEP_PX : SVG_PAN_STEP_PX;
+          this._sendSvgPan(-step, 0);
+        });
+      }
       if (btnZoomIn) {
         btnZoomIn.addEventListener("click", () => this._sendSvgZoom("in"));
       }
@@ -645,28 +772,77 @@ html, body {
         });
       }
 
-      document.addEventListener("keydown", (e) => {
-        if (e.key !== "Escape" || e.defaultPrevented || !this._isOpen) return;
-        const hasOpenModal = Boolean(
-          document.querySelector(
-            '.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'
-          )
-        );
-        if (hasOpenModal) return;
-        if (
-          global.DisclosureOverlayController &&
-          typeof global.DisclosureOverlayController.hasOpenOverlay === "function" &&
-          global.DisclosureOverlayController.hasOpenOverlay()
-        ) {
-          return;
-        }
-        e.preventDefault();
-        if (this._isFullscreen) {
-          this.setFullscreen(false);
-        } else {
-          this.closeDrawer({ restoreFocus: true });
-        }
-      });
+      document.addEventListener(
+        "keydown",
+        (e) => {
+          if (!this._isOpen) return;
+          if (e.key === "Tab" && this._isFullscreen) {
+            const drawer = document.getElementById("artifact-preview-drawer");
+            if (!drawer || this._hasOtherOpenModal(drawer)) return;
+            const focusables = this._getDrawerFocusables(drawer);
+            if (!focusables.length) {
+              e.preventDefault();
+              drawer.focus();
+              return;
+            }
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            const active = document.activeElement;
+            if (!drawer.contains(active)) {
+              e.preventDefault();
+              (e.shiftKey ? last : first).focus();
+              return;
+            }
+            if (e.shiftKey) {
+              if (active === first || active === drawer) {
+                e.preventDefault();
+                last.focus();
+              }
+            } else if (active === last) {
+              e.preventDefault();
+              first.focus();
+            }
+            return;
+          }
+          if (e.key !== "Escape" || e.defaultPrevented) return;
+          const drawer = document.getElementById("artifact-preview-drawer");
+          if (this._hasOtherOpenModal(drawer)) return;
+          if (
+            global.DisclosureOverlayController &&
+            typeof global.DisclosureOverlayController.hasOpenOverlay === "function" &&
+            global.DisclosureOverlayController.hasOpenOverlay()
+          ) {
+            return;
+          }
+          e.preventDefault();
+          if (this._isFullscreen) {
+            this.setFullscreen(false);
+          } else {
+            this.closeDrawer({ restoreFocus: true });
+          }
+        },
+        true
+      );
+
+      document.addEventListener(
+        "focusin",
+        (e) => {
+          if (!this._isOpen || !this._isFullscreen) return;
+          const drawer = document.getElementById("artifact-preview-drawer");
+          if (!drawer || this._hasOtherOpenModal(drawer)) return;
+          const target = e.target;
+          if (!target || drawer.contains(target)) return;
+          const toastContainer = document.getElementById("toast-container");
+          if (toastContainer && toastContainer.contains(target)) return;
+          const focusables = this._getDrawerFocusables(drawer);
+          if (focusables.length) {
+            focusables[0].focus();
+          } else if (typeof drawer.focus === "function") {
+            drawer.focus();
+          }
+        },
+        true
+      );
 
       global.addEventListener("message", (ev) => {
         const frame = document.getElementById("artifact-preview-iframe");
@@ -684,6 +860,25 @@ html, body {
         }
         if (msg.type === "hugur-preview-diagnostic") {
           this._handleDiagnosticMessage(msg);
+          return;
+        }
+        if (msg.type === "hugur-preview-escape") {
+          if (!this._isOpen) return;
+          if (this._renderToken && msg.token !== this._renderToken) return;
+          const drawer = document.getElementById("artifact-preview-drawer");
+          if (this._hasOtherOpenModal(drawer)) return;
+          if (
+            global.DisclosureOverlayController &&
+            typeof global.DisclosureOverlayController.hasOpenOverlay === "function" &&
+            global.DisclosureOverlayController.hasOpenOverlay()
+          ) {
+            return;
+          }
+          if (this._isFullscreen) {
+            this.setFullscreen(false);
+          } else {
+            this.closeDrawer({ restoreFocus: true });
+          }
         }
       });
 
@@ -886,6 +1081,119 @@ html, body {
       } catch (_) {}
     },
 
+    _sendSvgPan(dx, dy) {
+      const frame = document.getElementById("artifact-preview-iframe");
+      if (!frame || !frame.contentWindow) return;
+      try {
+        frame.contentWindow.postMessage({ type: "hugur-svg-zoom", action: "pan", dx, dy }, "*");
+      } catch (_) {}
+    },
+
+    _hasOtherOpenModal(drawer) {
+      if (typeof document === "undefined") return false;
+      const candidates = document.querySelectorAll(
+        '.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'
+      );
+      for (const el of candidates) {
+        if (el !== drawer && (!el.style || el.style.display !== "none")) {
+          return true;
+        }
+      }
+      return false;
+    },
+
+    _isInertExempt(el) {
+      if (!el) return false;
+      const attr =
+        (global.HugurA11y && typeof global.HugurA11y.INERT_EXEMPT_ATTR === "string"
+          ? global.HugurA11y.INERT_EXEMPT_ATTR
+          : "data-a11y-inert-exempt");
+      const selector = `[${attr}="true"]`;
+      if (typeof el.getAttribute === "function" && el.getAttribute(attr) === "true") {
+        return true;
+      }
+      if (typeof el.matches === "function" && el.matches(selector)) {
+        return true;
+      }
+      if (typeof el.querySelector === "function" && el.querySelector(selector)) {
+        return true;
+      }
+      return false;
+    },
+
+    _syncFullscreenInert(active) {
+      if (typeof document === "undefined") return;
+      const drawer = document.getElementById("artifact-preview-drawer");
+      const desiredInert = new Set();
+
+      if (active && drawer && !drawer.classList.contains("collapsed")) {
+        const toastContainer = document.getElementById("toast-container");
+        const livePolite = document.getElementById("hugur-a11y-live-polite");
+        const liveAssertive = document.getElementById("hugur-a11y-live-assertive");
+        const ancestors = new Set();
+
+        let cur = drawer;
+        while (cur && cur !== document.body && cur !== document.documentElement) {
+          ancestors.add(cur);
+          cur = cur.parentElement;
+        }
+
+        for (const node of ancestors) {
+          const parent = node.parentElement;
+          if (!parent) continue;
+          for (const sibling of parent.children) {
+            if (ancestors.has(sibling)) continue;
+            if (SKIP_INERT_TAGS.has(sibling.tagName)) continue;
+            if (this._isInertExempt(sibling)) continue;
+            if (toastContainer && (sibling === toastContainer || sibling.contains(toastContainer))) continue;
+            if (livePolite && (sibling === livePolite || sibling.contains(livePolite))) continue;
+            if (liveAssertive && (sibling === liveAssertive || sibling.contains(liveAssertive))) continue;
+            desiredInert.add(sibling);
+          }
+        }
+      }
+
+      for (const el of Array.from(this._fullscreenInertedElements)) {
+        if (!desiredInert.has(el)) {
+          try {
+            el.inert = false;
+          } catch (_) {}
+          el.removeAttribute("inert");
+          this._fullscreenInertedElements.delete(el);
+        }
+      }
+
+      for (const el of desiredInert) {
+        if (!this._fullscreenInertedElements.has(el) && !el.inert && !el.hasAttribute("inert")) {
+          try {
+            el.inert = true;
+          } catch (_) {}
+          el.setAttribute("inert", "");
+          this._fullscreenInertedElements.add(el);
+        }
+      }
+    },
+
+    _getDrawerFocusables(drawer) {
+      if (!drawer) return [];
+      const nodes = Array.from(drawer.querySelectorAll(FOCUSABLE_SELECTOR));
+      return nodes.filter((el) => {
+        if (!el || !el.isConnected) return false;
+        if (el.getAttribute("tabindex") === "-1" || el.tabIndex < 0) return false;
+        if (el.hasAttribute("hidden") || el.classList.contains("hidden")) return false;
+        if (el.closest(".hidden") || el.closest("[hidden]")) return false;
+        if (el.closest("[inert]")) return false;
+        if (el.getAttribute("aria-hidden") === "true") return false;
+        if (el.style && (el.style.display === "none" || el.style.visibility === "hidden")) return false;
+        if (typeof global.getComputedStyle === "function") {
+          const cs = global.getComputedStyle(el);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden")) return false;
+          if (el.offsetParent === null && (!cs || cs.position !== "fixed")) return false;
+        }
+        return true;
+      });
+    },
+
     setActiveSession(sessionId, messages) {
       this._activeSessionId = String(sessionId || "__default__");
       const list = [];
@@ -1074,10 +1382,15 @@ html, body {
       const btn = document.getElementById("btn-toggle-preview-drawer");
       if (!drawer) return;
 
+      const wasOpen = Boolean(this._isOpen || !drawer.classList.contains("collapsed"));
       const hadFocus = drawer.contains(document.activeElement);
       this._isOpen = false;
       this._isFullscreen = false;
+      this._syncFullscreenInert(false);
       drawer.classList.remove("fullscreen");
+      drawer.removeAttribute("role");
+      drawer.removeAttribute("aria-modal");
+      drawer.removeAttribute("aria-labelledby");
       drawer.classList.add("collapsed");
       drawer.inert = true;
       drawer.setAttribute("inert", "");
@@ -1092,6 +1405,14 @@ html, body {
       if (btnFs) {
         btnFs.setAttribute("aria-pressed", "false");
         btnFs.textContent = "Fullscreen";
+      }
+
+      if (
+        wasOpen &&
+        global.RightDrawerCoordinator &&
+        typeof global.RightDrawerCoordinator.afterClose === "function"
+      ) {
+        global.RightDrawerCoordinator.afterClose("artifact-preview");
       }
 
       if (options.restoreFocus || hadFocus) {
@@ -1134,17 +1455,58 @@ html, body {
       const next = tabName === "source" ? "source" : "preview";
       this._activeTab = next;
       this._renderTabVisibility();
+      if (this._modeTablistController && typeof this._modeTablistController.sync === "function") {
+        this._modeTablistController.sync();
+      }
     },
 
     setFullscreen(enabled) {
       const drawer = document.getElementById("artifact-preview-drawer");
       const btnFs = document.getElementById("btn-preview-fullscreen");
       if (!drawer) return;
+      const wasFullscreen = this._isFullscreen;
       this._isFullscreen = !!enabled;
       drawer.classList.toggle("fullscreen", this._isFullscreen);
+      if (this._isFullscreen) {
+        drawer.setAttribute("role", "dialog");
+        drawer.setAttribute("aria-modal", "true");
+        drawer.setAttribute("aria-labelledby", "artifact-preview-title");
+        if (!drawer.hasAttribute("tabindex")) {
+          drawer.setAttribute("tabindex", "-1");
+        }
+      } else {
+        drawer.removeAttribute("role");
+        drawer.removeAttribute("aria-modal");
+        drawer.removeAttribute("aria-labelledby");
+      }
+      this._syncFullscreenInert(this._isFullscreen && this._isOpen);
       if (btnFs) {
         btnFs.setAttribute("aria-pressed", this._isFullscreen ? "true" : "false");
         btnFs.textContent = this._isFullscreen ? "Exit Fullscreen" : "Fullscreen";
+      }
+      if (this._isFullscreen && this._isOpen) {
+        if (!drawer.contains(document.activeElement)) {
+          if (btnFs && !btnFs.disabled && typeof btnFs.focus === "function") {
+            btnFs.focus();
+          } else {
+            const focusables = this._getDrawerFocusables(drawer);
+            if (focusables.length) {
+              focusables[0].focus();
+            } else if (typeof drawer.focus === "function") {
+              drawer.focus();
+            }
+          }
+        }
+      } else if (wasFullscreen && !this._isFullscreen && this._isOpen) {
+        if (
+          btnFs &&
+          document.contains(btnFs) &&
+          typeof btnFs.focus === "function" &&
+          !btnFs.closest(".hidden") &&
+          !btnFs.closest("[inert]")
+        ) {
+          btnFs.focus();
+        }
       }
       this._updateViewportDimensions();
     },
@@ -1322,6 +1684,9 @@ html, body {
       if (sourcePane) sourcePane.classList.toggle("hidden", !hasArtifact || !isSource);
       if (svgControls) {
         svgControls.classList.toggle("hidden", !hasArtifact || artifact.kind !== "svg" || isSource);
+      }
+      if (this._modeTablistController && typeof this._modeTablistController.sync === "function") {
+        this._modeTablistController.sync();
       }
     },
 
