@@ -16,7 +16,7 @@ import time
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any
 
 # Signed release slots reject unlisted bytecode files on later verification.
 sys.dont_write_bytecode = True
@@ -94,7 +94,7 @@ MIN_BRIDGE_VERSION = "1.3.0"
 
 def _fallback_semver_sort_key(
     v: Any,
-) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+) -> tuple[int, int, int, int, tuple[tuple[int, Any], ...]]:
     """Local SemVer 2.0.0 sort key fallback when apply_pending_update is unavailable."""
     if not isinstance(v, str):
         return (0, 0, 0, 0, ())
@@ -111,7 +111,7 @@ def _fallback_semver_sort_key(
     maj, minr, pat = (int(p) for p in parts)
     if sep and not pre:
         return (0, 0, 0, 0, ())
-    pre_parts: List[Tuple[int, Any]] = []
+    pre_parts: list[tuple[int, Any]] = []
     if sep:
         for tok in pre.split("."):
             if not tok:
@@ -130,7 +130,7 @@ def _fallback_semver_sort_key(
 
 def _bridge_version_key(
     version: Any,
-) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+) -> tuple[int, int, int, int, tuple[tuple[int, Any], ...]]:
     """Parse a bridge version string into a comparable SemVer 2.0.0 sort key."""
     if not isinstance(version, str) or not version.strip():
         return (0, 0, 0, 0, ())
@@ -139,7 +139,7 @@ def _bridge_version_key(
     return _fallback_semver_sort_key(version)
 
 
-def _resolve_install_dir(pai_dir: Optional[Path] = None) -> Path:
+def _resolve_install_dir(pai_dir: Path | None = None) -> Path:
     if pai_dir is not None:
         return pai_dir
     if callable(get_pai_install_dir):
@@ -147,7 +147,7 @@ def _resolve_install_dir(pai_dir: Optional[Path] = None) -> Path:
     return _INSTALL_ROOT
 
 
-def resolve_bridge_script(pai_dir: Optional[Path] = None) -> Optional[Path]:
+def resolve_bridge_script(pai_dir: Path | None = None) -> Path | None:
     """Resolve bridge_server.py from releases/current.json first, falling back to legacy flat installs."""
     root = _resolve_install_dir(pai_dir)
     if callable(resolve_active_release_dir):
@@ -171,7 +171,7 @@ def resolve_bridge_script(pai_dir: Optional[Path] = None) -> Optional[Path]:
     return None
 
 
-def resolve_ui_dir(pai_dir: Optional[Path] = None) -> Path:
+def resolve_ui_dir(pai_dir: Path | None = None) -> Path:
     """Resolve UI assets directory from releases/current.json first, falling back to legacy flat installs."""
     root = _resolve_install_dir(pai_dir)
     if callable(resolve_active_release_dir):
@@ -193,7 +193,7 @@ def resolve_ui_dir(pai_dir: Optional[Path] = None) -> Path:
     return _CURR_DIR / "ui" if (_CURR_DIR / "ui").is_dir() else _CURR_DIR
 
 
-def resolve_active_version(pai_dir: Optional[Path] = None) -> str:
+def resolve_active_version(pai_dir: Path | None = None) -> str:
     """Resolve active version from releases/current.json first, falling back to legacy VERSION files."""
     root = _resolve_install_dir(pai_dir)
     if callable(resolve_active_release_dir):
@@ -223,9 +223,7 @@ def resolve_active_version(pai_dir: Optional[Path] = None) -> str:
     return ""
 
 
-def _load_bridge_module_from_script(
-    script_path: Path, release_dir: Optional[Path] = None
-):
+def _load_bridge_module_from_script(script_path: Path, release_dir: Path | None = None):
     """Load bridge_server.py from a specific release slot path."""
     import importlib.util
 
@@ -309,7 +307,7 @@ def is_bridge_server_running(timeout: float = 0.8) -> bool:
 
 def _start_bridge_once(
     pai_dir: Path,
-) -> Tuple[bool, Optional[ThreadingHTTPServer], int, str]:
+) -> tuple[bool, ThreadingHTTPServer | None, int, str]:
     """Attempt to start the bridge server from the active release slot (or legacy fallback)."""
     active_rel = (
         resolve_active_release_dir(pai_dir)
@@ -356,8 +354,8 @@ def _start_bridge_once(
 
 
 def start_bridge_server(
-    pai_dir: Optional[Path] = None,
-) -> Tuple[bool, Optional[ThreadingHTTPServer], int, str]:
+    pai_dir: Path | None = None,
+) -> tuple[bool, ThreadingHTTPServer | None, int, str]:
     """Start bridge server from active release slot with automatic rollback on failed boot."""
     root = _resolve_install_dir(pai_dir)
     os.environ.setdefault("PAI_APP_PID", str(os.getpid()))
@@ -390,7 +388,7 @@ def start_bridge_server(
     return False, None, 8765, ""
 
 
-def _safe_home_dir() -> Optional[Path]:
+def _safe_home_dir() -> Path | None:
     try:
         return Path.home()
     except (RuntimeError, OSError):
@@ -404,7 +402,7 @@ def _is_executable_posix_file(path: Path) -> bool:
         return False
 
 
-def _glob_sorted_files(directory: Path, pattern: str) -> List[Path]:
+def _glob_sorted_files(directory: Path, pattern: str) -> list[Path]:
     try:
         if directory.is_dir():
             return sorted(directory.glob(pattern))
@@ -413,11 +411,11 @@ def _glob_sorted_files(directory: Path, pattern: str) -> List[Path]:
     return []
 
 
-def find_native_desktop_executable() -> Optional[str]:
+def find_native_desktop_executable() -> str | None:
     """Find native HUGUR Studio Tauri release binary (preferring hugur-desktop, fallback pai-desktop)."""
     if sys.platform == "win32":
         local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
-        cand_paths: List[Path] = [
+        cand_paths: list[Path] = [
             _CURR_DIR / "src-tauri" / "target" / "release" / "hugur-desktop.exe",
             _INSTALL_ROOT
             / "desktop"
@@ -455,7 +453,7 @@ def find_native_desktop_executable() -> Optional[str]:
         return None
 
     home_dir = _safe_home_dir()
-    posix_candidates: List[Path] = [
+    posix_candidates: list[Path] = [
         _CURR_DIR / "src-tauri" / "target" / "release" / "hugur-desktop",
         _INSTALL_ROOT
         / "desktop"
@@ -611,7 +609,7 @@ def find_native_desktop_executable() -> Optional[str]:
     return None
 
 
-def find_browser_app_executable() -> Optional[str]:
+def find_browser_app_executable() -> str | None:
     """Find Google Chrome, Microsoft Edge, Brave, or Chromium executable for standalone App Mode."""
     if sys.platform == "win32":
         # Check standard Windows directories (Chrome preferred for standalone PWA isolation)
@@ -703,7 +701,7 @@ def find_browser_app_executable() -> Optional[str]:
     return None
 
 
-def launch_desktop_app(wait_for_exit: bool = False) -> Tuple[bool, str]:
+def launch_desktop_app(wait_for_exit: bool = False) -> tuple[bool, str]:
     """Launch HUGUR Studio exclusively in native desktop application mode."""
     ok_server, server_instance, actual_port, token = start_bridge_server()
     if not ok_server:

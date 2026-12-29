@@ -23,7 +23,6 @@ import statistics
 import threading
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 # AI cliché words to track and avoid
 AI_CLICHE_WORDS = {
@@ -95,12 +94,12 @@ def strip_quoted_tails_and_signatures(text: str) -> str:
     return text.strip()
 
 
-def tokenize(text: str) -> List[str]:
+def tokenize(text: str) -> list[str]:
     """Extracts lowercase words, including Unicode characters and internal apostrophes."""
     return [w.lower() for w in re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)*", text)]
 
 
-def split_sentences(text: str) -> List[str]:
+def split_sentences(text: str) -> list[str]:
     """Splits text into sentences based on punctuation and paragraph breaks."""
     raw = re.split(r"(?<=[.!?])\s+|\n{2,}", text)
     return [s.strip() for s in raw if re.search(r"\w", s)]
@@ -116,8 +115,8 @@ class StylometricMetrics:
     contraction_rate_per_100: float
     bullet_rate_per_1000_words: float
     ai_cliche_density_per_1000: float
-    preferred_greeting: Optional[str] = None
-    preferred_sign_off: Optional[str] = None
+    preferred_greeting: str | None = None
+    preferred_sign_off: str | None = None
     preferred_tone: str = "concise, warm, direct"
 
 
@@ -126,14 +125,14 @@ class WritingVoiceProfile:
     user_id: str
     sample_count: int
     metrics: StylometricMetrics
-    guidelines: List[str] = field(default_factory=list)
-    forbidden_words: List[str] = field(default_factory=list)
+    guidelines: list[str] = field(default_factory=list)
+    forbidden_words: list[str] = field(default_factory=list)
     created_at: str = ""
 
 
 _VOICE_PROFILE_CACHE_LOCK = threading.RLock()
-_VOICE_PROFILE_CACHE: Dict[
-    str, Tuple[Optional[Tuple[int, int, int]], Optional[WritingVoiceProfile]]
+_VOICE_PROFILE_CACHE: dict[
+    str, tuple[tuple[int, int, int] | None, WritingVoiceProfile | None]
 ] = {}
 
 
@@ -175,9 +174,9 @@ class StylometryAnalyzer:
 
     def analyze_samples(
         self,
-        samples: List[str],
+        samples: list[str],
         user_id: str = "default_user",
-        preferred_tone: Optional[str] = None,
+        preferred_tone: str | None = None,
     ) -> WritingVoiceProfile:
         """Processes multiple text samples and computes aggregate stylometrics."""
         cleaned_samples = []
@@ -214,13 +213,13 @@ class StylometryAnalyzer:
                 forbidden_words=list(AI_CLICHE_WORDS)[:12],
             )
 
-        all_words: List[str] = []
-        sentence_lengths: List[int] = []
+        all_words: list[str] = []
+        sentence_lengths: list[int] = []
         contraction_count = 0
         bullet_count = 0
         cliche_count = 0
-        greetings: List[str] = []
-        sign_offs: List[str] = []
+        greetings: list[str] = []
+        sign_offs: list[str] = []
 
         for sample in cleaned_samples:
             words = tokenize(sample)
@@ -315,7 +314,7 @@ class StylometryAnalyzer:
         )
 
     def save_profile(
-        self, profile: WritingVoiceProfile, dest_path: Optional[Path] = None
+        self, profile: WritingVoiceProfile, dest_path: Path | None = None
     ) -> Path:
         """Saves writing voice profile to ~/.pai/memory/voice_profile.json."""
         if dest_path is None:
@@ -353,7 +352,7 @@ class StylometryAnalyzer:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         if hasattr(os, "O_NOFOLLOW"):
             flags |= os.O_NOFOLLOW
-        fd: Optional[int] = None
+        fd: int | None = None
         try:
             fd = os.open(str(tmp_path), flags, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -377,7 +376,7 @@ class StylometryAnalyzer:
             _invalidate_voice_profile_cache(dest_path)
         return dest_path
 
-    def delete_profile(self, dest_path: Optional[Path] = None) -> bool:
+    def delete_profile(self, dest_path: Path | None = None) -> bool:
         """Deletes writing voice profile from disk."""
         if dest_path is None:
             dest_path = Path.home() / ".pai" / "memory" / "voice_profile.json"
@@ -393,8 +392,8 @@ class StylometryAnalyzer:
             _invalidate_voice_profile_cache(dest_path)
 
     def load_profile(
-        self, source_path: Optional[Path] = None
-    ) -> Optional[WritingVoiceProfile]:
+        self, source_path: Path | None = None
+    ) -> WritingVoiceProfile | None:
         """Loads writing voice profile from disk with stat-validated caching."""
         if source_path is None:
             source_path = Path.home() / ".pai" / "memory" / "voice_profile.json"
@@ -402,7 +401,7 @@ class StylometryAnalyzer:
         cache_key = _voice_profile_cache_key(source_path)
         try:
             st = os.lstat(source_path)
-            stat_sig: Optional[Tuple[int, int, int]] = (
+            stat_sig: tuple[int, int, int] | None = (
                 (st.st_mtime_ns, st.st_size, st.st_ino)
                 if (not _stat_is_symlink_or_reparse(st) and stat.S_ISREG(st.st_mode))
                 else None
