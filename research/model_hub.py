@@ -1985,6 +1985,7 @@ class HubDownloadManager:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._controls: dict[str, dict[str, threading.Event]] = {}
         self._threads: dict[str, threading.Thread] = {}
+        self._restart_requested: set[str] = set()
         self._subscribers: list[queue.Queue] = []
         self._load_queue()
 
@@ -2422,14 +2423,11 @@ class HubDownloadManager:
             existing = self._threads.get(job_id)
             if existing is not None and existing.is_alive():
                 return
-            ctrl = self._controls.setdefault(
-                job_id, {"pause": threading.Event(), "cancel": threading.Event()}
-            )
-            ctrl["pause"].clear()
-            ctrl["cancel"].clear()
+            ctrl = {"pause": threading.Event(), "cancel": threading.Event()}
+            self._controls[job_id] = ctrl
             t = threading.Thread(
                 target=self._run_job,
-                args=(job_id,),
+                args=(job_id, ctrl),
                 name=f"hub-dl-{job_id}",
                 daemon=True,
             )
@@ -2441,6 +2439,7 @@ class HubDownloadManager:
             job = self._jobs.get(job_id)
             if not job:
                 return {"success": False, "error": "Download job not found."}
+            self._restart_requested.discard(job_id)
             ctrl = self._controls.setdefault(
                 job_id, {"pause": threading.Event(), "cancel": threading.Event()}
             )
@@ -2468,14 +2467,24 @@ class HubDownloadManager:
             job["error"] = ""
             job["updated_at"] = time.time()
             self._save_queue()
-        self._start_worker(job_id)
-        return {"success": True, "job": self.get_job(job_id)}
+
+            existing = self._threads.get(job_id)
+            if existing is not None and existing.is_alive():
+                ctrl = self._controls.get(job_id)
+                if ctrl is not None and not ctrl["cancel"].is_set():
+                    ctrl["pause"].clear()
+                self._restart_requested.add(job_id)
+            else:
+                self._restart_requested.discard(job_id)
+                self._start_worker(job_id)
+            return {"success": True, "job": self._public_job(job)}
 
     def cancel(self, job_id: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
                 return {"success": False, "error": "Download job not found."}
+            self._restart_requested.discard(job_id)
             ctrl = self._controls.setdefault(
                 job_id, {"pause": threading.Event(), "cancel": threading.Event()}
             )
@@ -2504,6 +2513,7 @@ class HubDownloadManager:
                     "success": False,
                     "error": "Pause or cancel active download before removing.",
                 }
+            self._restart_requested.discard(job_id)
             self._jobs.pop(job_id, None)
             self._controls.pop(job_id, None)
             self._save_queue()
@@ -2511,9 +2521,20 @@ class HubDownloadManager:
 
     def wait_for_job(self, job_id: str, timeout: float = 30.0) -> dict[str, Any] | None:
         """Helper for tests and synchronous callers to await a worker thread."""
-        t = self._threads.get(job_id)
-        if t is not None:
-            t.join(timeout=timeout)
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            with self._lock:
+                t = self._threads.get(job_id)
+            if t is None:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                break
+            t.join(timeout=remaining)
+            with self._lock:
+                next_t = self._threads.get(job_id)
+            if next_t is None or (next_t is t and not t.is_alive()):
+                break
         return self.get_job(job_id)
 
     def _recalc_job_progress(self, job: dict[str, Any]) -> None:
@@ -2527,21 +2548,38 @@ class HubDownloadManager:
         job["progress_pct"] = round((dl / total) * 100.0, 2) if total > 0 else 0.0
         job["updated_at"] = time.time()
 
-    def _run_job(self, job_id: str) -> None:
-        with self._lock:
-            job = self._jobs.get(job_id)
-            if not job:
-                return
-            ctrl = self._controls.setdefault(
-                job_id, {"pause": threading.Event(), "cancel": threading.Event()}
-            )
-            job["status"] = "downloading"
-            job["error"] = ""
-            job["updated_at"] = time.time()
-        self._save_queue()
-        self._emit_event("started", job)
-
+    def _run_job(
+        self, job_id: str, ctrl: dict[str, threading.Event] | None = None
+    ) -> None:
+        job: dict[str, Any] | None = None
         try:
+            with self._lock:
+                job = self._jobs.get(job_id)
+                if not job:
+                    return
+                if ctrl is None:
+                    ctrl = self._controls.setdefault(
+                        job_id,
+                        {"pause": threading.Event(), "cancel": threading.Event()},
+                    )
+                if ctrl["cancel"].is_set():
+                    return
+                if ctrl["pause"].is_set():
+                    job["status"] = "paused"
+                    job["updated_at"] = time.time()
+                    should_pause = True
+                else:
+                    job["status"] = "downloading"
+                    job["error"] = ""
+                    job["updated_at"] = time.time()
+                    should_pause = False
+            if should_pause:
+                self._save_queue()
+                self._emit_event("paused", job)
+                return
+            self._save_queue()
+            self._emit_event("started", job)
+
             for f in job["files"]:
                 if f.get("status") == "completed" and Path(f["final_path"]).is_file():
                     continue
@@ -2549,10 +2587,21 @@ class HubDownloadManager:
                     return
                 if ctrl["pause"].is_set():
                     with self._lock:
-                        job["status"] = "paused"
-                    self._save_queue()
-                    self._emit_event("paused", job)
-                    return
+                        if ctrl["cancel"].is_set():
+                            return
+                        if ctrl["pause"].is_set():
+                            job["status"] = "paused"
+                            job["updated_at"] = time.time()
+                            should_pause = True
+                        else:
+                            job["status"] = "downloading"
+                            job["updated_at"] = time.time()
+                            self._restart_requested.discard(job_id)
+                            should_pause = False
+                    if should_pause:
+                        self._save_queue()
+                        self._emit_event("paused", job)
+                        return
 
                 if not self._internet_enabled_fn():
                     raise PermissionError(
@@ -2609,12 +2658,34 @@ class HubDownloadManager:
                             if ctrl["pause"].is_set():
                                 out_fp.flush()
                                 with self._lock:
-                                    f["status"] = "paused"
-                                    job["status"] = "paused"
-                                    self._recalc_job_progress(job)
-                                self._save_queue()
-                                self._emit_event("paused", job)
-                                return
+                                    if ctrl["cancel"].is_set():
+                                        return
+                                    if ctrl["pause"].is_set():
+                                        f["status"] = "paused"
+                                        job["status"] = "paused"
+                                        self._recalc_job_progress(job)
+                                        should_pause = True
+                                    else:
+                                        f["status"] = "downloading"
+                                        job["status"] = "downloading"
+                                        job["updated_at"] = time.time()
+                                        self._restart_requested.discard(job_id)
+                                        should_pause = False
+                                if should_pause:
+                                    self._save_queue()
+                                    self._emit_event("paused", job)
+                                    return
+                            elif job.get("status") == "queued":
+                                with self._lock:
+                                    if ctrl["cancel"].is_set():
+                                        return
+                                    if not ctrl["pause"].is_set() and (
+                                        job.get("status") == "queued"
+                                    ):
+                                        f["status"] = "downloading"
+                                        job["status"] = "downloading"
+                                        job["updated_at"] = time.time()
+                                        self._restart_requested.discard(job_id)
 
                             chunk = resp.read(DOWNLOAD_CHUNK_BYTES)
                             if not chunk:
@@ -2633,6 +2704,9 @@ class HubDownloadManager:
                                     "progress", job, {"filename": f["filename"]}
                                 )
                                 last_emit = now
+
+                if ctrl["cancel"].is_set():
+                    return
 
                 # SHA-256 verification before promoting .part -> final_path
                 with self._lock:
@@ -2718,11 +2792,33 @@ class HubDownloadManager:
             self._emit_event("completed", job)
 
         except Exception as exc:
+            should_report_error = False
             with self._lock:
-                if job.get("status") != "cancelled":
+                if (
+                    (ctrl is None or not ctrl["cancel"].is_set())
+                    and job is not None
+                    and job.get("status") != "cancelled"
+                ):
                     job["status"] = "error"
                     job["error"] = str(exc)
                     job["speed_bps"] = 0
                     job["updated_at"] = time.time()
-            self._save_queue()
-            self._emit_event("error", job, {"error": str(exc)})
+                    should_report_error = True
+            if should_report_error and job is not None:
+                self._save_queue()
+                self._emit_event("error", job, {"error": str(exc)})
+        finally:
+            current = threading.current_thread()
+            with self._lock:
+                if self._threads.get(job_id) is current:
+                    self._threads.pop(job_id, None)
+                if job_id in self._restart_requested:
+                    self._restart_requested.discard(job_id)
+                    cur_job = self._jobs.get(job_id)
+                    if cur_job is not None and cur_job.get("status") not in (
+                        "completed",
+                        "paused",
+                        "cancelled",
+                        "error",
+                    ):
+                        self._start_worker(job_id)
