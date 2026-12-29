@@ -220,13 +220,15 @@ class TestDesktopA11yLiveStaticContracts(unittest.TestCase):
         self.assertIsNotNone(rec_status_match, "Missing #recording-status-text")
         self.assertNotIn("aria-live", rec_status_match.group(0))
 
-        # #composer-audio-notice remains the polite live region for error/info banners
+        # #composer-audio-notice is a region landmark without aria-live; announcements route through HugurA11y
         audio_notice_match = re.search(
             r'<[^>]+id="composer-audio-notice"[^>]*>', self.index_html
         )
         self.assertIsNotNone(audio_notice_match, "Missing #composer-audio-notice")
-        self.assertIn('role="status"', audio_notice_match.group(0))
-        self.assertIn('aria-live="polite"', audio_notice_match.group(0))
+        self.assertIn('role="region"', audio_notice_match.group(0))
+        self.assertIn('aria-label="Audio status notice"', audio_notice_match.group(0))
+        self.assertNotIn("aria-live", audio_notice_match.group(0))
+        self.assertNotIn('role="status"', audio_notice_match.group(0))
 
         # Dictation focus management and discrete HugurA11y status routing in app.js
         self.assertIn("function _announceComposerAudioStatus(", self.app_js)

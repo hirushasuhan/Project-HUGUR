@@ -4544,7 +4544,7 @@ async function loadAgencyCatalog(forceRefresh = false) {
   }
 }
 
-function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {
+function getFilteredAgencyAgentsWithTotal(query = "", division = "all", limit = 45) {
   const q = String(query || "").trim().replace(/^@/, "").toLowerCase();
   const divFilter = String(division || "all").toLowerCase();
   const scored = [];
@@ -4571,7 +4571,17 @@ function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {
     if (score > 0) scored.push([-score, shortA, ag]);
   }
   scored.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1].localeCompare(b[1])));
-  return scored.slice(0, limit).map((item) => item[2]);
+  const total = scored.length;
+  const numericLimit = Number(limit);
+  const sliced = Number.isFinite(numericLimit) && numericLimit >= 0 ? scored.slice(0, numericLimit) : scored;
+  return {
+    items: sliced.map((item) => item[2]),
+    total,
+  };
+}
+
+function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {
+  return getFilteredAgencyAgentsWithTotal(query, division, limit).items;
 }
 
 function setupMentionAutocomplete() {
@@ -6458,6 +6468,29 @@ function normalizeReasoningEffort(raw) {
   return VALID_REASONING_EFFORT_LEVELS.includes(cleaned) ? cleaned : "auto";
 }
 
+const VALID_CONTEXT_OVERFLOW_POLICIES = Object.freeze([
+  "truncate_middle",
+  "rolling_window",
+  "stop_at_limit",
+]);
+
+const CONTEXT_OVERFLOW_POLICY_HELPERS = Object.freeze({
+  truncate_middle:
+    "Keeps system prompt, first message, and recent turns when history exceeds the limit.",
+  rolling_window:
+    "Drops the oldest turns first to keep recent exchanges verbatim.",
+  stop_at_limit:
+    "Halts before inference when prompt tokens exceed the context length limit.",
+});
+
+function normalizeContextOverflowPolicy(raw) {
+  if (typeof raw !== "string") return "truncate_middle";
+  const cleaned = raw.trim().toLowerCase();
+  return VALID_CONTEXT_OVERFLOW_POLICIES.includes(cleaned)
+    ? cleaned
+    : "truncate_middle";
+}
+
 const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
   temperature: 0.3,
   top_p: 0.9,
@@ -6469,6 +6502,7 @@ const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
   seed: null,
   stop: Object.freeze([]),
   reasoning_effort: "auto",
+  context_overflow_policy: "truncate_middle",
   custom_system_prompt: "",
   response_format: null,
   structured_output: DEFAULT_STRUCTURED_OUTPUT_STATE,
@@ -6717,6 +6751,9 @@ function normalizeChatInferenceParams(raw) {
     : "";
 
   const reasoning_effort = normalizeReasoningEffort(src.reasoning_effort);
+  const context_overflow_policy = normalizeContextOverflowPolicy(
+    src.context_overflow_policy
+  );
 
   const structured_output = normalizeStructuredOutputState(
     src.structured_output,
@@ -6735,6 +6772,7 @@ function normalizeChatInferenceParams(raw) {
     seed,
     stop,
     reasoning_effort,
+    context_overflow_policy,
     custom_system_prompt,
     response_format,
     structured_output,
@@ -6754,6 +6792,7 @@ function hasActiveInferenceOverrides(params) {
     p.seed !== null ||
     (Array.isArray(p.stop) && p.stop.length > 0) ||
     p.reasoning_effort !== DEFAULT_CHAT_INFERENCE_PARAMS.reasoning_effort ||
+    p.context_overflow_policy !== DEFAULT_CHAT_INFERENCE_PARAMS.context_overflow_policy ||
     p.custom_system_prompt.trim().length > 0 ||
     Boolean(p.structured_output && p.structured_output.enabled) ||
     p.response_format !== null
@@ -6897,6 +6936,31 @@ function syncParamsInspectorFromSession(session) {
       ctxSelect.appendChild(opt);
     }
     ctxSelect.value = valStr;
+  }
+
+  const overflowPolicyGroup = document.getElementById("chat-param-overflow-policy");
+  if (overflowPolicyGroup) {
+    const overflowBtns = Array.from(
+      overflowPolicyGroup.querySelectorAll("[data-overflow-policy]")
+    );
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed(
+        overflowBtns,
+        (btn) => btn.dataset.overflowPolicy === p.context_overflow_policy
+      );
+    } else {
+      for (const btn of overflowBtns) {
+        const isActive = btn.dataset.overflowPolicy === p.context_overflow_policy;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      }
+    }
+  }
+  const overflowPolicyHelper = document.getElementById("chat-param-overflow-policy-helper");
+  if (overflowPolicyHelper) {
+    overflowPolicyHelper.textContent =
+      CONTEXT_OVERFLOW_POLICY_HELPERS[p.context_overflow_policy] ||
+      CONTEXT_OVERFLOW_POLICY_HELPERS.truncate_middle;
   }
 
   const repeatPenaltySlider = document.getElementById("chat-param-repeat-penalty");
@@ -7194,6 +7258,40 @@ function initChatParamsInspector() {
     const raw = (ctxSelect.value || "").trim();
     persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
   });
+
+  const overflowPolicyGroup = document.getElementById("chat-param-overflow-policy");
+  if (overflowPolicyGroup) {
+    const overflowBtns = Array.from(
+      overflowPolicyGroup.querySelectorAll("[data-overflow-policy]")
+    );
+    for (const btn of overflowBtns) {
+      btn.addEventListener("click", () => {
+        const policy = normalizeContextOverflowPolicy(btn.dataset.overflowPolicy);
+        const merged = persistActiveSessionInferenceParams({
+          context_overflow_policy: policy,
+        });
+        if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+          AriaTabController.syncAriaPressed(
+            overflowBtns,
+            (el) => el.dataset.overflowPolicy === merged.context_overflow_policy
+          );
+        } else {
+          for (const el of overflowBtns) {
+            const isActive =
+              el.dataset.overflowPolicy === merged.context_overflow_policy;
+            el.classList.toggle("active", isActive);
+            el.setAttribute("aria-pressed", isActive ? "true" : "false");
+          }
+        }
+        const helperEl = document.getElementById("chat-param-overflow-policy-helper");
+        if (helperEl) {
+          helperEl.textContent =
+            CONTEXT_OVERFLOW_POLICY_HELPERS[merged.context_overflow_policy] ||
+            CONTEXT_OVERFLOW_POLICY_HELPERS.truncate_middle;
+        }
+      });
+    }
+  }
 
   const advancedToggle = document.getElementById("chat-param-advanced-toggle");
   const advancedBody = document.getElementById("chat-param-advanced-body");
@@ -19972,7 +20070,21 @@ async function toggleFolderExpanded(folderId, forceState) {
   renderChatHistorySidebar();
 }
 
-async function moveFolderToParent(folderId, targetParentId) {
+async function moveFolderToParent(folderId, targetParentId, options = {}) {
+  const restoreFocus = Boolean(options && options.restoreFocus);
+  const focusMovedFolder = () => {
+    if (!restoreFocus) return;
+    const safeSelectorId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(folderId)
+      : String(folderId).replace(/"/g, '\\"');
+    const target =
+      chatHistoryList?.querySelector(`.chat-folder-select-btn[data-tree-id="${safeSelectorId}"]`) ||
+      document.querySelector(`.chat-folder-select-btn[data-tree-id="${safeSelectorId}"]`) ||
+      document.getElementById("btn-new-folder");
+    if (target && typeof target.focus === "function") {
+      try { target.focus(); } catch (_) {}
+    }
+  };
   const check = canMoveFolderToParent(folderId, targetParentId);
   if (!check.ok) {
     if (typeof showToast === "function") showToast(check.reason, "warning");
@@ -19980,24 +20092,36 @@ async function moveFolderToParent(folderId, targetParentId) {
   }
   const folder = getFolderById(folderId);
   const normalizedTarget = targetParentId && String(targetParentId).trim() ? String(targetParentId).trim() : null;
-  if ((folder.parentId || null) === normalizedTarget) return true;
+  if ((folder.parentId || null) === normalizedTarget) {
+    focusMovedFolder();
+    return true;
+  }
   folder.parentId = normalizedTarget;
   folder.updatedAt = new Date().toISOString();
   const toSave = [folder];
   if (normalizedTarget) {
-    const parent = getFolderById(normalizedTarget);
-    if (parent && !parent.isExpanded) {
-      parent.isExpanded = true;
-      parent.updatedAt = folder.updatedAt;
-      toSave.push(parent);
+    let cur = getFolderById(normalizedTarget);
+    const visited = new Set();
+    while (cur && !visited.has(cur.id)) {
+      visited.add(cur.id);
+      if (!cur.isExpanded) {
+        cur.isExpanded = true;
+        cur.updatedAt = folder.updatedAt;
+        toSave.push(cur);
+      }
+      cur = cur.parentId ? getFolderById(cur.parentId) : null;
     }
   }
   await chatHistoryStore.saveFolders(toSave);
   renderChatHistorySidebar();
+  const targetLabel = normalizedTarget ? (getFolderById(normalizedTarget)?.name || "folder") : "top level";
   if (typeof showToast === "function") {
-    const targetLabel = normalizedTarget ? (getFolderById(normalizedTarget)?.name || "folder") : "top level";
     showToast(`Moved "${folder.name}" to ${targetLabel}`, "info");
   }
+  if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+    window.HugurA11y.announceStatus(`Moved folder "${folder.name}" to ${targetLabel}`, { force: true });
+  }
+  focusMovedFolder();
   return true;
 }
 
@@ -20316,6 +20440,81 @@ function openMoveToFolderMenu(sessionIdOrIds, triggerBtn, rowEl) {
   menu.querySelector(".chat-folder-menu-item")?.focus();
 }
 
+function openMoveFolderToParentMenu(folderId, triggerBtn, rowEl) {
+  const wasSame =
+    activeFolderMenuAnchor === triggerBtn &&
+    activeFolderMenu &&
+    activeFolderMenu.classList.contains("chat-move-folder-parent-menu");
+  closeAllChatExportMenus();
+  if (wasSame) return;
+
+  const folder = getFolderById(folderId);
+  if (!folder) return;
+
+  const menu = document.createElement("div");
+  menu.className = "chat-folder-menu chat-move-folder-parent-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", `Move folder ${folder.name} to parent`);
+
+  const currentParentId = folder.parentId || null;
+  const flattened = buildFlattenedFolderOptions(chatFolders);
+  const validEntries = flattened.filter((entry) => canMoveFolderToParent(folderId, entry.folder.id).ok);
+
+  const rootBtn = document.createElement("button");
+  rootBtn.type = "button";
+  rootBtn.className = "chat-folder-menu-item";
+  rootBtn.setAttribute("role", "menuitemradio");
+  rootBtn.setAttribute("aria-checked", currentParentId === null ? "true" : "false");
+  rootBtn.dataset.targetParentId = "";
+  rootBtn.innerHTML = `<span class="chat-folder-menu-label">Top Level (No Parent)</span>${currentParentId === null ? `<span class="chat-folder-menu-check" aria-hidden="true">&#10003;</span>` : ""}`;
+  menu.appendChild(rootBtn);
+
+  if (validEntries.length > 0) {
+    const div = document.createElement("div");
+    div.className = "chat-folder-menu-divider";
+    menu.appendChild(div);
+
+    for (const entry of validEntries) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-folder-menu-item";
+      btn.setAttribute("role", "menuitemradio");
+      const isSelected = currentParentId === entry.folder.id;
+      btn.setAttribute("aria-checked", isSelected ? "true" : "false");
+      btn.dataset.targetParentId = entry.folder.id;
+      const pad = entry.level * 12;
+      btn.style.paddingLeft = `${8 + pad}px`;
+      btn.innerHTML = `<span class="chat-folder-menu-label">${escapeHtml(entry.folder.name)}</span>${isSelected ? `<span class="chat-folder-menu-check" aria-hidden="true">&#10003;</span>` : ""}`;
+      menu.appendChild(btn);
+    }
+  }
+
+  document.body.appendChild(menu);
+  if (triggerBtn && typeof triggerBtn.getBoundingClientRect === "function") {
+    positionFloatingFolderMenu(menu, triggerBtn);
+  }
+
+  activeFolderMenu = menu;
+  activeFolderMenuAnchor = triggerBtn || null;
+  activeFolderMenuRow = rowEl || null;
+  rowEl?.classList.add("menu-open");
+  triggerBtn?.setAttribute("aria-expanded", "true");
+
+  menu.addEventListener("click", async (e) => {
+    const itemBtn = e.target.closest(".chat-folder-menu-item");
+    if (!itemBtn || itemBtn.disabled) return;
+    e.stopPropagation();
+    const targetParentId = itemBtn.dataset.targetParentId || null;
+    closeAllFolderMenus();
+    await moveFolderToParent(folderId, targetParentId, { restoreFocus: true });
+  });
+  bindFloatingFolderMenuKeys(menu, triggerBtn);
+  const initialFocusItem =
+    menu.querySelector('.chat-folder-menu-item[aria-checked="true"]:not([disabled])') ||
+    menu.querySelector(".chat-folder-menu-item:not([disabled])");
+  initialFocusItem?.focus();
+}
+
 function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
   const wasSame = activeFolderMenuAnchor === triggerBtn && activeFolderMenu;
   closeAllChatExportMenus();
@@ -20343,6 +20542,9 @@ function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
     </button>
     <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="rename">
       <span class="chat-folder-menu-label">Rename Folder</span>
+    </button>
+    <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="move">
+      <span class="chat-folder-menu-label">Move Folder...</span>
     </button>
     <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="export">
       <span class="chat-folder-menu-label">Export Folder (.json)</span>
@@ -20376,6 +20578,8 @@ function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
       openFolderSettingsDrawer(folderId);
     } else if (act === "rename") {
       startFolderInlineRename(folderId);
+    } else if (act === "move") {
+      openMoveFolderToParentMenu(folderId, triggerBtn, rowEl);
     } else if (act === "export") {
       await exportChatFolder(folderId);
     } else if (act === "delete") {
@@ -22149,6 +22353,8 @@ function clearPendingDictationRecovery() {
   _pendingDictationRecovery = null;
 }
 
+let _audioNoticeRefreshInFlight = false;
+
 function openAudioSettings() {
   if (typeof switchTab === "function") {
     switchTab("settings");
@@ -22160,6 +22366,25 @@ function openAudioSettings() {
   const card = document.getElementById("audio-voice-settings-card");
   if (card && typeof card.scrollIntoView === "function") {
     card.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  const heading =
+    card && typeof card.querySelector === "function" ? card.querySelector("h3") : null;
+  const refreshBtn = document.getElementById("btn-refresh-audio-status");
+  const canFocusHeading = Boolean(
+    heading &&
+      typeof heading.focus === "function" &&
+      (typeof heading.hasAttribute !== "function" || heading.hasAttribute("tabindex"))
+  );
+  const focusTarget =
+    (canFocusHeading && heading) ||
+    (refreshBtn && !refreshBtn.disabled && typeof refreshBtn.focus === "function" && refreshBtn) ||
+    null;
+  if (focusTarget) {
+    try {
+      focusTarget.focus({ preventScroll: true });
+    } catch (_) {
+      focusTarget.focus();
+    }
   }
 }
 
@@ -22197,12 +22422,31 @@ function downloadPendingDictationAudio() {
   }, 1000);
 }
 
+function _isComposerAudioNoticeButtonEnabled(el) {
+  if (!el || el.disabled || typeof el.focus !== "function") return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") {
+    return false;
+  }
+  if (el.classList && typeof el.classList.contains === "function" && el.classList.contains("hidden")) {
+    return false;
+  }
+  return true;
+}
+
 function showComposerAudioNotice(message, tone = "warn", options = {}) {
   const box = document.getElementById("composer-audio-notice");
   const textEl = document.getElementById("composer-audio-notice-text");
   const actionsEl = document.getElementById("composer-audio-notice-actions");
   if (!box || !textEl) return;
-  textEl.textContent = String(message || "");
+
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadFocusInside = Boolean(
+    activeEl && typeof box.contains === "function" && box.contains(activeEl)
+  );
+  const activeId = hadFocusInside && activeEl.id ? String(activeEl.id) : "";
+
+  const text = String(message || "");
+  textEl.textContent = text;
   box.classList.toggle("is-info", tone === "info");
 
   if (actionsEl) {
@@ -22217,8 +22461,17 @@ function showComposerAudioNotice(message, tone = "warn", options = {}) {
         if (action.id) btn.id = action.id;
         btn.textContent = String(action.label);
         if (action.disabled) btn.disabled = true;
+        if (action.ariaDisabled) btn.setAttribute("aria-disabled", "true");
         if (typeof action.onClick === "function") {
-          btn.addEventListener("click", () => action.onClick(btn));
+          btn.addEventListener("click", () => {
+            if (
+              btn.disabled ||
+              (typeof btn.getAttribute === "function" && btn.getAttribute("aria-disabled") === "true")
+            ) {
+              return;
+            }
+            action.onClick(btn);
+          });
         }
         actionsEl.appendChild(btn);
       });
@@ -22229,11 +22482,65 @@ function showComposerAudioNotice(message, tone = "warn", options = {}) {
   }
 
   box.classList.remove("hidden");
+
+  if (text) {
+    if (tone === "info") {
+      _announceComposerAudioStatus(text, { force: true });
+    } else {
+      _announceComposerAudioAlert(text, { force: true });
+    }
+  }
+
+  if (hadFocusInside) {
+    let nextFocus = null;
+    if (activeId) {
+      const sameTarget = document.getElementById(activeId);
+      if (
+        sameTarget &&
+        typeof box.contains === "function" &&
+        box.contains(sameTarget) &&
+        _isComposerAudioNoticeButtonEnabled(sameTarget)
+      ) {
+        nextFocus = sameTarget;
+      }
+    }
+    if (
+      !nextFocus &&
+      actionsEl &&
+      (!actionsEl.classList || !actionsEl.classList.contains("hidden")) &&
+      typeof actionsEl.querySelectorAll === "function"
+    ) {
+      nextFocus =
+        Array.from(actionsEl.querySelectorAll("button")).find(
+          _isComposerAudioNoticeButtonEnabled
+        ) || null;
+    }
+    if (!nextFocus) {
+      const dismissBtn = document.getElementById("btn-dismiss-audio-notice");
+      if (
+        dismissBtn &&
+        typeof box.contains === "function" &&
+        box.contains(dismissBtn) &&
+        _isComposerAudioNoticeButtonEnabled(dismissBtn)
+      ) {
+        nextFocus = dismissBtn;
+      }
+    }
+    if (nextFocus) {
+      nextFocus.focus();
+    } else {
+      _restoreDictationFocus();
+    }
+  }
 }
 
 function hideComposerAudioNotice(options = {}) {
   const box = document.getElementById("composer-audio-notice");
   const actionsEl = document.getElementById("composer-audio-notice-actions");
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadFocusInside = Boolean(
+    box && activeEl && typeof box.contains === "function" && box.contains(activeEl)
+  );
   if (actionsEl) {
     actionsEl.innerHTML = "";
     actionsEl.classList.add("hidden");
@@ -22241,6 +22548,9 @@ function hideComposerAudioNotice(options = {}) {
   if (box) box.classList.add("hidden");
   if (options && options.clearRecovery) {
     clearPendingDictationRecovery();
+  }
+  if (hadFocusInside) {
+    _restoreDictationFocus();
   }
 }
 
@@ -22251,6 +22561,16 @@ function _announceComposerAudioStatus(message, opts) {
     typeof window.HugurA11y.announceStatus === "function"
   ) {
     window.HugurA11y.announceStatus(message, opts);
+  }
+}
+
+function _announceComposerAudioAlert(message, opts) {
+  if (
+    typeof window !== "undefined" &&
+    window.HugurA11y &&
+    typeof window.HugurA11y.announceAlert === "function"
+  ) {
+    window.HugurA11y.announceAlert(message, opts);
   }
 }
 
@@ -22554,7 +22874,7 @@ function _showDictationRecoveryNotice(reasonText, recovery) {
         id: "btn-audio-notice-retry",
         label: recovery?.retrying ? "Retrying..." : "Retry",
         variant: "primary",
-        disabled: Boolean(recovery?.retrying),
+        ariaDisabled: Boolean(recovery?.retrying),
         onClick: () => retryPendingDictation(),
       },
       {
@@ -22591,22 +22911,28 @@ function _showDictationPreflightNotice(reasonText) {
         label: "Refresh Status",
         variant: "secondary",
         onClick: async (btn) => {
+          if (_audioNoticeRefreshInFlight) return;
+          _audioNoticeRefreshInFlight = true;
           if (btn) {
-            btn.disabled = true;
+            btn.setAttribute("aria-disabled", "true");
             btn.textContent = "Checking...";
           }
-          const updated = await loadAudioRuntimeStatus();
-          if (updated && updated.stt && updated.stt.available) {
-            showComposerAudioNotice(
-              "Local speech-to-text is ready. Click the microphone button to start dictating.",
-              "info"
-            );
-          } else {
-            _showDictationPreflightNotice(
-              updated
-                ? "Local voice dictation is still unavailable. Install an offline speech-to-text runtime in Audio Settings."
-                : "Could not reach the local audio service. Reconnect the bridge and refresh status."
-            );
+          try {
+            const updated = await loadAudioRuntimeStatus();
+            if (updated && updated.stt && updated.stt.available) {
+              showComposerAudioNotice(
+                "Local speech-to-text is ready. Click the microphone button to start dictating.",
+                "info"
+              );
+            } else {
+              _showDictationPreflightNotice(
+                updated
+                  ? "Local voice dictation is still unavailable. Install an offline speech-to-text runtime in Audio Settings."
+                  : "Could not reach the local audio service. Reconnect the bridge and refresh status."
+              );
+            }
+          } finally {
+            _audioNoticeRefreshInFlight = false;
           }
         },
       },
@@ -22675,7 +23001,7 @@ async function retryPendingDictation() {
   recovery.retrying = true;
   const retryBtn = document.getElementById("btn-audio-notice-retry");
   if (retryBtn) {
-    retryBtn.disabled = true;
+    retryBtn.setAttribute("aria-disabled", "true");
     retryBtn.textContent = "Retrying...";
   }
   await _submitPendingDictation(recovery);
@@ -24125,6 +24451,7 @@ async function dispatchChatRequest(promptToSend, botMsgId, sentAttachments, user
             top_p: activeInfParams.top_p,
             max_tokens: activeInfParams.max_tokens,
             num_ctx: activeInfParams.num_ctx,
+            context_overflow_policy: activeInfParams.context_overflow_policy,
             custom_system_prompt: activeInfParams.custom_system_prompt,
             response_format: activeInfParams.response_format,
             collection_ids: [...activeRagCollectionIds],
@@ -26897,7 +27224,149 @@ function initComposerContextBarEvents() {
   if (btnToggle) btnToggle.addEventListener("click", toggleHandler);
 }
 
-function updateComposerContextBar(ctxTelemetry) {
+let _composerOverflowBannerEventsBound = false;
+let _dismissedOverflowBannerSig = "";
+let _activeOverflowBannerNextPolicy = "stop_at_limit";
+
+function initComposerOverflowBannerEvents() {
+  if (_composerOverflowBannerEventsBound) return;
+  _composerOverflowBannerEventsBound = true;
+
+  const switchBtn = document.getElementById("btn-composer-overflow-switch-policy");
+  const openParamsBtn = document.getElementById("btn-composer-overflow-open-params");
+  const dismissBtn = document.getElementById("btn-composer-overflow-dismiss");
+
+  if (switchBtn) {
+    switchBtn.addEventListener("click", () => {
+      const nextPolicy = normalizeContextOverflowPolicy(_activeOverflowBannerNextPolicy);
+      const merged = persistActiveSessionInferenceParams({
+        context_overflow_policy: nextPolicy,
+      });
+      syncParamsInspectorFromSession(getActiveSessionObj() || { inferenceParams: merged });
+      const labelMap = {
+        truncate_middle: "Truncate middle",
+        rolling_window: "Rolling window",
+        stop_at_limit: "Stop at limit",
+      };
+      if (typeof showToast === "function") {
+        showToast(
+          `Context Overflow Policy switched to ${labelMap[merged.context_overflow_policy] || merged.context_overflow_policy}.`,
+          "info"
+        );
+      }
+      const banner = document.getElementById("composer-overflow-banner");
+      if (banner) banner.classList.add("hidden");
+    });
+  }
+
+  if (openParamsBtn) {
+    openParamsBtn.addEventListener("click", () => {
+      setParamsInspectorOpen(true);
+      const ctxSelect = document.getElementById("chat-param-num-ctx");
+      if (ctxSelect && typeof ctxSelect.focus === "function") {
+        ctxSelect.focus();
+      }
+    });
+  }
+
+  if (dismissBtn) {
+    dismissBtn.addEventListener("click", () => {
+      const banner = document.getElementById("composer-overflow-banner");
+      if (banner) {
+        _dismissedOverflowBannerSig = banner.dataset.overflowSig || "__dismissed__";
+        banner.classList.add("hidden");
+      }
+    });
+  }
+}
+
+function updateComposerOverflowBanner(ctxTelemetry, options) {
+  initComposerOverflowBannerEvents();
+  const banner = document.getElementById("composer-overflow-banner");
+  const textEl = document.getElementById("composer-overflow-banner-text");
+  const switchBtn = document.getElementById("btn-composer-overflow-switch-policy");
+  if (!banner || !textEl) return;
+
+  const opts = options && typeof options === "object" ? options : {};
+  const finishReason = String(opts.finishReason || "").trim().toLowerCase();
+
+  if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
+    banner.classList.add("hidden");
+    banner.dataset.overflowSig = "";
+    return;
+  }
+
+  const compactedRaw = Number(ctxTelemetry.compacted_turns);
+  const compacted = Number.isFinite(compactedRaw) && compactedRaw > 0 ? Math.round(compactedRaw) : 0;
+  const droppedRaw = Number(ctxTelemetry.dropped_turns);
+  const dropped = Number.isFinite(droppedRaw) && droppedRaw > 0 ? Math.round(droppedRaw) : 0;
+  const exceeded = Boolean(ctxTelemetry.context_length_exceeded) || finishReason === "context_length_reached";
+  const policy = normalizeContextOverflowPolicy(ctxTelemetry.overflow_policy);
+  const numCtxRaw = Number(ctxTelemetry.num_ctx);
+  const numCtxStr = Number.isFinite(numCtxRaw) && numCtxRaw > 0 ? Math.round(numCtxRaw).toLocaleString() : "";
+  const totalTokRaw = Number(ctxTelemetry.total_tokens_est);
+  const totalTokStr = Number.isFinite(totalTokRaw) && totalTokRaw > 0 ? Math.round(totalTokRaw).toLocaleString() : "";
+
+  if (!exceeded && compacted <= 0 && dropped <= 0) {
+    banner.classList.add("hidden");
+    banner.dataset.overflowSig = "";
+    return;
+  }
+
+  const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}`;
+  banner.dataset.overflowSig = sig;
+  if (_dismissedOverflowBannerSig && _dismissedOverflowBannerSig === sig) {
+    banner.classList.add("hidden");
+    return;
+  }
+
+  let message = "";
+  let severity = "warning";
+  let nextPolicy = "stop_at_limit";
+  let nextPolicyLabel = "Switch to Stop at limit";
+
+  if (exceeded && (policy === "stop_at_limit" || finishReason === "context_length_reached")) {
+    severity = "danger";
+    nextPolicy = "truncate_middle";
+    nextPolicyLabel = "Switch to Truncate middle";
+    message = numCtxStr
+      ? `Stopped at context limit (${totalTokStr || numCtxStr} / ${numCtxStr} tokens). Increase Context Length or switch policy to continue.`
+      : "Stopped at context limit. Increase Context Length or switch policy to continue.";
+  } else if (policy === "rolling_window" && dropped > 0) {
+    const turnWord = dropped === 1 ? "turn" : "turns";
+    message = numCtxStr
+      ? `Rolling window: ${dropped} oldest ${turnWord} dropped to fit ${numCtxStr} tokens.`
+      : `Rolling window: ${dropped} oldest ${turnWord} dropped to fit context budget.`;
+  } else if (compacted > 0 || dropped > 0) {
+    const parts = [];
+    if (compacted > 0) {
+      parts.push(`${compacted} middle ${compacted === 1 ? "turn" : "turns"} compacted`);
+    }
+    if (dropped > 0) {
+      parts.push(`${dropped} ${dropped === 1 ? "turn" : "turns"} truncated`);
+    }
+    message = numCtxStr
+      ? `Context limit reached: ${parts.join(" and ")} to fit ${numCtxStr} tokens.`
+      : `Context limit reached: ${parts.join(" and ")}.`;
+  } else if (exceeded) {
+    severity = "danger";
+    message = numCtxStr
+      ? `Context budget exceeded (${totalTokStr || numCtxStr} / ${numCtxStr} tokens).`
+      : "Context budget exceeded.";
+  }
+
+  _activeOverflowBannerNextPolicy = nextPolicy;
+  banner.setAttribute("data-severity", severity);
+  banner.setAttribute("role", severity === "danger" ? "alert" : "status");
+  banner.setAttribute("aria-live", severity === "danger" ? "assertive" : "polite");
+  textEl.textContent = message;
+  if (switchBtn) {
+    switchBtn.textContent = nextPolicyLabel;
+  }
+  banner.classList.remove("hidden");
+}
+
+function updateComposerContextBar(ctxTelemetry, options) {
   initComposerContextBarEvents();
   const bar = document.getElementById("composer-context-bar");
   if (!bar) return;
@@ -26905,6 +27374,9 @@ function updateComposerContextBar(ctxTelemetry) {
   if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
     bar.classList.add("hidden");
     setComposerContextPopoverOpen(false, { restoreFocus: false });
+    if (typeof updateComposerOverflowBanner === "function") {
+      updateComposerOverflowBanner(null, options);
+    }
     return;
   }
 
@@ -26912,7 +27384,14 @@ function updateComposerContextBar(ctxTelemetry) {
   if (!Number.isFinite(numCtx) || numCtx <= 0) {
     bar.classList.add("hidden");
     setComposerContextPopoverOpen(false, { restoreFocus: false });
+    if (typeof updateComposerOverflowBanner === "function") {
+      updateComposerOverflowBanner(null, options);
+    }
     return;
+  }
+
+  if (typeof updateComposerOverflowBanner === "function") {
+    updateComposerOverflowBanner(ctxTelemetry, options);
   }
 
   const usedRaw = Number(ctxTelemetry.total_tokens_est);
@@ -26991,8 +27470,12 @@ function updateComposerContextBar(ctxTelemetry) {
     footerEl.innerHTML = "";
     const compacted = Number(ctxTelemetry.compacted_turns);
     const compactedCount = Number.isFinite(compacted) && compacted >= 0 ? Math.round(compacted) : 0;
+    const dropped = Number(ctxTelemetry.dropped_turns);
+    const droppedCount = Number.isFinite(dropped) && dropped >= 0 ? Math.round(dropped) : 0;
     const leftSpan = document.createElement("span");
-    leftSpan.textContent = `Compacted turns: ${compactedCount}`;
+    leftSpan.textContent = droppedCount > 0
+      ? `Compacted turns: ${compactedCount} · Dropped: ${droppedCount}`
+      : `Compacted turns: ${compactedCount}`;
     footerEl.appendChild(leftSpan);
 
     const saved = Number(ctxTelemetry.saved_tokens_est);
@@ -27012,7 +27495,7 @@ function syncComposerContextBarFromMessages(messages) {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
     if (m && m.role === "assistant" && m.context_telemetry && typeof m.context_telemetry === "object") {
-      updateComposerContextBar(m.context_telemetry);
+      updateComposerContextBar(m.context_telemetry, { finishReason: m.finish_reason });
       return;
     }
   }
@@ -27157,12 +27640,45 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   if (extra && extra.pending_mcp_confirmation) {
     const pm = extra.pending_mcp_confirmation;
+    const argsObj = (pm.arguments && typeof pm.arguments === "object") ? pm.arguments : {};
+    const argFieldCount = Object.keys(argsObj).length;
+    const argFieldLabel = `${argFieldCount} field${argFieldCount === 1 ? "" : "s"}`;
+    const argsJsonStr = JSON.stringify(argsObj, null, 2);
+    const rawRisk = String(pm.risk || "WRITE").toUpperCase();
+    const riskBadgeLabel = rawRisk.includes("DESTRUCTIVE")
+      ? "DESTRUCTIVE"
+      : (rawRisk === "READ" || rawRisk === "READ_ONLY" ? "READ_ONLY" : "WRITE");
+    const riskBadgeCls = riskBadgeLabel === "DESTRUCTIVE"
+      ? "destructive"
+      : (riskBadgeLabel === "READ_ONLY" ? "read" : "write");
+    const argsPanelId = `hitl-mcp-args-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
     html += `
-      <div class="hitl-action-card mt-2">
-        <div class="hitl-header">MCP Tool Approval Required: <code>${escapeHtml(pm.server)}:${escapeHtml(pm.tool)}</code></div>
-        <div class="hitl-detail">${escapeHtml(pm.reason || "Side-effect or tainted tool execution")}</div>
+      <div class="hitl-action-card mt-2" role="region" aria-label="MCP Tool Approval Required">
+        <div class="hitl-header-row">
+          <div class="hitl-header-title">
+            <svg class="hitl-shield-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
+            <span class="hitl-header">MCP Tool Approval Required</span>
+            <span class="mcp-risk-badge ${riskBadgeCls}">${escapeHtml(riskBadgeLabel)}</span>
+          </div>
+          <span class="hitl-status-badge hidden" aria-live="polite"></span>
+        </div>
+        <div class="hitl-detail">Tool: <code>${escapeHtml(pm.server)}:${escapeHtml(pm.tool)}</code> — ${escapeHtml(pm.reason || "Side-effect or tainted tool execution")}</div>
+        <div class="hitl-args-panel">
+          <button type="button" class="hitl-args-toggle" aria-expanded="true" aria-controls="${argsPanelId}">
+            <span class="hitl-args-toggle-left">
+              <svg class="hitl-args-chevron" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              <span>Arguments (JSON)</span>
+            </span>
+            <span class="hitl-args-count">${escapeHtml(argFieldLabel)}</span>
+          </button>
+          <div id="${argsPanelId}" class="hitl-args-body">
+            <pre class="hitl-args-pre"><code>${escapeHtml(argsJsonStr)}</code></pre>
+          </div>
+        </div>
         <div class="hitl-actions mt-2">
-          <button type="button" class="btn btn-primary btn-xs btn-approve-mcp-tool">Approve & Execute</button>
+          <button type="button" class="btn btn-primary btn-xs btn-approve-mcp-tool" data-mcp-decision="allow_once">Allow Once</button>
+          <button type="button" class="btn btn-secondary btn-xs btn-always-allow-mcp-tool" data-mcp-decision="allow_session">Always Allow (Session)</button>
+          <button type="button" class="btn btn-danger-outline btn-xs btn-deny-mcp-tool" data-mcp-decision="deny">Deny</button>
         </div>
       </div>
     `;
@@ -27476,6 +27992,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     (extra && (extra.finish_reason || (extra.inference_telemetry && extra.inference_telemetry.finish_reason))) || ""
   ).trim().toLowerCase();
   const isTruncated = finishReason === "length";
+  const isContextLimitReached = finishReason === "context_length_reached";
   const allAssistantMsgs = messagesList
     ? Array.from(messagesList.querySelectorAll(".message.assistant"))
     : [];
@@ -27483,11 +28000,13 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     allAssistantMsgs.length === 0 ||
     allAssistantMsgs[allAssistantMsgs.length - 1] === msg ||
     !msg.isConnected;
-  const showContinueBtn = isLatestAssistant && Boolean(String(text || "").trim());
+  const showContinueBtn = isLatestAssistant && !isContextLimitReached && Boolean(String(text || "").trim());
   const sessionBusy = typeof isSessionGenerating === "function" && isSessionGenerating((extra && extra.sessionId) || activeSessionId);
-  const truncationNoticeHtml = isTruncated
-    ? `<span class="msg-truncation-notice" role="status">Truncated at token limit</span>`
-    : "";
+  const truncationNoticeHtml = isContextLimitReached
+    ? `<span class="msg-truncation-notice" role="status">Stopped at context limit</span>`
+    : (isTruncated
+      ? `<span class="msg-truncation-notice" role="status">Truncated at token limit</span>`
+      : "");
   html += `
     <div class="msg-footer-actions${versionSwitcherHtml ? " has-version-switcher" : ""}${isTruncated ? " has-truncation-notice" : ""}">
       ${versionSwitcherHtml}
@@ -27577,7 +28096,7 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
   }
 
   if (extra && extra.context_telemetry && typeof extra.context_telemetry === "object") {
-    updateComposerContextBar(extra.context_telemetry);
+    updateComposerContextBar(extra.context_telemetry, { finishReason });
   }
 
   if (usesHybridOpenUI) {
@@ -27632,42 +28151,110 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     }
   }
 
-  const btnMcpApprove = body.querySelector(".btn-approve-mcp-tool");
-  if (btnMcpApprove && extra && extra.pending_mcp_confirmation) {
+  const hitlCard = body.querySelector(".hitl-action-card");
+  if (hitlCard && extra && extra.pending_mcp_confirmation) {
     const pm = extra.pending_mcp_confirmation;
-    btnMcpApprove.addEventListener("click", async () => {
-      const ok = await showPaiConfirm({
-        title: "Approve MCP Tool Execution",
-        badge: "ToolFirewall",
-        badgeTone: "warn",
-        message: `Execute "${pm.server}:${pm.tool}"?`,
-        safety: pm.reason || "Side-effect or tainted tool requires explicit confirmation.",
-        code: JSON.stringify(pm.arguments || {}, null, 2),
-        confirmText: "Approve & Execute",
-        cancelText: "Decline",
+    const argsToggleBtn = hitlCard.querySelector(".hitl-args-toggle");
+    const argsBodyEl = hitlCard.querySelector(".hitl-args-body");
+    if (argsToggleBtn && argsBodyEl) {
+      argsToggleBtn.addEventListener("click", () => {
+        const isExpanded = argsToggleBtn.getAttribute("aria-expanded") === "true";
+        argsToggleBtn.setAttribute("aria-expanded", String(!isExpanded));
+        argsBodyEl.classList.toggle("hidden", isExpanded);
       });
-      if (!ok) return;
-      btnMcpApprove.disabled = true;
+    }
+
+    const btnAllowOnce = hitlCard.querySelector(".btn-approve-mcp-tool");
+    const btnAllowSession = hitlCard.querySelector(".btn-always-allow-mcp-tool");
+    const btnDeny = hitlCard.querySelector(".btn-deny-mcp-tool");
+    const allActionBtns = [btnAllowOnce, btnAllowSession, btnDeny].filter(Boolean);
+    const noteEl = hitlCard.querySelector(".hitl-detail");
+    const statusBadgeEl = hitlCard.querySelector(".hitl-status-badge");
+    let decisionLocked = false;
+
+    const setButtonsDisabled = (disabled) => {
+      allActionBtns.forEach((b) => {
+        b.disabled = disabled;
+      });
+    };
+
+    const finalizeCard = (stateCls, badgeText, detailText) => {
+      decisionLocked = true;
+      setButtonsDisabled(true);
+      extra.pending_mcp_confirmation = null;
+      hitlCard.classList.add("is-resolved", stateCls);
+      if (statusBadgeEl) {
+        statusBadgeEl.textContent = badgeText;
+        statusBadgeEl.classList.remove("hidden");
+      }
+      if (noteEl && detailText) {
+        noteEl.textContent = detailText;
+      }
+    };
+
+    const executeDecision = async (mode) => {
+      if (decisionLocked) return;
+      setButtonsDisabled(true);
       try {
+        const payload = mode === "deny"
+          ? {
+              server: pm.server,
+              tool: pm.tool,
+              arguments: pm.arguments || {},
+              tainted: !!pm.tainted,
+              deny: true,
+              reason: pm.reason || "Denied by user",
+            }
+          : {
+              server: pm.server,
+              tool: pm.tool,
+              arguments: pm.arguments || {},
+              tainted: !!pm.tainted,
+              confirm: true,
+              allow_session: mode === "allow_session",
+            };
         const res = await fetch(`${API_BASE}/api/mcp/call_tool`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            server: pm.server,
-            tool: pm.tool,
-            arguments: pm.arguments || {},
-            tainted: !!pm.tainted,
-            confirm: true,
-          }),
+          body: JSON.stringify(payload),
         });
         const d = await res.json();
-        showToast(d.success ? `Executed ${pm.server}:${pm.tool}` : (d.error || "Tool failed"), d.success ? "success" : "error");
-        const noteEl = btnMcpApprove.closest(".hitl-action-card")?.querySelector(".hitl-detail");
-        if (noteEl) noteEl.textContent = d.success ? String(d.result || "Completed.") : `Denied/Error: ${d.error}`;
+        if (mode === "deny") {
+          showToast(`Denied ${pm.server}:${pm.tool}`, "info", "MCP Tool Denied");
+          finalizeCard("is-denied", "Denied", `Denied: ${pm.server}:${pm.tool} (logged to ToolFirewall).`);
+          return;
+        }
+        if (d.success) {
+          const isSess = mode === "allow_session" && d.session_approved !== false;
+          const badge = isSess ? "Allowed (Session)" : "Allowed Once";
+          showToast(
+            isSess ? `Executed & allowed for session: ${pm.server}:${pm.tool}` : `Executed ${pm.server}:${pm.tool}`,
+            "success",
+          );
+          finalizeCard(
+            isSess ? "is-session-approved" : "is-approved",
+            badge,
+            String(d.result || "Completed."),
+          );
+        } else {
+          showToast(d.error || "Tool failed", "error");
+          finalizeCard("is-denied", "Blocked / Error", `Denied/Error: ${d.error || "Execution failed"}`);
+        }
       } catch (err) {
+        setButtonsDisabled(false);
         showToast(`MCP execution failed: ${err.message}`, "error");
       }
-    });
+    };
+
+    if (btnAllowOnce) {
+      btnAllowOnce.addEventListener("click", () => executeDecision("allow_once"));
+    }
+    if (btnAllowSession) {
+      btnAllowSession.addEventListener("click", () => executeDecision("allow_session"));
+    }
+    if (btnDeny) {
+      btnDeny.addEventListener("click", () => executeDecision("deny"));
+    }
   }
 
   const statusStrip = body.querySelector(".security-status-strip[data-action-id]");
@@ -29184,11 +29771,19 @@ const TrustStateStore = {
     const nextEnabled = "enabled" in patch ? !!patch.enabled : currentEnabled;
     const nextReadOnly = "read_only" in patch ? !!patch.read_only : !!srv.read_only;
     const nextLockdown = "lockdown_mode" in patch ? !!patch.lockdown_mode : !!srv.lockdown_mode;
+    const nextAllowedTools = Array.isArray(patch.allowed_tools)
+      ? patch.allowed_tools.map((t) => String(t).trim()).filter(Boolean)
+      : (Array.isArray(srv.allowed_tools) ? srv.allowed_tools : undefined);
+    const nextExcludedTools = Array.isArray(patch.excluded_tools)
+      ? patch.excluded_tools.map((t) => String(t).trim()).filter(Boolean)
+      : (Array.isArray(srv.excluded_tools) ? srv.excluded_tools : undefined);
 
     const changes = [];
     if ("enabled" in patch) changes.push(`Enabled -> ${nextEnabled ? "ON" : "OFF"}`);
     if ("read_only" in patch) changes.push(`Read-Only -> ${nextReadOnly ? "ON" : "OFF"}`);
     if ("lockdown_mode" in patch) changes.push(`Lockdown -> ${nextLockdown ? "ON" : "OFF"}`);
+    if ("allowed_tools" in patch) changes.push(`Allowed Tools (${nextAllowedTools.length})`);
+    if ("excluded_tools" in patch) changes.push(`Excluded Tools (${nextExcludedTools.length})`);
 
     const safetyWarnings = [];
     if (!nextReadOnly && nextEnabled) {
@@ -29217,17 +29812,25 @@ const TrustStateStore = {
       return;
     }
 
+    const reqBody = {
+      name: serverName,
+      enabled: nextEnabled,
+      read_only: nextReadOnly,
+      lockdown_mode: nextLockdown,
+      confirm: true,
+    };
+    if (nextAllowedTools !== undefined) {
+      reqBody.allowed_tools = nextAllowedTools;
+    }
+    if (nextExcludedTools !== undefined) {
+      reqBody.excluded_tools = nextExcludedTools;
+    }
+
     try {
       const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: serverName,
-          enabled: nextEnabled,
-          read_only: nextReadOnly,
-          lockdown_mode: nextLockdown,
-          confirm: true,
-        }),
+        body: JSON.stringify(reqBody),
       });
       const data = await res.json();
       if (data.success) {
@@ -29243,6 +29846,77 @@ const TrustStateStore = {
       showToast(`Failed to update MCP policy: ${err.message}`, "error");
       this.renderMcpPolicyMatrix();
       if (typeof renderMcpInspector === "function") renderMcpInspector();
+    }
+  },
+
+  async toggleMcpTool(serverName, toolName, nextEnabled) {
+    const studioList = typeof _mcpStudioServers !== "undefined" && Array.isArray(_mcpStudioServers) ? _mcpStudioServers : [];
+    const srv =
+      (Array.isArray(this.mcpServers) ? this.mcpServers.find((s) => s.name === serverName) : null) ||
+      studioList.find((s) => s.name === serverName);
+    if (!srv || !toolName) return false;
+
+    const currentExcluded = Array.isArray(srv.excluded_tools)
+      ? srv.excluded_tools.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+    const currentAllowed = Array.isArray(srv.allowed_tools)
+      ? srv.allowed_tools.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+
+    const excludedSet = new Set(currentExcluded);
+    const allowedSet = new Set(currentAllowed);
+    if (nextEnabled) {
+      excludedSet.delete(toolName);
+      if (allowedSet.size > 0) {
+        allowedSet.add(toolName);
+      }
+    } else {
+      excludedSet.add(toolName);
+      if (allowedSet.size > 0) {
+        allowedSet.delete(toolName);
+      }
+    }
+
+    const reqBody = {
+      name: serverName,
+      enabled: srv.enabled !== false,
+      read_only: !!srv.read_only,
+      lockdown_mode: !!srv.lockdown_mode,
+      excluded_tools: Array.from(excludedSet),
+      confirm: true,
+    };
+    if (currentAllowed.length > 0) {
+      reqBody.allowed_tools = Array.from(allowedSet);
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reqBody),
+      });
+      const data = await res.json();
+      if (data.success) {
+        srv.excluded_tools = reqBody.excluded_tools;
+        if (reqBody.allowed_tools !== undefined) {
+          srv.allowed_tools = reqBody.allowed_tools;
+        }
+        showToast(
+          `${nextEnabled ? "Enabled" : "Disabled"} tool "${toolName}" on "${serverName}"`,
+          "success",
+          "Tool Policy Updated",
+        );
+        await loadMcpServers();
+        await this.syncFromServer();
+        return true;
+      }
+      showToast(`Failed to update tool policy: ${data.error || "Forbidden"}`, "error");
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
+      return false;
+    } catch (err) {
+      showToast(`Failed to update tool policy: ${err.message}`, "error");
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
+      return false;
     }
   },
 
@@ -31426,7 +32100,8 @@ function syncOfficeRosterSelectors(rosterSource) {
     _lastOfficeRosterKeySig = nextKeySig;
     renderHireCatalogResults();
     if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
-      if (typeof isSkillsViewActive === "function" && !isSkillsViewActive()) {
+      const gridEl = document.getElementById("agency-catalog-grid");
+      if (typeof isSkillsViewActive === "function" && !isSkillsViewActive() && (!gridEl || gridEl.children.length === 0)) {
         _agencyDirectoryRendered = false;
       } else {
         renderAgencyDirectory();
@@ -31436,7 +32111,18 @@ function syncOfficeRosterSelectors(rosterSource) {
   }
 }
 
+const HIRE_CATALOG_PAGE_SIZE = 60;
+let _hireCatalogVisibleLimit = HIRE_CATALOG_PAGE_SIZE;
+let _lastHireCatalogFilterSig = "";
+
+function updateHireCatalogSearchPlaceholder() {
+  const searchEl = document.getElementById("hire-catalog-search");
+  if (!searchEl || agencyCatalog.length <= 0) return;
+  searchEl.placeholder = `Search ${agencyCatalog.length} catalog roles (e.g. security, frontend, @ai-generated-code-auditor)...`;
+}
+
 function renderHireCatalogDivisionOptions() {
+  updateHireCatalogSearchPlaceholder();
   const divSelect = document.getElementById("hire-catalog-division");
   if (!divSelect) return;
   const currentVal = divSelect.value || "all";
@@ -31489,6 +32175,7 @@ function setOfficeHireDrawerOpen(open, options = {}) {
     triggerBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
   }
   if (isOpen) {
+    _hireCatalogVisibleLimit = HIRE_CATALOG_PAGE_SIZE;
     loadAgencyCatalog().then(() => {
       renderHireCatalogDivisionOptions();
       renderHireCatalogResults();
@@ -31571,7 +32258,12 @@ function selectHireCatalogAgent(ag) {
 function renderHireCatalogResults(options = {}) {
   const listEl = document.getElementById("hire-catalog-results");
   const emptyEl = document.getElementById("hire-catalog-empty");
+  const footerEl = document.getElementById("hire-catalog-footer");
+  const loadMoreBtn = document.getElementById("btn-hire-catalog-load-more");
+  const metaEl = document.getElementById("hire-catalog-meta");
   if (!listEl) return;
+
+  updateHireCatalogSearchPlaceholder();
 
   const activeEl = document.activeElement;
   const hadFocusInList = Boolean(activeEl && listEl.contains(activeEl));
@@ -31580,6 +32272,7 @@ function renderHireCatalogResults(options = {}) {
   if (!agencyCatalogLoaded && agencyCatalog.length === 0) {
     listEl.innerHTML = "";
     listEl.classList.add("hidden");
+    if (footerEl) footerEl.classList.add("hidden");
     if (emptyEl) {
       emptyEl.textContent = "Loading specialist catalog...";
       emptyEl.classList.remove("hidden");
@@ -31591,11 +32284,27 @@ function renderHireCatalogResults(options = {}) {
   const divEl = document.getElementById("hire-catalog-division");
   const q = searchEl ? searchEl.value : "";
   const div = divEl ? divEl.value : "all";
-  const matches = getFilteredAgencyAgents(q, div, 60);
+  const filterSig = `${div}\0${q}`;
+  if (options.resetPagination || filterSig !== _lastHireCatalogFilterSig) {
+    _lastHireCatalogFilterSig = filterSig;
+    _hireCatalogVisibleLimit = HIRE_CATALOG_PAGE_SIZE;
+  }
+  const { items: matches, total } = getFilteredAgencyAgentsWithTotal(q, div, _hireCatalogVisibleLimit);
+
+  if (metaEl) {
+    const countSummary = `Showing ${matches.length} of ${total} role${total === 1 ? "" : "s"}`;
+    if (_selectedHireCatalogAgent) {
+      const selHandle = _selectedHireCatalogAgent.short_alias || _selectedHireCatalogAgent.id || "";
+      metaEl.textContent = `Selected @${selHandle} (fields editable) · ${countSummary}`;
+    } else {
+      metaEl.textContent = countSummary;
+    }
+  }
 
   if (matches.length === 0) {
     listEl.innerHTML = "";
     listEl.classList.add("hidden");
+    if (footerEl) footerEl.classList.add("hidden");
     const emptyMsg = "No matching catalog roles. You can still enter a custom specialist below.";
     if (emptyEl) {
       emptyEl.textContent = emptyMsg;
@@ -31623,6 +32332,8 @@ function renderHireCatalogResults(options = {}) {
 
   listEl.innerHTML = "";
   let focusRestoreBtn = null;
+  let firstNewOptionBtn = null;
+  const previousCount = Number.isInteger(options.previousCount) ? options.previousCount : -1;
   matches.forEach((ag, idx) => {
     const key = matchKeys[idx];
     const handle = ag.short_alias || ag.id;
@@ -31649,17 +32360,33 @@ function renderHireCatalogResults(options = {}) {
     if (hadFocusInList && isTabTarget) {
       focusRestoreBtn = item;
     }
+    if (options.fromLoadMore && previousCount >= 0 && idx === previousCount) {
+      firstNewOptionBtn = item;
+    }
   });
+
+  const remaining = Math.max(0, total - matches.length);
+  if (footerEl && loadMoreBtn) {
+    if (remaining > 0) {
+      const nextBatch = Math.min(HIRE_CATALOG_PAGE_SIZE, remaining);
+      loadMoreBtn.textContent = `Load ${nextBatch} more role${nextBatch === 1 ? "" : "s"} (${remaining} remaining)`;
+      footerEl.classList.remove("hidden");
+    } else {
+      footerEl.classList.add("hidden");
+    }
+  }
 
   if (focusRestoreBtn && !listEl.closest(".hidden")) {
     focusRestoreBtn.focus({ preventScroll: true });
+  } else if (options.fromLoadMore && remaining === 0 && firstNewOptionBtn && !listEl.closest(".hidden")) {
+    Array.from(listEl.querySelectorAll('[role="option"]')).forEach((opt) => {
+      opt.tabIndex = opt === firstNewOptionBtn ? 0 : -1;
+    });
+    firstNewOptionBtn.focus({ preventScroll: true });
   }
 
   if (options.announce) {
-    const countLabel =
-      matches.length === 1
-        ? "1 catalog role shown"
-        : `${matches.length} catalog roles shown`;
+    const countLabel = `Showing ${matches.length} of ${total} catalog role${total === 1 ? "" : "s"}`;
     window.HugurA11y?.announceStatus?.(countLabel);
   }
 }
@@ -31689,6 +32416,7 @@ function bindOfficeControlPlaneEvents() {
       closeOnOutsideClick: false,
       closeOnEscape: true,
       onOpen: () => {
+        _hireCatalogVisibleLimit = HIRE_CATALOG_PAGE_SIZE;
         loadAgencyCatalog().then(() => {
           renderHireCatalogDivisionOptions();
           renderHireCatalogResults();
@@ -31744,10 +32472,16 @@ function bindOfficeControlPlaneEvents() {
     options[nextIdx].focus();
   });
   document.getElementById("hire-catalog-search")?.addEventListener("input", () => {
-    renderHireCatalogResults({ announce: true });
+    renderHireCatalogResults({ announce: true, resetPagination: true });
   });
   document.getElementById("hire-catalog-division")?.addEventListener("change", () => {
-    renderHireCatalogResults({ announce: true });
+    renderHireCatalogResults({ announce: true, resetPagination: true });
+  });
+  document.getElementById("btn-hire-catalog-load-more")?.addEventListener("click", () => {
+    const listEl = document.getElementById("hire-catalog-results");
+    const prevCount = listEl ? listEl.querySelectorAll('[role="option"]').length : 0;
+    _hireCatalogVisibleLimit += HIRE_CATALOG_PAGE_SIZE;
+    renderHireCatalogResults({ announce: true, fromLoadMore: true, previousCount: prevCount });
   });
   document.getElementById("btn-clear-hire-catalog")?.addEventListener("click", () => {
     clearHireCatalogSelection(true);
@@ -31823,6 +32557,154 @@ function bindOfficeControlPlaneEvents() {
       showToast(`${_selectedOfficeRole} ${action}d.`, "info", "Org Lifecycle");
       await fetchOfficeStatusOnce(_activeOfficeRunId, "");
     }
+  });
+
+  const hideRemoveConfirmBar = ({ restoreFocus = false } = {}) => {
+    _pendingRemoveOfficeRole = null;
+    const barEl = document.getElementById("office-remove-confirm-bar");
+    if (barEl) barEl.classList.add("hidden");
+    if (restoreFocus) {
+      const removeBtn = document.getElementById("btn-office-remove-agent");
+      if (removeBtn && !removeBtn.classList.contains("hidden")) {
+        removeBtn.focus();
+      }
+    }
+  };
+
+  document.getElementById("btn-office-remove-agent")?.addEventListener("click", () => {
+    const roles = (_lastOfficeState && _lastOfficeState.roles) || {};
+    const roleId = _selectedOfficeRole && roles[_selectedOfficeRole] ? _selectedOfficeRole : "";
+    const cur = roleId ? roles[roleId] : null;
+    if (!cur || cur.custom !== true) return;
+    _pendingRemoveOfficeRole = roleId;
+    const barEl = document.getElementById("office-remove-confirm-bar");
+    const textEl = document.getElementById("office-remove-confirm-text");
+    const roleTitle = String(cur.title || roleId);
+    if (textEl) {
+      textEl.textContent = `Remove ${roleTitle} from the office floor? This specialist can be re-hired anytime.`;
+    }
+    if (barEl) {
+      barEl.classList.remove("hidden");
+      document.getElementById("btn-office-cancel-remove")?.focus();
+    }
+  });
+
+  document.getElementById("btn-office-cancel-remove")?.addEventListener("click", () => {
+    hideRemoveConfirmBar({ restoreFocus: true });
+  });
+
+  document.getElementById("office-remove-confirm-bar")?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !e.defaultPrevented) {
+      e.preventDefault();
+      e.stopPropagation();
+      hideRemoveConfirmBar({ restoreFocus: true });
+    }
+  });
+
+  document.getElementById("btn-office-confirm-remove")?.addEventListener("click", async (ev) => {
+    const confirmBtn = ev.currentTarget || document.getElementById("btn-office-confirm-remove");
+    const roles = (_lastOfficeState && _lastOfficeState.roles) || {};
+    const targetRole = _pendingRemoveOfficeRole || _selectedOfficeRole;
+    const cur = (targetRole && roles[targetRole]) || (_liveOfficeOrgChart && _liveOfficeOrgChart[targetRole]) || null;
+    if (!targetRole || !cur || cur.custom !== true) {
+      hideRemoveConfirmBar();
+      return;
+    }
+    const undoSnapshot = {
+      role: targetRole,
+      title: String(cur.title || targetRole),
+      charter: String(cur.charter || ""),
+      reports_to: String(cur.reports_to || "project_manager"),
+      desired_skills: Array.isArray(cur.desired_skills) ? cur.desired_skills.slice() : [],
+    };
+    const result = await runBridgeAction("/api/team/hire", {
+      body: { action: "remove", role: targetRole },
+      button: confirmBtn,
+      busyLabel: "Removing...",
+      errorTitle: "Desk Removal Failed",
+      errorMessage: "Could not remove specialist desk.",
+    });
+    if (!result.ok) return;
+
+    hideRemoveConfirmBar();
+    _selectedOfficeRole = "project_manager";
+
+    const nextOrgChart = result.data && result.data.org_chart ? result.data.org_chart : null;
+    if (_lastOfficeState && _lastOfficeState.roles) {
+      delete _lastOfficeState.roles[targetRole];
+      Object.values(_lastOfficeState.roles).forEach((entry) => {
+        if (entry && entry.reports_to === targetRole) {
+          entry.reports_to = "project_manager";
+        }
+      });
+      if (nextOrgChart) {
+        _lastOfficeState.org_chart = nextOrgChart;
+        if (_lastOfficeState.office_control) {
+          _lastOfficeState.office_control.org_chart = nextOrgChart;
+        }
+      }
+    }
+    if (_lastOfficeControlSnapshot && nextOrgChart) {
+      _lastOfficeControlSnapshot.org_chart = nextOrgChart;
+    }
+    if (nextOrgChart) {
+      syncOfficeRosterSelectors(nextOrgChart);
+    }
+    if (_lastOfficeState) {
+      renderVirtualOfficeStage(_lastOfficeState);
+    }
+    if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
+      renderAgencyDirectory();
+    }
+
+    let undoInFlight = false;
+    showToast(
+      `Removed ${undoSnapshot.title} from the office floor.`,
+      "info",
+      "Desk Removed",
+      8000,
+      {
+        actionLabel: "Undo",
+        onAction: async () => {
+          if (undoInFlight) return;
+          undoInFlight = true;
+          try {
+            const res = await fetch(`${API_BASE}/api/team/hire`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "hire",
+                role: undoSnapshot.role,
+                title: undoSnapshot.title,
+                charter: undoSnapshot.charter,
+                reports_to: undoSnapshot.reports_to,
+                desired_skills: undoSnapshot.desired_skills,
+              }),
+            });
+            const d = await res.json().catch(() => ({}));
+            if (res.ok && d.success) {
+              _selectedOfficeRole = undoSnapshot.role;
+              if (d.org_chart) {
+                syncOfficeRosterSelectors(d.org_chart);
+              }
+              if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
+                renderAgencyDirectory();
+              }
+              showToast(`Restored ${undoSnapshot.title} to the office floor.`, "success", "Specialist Restored");
+              await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+            } else {
+              showToast(d.error || "Could not restore removed specialist.", "error", "Undo Failed");
+            }
+          } catch (err) {
+            showToast(`Could not restore removed specialist: ${err.message}`, "error", "Undo Failed");
+          } finally {
+            undoInFlight = false;
+          }
+        },
+      }
+    );
+
+    await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
   });
 
   document.getElementById("btn-office-raise-budget")?.addEventListener("click", async (ev) => {
@@ -31909,6 +32791,7 @@ function bindOfficeControlPlaneEvents() {
 let _activeOfficeRunId = "";
 let _lastOfficeState = null;
 let _selectedOfficeRole = "project_manager";
+let _pendingRemoveOfficeRole = null;
 let _officeAutoFollow = true;
 let _lastOfficeRunId = "";
 let _lastOfficeSeq = 0;
@@ -32200,6 +33083,8 @@ function renderOfficeRoleInspector(state) {
   const charterEl = document.getElementById("office-insp-charter");
   const skillsEl = document.getElementById("office-insp-skills");
   const pauseBtn = document.getElementById("btn-office-toggle-pause");
+  const removeBtn = document.getElementById("btn-office-remove-agent");
+  const removeConfirmBar = document.getElementById("office-remove-confirm-bar");
   const artsEl = document.getElementById("office-insp-artifacts");
   const thoughtsEl = document.getElementById("office-insp-thoughts");
 
@@ -32212,11 +33097,25 @@ function renderOfficeRoleInspector(state) {
     : (r.actual_model_used || r.assigned_model || "auto");
   const repLine = r.reports_to ? ` · Reports to: ${r.reports_to}` : " · Root Lead";
   const tktLine = r.active_ticket ? ` · Ticket: ${r.active_ticket}` : "";
-  const nextMeta = `Model: ${modelText}${repLine}${tktLine}`;
+  const isCustomRole = r.custom === true;
+  const customLine = isCustomRole ? " · Custom Specialist" : "";
+  const nextMeta = `Model: ${modelText}${repLine}${tktLine}${customLine}`;
   if (metaEl && metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
   const isPaused = r.lifecycle_state === "paused" || String(r.status || "").toUpperCase() === "PAUSED";
   const nextPauseTxt = isPaused ? "Resume Desk" : "Pause Desk";
   if (pauseBtn && pauseBtn.textContent !== nextPauseTxt) pauseBtn.textContent = nextPauseTxt;
+  if (removeBtn) {
+    removeBtn.classList.toggle("hidden", !isCustomRole);
+  }
+  const pendingRemove = typeof _pendingRemoveOfficeRole !== "undefined" ? _pendingRemoveOfficeRole : null;
+  if (!isCustomRole || pendingRemove !== roleId) {
+    if (typeof _pendingRemoveOfficeRole !== "undefined" && _pendingRemoveOfficeRole !== null && _pendingRemoveOfficeRole !== roleId) {
+      _pendingRemoveOfficeRole = null;
+    }
+    if (removeConfirmBar) {
+      removeConfirmBar.classList.add("hidden");
+    }
+  }
   const nextCharter = r.charter ? `Charter: ${r.charter}` : "";
   if (charterEl && charterEl.textContent !== nextCharter) charterEl.textContent = nextCharter;
   if (skillsEl) {
@@ -34908,8 +35807,38 @@ function renderMcpInspector() {
     }
   }
 
-  // Render selected server bar
+  // Resolve discovered tools for selected server before applying search filter
   const selectedSrv = servers.find((s) => s.name === _mcpSelectedServerName) || null;
+  let allServerTools = [];
+  if (_mcpSelectedServerName) {
+    const liveToolsForSrv = (_mcpStudioLiveTools || []).filter((t) => t.server === _mcpSelectedServerName);
+    if (liveToolsForSrv.length > 0) {
+      allServerTools = liveToolsForSrv;
+    } else if (_mcpStudioProbeCache[_mcpSelectedServerName] && Array.isArray(_mcpStudioProbeCache[_mcpSelectedServerName].tools)) {
+      allServerTools = _mcpStudioProbeCache[_mcpSelectedServerName].tools;
+    }
+  }
+  const srvExcludedSet = new Set(
+    Array.isArray(selectedSrv?.excluded_tools) ? selectedSrv.excluded_tools.map((x) => String(x).trim()) : []
+  );
+  const srvAllowedSet = new Set(
+    Array.isArray(selectedSrv?.allowed_tools) ? selectedSrv.allowed_tools.map((x) => String(x).trim()).filter(Boolean) : []
+  );
+  const isToolEnabledForSrv = (toolItem) => {
+    if (typeof toolItem.enabled === "boolean") return toolItem.enabled;
+    const tName = String(toolItem.tool || "");
+    if (srvExcludedSet.has(tName)) return false;
+    if (srvAllowedSet.size > 0 && !srvAllowedSet.has(tName)) return false;
+    const riskRaw = String(toolItem.risk || "READ").toUpperCase();
+    if (selectedSrv && selectedSrv.read_only && riskRaw !== "READ" && riskRaw !== "READ_ONLY") {
+      return false;
+    }
+    return true;
+  };
+  const totalDiscoveredTools = allServerTools.length;
+  const enabledToolsCount = allServerTools.filter(isToolEnabledForSrv).length;
+
+  // Render selected server bar
   if (mcpInspectorServerBar && mcpInspectorServerBadges) {
     if (!selectedSrv) {
       mcpInspectorServerBar.classList.add("hidden");
@@ -34939,9 +35868,13 @@ function renderMcpInspector() {
             selectedSrv.read_only ? `<span class="mcp-policy-pill readonly">READ-ONLY</span>` : "",
             selectedSrv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">LOCKDOWN</span>` : "",
           ].filter(Boolean).join(" ");
+      const toolsCounterHtml = totalDiscoveredTools > 0
+        ? `<span class="mcp-tools-enabled-counter" id="mcp-inspector-tools-counter">${enabledToolsCount} of ${totalDiscoveredTools} tools enabled</span>`
+        : "";
       const badges = [
         `<span class="transport-badge">${escapeHtml(transLabel)}</span>`,
         policyControlsHtml,
+        toolsCounterHtml,
         selectedSrv.has_vault_secret ? `<span class="mcp-policy-pill vault" title="${escapeHtml(_mcpVaultStorageMeta.storage_summary)}">LOCAL VAULT</span>` : "",
       ].filter(Boolean).join(" ");
       mcpInspectorServerBadges.innerHTML = badges;
@@ -34959,15 +35892,7 @@ function renderMcpInspector() {
 
   // Render tools list for selected server
   const filterQ = (mcpToolFilterInput?.value || "").trim().toLowerCase();
-  let tools = [];
-  if (_mcpSelectedServerName) {
-    const liveToolsForSrv = (_mcpStudioLiveTools || []).filter((t) => t.server === _mcpSelectedServerName);
-    if (liveToolsForSrv.length > 0) {
-      tools = liveToolsForSrv;
-    } else if (_mcpStudioProbeCache[_mcpSelectedServerName] && Array.isArray(_mcpStudioProbeCache[_mcpSelectedServerName].tools)) {
-      tools = _mcpStudioProbeCache[_mcpSelectedServerName].tools;
-    }
-  }
+  let tools = allServerTools;
   if (filterQ) {
     tools = tools.filter((t) => {
       const hay = `${t.tool || ""} ${t.description || ""} ${t.toolset || ""} ${t.risk || ""}`.toLowerCase();
@@ -35049,21 +35974,34 @@ function renderMcpInspector() {
       const riskRaw = String(t.risk || "READ").toUpperCase();
       const riskLabel = riskRaw === "READ" ? "READ_ONLY" : riskRaw;
       const riskCls = riskRaw === "DESTRUCTIVE" ? "destructive" : (riskRaw === "WRITE" ? "write" : "read");
+      const isToolEnabled = isToolEnabledForSrv(t);
+      const blockedByReadOnly = Boolean(
+        t.blocked_by_read_only || (selectedSrv && selectedSrv.read_only && riskRaw !== "READ" && riskRaw !== "READ_ONLY")
+      );
       const schemaObj = (t.input_schema && typeof t.input_schema === "object")
         ? t.input_schema
         : ((t.inputSchema && typeof t.inputSchema === "object") ? t.inputSchema : { type: "object", properties: {} });
       const schemaStr = JSON.stringify(schemaObj, null, 2);
+      const toolSwitchHtml = selectedIsSaved
+        ? `<button type="button" role="switch" aria-checked="${String(isToolEnabled)}" aria-label="Toggle tool ${escapeHtml(t.tool || "")}" class="sd-switch mcp-tool-switch" data-server="${escapeHtml(selectedSrv.name)}" data-tool="${escapeHtml(t.tool || "")}" ${blockedByReadOnly ? 'disabled title="Blocked by server Read-Only policy"' : `title="${isToolEnabled ? "Disable" : "Enable"} ${escapeHtml(t.tool || "")}"`}><span class="sd-switch-knob"></span></button>`
+        : "";
 
       const card = document.createElement("div");
-      card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}`;
+      card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}${isToolEnabled ? "" : " is-disabled"}`;
+      if (card.dataset) {
+        card.dataset.toolName = String(t.tool || "");
+      }
       card.innerHTML = `
-        <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}" aria-controls="${bodyId}">
-          <div class="mcp-tool-name-group">
-            <svg class="mcp-tool-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-            <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
-          </div>
-          <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
-        </button>
+        <div class="mcp-tool-card-row">
+          <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}" aria-controls="${bodyId}">
+            <div class="mcp-tool-name-group">
+              <svg class="mcp-tool-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
+            </div>
+            <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
+          </button>
+          ${toolSwitchHtml}
+        </div>
         <div id="${bodyId}" class="mcp-tool-card-body ${isExpanded ? "" : "hidden"}">
           <p class="mcp-tool-desc">${escapeHtml(t.description || "No description provided by server.")}</p>
           <div>
@@ -35074,6 +36012,7 @@ function renderMcpInspector() {
       `;
       const headerBtn = card.querySelector(".mcp-tool-card-header");
       const bodyEl = card.querySelector(".mcp-tool-card-body");
+      const toolSwitchBtn = card.querySelector(".mcp-tool-switch");
       if (headerBtn) {
         if (headerBtn.dataset) {
           headerBtn.dataset.toolKey = key;
@@ -35089,6 +36028,18 @@ function renderMcpInspector() {
           headerBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
           if (bodyEl) {
             bodyEl.classList.toggle("hidden", !nextExpanded);
+          }
+        });
+      }
+      if (toolSwitchBtn && !blockedByReadOnly && selectedSrv) {
+        toolSwitchBtn.addEventListener("click", async () => {
+          const currentlyOn = toolSwitchBtn.getAttribute("aria-checked") === "true";
+          const nextState = !currentlyOn;
+          toolSwitchBtn.disabled = true;
+          toolSwitchBtn.setAttribute("aria-checked", String(nextState));
+          card.classList.toggle("is-disabled", !nextState);
+          if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpTool === "function") {
+            await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
           }
         });
       }
@@ -35128,7 +36079,7 @@ async function loadMcpServers(preserveEditorText = false) {
   if (!mcpStudioSplit && !mcpJsonEditor) return;
   const [cfgRes, toolsRes] = await Promise.all([
     fetchBridgeJson("/api/mcp/config_json"),
-    fetchBridgeJson("/api/mcp/tools?limit=100"),
+    fetchBridgeJson("/api/mcp/tools?limit=100&include_disabled=1"),
   ]);
   if (cfgRes.ok && cfgRes.data && cfgRes.data.success) {
     const cfgData = cfgRes.data;
@@ -37720,78 +38671,6 @@ async function loadInstalledModels() {
   }
 }
 
-function formatHfDownloads(count) {
-  const n = Number(count) || 0;
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M downloads`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k downloads`;
-  return `${n} downloads`;
-}
-
-function getFitBadgeClass(badge) {
-  const b = (badge || "").toUpperCase();
-  if (b === "GPU_FULL") return "fit-badge-gpu-full";
-  if (b === "LOW_HEADROOM_WARN") return "fit-badge-warn";
-  return "fit-badge-hybrid";
-}
-
-async function loadExternalGgufRoots() {
-  const bar = document.getElementById("linked-gguf-roots-bar");
-  if (!bar) return;
-  try {
-    const res = await fetch(`${API_BASE}/api/models/gguf_roots`);
-    const data = await res.json();
-    renderExternalGgufRoots(data.roots || []);
-  } catch (err) {
-    console.warn("Failed to load external GGUF roots:", err);
-  }
-}
-
-function renderExternalGgufRoots(roots) {
-  const bar = document.getElementById("linked-gguf-roots-bar");
-  if (!bar) return;
-  bar.innerHTML = "";
-  (roots || []).forEach((r) => {
-    const chip = document.createElement("span");
-    chip.className = "gguf-root-chip";
-    const count = Number(r.gguf_count) || 0;
-    const label = document.createElement("span");
-    label.textContent = `${r.path} · ${count} GGUF${count === 1 ? "" : "s"}`;
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "gguf-root-chip-unlink";
-    btn.title = "Unlink folder (keeps original files on disk)";
-    btn.setAttribute("aria-label", `Unlink ${r.path}`);
-    btn.textContent = "×";
-    btn.addEventListener("click", () => unlinkExternalGgufFolder(r.path));
-    chip.appendChild(label);
-    chip.appendChild(btn);
-    bar.appendChild(chip);
-  });
-}
-
-async function importExternalGgufFolder(targetPath) {
-  const res = await fetch(`${API_BASE}/api/models/import_gguf`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: targetPath, action: "link_root", runtime: "llamacpp" }),
-  });
-  const data = await res.json();
-  if (!res.ok || !data.success) {
-    showToast(data.error || "Failed to import local GGUF folder.", "error", "Import Rejected");
-    return;
-  }
-  const importedCount = (data.imported || []).length;
-  const rejectedCount = (data.rejected || []).length;
-  let msg = `Linked ${importedCount} GGUF model${importedCount === 1 ? "" : "s"} from ${data.root} (zero-copy).`;
-  if (rejectedCount > 0) {
-    const reasons = data.rejected.slice(0, 2).map((r) => `${r.filename}: ${r.error}`).join("; ");
-    msg += ` Skipped ${rejectedCount} invalid file(s): ${reasons}`;
-  }
-  showToast(msg, rejectedCount > 0 ? "warning" : "success", "Local GGUF Linked");
-  renderExternalGgufRoots(data.roots || []);
-  await loadInstalledModels();
-}
-
 async function unlinkExternalGgufFolder(rootPath) {
   try {
     const res = await fetch(`${API_BASE}/api/models/gguf_roots?path=${encodeURIComponent(rootPath)}`, {
@@ -37800,7 +38679,6 @@ async function unlinkExternalGgufFolder(rootPath) {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(`Unlinked '${rootPath}'. Original files were not modified.`, "info", "Folder Unlinked");
-      renderExternalGgufRoots(data.roots || []);
       await loadInstalledModels();
     } else {
       showToast(data.error || "Failed to unlink folder.", "error");
@@ -37808,157 +38686,6 @@ async function unlinkExternalGgufFolder(rootPath) {
   } catch (err) {
     showToast(`Error unlinking folder: ${err.message}`, "error");
   }
-}
-
-async function runHuggingFaceModelSearch(query) {
-  const resultsEl = document.getElementById("hf-search-results");
-  const offlineNotice = document.getElementById("hf-offline-notice");
-  const offlineText = document.getElementById("hf-offline-notice-text");
-  const btnSearch = document.getElementById("btn-hf-search");
-  if (!resultsEl) return;
-
-  if (btnSearch) btnSearch.disabled = true;
-  if (offlineNotice) offlineNotice.classList.add("hidden");
-  resultsEl.innerHTML = `<div class="loading-spinner">Searching Hugging Face GGUF models...</div>`;
-
-  try {
-    const res = await fetch(`${API_BASE}/api/models/search?q=${encodeURIComponent(query || "")}`);
-    const data = await res.json();
-    if (data.offline) {
-      if (offlineNotice) offlineNotice.classList.remove("hidden");
-      if (offlineText) offlineText.textContent = data.error || "Offline Mode is active. Enable Internet to search Hugging Face.";
-      resultsEl.innerHTML = "";
-      return;
-    }
-    if (!res.ok || !data.success) {
-      resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">${escapeHtml(data.error || "Search failed.")}</div>`;
-      return;
-    }
-    renderHuggingFaceSearchResults(data.results || []);
-  } catch (err) {
-    resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">Search error: ${escapeHtml(err.message)}</div>`;
-  } finally {
-    if (btnSearch) btnSearch.disabled = false;
-  }
-}
-
-function renderHuggingFaceSearchResults(repos) {
-  const resultsEl = document.getElementById("hf-search-results");
-  if (!resultsEl) return;
-  resultsEl.innerHTML = "";
-  if (!repos || repos.length === 0) {
-    resultsEl.innerHTML = `<div class="text-muted text-xs font-mono">No matching Hugging Face GGUF repositories found.</div>`;
-    return;
-  }
-
-  repos.forEach((repo) => {
-    const item = document.createElement("div");
-    item.className = "hf-repo-item";
-    item.dataset.repoId = repo.repo_id;
-
-    const paramHtml = repo.param_badge
-      ? `<span class="hf-param-pill">${escapeHtml(repo.param_badge)}</span>`
-      : "";
-
-    const headerBtn = document.createElement("button");
-    headerBtn.type = "button";
-    headerBtn.className = "hf-repo-header";
-    headerBtn.innerHTML = `
-      <span class="hf-repo-left">
-        <svg class="hf-repo-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"></path></svg>
-        <span class="hf-repo-id">${escapeHtml(repo.repo_id)}</span>
-        ${paramHtml}
-      </span>
-      <span class="hf-repo-meta">
-        <span>${escapeHtml(formatHfDownloads(repo.downloads))}</span>
-        <span>GGUF</span>
-      </span>
-    `;
-
-    const filesContainer = document.createElement("div");
-    filesContainer.className = "hf-quant-table hidden";
-
-    let loaded = false;
-    headerBtn.addEventListener("click", async () => {
-      const willExpand = !item.classList.contains("expanded");
-      item.classList.toggle("expanded", willExpand);
-      filesContainer.classList.toggle("hidden", !willExpand);
-      if (willExpand && !loaded) {
-        loaded = true;
-        filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">Loading GGUF quantizations &amp; VRAM fit...</span></div>`;
-        try {
-          const res = await fetch(`${API_BASE}/api/models/hf_files?repo_id=${encodeURIComponent(repo.repo_id)}`);
-          const data = await res.json();
-          if (data.offline) {
-            const offlineNotice = document.getElementById("hf-offline-notice");
-            if (offlineNotice) offlineNotice.classList.remove("hidden");
-            filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">${escapeHtml(data.error || "Offline Mode active.")}</span></div>`;
-            loaded = false;
-            return;
-          }
-          if (!res.ok || !data.success) {
-            filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">${escapeHtml(data.error || "Failed to load files.")}</span></div>`;
-            loaded = false;
-            return;
-          }
-          renderHuggingFaceQuantRows(filesContainer, repo.repo_id, data.files || []);
-        } catch (err) {
-          filesContainer.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">Error: ${escapeHtml(err.message)}</span></div>`;
-          loaded = false;
-        }
-      }
-    });
-
-    item.appendChild(headerBtn);
-    item.appendChild(filesContainer);
-    resultsEl.appendChild(item);
-  });
-}
-
-function renderHuggingFaceQuantRows(container, repoId, files) {
-  container.innerHTML = "";
-  if (!files || files.length === 0) {
-    container.innerHTML = `<div class="hf-quant-row"><span class="text-muted text-xs font-mono">No single-file .gguf weights found in this repository.</span></div>`;
-    return;
-  }
-
-  files.forEach((f, idx) => {
-    const row = document.createElement("div");
-    row.className = "hf-quant-row";
-    const badge = f.fit_badge || "HYBRID";
-    const badgeCls = getFitBadgeClass(badge);
-    const btnCls = idx === 0 && badge === "GPU_FULL" ? "btn btn-primary btn-xs" : "btn btn-secondary btn-xs";
-    const sizeText = f.size_gb ? `${Number(f.size_gb).toFixed(2)} GB` : "-- GB";
-
-    row.innerHTML = `
-      <div class="hf-quant-info">
-        <span class="hf-quant-label" title="${escapeHtml(f.filename)}">${escapeHtml(f.quantization || "GGUF")}</span>
-        <span class="hf-quant-size">${escapeHtml(sizeText)}</span>
-        <span class="fit-badge ${badgeCls}" title="${escapeHtml(f.advisory || f.fit_mode || badge)}">${escapeHtml(badge)}</span>
-      </div>
-      <button type="button" class="${btnCls} btn-hf-install-quant">Install</button>
-    `;
-
-    const installBtn = row.querySelector(".btn-hf-install-quant");
-    if (installBtn) {
-      installBtn.addEventListener("click", () => {
-        const slug = (f.filename || "").replace(/\.gguf$/i, "").toLowerCase();
-        startModelDownload(
-          {
-            tag: slug,
-            name: f.filename,
-            hf_url: f.download_url,
-            repo_id: repoId,
-            filename: f.filename,
-            size_bytes: f.size_bytes || 0,
-            size: sizeText,
-          },
-          currentInstallTargetPath || ""
-        );
-      });
-    }
-    container.appendChild(row);
-  });
 }
 
 function renderInstalledModels(models) {
@@ -52902,7 +53629,7 @@ function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
-  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock, #cowork-handoff-modal';
+  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"]:not(#artifact-preview-drawer), #chat-interactive-dock, #cowork-handoff-modal';
   const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
   const DESTRUCTIVE_MODAL_IDS = new Set([
     "model-delete-confirm-modal",
@@ -55020,6 +55747,9 @@ const _devServerState = {
   inspectorDetail: null,
   inspectorRequestSeq: 0,
   inspectorTriggerEl: null,
+  statusError: null,
+  logsError: null,
+  rotateConfirmOpen: false,
 };
 
 function _devDefaultModelName() {
@@ -55030,18 +55760,15 @@ function _devDefaultModelName() {
   return "qwen2.5-coder:7b";
 }
 
-function _devRenderQuickConnectSnippet() {
-  const codeEl = document.getElementById("dev-quick-connect-code");
-  if (!codeEl) return;
+function _devBuildQuickConnectSnippet({ includeLiveKey = false } = {}) {
   const baseUrl = _devServerState.baseUrl || `http://127.0.0.1:${_devServerState.port}/v1`;
   const model = _devDefaultModelName();
-  const keyDisplay = _devServerState.requireAuth
-    ? (_devServerState.apiKeyMasked || "sk-hugur-••••••••")
+  const keyValue = _devServerState.requireAuth
+    ? (includeLiveKey ? _devServerState.apiKey : (_devServerState.apiKeyMasked || "sk-hugur-••••••••"))
     : "hugur-local";
 
-  let text = "";
   if (_devServerState.snippetTab === "continue") {
-    text = JSON.stringify(
+    return JSON.stringify(
       {
         models: [
           {
@@ -55049,24 +55776,25 @@ function _devRenderQuickConnectSnippet() {
             provider: "openai",
             model,
             apiBase: baseUrl,
-            apiKey: keyDisplay,
+            apiKey: keyValue,
           },
         ],
         embeddingsProvider: {
           provider: "openai",
           model: "nomic-embed-text",
           apiBase: baseUrl,
-          apiKey: keyDisplay,
+          apiKey: keyValue,
         },
       },
       null,
       2
     );
-  } else if (_devServerState.snippetTab === "curl") {
+  }
+  if (_devServerState.snippetTab === "curl") {
     const authLine = _devServerState.requireAuth
-      ? `  -H "Authorization: Bearer ${keyDisplay}" \\\n`
+      ? `  -H "Authorization: Bearer ${keyValue}" \\\n`
       : "";
-    text =
+    return (
       `# Chat completions\n` +
       `curl ${baseUrl}/chat/completions \\\n` +
       authLine +
@@ -55076,19 +55804,76 @@ function _devRenderQuickConnectSnippet() {
       `curl ${baseUrl}/embeddings \\\n` +
       authLine +
       `  -H "Content-Type: application/json" \\\n` +
-      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`;
-  } else {
-    text = JSON.stringify(
-      {
-        "openai.apiBase": baseUrl,
-        "openai.apiKey": keyDisplay,
-        model,
-      },
-      null,
-      2
+      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`
     );
   }
-  codeEl.textContent = text;
+  return JSON.stringify(
+    {
+      "openai.apiBase": baseUrl,
+      "openai.apiKey": keyValue,
+      model,
+    },
+    null,
+    2
+  );
+}
+
+function _devRenderQuickConnectSnippet() {
+  const codeEl = document.getElementById("dev-quick-connect-code");
+  const noteEl = document.getElementById("dev-quick-connect-note");
+  const copySnippetBtn = document.getElementById("dev-copy-snippet-btn");
+  if (codeEl) {
+    codeEl.textContent = _devBuildQuickConnectSnippet({ includeLiveKey: false });
+  }
+  const missingLiveKey = Boolean(_devServerState.requireAuth && !_devServerState.apiKey);
+  if (copySnippetBtn) {
+    copySnippetBtn.disabled = missingLiveKey;
+  }
+  if (noteEl) {
+    if (missingLiveKey) {
+      noteEl.textContent = "Live API key unavailable. Reconnect to the local bridge before copying.";
+      noteEl.classList.add("is-warning");
+    } else if (_devServerState.requireAuth) {
+      noteEl.textContent = "Key is masked on screen and included when copied.";
+      noteEl.classList.remove("is-warning");
+    } else {
+      noteEl.textContent = "Authentication is disabled; snippet uses the local placeholder key.";
+      noteEl.classList.remove("is-warning");
+    }
+  }
+}
+
+function _devRenderBridgeErrorBanner() {
+  const banner = document.getElementById("dev-bridge-error-banner");
+  const msgEl = document.getElementById("dev-bridge-error-msg");
+  if (!banner) return;
+  const activeErr = _devServerState.statusError || _devServerState.logsError;
+  if (activeErr) {
+    banner.classList.remove("hidden");
+    if (msgEl) {
+      msgEl.textContent = "Could not reach the local server bridge. Status and logs may be out of date.";
+    }
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+function _devSetRotateConfirmVisible(visible, { restoreFocus = false } = {}) {
+  const strip = document.getElementById("dev-rotate-confirm-strip");
+  const rotateBtn = document.getElementById("dev-rotate-key-btn");
+  const cancelBtn = document.getElementById("dev-rotate-cancel-btn");
+  _devServerState.rotateConfirmOpen = Boolean(visible);
+  if (strip) {
+    strip.classList.toggle("hidden", !_devServerState.rotateConfirmOpen);
+  }
+  if (rotateBtn) {
+    rotateBtn.setAttribute("aria-expanded", _devServerState.rotateConfirmOpen ? "true" : "false");
+  }
+  if (_devServerState.rotateConfirmOpen && cancelBtn) {
+    cancelBtn.focus();
+  } else if (!visible && restoreFocus && rotateBtn) {
+    rotateBtn.focus();
+  }
 }
 
 function _devRenderPortConflict(errorMsg, suggestedPort) {
@@ -55186,6 +55971,26 @@ function _devCreateEmptyLogRow(filter) {
       : "No matching server logs for this filter.";
   tr.appendChild(td);
   return tr;
+}
+
+function _devCreateOfflineLogRow() {
+  const tr = document.createElement("tr");
+  const td = document.createElement("td");
+  td.colSpan = 7;
+  td.className = "dev-logs-empty dev-logs-offline";
+  td.textContent = "Unable to load server logs while the local bridge is offline.";
+  tr.appendChild(td);
+  return tr;
+}
+
+function _devRenderOfflineLogsState() {
+  const tbody = document.getElementById("dev-logs-tbody");
+  if (!tbody) return;
+  if (tbody.querySelector("tr.dev-log-row")) return;
+  const frag = document.createDocumentFragment();
+  frag.appendChild(_devCreateOfflineLogRow());
+  tbody.textContent = "";
+  tbody.appendChild(frag);
 }
 
 function _devCreateLogRow(entry) {
@@ -55621,7 +56426,8 @@ function _devRenderLogs(payload, options = {}) {
 
   const isShowingEmpty =
     tbody.children.length === 1 &&
-    Boolean(tbody.firstElementChild?.querySelector(".dev-logs-empty"));
+    Boolean(tbody.firstElementChild?.querySelector(".dev-logs-empty")) &&
+    !tbody.firstElementChild?.querySelector(".dev-logs-offline");
 
   if (incremental) {
     if (latestId !== null) {
@@ -55670,17 +56476,32 @@ function _devRenderLogs(payload, options = {}) {
 async function fetchDeveloperServerStatus() {
   try {
     const resp = await fetch(`${API_BASE}/api/local-server/status`);
-    if (!resp.ok) return;
+    if (!resp.ok) {
+      _devServerState.statusError = `HTTP ${resp.status}`;
+      _devRenderBridgeErrorBanner();
+      _devRenderOfflineLogsState();
+      return false;
+    }
     const data = await resp.json();
+    _devServerState.statusError = null;
     _devApplyStatusToUI(data);
-  } catch (_) {}
+    _devRenderBridgeErrorBanner();
+    return true;
+  } catch (err) {
+    _devServerState.statusError = err?.message || "Bridge unreachable";
+    _devRenderBridgeErrorBanner();
+    _devRenderOfflineLogsState();
+    return false;
+  }
 }
 
-async function fetchDeveloperServerLogs() {
-  if (_devServerState.logsPaused) return;
+async function fetchDeveloperServerLogs(options = {}) {
+  const force = Boolean(options && options.force);
+  if (_devServerState.logsPaused && !force) return false;
   const reqFilter = _devServerState.logFilter || "all";
   const reqSeq = ++_devServerState.logRequestSeq;
   const useCursor =
+    !force &&
     _devServerState.lastLogId !== null &&
     _devServerState.lastRenderedFilter === reqFilter;
   try {
@@ -55690,19 +56511,47 @@ async function fetchDeveloperServerLogs() {
       url += `&after_id=${encodeURIComponent(_devServerState.lastLogId)}`;
     }
     const resp = await fetch(url);
-    if (!resp.ok) return;
+    if (
+      reqSeq !== _devServerState.logRequestSeq ||
+      reqFilter !== (_devServerState.logFilter || "all")
+    ) {
+      return false;
+    }
+    if (!resp.ok) {
+      _devServerState.logsError = `HTTP ${resp.status}`;
+      _devRenderBridgeErrorBanner();
+      _devRenderOfflineLogsState();
+      return false;
+    }
     const data = await resp.json();
     if (
       reqSeq !== _devServerState.logRequestSeq ||
       reqFilter !== (_devServerState.logFilter || "all")
     ) {
-      return;
+      return false;
     }
+    _devServerState.logsError = null;
     _devRenderLogs(data, {
       incremental: useCursor && !data?.reset,
       filter: reqFilter,
     });
-  } catch (_) {}
+    _devRenderBridgeErrorBanner();
+    if (_devServerState.statusError && !force) {
+      fetchDeveloperServerStatus();
+    }
+    return true;
+  } catch (err) {
+    if (
+      reqSeq !== _devServerState.logRequestSeq ||
+      reqFilter !== (_devServerState.logFilter || "all")
+    ) {
+      return false;
+    }
+    _devServerState.logsError = err?.message || "Bridge unreachable";
+    _devRenderBridgeErrorBanner();
+    _devRenderOfflineLogsState();
+    return false;
+  }
 }
 
 async function updateDeveloperServerConfig(updates) {
@@ -55760,6 +56609,7 @@ function onEnterDeveloperTab() {
 
 function onLeaveDeveloperTab() {
   _devServerLogsPoller.stop();
+  _devSetRotateConfirmVisible(false, { restoreFocus: false });
 }
 
 function setupDeveloperLocalServer() {
@@ -55768,14 +56618,35 @@ function setupDeveloperLocalServer() {
   const portInput = document.getElementById("dev-port-input");
   const portApplyBtn = document.getElementById("dev-port-apply-btn");
   const altPortBtn = document.getElementById("dev-use-alt-port-btn");
+  const retryBridgeBtn = document.getElementById("dev-retry-bridge-btn");
   const authToggle = document.getElementById("dev-auth-toggle");
   const copyKeyBtn = document.getElementById("dev-copy-key-btn");
   const rotateKeyBtn = document.getElementById("dev-rotate-key-btn");
+  const rotateCancelBtn = document.getElementById("dev-rotate-cancel-btn");
+  const rotateConfirmBtn = document.getElementById("dev-rotate-confirm-btn");
   const corsToggle = document.getElementById("dev-cors-toggle");
   const autoStartCb = document.getElementById("dev-autostart-checkbox");
   const copySnippetBtn = document.getElementById("dev-copy-snippet-btn");
   const pauseBtn = document.getElementById("dev-logs-pause-btn");
   const clearBtn = document.getElementById("dev-logs-clear-btn");
+
+  _devRenderQuickConnectSnippet();
+
+  if (retryBridgeBtn) {
+    retryBridgeBtn.addEventListener("click", async () => {
+      retryBridgeBtn.disabled = true;
+      retryBridgeBtn.textContent = "Retrying...";
+      try {
+        await Promise.all([
+          fetchDeveloperServerStatus(),
+          fetchDeveloperServerLogs({ force: true }),
+        ]);
+      } finally {
+        retryBridgeBtn.disabled = false;
+        retryBridgeBtn.textContent = "Retry Connection";
+      }
+    });
+  }
 
   if (toggleBtn) {
     toggleBtn.addEventListener("click", async () => {
@@ -55903,10 +56774,30 @@ function setupDeveloperLocalServer() {
   }
 
   if (rotateKeyBtn) {
-    rotateKeyBtn.addEventListener("click", async () => {
-      const res = await updateDeveloperServerConfig({ rotate_key: true });
-      if (res && res.success) {
-        showToast("Generated a new local Bearer API key.", "success", "Key Rotated");
+    rotateKeyBtn.addEventListener("click", () => {
+      _devSetRotateConfirmVisible(!_devServerState.rotateConfirmOpen, { restoreFocus: false });
+    });
+  }
+
+  if (rotateCancelBtn) {
+    rotateCancelBtn.addEventListener("click", () => {
+      _devSetRotateConfirmVisible(false, { restoreFocus: true });
+    });
+  }
+
+  if (rotateConfirmBtn) {
+    rotateConfirmBtn.addEventListener("click", async () => {
+      rotateConfirmBtn.disabled = true;
+      if (rotateCancelBtn) rotateCancelBtn.disabled = true;
+      try {
+        const res = await updateDeveloperServerConfig({ rotate_key: true });
+        if (res && res.success) {
+          _devSetRotateConfirmVisible(false, { restoreFocus: true });
+          showToast("Generated a new local Bearer API key.", "success", "Key Rotated");
+        }
+      } finally {
+        rotateConfirmBtn.disabled = false;
+        if (rotateCancelBtn) rotateCancelBtn.disabled = false;
       }
     });
   }
@@ -55927,7 +56818,16 @@ function setupDeveloperLocalServer() {
 
   if (autoStartCb) {
     autoStartCb.addEventListener("change", async () => {
-      await updateDeveloperServerConfig({ auto_start: Boolean(autoStartCb.checked) });
+      const nextVal = Boolean(autoStartCb.checked);
+      autoStartCb.disabled = true;
+      try {
+        const res = await updateDeveloperServerConfig({ auto_start: nextVal });
+        if (!res || res.success !== true) {
+          autoStartCb.checked = _devServerState.autoStart;
+        }
+      } finally {
+        autoStartCb.disabled = false;
+      }
     });
   }
 
@@ -55974,14 +56874,26 @@ function setupDeveloperLocalServer() {
   });
 
   if (copySnippetBtn) {
+    let copySnippetResetTimer = null;
     copySnippetBtn.addEventListener("click", async () => {
-      const codeEl = document.getElementById("dev-quick-connect-code");
-      if (!codeEl) return;
+      if (_devServerState.requireAuth && !_devServerState.apiKey) {
+        showToast("Live API key is not loaded yet. Retry the bridge connection before copying.", "warning", "Key Unavailable");
+        return;
+      }
+      const snippetText = _devBuildQuickConnectSnippet({ includeLiveKey: true });
       try {
-        await navigator.clipboard.writeText(codeEl.textContent || "");
-        const orig = copySnippetBtn.textContent;
+        await navigator.clipboard.writeText(snippetText);
         copySnippetBtn.textContent = "Copied!";
-        setTimeout(() => { copySnippetBtn.textContent = orig; }, 1400);
+        if (copySnippetResetTimer) clearTimeout(copySnippetResetTimer);
+        copySnippetResetTimer = setTimeout(() => {
+          copySnippetBtn.textContent = "Copy Snippet";
+          copySnippetResetTimer = null;
+        }, 1400);
+        if (_devServerState.requireAuth) {
+          showToast("Copied Quick Connect snippet with live API key.", "success", "Snippet Copied");
+        } else {
+          showToast("Copied Quick Connect snippet to clipboard.", "info", "Snippet Copied");
+        }
       } catch (_) {
         showToast("Unable to copy snippet.", "warning");
       }
@@ -57060,6 +57972,7 @@ function buildChatSubmitPayload(options = {}) {
     top_p: activeInfParams.top_p,
     max_tokens: activeInfParams.max_tokens,
     num_ctx: activeInfParams.num_ctx,
+    context_overflow_policy: activeInfParams.context_overflow_policy,
     repeat_penalty: activeInfParams.repeat_penalty,
     min_p: activeInfParams.min_p,
     top_k: activeInfParams.top_k,

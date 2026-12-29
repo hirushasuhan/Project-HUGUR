@@ -1088,13 +1088,25 @@ def canonicalize_zone_blocks(items: Sequence[tuple[str, str]]) -> str:
     return "\n\n".join(val for _, val in clean)
 
 
+VALID_OVERFLOW_POLICIES = ("truncate_middle", "rolling_window", "stop_at_limit")
+
+
+def _normalize_overflow_policy(policy: str | None) -> str:
+    cleaned = str(policy or "").strip().lower()
+    if cleaned in VALID_OVERFLOW_POLICIES:
+        return cleaned
+    return "truncate_middle"
+
+
 def enforce_context_budget_with_cascade(
     sections: dict[str, str],
     deployed_n_ctx: int,
     max_output_tokens: int = DEFAULT_OUTPUT_TOKENS,
     chars_per_token: float = 4.0,
+    overflow_policy: str = "truncate_middle",
 ) -> dict[str, Any]:
     """Overmind reserve_output() + 4-Stage Context Pressure Cascader preventing silent prefix truncation."""
+    policy = _normalize_overflow_policy(overflow_policy)
     reserve = max(256, min(int(max_output_tokens), max(256, deployed_n_ctx // 2)))
     available_input_tokens = max(256, int(deployed_n_ctx) - reserve - CONTEXT_HEADROOM)
     max_input_chars = int(available_input_tokens * chars_per_token)
@@ -1106,43 +1118,53 @@ def enforce_context_budget_with_cascade(
 
     stages_applied: list[str] = []
 
-    # Stage 1: Shrink optional RAG/Web lowest-priority context first while keeping system + user_query
-    if _total_chars(working) > max_input_chars:
-        for opt_key in ("grounded_web", "mcp_tool_index", "attached_resources"):
-            if _total_chars(working) <= max_input_chars:
-                break
-            val = working.get(opt_key, "")
-            if len(val) > 800:
-                keep = max(400, len(val) // 2)
-                working[opt_key] = (
-                    val[: keep // 2]
-                    + "\n...[clipped for output reservation]...\n"
-                    + val[-(keep // 2) :]
-                )
-                stages_applied.append(f"stage1_trim_{opt_key}")
+    if policy != "stop_at_limit":
+        # Stage 1: Shrink optional RAG/Web lowest-priority context first while keeping system + user_query
+        if _total_chars(working) > max_input_chars:
+            for opt_key in ("grounded_web", "mcp_tool_index", "attached_resources"):
+                if _total_chars(working) <= max_input_chars:
+                    break
+                val = working.get(opt_key, "")
+                if len(val) > 800:
+                    keep = max(400, len(val) // 2)
+                    working[opt_key] = (
+                        val[: keep // 2]
+                        + "\n...[clipped for output reservation]...\n"
+                        + val[-(keep // 2) :]
+                    )
+                    stages_applied.append(f"stage1_trim_{opt_key}")
 
-    # Stage 2: Head-tail middle elision on bulky project/history observations (Overmind evals.fit pattern)
-    if _total_chars(working) > max_input_chars:
-        for mid_key in ("project_files", "history"):
-            val = working.get(mid_key, "")
-            excess = _total_chars(working) - max_input_chars
-            if excess <= 0 or len(val) <= 600:
-                continue
-            target_len = max(400, len(val) - excess - 64)
-            head = target_len // 3
-            tail = target_len - head
-            working[mid_key] = (
-                val[:head]
-                + "\n...[middle observations elided cleanly]...\n"
-                + val[-tail:]
-            )
-            stages_applied.append(f"stage2_head_tail_{mid_key}")
+        # Stage 2: Policy-aware trimming on bulky project/history observations
+        if _total_chars(working) > max_input_chars:
+            for mid_key in ("project_files", "history"):
+                val = working.get(mid_key, "")
+                excess = _total_chars(working) - max_input_chars
+                if excess <= 0 or len(val) <= 600:
+                    continue
+                target_len = max(400, len(val) - excess - 64)
+                if policy == "rolling_window" and mid_key == "history":
+                    working[mid_key] = (
+                        "... [earlier turns dropped to fit rolling window] ...\n"
+                        + val[-target_len:]
+                    )
+                    stages_applied.append("stage2_rolling_window_history")
+                else:
+                    head = target_len // 3
+                    tail = target_len - head
+                    working[mid_key] = (
+                        val[:head]
+                        + "\n...[middle observations elided cleanly]...\n"
+                        + val[-tail:]
+                    )
+                    stages_applied.append(f"stage2_head_tail_{mid_key}")
 
     final_chars = _total_chars(working)
     est_tokens = int((final_chars + chars_per_token - 1) // chars_per_token)
     overflow = est_tokens > available_input_tokens
     if overflow:
         stages_applied.append("stage4_context_budget_exceeded")
+        if policy == "stop_at_limit":
+            stages_applied.append("stop_at_limit_halt")
 
     return {
         "sections": working,
@@ -1152,4 +1174,5 @@ def enforce_context_budget_with_cascade(
         "estimated_input_tokens": est_tokens,
         "context_length_exceeded": overflow,
         "stages_applied": stages_applied,
+        "overflow_policy": policy,
     }

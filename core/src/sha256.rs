@@ -1,4 +1,4 @@
-//! Pure-Rust FIPS 180-4 SHA-256 and lowercase hex encoding.
+//! Pure-Rust FIPS 180-4 SHA-256 and hexadecimal encoding/decoding.
 //!
 //! Zero external dependencies so this module can be shared between the
 //! `pai-core` library and `core/build.rs` via `#[path = "src/sha256.rs"]`.
@@ -175,6 +175,51 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes an ASCII hexadecimal string of exact length `N * 2` into a fixed-size byte array.
+pub fn decode_hex_array<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if !s.is_ascii() || s.len() != N * 2 {
+        return None;
+    }
+    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (slot, &[hi_b, lo_b]) in out.iter_mut().zip(chunks) {
+        let hi = hex_nibble(hi_b)?;
+        let lo = hex_nibble(lo_b)?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+/// Decodes an even-length ASCII hexadecimal string into a byte vector.
+pub fn decode_hex_bytes(s: &str) -> Option<Vec<u8>> {
+    if !s.is_ascii() {
+        return None;
+    }
+    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(chunks.len());
+    for &[hi_b, lo_b] in chunks {
+        let hi = hex_nibble(hi_b)?;
+        let lo = hex_nibble(lo_b)?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,5 +359,84 @@ mod tests {
             hex_encode(&[0x00, 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f, 0xff]),
             "000a1b2c3d4e5fff"
         );
+    }
+
+    #[test]
+    fn test_decode_hex_upper_lower_and_mixed_case() {
+        let expected = [0x00, 0x0a, 0x1b, 0x2c, 0x3d, 0x4e, 0x5f, 0xff];
+        assert_eq!(decode_hex_array::<8>("000a1b2c3d4e5fff"), Some(expected));
+        assert_eq!(decode_hex_array::<8>("000A1B2C3D4E5FFF"), Some(expected));
+        assert_eq!(decode_hex_array::<8>("000a1B2c3D4e5FfF"), Some(expected));
+
+        assert_eq!(
+            decode_hex_bytes("000a1b2c3d4e5fff"),
+            Some(expected.to_vec())
+        );
+        assert_eq!(
+            decode_hex_bytes("000A1B2C3D4E5FFF"),
+            Some(expected.to_vec())
+        );
+        assert_eq!(
+            decode_hex_bytes("000a1B2c3D4e5FfF"),
+            Some(expected.to_vec())
+        );
+    }
+
+    #[test]
+    fn test_decode_hex_empty_strings() {
+        assert_eq!(decode_hex_bytes(""), Some(Vec::new()));
+        assert_eq!(decode_hex_array::<0>(""), Some([]));
+        assert_eq!(decode_hex_array::<1>(""), None);
+    }
+
+    #[test]
+    fn test_decode_hex_odd_and_wrong_lengths() {
+        assert_eq!(decode_hex_bytes("a"), None);
+        assert_eq!(decode_hex_bytes("abc"), None);
+        assert_eq!(decode_hex_array::<1>("a"), None);
+        assert_eq!(decode_hex_array::<1>("abc"), None);
+        assert_eq!(decode_hex_array::<2>("0a"), None);
+        assert_eq!(decode_hex_array::<2>("0a0b0c"), None);
+    }
+
+    #[test]
+    fn test_decode_hex_rejects_non_hex_ascii() {
+        for bad in [
+            "0g", "g0", "0G", "G0", "/0", ":0", "@0", "`0", "zz", "0 ", " 0", "0\n",
+        ] {
+            assert_eq!(
+                decode_hex_bytes(bad),
+                None,
+                "decode_hex_bytes should reject {bad:?}"
+            );
+            assert_eq!(
+                decode_hex_array::<1>(bad),
+                None,
+                "decode_hex_array should reject {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_decode_hex_rejects_multibyte_utf8_without_panicking() {
+        // Even-byte-length strings with multi-byte UTF-8 characters (including misaligned
+        // byte-index-2 boundaries like "aéa" = [0x61, 0xc3, 0xa9, 0x61]) must return None.
+        for bad in ["aéa", "éé", "🎉", "€a", "a€", "a🎉a"] {
+            assert_eq!(
+                decode_hex_bytes(bad),
+                None,
+                "decode_hex_bytes should reject UTF-8 {bad:?}"
+            );
+            assert_eq!(
+                decode_hex_array::<2>(bad),
+                None,
+                "decode_hex_array::<2> should reject UTF-8 {bad:?}"
+            );
+            assert_eq!(
+                decode_hex_array::<3>(bad),
+                None,
+                "decode_hex_array::<3> should reject UTF-8 {bad:?}"
+            );
+        }
     }
 }

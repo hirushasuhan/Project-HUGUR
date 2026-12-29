@@ -41,7 +41,7 @@ pai_updater = None
 
 
 @dataclasses.dataclass(frozen=True)
-class _CodeownersRule:
+class CodeownersRule:
     line_number: int
     raw_pattern: str
     owners: tuple[str, ...]
@@ -86,7 +86,7 @@ def _glob_to_regex_fragment(pattern: str) -> str:
     return "".join(out)
 
 
-def _compile_codeowners_pattern(raw_pattern: str) -> re.Pattern[str]:
+def compile_codeowners_pattern(raw_pattern: str) -> re.Pattern[str]:
     """Compiles a GitHub CODEOWNERS pattern into a full-path regex."""
     pattern = raw_pattern.strip()
     if not pattern:
@@ -135,9 +135,9 @@ def _split_codeowners_line(line: str) -> list[str]:
     return tokens
 
 
-def parse_codeowners(text: str) -> list[_CodeownersRule]:
+def parse_codeowners(text: str) -> list[CodeownersRule]:
     """Parses `.github/CODEOWNERS` content into ordered rules (last match wins)."""
-    rules: list[_CodeownersRule] = []
+    rules: list[CodeownersRule] = []
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
@@ -147,9 +147,9 @@ def parse_codeowners(text: str) -> list[_CodeownersRule]:
             continue
         pattern = tokens[0]
         owners = tuple(tokens[1:])
-        regex = _compile_codeowners_pattern(pattern)
+        regex = compile_codeowners_pattern(pattern)
         rules.append(
-            _CodeownersRule(
+            CodeownersRule(
                 line_number=line_no,
                 raw_pattern=pattern,
                 owners=owners,
@@ -160,7 +160,7 @@ def parse_codeowners(text: str) -> list[_CodeownersRule]:
 
 
 def resolve_owners(
-    rules: Sequence[_CodeownersRule], repo_rel_path: str
+    rules: Sequence[CodeownersRule], repo_rel_path: str
 ) -> tuple[str, ...]:
     """Returns effective owners for repo_rel_path using last-match-wins semantics."""
     norm = normalize_repo_path(repo_rel_path)
@@ -192,6 +192,7 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "tools/check_release_version.py",
     "tools/release_manifest.py",
     "desktop/scripts/validate_tauri_config.py",
+    "desktop/scripts/validate_tauri_ipc.py",
     "pyproject.toml",
     ".stylelintrc.json",
 )
@@ -225,6 +226,7 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/playwright_test_helper.py",
     "tools/windows_parity_run.py",
     "desktop/scripts/validate_tauri_config.py",
+    "desktop/scripts/validate_tauri_ipc.py",
     "pyproject.toml",
     ".stylelintrc.json",
 )
