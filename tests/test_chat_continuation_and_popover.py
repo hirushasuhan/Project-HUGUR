@@ -440,6 +440,176 @@ class TestContinueAndPopoverBrowser(unittest.TestCase):
         self.assertIn("Existing draft question", result["chatInputValue"])
         self.assertEqual(result["injectedImages"], 0)
 
+    def test_compare_and_council_quote_popover_and_find_auto_reveal(self) -> None:
+        result = self.page.evaluate(
+            """() => {
+                const list = document.getElementById('messages-list');
+                list.innerHTML = '';
+
+                const card = createCompareTurnCardElement({
+                    cardId: 'compare-unified-test',
+                    compareGroupId: 'grp-unified-1',
+                    userTurnId: 'u-1',
+                    topicId: 't-1',
+                    sessionId: 's-1',
+                    prompt: 'How to reduce inference latency?',
+                    columns: [
+                        {
+                            model: 'Llama 3.3 70B',
+                            turnId: 'turn-llama',
+                            status: 'completed',
+                            text: 'KV-cache quantization reduces time-to-first-token latency without losing accuracy.\\n\\nBatching concurrent requests keeps tail latency predictable.',
+                            telemetry: { tok_s: 42.8, ttft_ms: 180 },
+                        },
+                        {
+                            model: 'DeepSeek R1',
+                            turnId: 'turn-deepseek',
+                            status: 'completed',
+                            text: 'Speculative decoding with a 1.5B draft model cuts per-token latency by 1.8x.',
+                            telemetry: { tok_s: 36.4, ttft_ms: 240 },
+                        },
+                    ],
+                    mergedCouncilResult: {
+                        models: ['Llama 3.3 70B', 'DeepSeek R1'],
+                        synthesis: 'Both models agree that KV-cache quantization and batching cut latency.',
+                        agreements: [{ point: 'Continuous batching stabilizes tail latency' }],
+                        disagreements: [{ topic: 'Draft model latency overhead' }],
+                    },
+                });
+                list.appendChild(card);
+
+                // Inject a collapsed thinking accordion inside DeepSeek R1 column
+                const deepSeekBody = card.querySelector('.compare-column[data-col-index="1"] .compare-col-body');
+                const thinkingDetails = document.createElement('details');
+                thinkingDetails.className = 'thinking-accordion';
+                thinkingDetails.innerHTML = '<summary class="thinking-summary"><span>Thinking</span></summary><div class="thinking-body"><p>Compare speculative decoding steps for latency reduction.</p></div>';
+                deepSeekBody.insertBefore(thinkingDetails, deepSeekBody.firstChild);
+
+                // Switch card into Tab view so DeepSeek R1 (col 1) is hidden initially
+                card._compareState.isTabView = true;
+                card._compareState._syncTabViewUi();
+
+                // 1. In-Chat Find across Compare columns, collapsed Thinking, Council synthesis, and Consensus Matrix
+                openChatFindBar('latency');
+                const countInitial = document.getElementById('chat-find-count').textContent;
+                const ctxInitial = document.getElementById('chat-find-context').textContent;
+                const thinkingOpenInitially = thinkingDetails.open;
+                const consensusDetails = card.querySelector('.council-collapsible');
+                const consensusOpenInitially = consensusDetails.open;
+
+                // Step to match 3 (inside hidden DeepSeek R1 tab + collapsed thinking accordion)
+                stepChatFindMatch(1); // 2 of 7 (Llama)
+                stepChatFindMatch(1); // 3 of 7 (DeepSeek Thinking)
+                const countAtThinking = document.getElementById('chat-find-count').textContent;
+                const ctxAtThinking = document.getElementById('chat-find-context').textContent;
+                const thinkingOpenAfterStep = thinkingDetails.open;
+                const deepSeekTabVisible = card.querySelector('.compare-column[data-col-index="1"]').classList.contains('is-tab-visible');
+
+                // Step to Consensus Matrix match (last two matches are inside .council-collapsible)
+                stepChatFindMatch(1); // 4 of 7 (DeepSeek body)
+                stepChatFindMatch(1); // 5 of 7 (Model Council synthesis)
+                const ctxAtCouncil = document.getElementById('chat-find-context').textContent;
+                stepChatFindMatch(1); // 6 of 7 (Consensus Matrix)
+                const ctxAtConsensus = document.getElementById('chat-find-context').textContent;
+                const consensusOpenAfterStep = consensusDetails.open;
+
+                closeChatFindBar({ restoreFocus: false });
+                const marksAfterClose = list.querySelectorAll('mark.chat-find-match').length;
+
+                // Return to Columns view for selection popover tests
+                card._compareState.isTabView = false;
+                card._compareState._syncTabViewUi();
+
+                const pop = document.getElementById('msg-selection-popover');
+                const chatInput = document.getElementById('chat-input');
+                const sel = window.getSelection();
+
+                // 2. Quote-Reply selection inside .compare-col-body (Llama 3.3 70B)
+                const llamaP = card.querySelector('.compare-column[data-col-index="0"] .compare-col-body p');
+                const rCol = document.createRange();
+                rCol.selectNodeContents(llamaP);
+                sel.removeAllRanges();
+                sel.addRange(rCol);
+                document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }));
+                const popVisibleInCompare = !pop.classList.contains('hidden');
+                chatInput.value = '';
+                document.getElementById('btn-sel-popover-ask').click();
+                const quotedFromCompare = chatInput.value;
+
+                // 3. Quote-Reply selection inside .compare-council-body
+                const councilP = card.querySelector('.compare-council-body p');
+                const rCouncil = document.createRange();
+                rCouncil.selectNodeContents(councilP);
+                sel.removeAllRanges();
+                sel.addRange(rCouncil);
+                document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }));
+                const popVisibleInCouncil = !pop.classList.contains('hidden');
+                chatInput.value = '';
+                document.getElementById('btn-sel-popover-explain').click();
+                const quotedFromCouncil = chatInput.value;
+
+                // 4. Negative control: selection spanning across two Compare Mode columns must NOT open popover
+                const deepSeekP = card.querySelector('.compare-column[data-col-index="1"] .compare-col-body > p');
+                const rSpan = document.createRange();
+                rSpan.setStart(llamaP.firstChild, 0);
+                rSpan.setEnd(deepSeekP.firstChild, 10);
+                sel.removeAllRanges();
+                sel.addRange(rSpan);
+                document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }));
+                const popVisibleCrossColumn = !pop.classList.contains('hidden');
+
+                // 5. Negative control: selection inside card header / action button must NOT open popover
+                const retryBtn = card.querySelector('.compare-column[data-col-index="0"] .compare-btn-retry');
+                const rBtn = document.createRange();
+                rBtn.selectNodeContents(retryBtn);
+                sel.removeAllRanges();
+                sel.addRange(rBtn);
+                document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true }));
+                const popVisibleOnButton = !pop.classList.contains('hidden');
+
+                sel.removeAllRanges();
+
+                return {
+                    countInitial,
+                    ctxInitial,
+                    thinkingOpenInitially,
+                    consensusOpenInitially,
+                    countAtThinking,
+                    ctxAtThinking,
+                    thinkingOpenAfterStep,
+                    deepSeekTabVisible,
+                    ctxAtCouncil,
+                    ctxAtConsensus,
+                    consensusOpenAfterStep,
+                    marksAfterClose,
+                    popVisibleInCompare,
+                    quotedFromCompare,
+                    popVisibleInCouncil,
+                    quotedFromCouncil,
+                    popVisibleCrossColumn,
+                    popVisibleOnButton,
+                };
+            }"""
+        )
+        self.assertEqual(result["countInitial"], "1 of 7")
+        self.assertEqual(result["ctxInitial"], "Llama 3.3 70B")
+        self.assertFalse(result["thinkingOpenInitially"])
+        self.assertFalse(result["consensusOpenInitially"])
+        self.assertEqual(result["countAtThinking"], "3 of 7")
+        self.assertEqual(result["ctxAtThinking"], "DeepSeek R1 \u00b7 Thinking")
+        self.assertTrue(result["thinkingOpenAfterStep"])
+        self.assertTrue(result["deepSeekTabVisible"])
+        self.assertEqual(result["ctxAtCouncil"], "Model Council")
+        self.assertEqual(result["ctxAtConsensus"], "Council \u00b7 Consensus")
+        self.assertTrue(result["consensusOpenAfterStep"])
+        self.assertEqual(result["marksAfterClose"], 0)
+        self.assertTrue(result["popVisibleInCompare"])
+        self.assertIn("> KV-cache quantization reduces", result["quotedFromCompare"])
+        self.assertTrue(result["popVisibleInCouncil"])
+        self.assertIn("> Both models agree", result["quotedFromCouncil"])
+        self.assertFalse(result["popVisibleCrossColumn"])
+        self.assertFalse(result["popVisibleOnButton"])
+
 
 if __name__ == "__main__":
     unittest.main()

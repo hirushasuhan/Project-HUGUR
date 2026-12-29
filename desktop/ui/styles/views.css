@@ -4864,8 +4864,7 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-    padding: 0 8px 0 4px;
-    border-right: 1px solid var(--border-subtle);
+    padding: 0 4px;
     min-width: 44px;
     text-align: right;
   }
@@ -4875,10 +4874,30 @@
   .chat-find-count.is-empty-result {
     color: var(--status-danger-fg);
   }
+  .chat-find-context {
+    font-family: var(--font-sans);
+    font-size: var(--text-2xs);
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 180px;
+    padding: 0 4px 0 0;
+  }
+  .chat-find-context:empty {
+    display: none;
+  }
+  .chat-find-context::before {
+    content: "\00b7";
+    margin-right: 6px;
+    color: var(--text-dim);
+  }
   .chat-find-actions {
     display: inline-flex;
     align-items: center;
     gap: 2px;
+    padding-left: 4px;
+    border-left: 1px solid var(--border-subtle);
   }
   .chat-find-btn {
     display: inline-flex;

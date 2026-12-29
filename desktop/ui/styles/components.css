@@ -4072,6 +4072,7 @@
     overflow-wrap: anywhere;
     min-height: 96px;
     flex: 1;
+    user-select: text;
   }
 
   .compare-col-status-line {
@@ -4157,6 +4158,15 @@
     font-size: var(--text-sm);
     line-height: 1.6;
     color: var(--text-primary);
+    user-select: text;
+  }
+
+  .compare-council-block .council-collapsible {
+    user-select: text;
+  }
+
+  .compare-council-block .council-collapsible > summary {
+    user-select: none;
   }
 
   @media (max-width: 900px) {
