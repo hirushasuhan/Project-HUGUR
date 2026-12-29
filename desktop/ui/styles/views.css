@@ -7256,16 +7256,214 @@
   }
   .cowork-card-item { display: flex; justify-content: space-between; align-items: flex-start; }
   .cowork-card-item:hover { border-color: var(--border-strong); }
-  .cowork-tasks-container { display: flex; flex-direction: column; gap: 10px; }
-  .cowork-task-row { display: flex; justify-content: space-between; align-items: center; }
+  .cowork-tasks-container { display: flex; flex-direction: column; gap: 0; }
+  .cowork-tasks-container:empty { display: none; }
+  .cowork-supervisor-runs { display: flex; flex-direction: column; gap: 0; }
+  .cowork-supervisor-runs:empty { display: none; }
+
+  .active-runs-card {
+    padding: 0;
+    overflow: hidden;
+  }
+  .active-runs-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .active-runs-header .card-title {
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .active-runs-count {
+    font-size: var(--text-2xs);
+    color: var(--text-muted);
+  }
+  .active-runs-body {
+    display: flex;
+    flex-direction: column;
+  }
+  .active-runs-empty {
+    padding: 10px 16px;
+  }
+  .active-runs-empty.hidden {
+    display: none;
+  }
+
+  .cowork-task-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    border-radius: 0;
+  }
+  .cowork-task-row:last-child {
+    border-bottom: 0;
+  }
+  .cowork-tasks-container + .cowork-supervisor-runs:not(:empty) {
+    border-top: 1px solid var(--border-subtle);
+  }
+  .cowork-task-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 280px;
+  }
+  .cowork-task-title-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .cowork-task-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .cowork-run-mode-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-base);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 500;
+  }
   .cowork-task-status-badge {
-    padding: 2px 8px; border-radius: var(--radius-xs); font-size: var(--text-2xs); font-family: var(--font-mono); font-weight: 700; text-transform: uppercase;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    font-size: var(--text-2xs);
+    font-family: var(--font-mono);
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
     border: 1px solid var(--border-strong);
   }
-  .status-running { border-color: var(--text-main); color: var(--text-main); }
-  .status-completed { border-color: var(--accent-green); color: var(--accent-green); }
-  .status-paused { border-color: var(--accent-amber); color: var(--accent-amber); }
-  .status-stalled { border-color: var(--accent-red); color: var(--accent-red); }
+  .status-running {
+    border-color: var(--status-success-border);
+    background: var(--status-success-bg);
+    color: var(--status-success-fg);
+  }
+  .status-completed {
+    border-color: var(--status-success-border);
+    background: var(--status-success-bg);
+    color: var(--status-success-fg);
+  }
+  .status-paused,
+  .status-stopping {
+    border-color: var(--status-warn-border);
+    background: var(--status-warn-bg);
+    color: var(--status-warn-fg);
+  }
+  .status-stopped {
+    border-color: var(--border-strong);
+    background: var(--bg-muted-pill);
+    color: var(--text-muted);
+  }
+  .status-stalled {
+    border-color: var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+  }
+
+  .cowork-task-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 6px;
+    padding: 6px 10px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+  }
+  .cowork-task-error-text {
+    min-width: 0;
+    word-break: break-word;
+  }
+
+  .supervisor-run-row {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .supervisor-run-row:last-child {
+    border-bottom: 0;
+  }
+  .supervisor-run-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .supervisor-run-meta {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+  .supervisor-telemetry-console {
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-code);
+    padding: 8px 12px;
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    line-height: 1.55;
+    color: var(--text-muted);
+    max-height: 180px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .supervisor-telemetry-console.hidden {
+    display: none;
+  }
+  .supervisor-log-line {
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .supervisor-log-ts {
+    color: var(--text-dim);
+    margin-right: 6px;
+  }
+  .supervisor-log-line.is-error {
+    color: var(--status-danger-fg);
+  }
+  .supervisor-log-line.is-warn {
+    color: var(--status-warn-fg);
+  }
+  .btn-stop-supervisor {
+    border-color: var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+  }
+  .btn-stop-supervisor:hover:not(:disabled) {
+    border-color: var(--status-danger-border-strong);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+  }
 
   .cowork-preset-pill {
     background: var(--bg-base);
