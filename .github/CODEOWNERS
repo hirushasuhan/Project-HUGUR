@@ -99,9 +99,11 @@
 /desktop/src-tauri/tauri.conf.json @hirushasuhan
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
 /desktop/scripts/validate_tauri_config.py @hirushasuhan
+/desktop/scripts/validate_tauri_ipc.py @hirushasuhan
 /desktop/ui/ @hirushasuhan
 /desktop/bin/ @hirushasuhan
 /desktop/openui_bundle/ @hirushasuhan
+/desktop/rich_bundle/ @hirushasuhan
 
 # --- Threat-Model Triggered Surfaces: CLI & Agent Commands ---
 /research/hugur.py @hirushasuhan
@@ -152,3 +154,4 @@
 /research/conversation_dag.py @hirushasuhan
 /research/memory_reflector.py @hirushasuhan
 /research/finetune_studio.py @hirushasuhan
+/research/ephemeral_policy.py @hirushasuhan

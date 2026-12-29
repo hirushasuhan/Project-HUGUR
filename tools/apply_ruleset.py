@@ -3,7 +3,8 @@
 
 Previews or applies the committed ruleset specification in
 `.github/rulesets/master-ci-gate.json` to a GitHub repository, and optionally
-removes legacy branch protection on `master` (`branches/master/protection`).
+removes legacy branch protection across target branches
+(`branches/<branch>/protection`).
 
 Safety invariants:
 - Uses Python 3.12 standard library modules only.
@@ -59,6 +60,8 @@ class ApplyPlan:
     legacy_protection_present: bool
     legacy_action: str  # "delete", "absent", or "skip"
     applied: bool
+    legacy_branch_actions: dict[str, str] = dataclasses.field(default_factory=dict)
+    post_apply_audit: drift.DriftAuditResult | None = None
 
 
 def _github_request_json(
@@ -139,7 +142,8 @@ def apply_ruleset(
     token: str,
     apply: bool = False,
     remove_legacy_protection: bool = False,
-    legacy_branch: str = "master",
+    legacy_branch: str | None = None,
+    legacy_branches: Sequence[str] | None = None,
     api_base: str = DEFAULT_API_BASE,
     timeout: int = 20,
 ) -> ApplyPlan:
@@ -148,6 +152,14 @@ def apply_ruleset(
     base = _validate_api_base(api_base)
     payload = build_ruleset_payload(spec)
     repo_prefix = f"{base}/repos/{urllib.parse.quote(owner)}/{urllib.parse.quote(name)}"
+
+    if legacy_branches is not None:
+        raw_legacy_branches: Sequence[str] | None = legacy_branches
+    elif legacy_branch is not None:
+        raw_legacy_branches = [legacy_branch]
+    else:
+        raw_legacy_branches = None
+    resolved_legacy_branches = drift._resolve_legacy_branches(raw_legacy_branches, spec)
 
     live_rulesets = drift.fetch_live_rulesets(
         repo=repo, token=token, api_base=base, timeout=timeout
@@ -166,19 +178,29 @@ def apply_ruleset(
         diff_text = compute_diff_text(existing, payload)
         ruleset_action = "update" if detected_drifts else "noop"
 
-    legacy_present = False
-    legacy_action = "skip"
+    legacy_branch_actions: dict[str, str] = {}
     if remove_legacy_protection:
-        legacy_obj = drift.fetch_legacy_branch_protection(
-            repo=repo,
-            token=token,
-            branch=legacy_branch,
-            api_base=base,
-            timeout=timeout,
+        for branch in resolved_legacy_branches:
+            legacy_obj = drift.fetch_legacy_branch_protection(
+                repo=repo,
+                token=token,
+                branch=branch,
+                api_base=base,
+                timeout=timeout,
+            )
+            legacy_branch_actions[branch] = (
+                "delete" if legacy_obj is not None else "absent"
+            )
+        legacy_present = any(
+            action == "delete" for action in legacy_branch_actions.values()
         )
-        legacy_present = legacy_obj is not None
         legacy_action = "delete" if legacy_present else "absent"
+    else:
+        legacy_branch_actions = {branch: "skip" for branch in resolved_legacy_branches}
+        legacy_present = False
+        legacy_action = "skip"
 
+    post_apply_audit: drift.DriftAuditResult | None = None
     if apply:
         if ruleset_action == "create":
             _github_request_json(
@@ -200,14 +222,38 @@ def apply_ruleset(
                 payload=payload,
                 timeout=timeout,
             )
-        if remove_legacy_protection and legacy_present:
-            _github_request_json(
-                "DELETE",
-                f"{repo_prefix}/branches/{urllib.parse.quote(legacy_branch)}/protection",
-                token=token,
-                timeout=timeout,
-                allow_404=True,
-            )
+        if remove_legacy_protection:
+            for branch, action in legacy_branch_actions.items():
+                if action == "delete":
+                    _github_request_json(
+                        "DELETE",
+                        f"{repo_prefix}/branches/{urllib.parse.quote(branch)}/protection",
+                        token=token,
+                        timeout=timeout,
+                        allow_404=True,
+                    )
+
+        # Post-apply read-only parity verification so maintainers confirm zero drift immediately.
+        post_live_rulesets = drift.fetch_live_rulesets(
+            repo=repo, token=token, api_base=base, timeout=timeout
+        )
+        post_legacy_protections: dict[str, dict[str, Any] | None] | None = None
+        if remove_legacy_protection:
+            post_legacy_protections = {
+                branch: drift.fetch_legacy_branch_protection(
+                    repo=repo,
+                    token=token,
+                    branch=branch,
+                    api_base=base,
+                    timeout=timeout,
+                )
+                for branch in resolved_legacy_branches
+            }
+        post_apply_audit = drift.audit_rulesets(
+            post_live_rulesets,
+            payload,
+            legacy_branch_protections=post_legacy_protections,
+        )
 
     return ApplyPlan(
         ruleset_action=ruleset_action,
@@ -217,12 +263,12 @@ def apply_ruleset(
         legacy_protection_present=legacy_present,
         legacy_action=legacy_action,
         applied=apply,
+        legacy_branch_actions=legacy_branch_actions,
+        post_apply_audit=post_apply_audit,
     )
 
 
-def _print_plan(
-    plan: ApplyPlan, repo: str, spec_path: Path, legacy_branch: str
-) -> None:
+def _print_plan(plan: ApplyPlan, repo: str, spec_path: Path) -> None:
     mode = "APPLY" if plan.applied else "DRY-RUN"
     print(f"Ruleset Apply ({mode})")
     print(f"- Repository: {repo}")
@@ -248,13 +294,28 @@ def _print_plan(
         print("\n--- Preview Diff ---")
         print(plan.diff_text, end="")
 
-    if plan.legacy_action == "delete":
-        verb = "Deleted" if plan.applied else "Would delete (DELETE)"
-        print(f"- Legacy protection: {verb} branches/{legacy_branch}/protection")
-    elif plan.legacy_action == "absent":
-        print(
-            f"- Legacy protection: NO-OP (branches/{legacy_branch}/protection already absent)"
-        )
+    for branch, action in plan.legacy_branch_actions.items():
+        if action == "delete":
+            verb = "Deleted" if plan.applied else "Would delete (DELETE)"
+            print(
+                f"- Legacy protection ({branch}): {verb} branches/{branch}/protection"
+            )
+        elif action == "absent":
+            print(
+                f"- Legacy protection ({branch}): NO-OP "
+                f"(branches/{branch}/protection already absent)"
+            )
+
+    if plan.post_apply_audit is not None:
+        status = "PASS" if plan.post_apply_audit.passed else "FAIL"
+        print(f"- Post-apply verification: {status}")
+        if plan.post_apply_audit.matched_ruleset_name is not None:
+            print(
+                f"  * Matched ruleset: {plan.post_apply_audit.matched_ruleset_name} "
+                f"(id={plan.post_apply_audit.matched_ruleset_id})"
+            )
+        for item in plan.post_apply_audit.drifts:
+            print(f"  * Drift: {item}")
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
@@ -303,8 +364,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--legacy-branch",
-        default="master",
-        help="Branch name for --remove-legacy-protection (default: master).",
+        action="append",
+        default=None,
+        help=(
+            "Branch checked for --remove-legacy-protection. Repeatable "
+            "(default: all explicit refs/heads/* branches in --spec)."
+        ),
     )
     return parser
 
@@ -346,16 +411,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             token=token,
             apply=args.apply,
             remove_legacy_protection=args.remove_legacy_protection,
-            legacy_branch=args.legacy_branch,
+            legacy_branches=args.legacy_branch,
             api_base=args.api_base,
         )
     except (ValueError, RuntimeError) as exc:
         print(f"ERROR: Ruleset apply failed: {exc}", file=sys.stderr)
         return 1
 
-    _print_plan(
-        plan, repo=args.repo, spec_path=args.spec, legacy_branch=args.legacy_branch
-    )
+    _print_plan(plan, repo=args.repo, spec_path=args.spec)
+    if plan.post_apply_audit is not None and not plan.post_apply_audit.passed:
+        print(
+            "ERROR: Post-apply ruleset verification failed: "
+            f"{'; '.join(plan.post_apply_audit.drifts)}",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
