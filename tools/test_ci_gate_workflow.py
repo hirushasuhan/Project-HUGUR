@@ -2509,5 +2509,403 @@ class TestWorkflowRunExpressions(unittest.TestCase):
         self.assertEqual(find_inline_expressions_in_run_blocks(safe_workflow), [])
 
 
+USES_KEY_RE = re.compile(r"^\s*(?:-\s+)?uses\s*:\s*(?P<value>.+?)\s*$")
+PINNED_ACTION_REF_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
+TOP_LEVEL_PERMISSIONS_RE = re.compile(r"^permissions\s*:\s*(?P<inline>.*?)\s*$")
+PERMISSION_ENTRY_RE = re.compile(r"^\s+[A-Za-z0-9_-]+\s*:\s*\S+")
+PIP_INSTALL_SEGMENT_RE = re.compile(
+    r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*"
+    r"(?:(?:python3?|py)\s+-m\s+pip|pip3?)\b"
+    r"(?:\s+-[^\s]+)*\s+install(?:\s|$)"
+)
+REQUIRE_HASHES_FLAG_RE = re.compile(r"(?:^|\s)--require-hashes(?:\s|$)")
+
+
+def _iter_workflow_run_blocks(workflow_text: str) -> list[list[tuple[int, str]]]:
+    """Return a list of ``run:`` blocks as ``[(line_number, text), ...]`` entries."""
+    blocks: list[list[tuple[int, str]]] = []
+    lines = workflow_text.splitlines()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        run_match = RUN_KEY_RE.match(line)
+        if run_match:
+            key_indent = len(run_match.group("prefix"))
+            value = run_match.group("value")
+            block_entries: list[tuple[int, str]] = []
+
+            if not BLOCK_SCALAR_HEADER_RE.match(value.strip()):
+                if value.strip():
+                    block_entries.append((idx + 1, value))
+
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip():
+                    block_entries.append((idx + 1, ""))
+                    idx += 1
+                    continue
+                if _line_indent(next_line) > key_indent:
+                    block_entries.append((idx + 1, next_line))
+                    idx += 1
+                    continue
+                break
+
+            if block_entries:
+                blocks.append(block_entries)
+            continue
+
+        other_block = ANY_BLOCK_SCALAR_KEY_RE.match(line)
+        if other_block:
+            key_indent = len(other_block.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        idx += 1
+
+    return blocks
+
+
+def find_unpinned_workflow_actions(workflow_text: str) -> list[str]:
+    """Return violations for any non-local ``uses:`` line not pinned to a 40-char SHA.
+
+    Local reusable workflows/actions (``uses: ./...``) are allowed without a SHA.
+    Skips YAML block scalar bodies (including ``run:`` scripts) and comments.
+    """
+    violations: list[str] = []
+    lines = workflow_text.splitlines()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        run_match = RUN_KEY_RE.match(line)
+        if run_match:
+            key_indent = len(run_match.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        other_block = ANY_BLOCK_SCALAR_KEY_RE.match(line)
+        if other_block:
+            key_indent = len(other_block.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        uses_match = USES_KEY_RE.match(line)
+        if uses_match:
+            raw_val = uses_match.group("value").split("#", 1)[0].strip()
+            if len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in "'\"":
+                raw_val = raw_val[1:-1].strip()
+            if not raw_val.startswith("./") and not PINNED_ACTION_REF_RE.fullmatch(
+                raw_val
+            ):
+                violations.append(
+                    f"line {idx + 1}: unpinned action reference {raw_val!r} "
+                    "(must pin to a 40-character lowercase commit SHA)"
+                )
+
+        idx += 1
+
+    return violations
+
+
+def find_missing_top_level_permissions(workflow_text: str) -> list[str]:
+    """Return violations if a workflow omits an explicit top-level ``permissions:`` block."""
+    lines = workflow_text.splitlines()
+    idx = 0
+    total = len(lines)
+
+    while idx < total:
+        line = lines[idx]
+        stripped = line.lstrip(" ")
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        other_block = ANY_BLOCK_SCALAR_KEY_RE.match(line)
+        if other_block:
+            key_indent = len(other_block.group("prefix"))
+            idx += 1
+            while idx < total:
+                next_line = lines[idx]
+                if not next_line.strip() or _line_indent(next_line) > key_indent:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        perm_match = TOP_LEVEL_PERMISSIONS_RE.match(line)
+        if perm_match:
+            inline = perm_match.group("inline").split("#", 1)[0].strip()
+            if inline == "{}":
+                return []
+            if inline:
+                return [
+                    f"line {idx + 1}: top-level permissions must be an explicit mapping or '{{}}', got {inline!r}"
+                ]
+            has_entry = False
+            scan = idx + 1
+            while scan < total:
+                next_line = lines[scan]
+                if not next_line.strip() or next_line.lstrip(" ").startswith("#"):
+                    scan += 1
+                    continue
+                if _line_indent(next_line) == 0:
+                    break
+                if PERMISSION_ENTRY_RE.match(next_line):
+                    has_entry = True
+                scan += 1
+            if not has_entry:
+                return [f"line {idx + 1}: top-level permissions: block has no entries"]
+            return []
+
+        idx += 1
+
+    return ["missing explicit top-level permissions: block"]
+
+
+def find_unpinned_pip_installs(workflow_text: str) -> list[str]:
+    """Return violations for any ``pip install`` command in ``run:`` blocks lacking ``--require-hashes``."""
+    violations: list[str] = []
+    for block_entries in _iter_workflow_run_blocks(workflow_text):
+        logical_lines: list[tuple[int, str]] = []
+        buf_line_no: int | None = None
+        buf_parts: list[str] = []
+
+        for line_no, raw_text in block_entries:
+            stripped = raw_text.strip()
+            if not buf_parts:
+                if not stripped or stripped.startswith("#"):
+                    continue
+                buf_line_no = line_no
+            if stripped.endswith("\\"):
+                buf_parts.append(stripped[:-1].rstrip())
+            else:
+                buf_parts.append(stripped)
+                assert buf_line_no is not None
+                logical_lines.append((buf_line_no, " ".join(buf_parts)))
+                buf_line_no = None
+                buf_parts = []
+
+        if buf_parts and buf_line_no is not None:
+            logical_lines.append((buf_line_no, " ".join(buf_parts)))
+
+        for line_no, logical_cmd in logical_lines:
+            for segment in re.split(r"(?:&&|\|\||;)", logical_cmd):
+                seg = segment.strip()
+                if not seg or seg.startswith("#"):
+                    continue
+                if PIP_INSTALL_SEGMENT_RE.match(
+                    seg
+                ) and not REQUIRE_HASHES_FLAG_RE.search(seg):
+                    violations.append(
+                        f"line {line_no}: pip install command missing --require-hashes: {seg!r}"
+                    )
+
+    return violations
+
+
+class TestWorkflowSupplyChainHardening(unittest.TestCase):
+    def test_all_workflows_pin_third_party_actions_to_40_char_shas(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_files, f"No workflow files found in {WORKFLOWS_DIR}")
+        for wf_path in workflow_files:
+            with self.subTest(workflow=wf_path.name):
+                text = wf_path.read_text(encoding="utf-8")
+                violations = find_unpinned_workflow_actions(text)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"{wf_path.name} has unpinned third-party actions: {violations}",
+                )
+
+    def test_action_pinning_validator_negative_controls(self) -> None:
+        sample = textwrap.dedent(
+            """\
+            name: Sample
+            on: push
+            permissions:
+              contents: read
+            jobs:
+              reusable-caller:
+                uses: ./.github/workflows/desktop-build-reusable.yml
+              build:
+                runs-on: ubuntu-latest
+                timeout-minutes: 10
+                steps:
+                  - name: Pinned action with version comment
+                    uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                  - name: Mutable major tag v7
+                    uses: actions/setup-node@v7
+                  - name: Mutable major tag v8
+                    uses: actions/download-artifact@v8
+                  - name: Mutable branch ref
+                    uses: actions/setup-python@main
+                  - name: Short SHA ref
+                    uses: actions/upload-artifact@cf430e0
+                  - name: Run script mentioning uses is ignored
+                    run: |
+                      echo "uses: actions/checkout@v7"
+            """
+        )
+        violations = find_unpinned_workflow_actions(sample)
+        self.assertEqual(len(violations), 4, f"Unexpected violations: {violations}")
+        self.assertTrue(any("actions/setup-node@v7" in v for v in violations))
+        self.assertTrue(any("actions/download-artifact@v8" in v for v in violations))
+        self.assertTrue(any("actions/setup-python@main" in v for v in violations))
+        self.assertTrue(any("actions/upload-artifact@cf430e0" in v for v in violations))
+        self.assertFalse(any("desktop-build-reusable.yml" in v for v in violations))
+        self.assertFalse(any("actions/checkout@3d3c42e5" in v for v in violations))
+
+    def test_all_workflows_declare_top_level_permissions(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_files, f"No workflow files found in {WORKFLOWS_DIR}")
+        for wf_path in workflow_files:
+            with self.subTest(workflow=wf_path.name):
+                text = wf_path.read_text(encoding="utf-8")
+                violations = find_missing_top_level_permissions(text)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"{wf_path.name} has top-level permissions violations: {violations}",
+                )
+
+    def test_top_level_permissions_validator_negative_controls(self) -> None:
+        missing_perms = textwrap.dedent(
+            """\
+            name: Missing Top-Level Permissions
+            on: workflow_call
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                permissions:
+                  contents: read
+                steps:
+                  - run: echo ok
+            """
+        )
+        self.assertTrue(find_missing_top_level_permissions(missing_perms))
+
+        empty_perms = textwrap.dedent(
+            """\
+            name: Empty Permissions Block
+            on: push
+            permissions:
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo ok
+            """
+        )
+        self.assertTrue(find_missing_top_level_permissions(empty_perms))
+
+        valid_mapping = textwrap.dedent(
+            """\
+            name: Valid Mapping Permissions
+            on: workflow_call
+            permissions:
+              contents: read
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo ok
+            """
+        )
+        self.assertEqual(find_missing_top_level_permissions(valid_mapping), [])
+
+        valid_empty_dict = textwrap.dedent(
+            """\
+            name: Valid Empty Dict Permissions
+            on: push
+            permissions: {}
+            jobs:
+              build:
+                runs-on: ubuntu-latest
+                steps:
+                  - run: echo ok
+            """
+        )
+        self.assertEqual(find_missing_top_level_permissions(valid_empty_dict), [])
+
+    def test_all_workflows_use_require_hashes_for_pip_install(self) -> None:
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertTrue(workflow_files, f"No workflow files found in {WORKFLOWS_DIR}")
+        for wf_path in workflow_files:
+            with self.subTest(workflow=wf_path.name):
+                text = wf_path.read_text(encoding="utf-8")
+                violations = find_unpinned_pip_installs(text)
+                self.assertEqual(
+                    violations,
+                    [],
+                    f"{wf_path.name} has unpinned pip install commands: {violations}",
+                )
+
+    def test_pip_install_validator_negative_controls(self) -> None:
+        sample = textwrap.dedent(
+            """\
+            name: Pip Install Check
+            on: push
+            permissions:
+              contents: read
+            jobs:
+              test:
+                runs-on: ubuntu-latest
+                timeout-minutes: 10
+                steps:
+                  - name: Valid hash-pinned install
+                    run: |
+                      pip install --require-hashes -r research/requirements-ci.txt
+                      python -m pip install \\
+                        --require-hashes \\
+                        -r desktop/requirements-playwright.txt
+                      # pip install comment-is-ignored
+                      echo "Install with pip install foo"
+                  - name: Unpinned pip upgrade and playwright
+                    run: |
+                      python -m pip install --upgrade pip
+                      pip install playwright
+                  - name: Unpinned chained install
+                    run: pip install --require-hashes -r ok.txt && pip3 install ruff==0.17.6
+            """
+        )
+        violations = find_unpinned_pip_installs(sample)
+        self.assertEqual(len(violations), 3, f"Unexpected violations: {violations}")
+        self.assertTrue(any("--upgrade pip" in v for v in violations))
+        self.assertTrue(any("pip install playwright" in v for v in violations))
+        self.assertTrue(any("pip3 install ruff==0.17.6" in v for v in violations))
+
+
 if __name__ == "__main__":
     unittest.main()
