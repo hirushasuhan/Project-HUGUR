@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Untracked Continuous Supervisor background execution, silent Solo Task dispatch failure, unbounded telemetry logs, and DOM XSS in Active Runs monitor (B1/B6)
+- **Spoofing:** `GET /api/antigravity/status` and `POST /api/antigravity/stop` are registered in `BRIDGE_API_WORKSPACE_POLICIES` (`_WORKSPACE_FREE_POLICY`) and protected by `B1` loopback `X-PAI-Token` / `X-HUGUR-Token` and strict `Origin` validation; `POST /api/antigravity/run` continues to require explicit `confirm: true` (HTTP 403 otherwise) and registered workspace validation.
+- **Tampering:** Every rendered Solo Task field (title, status, workspace label, dispatch error message) and Continuous Supervisor field (`run_id`, objective, turn counters, telemetry log lines) in `desktop/ui/app.js` is escaped via `escapeHtml` before insertion into `#cowork-tasks-table` and `#cowork-supervisor-runs`, preventing injected markup or script execution from untrusted task prompts or agent logs.
+- **Repudiation:** Replacing `.catch(() => {})` on `/api/cowork/tasks/run_auto` with `triggerSoloTaskAutoRun` surfaces HTTP and network failures via both an error toast and an inline retryable error banner on the task row, while `_handle_antigravity_stop` records an explicit stop-request telemetry entry and transitions status deterministically (`RUNNING` -> `STOPPING` -> `STOPPED`).
+- **Information disclosure:** Supervisor telemetry stays in-memory on loopback `B1` only, requires `X-PAI-Token` to read, and is not written to world-readable files or sent to external services.
+- **Denial of service:** `_SUPERVISOR_RUNS` caps retained run entries (`_SUPERVISOR_MAX_RUNS = 50`), caps per-run log buffers (`_SUPERVISOR_MAX_LOG_LINES = 200`, `_SUPERVISOR_MAX_LINE_CHARS = 500`), and wires `threading.Event` cooperative cancellation into both `MultiAgentTeam(cancel_event=...)` and `run_antigravity_continuous_task(..., cancel_event=...)` so stopped runs exit cleanly between turns without leaving orphaned background loops; the UI uses single-flight `_supervisorPoller` that stops automatically once all runs reach terminal states.
+- **Elevation of privilege:** No new filesystem write scope or OS execution capability is added; stopping a run only sets the in-memory `threading.Event` for the targeted `run_id` and returns HTTP 404 for unknown IDs.
+Residual: Continuous Supervisor logs are held in memory only and cleared on bridge restart; cooperative cancellation halts between turns/steps rather than forcefully killing an in-flight child subprocess; any local process holding `X-PAI-Token` can inspect or stop supervisor runs on `B1`. Verified by `tests/test_active_runs_monitor.py`.
 
 ## 4. Feature-Change Sync Protocol
 

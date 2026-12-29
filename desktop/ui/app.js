@@ -1736,6 +1736,9 @@ const _coworkFallbackPoller = createSingleFlightPoller(async () => {
     }
   } catch (_) {}
 }, 2000, { allowWhileHidden: true });
+const _supervisorPoller = createSingleFlightPoller(async () => {
+  await loadSupervisorRuns({ fromPoller: true });
+}, 1500);
 
 function stopForegroundFallbackPollers() {
   _healthFallbackPoller.stop();
@@ -27929,18 +27932,10 @@ function setupTeam() {
         if (data.success) {
           const taskId = data.task?.task_id || "1";
           showToast(`Dispatched solo task #${taskId}: '${title}'`, "success", "Solo Task Dispatched");
+          _soloTaskDispatchErrors.delete(String(taskId));
           loadCoworkData();
           _trackedSoloCoworkTasks.set(taskId, { title });
-          fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ task_id: taskId, mode: "solo" }),
-          }).then(() => {
-            ensureOfficePolling("", taskId);
-            if (!_sseConnected) {
-              _coworkFallbackPoller.start(false);
-            }
-          }).catch(() => {});
+          triggerSoloTaskAutoRun(taskId, title);
         } else {
           showToast(`Failed to dispatch solo task: ${data.error || "Unknown error"}`, "error", "Dispatch Error");
         }
@@ -38799,7 +38794,254 @@ function renderConfiguredCloudModels(customModels, activeModel, cloudProviders) 
   });
 }
 
-// 8. Continuous Supervisor (Antigravity) invoked from Unified Run Composer
+// 8. Continuous Supervisor (Antigravity) & Active Runs Monitor
+const _soloTaskDispatchErrors = new Map();
+let _supervisorRuns = [];
+const _supervisorLogsExpanded = new Map();
+
+function _isSupervisorActiveStatus(status) {
+  const upper = String(status || "").toUpperCase();
+  return upper === "RUNNING" || upper === "STOPPING";
+}
+
+function _isSoloTaskActiveStatus(status) {
+  const upper = String(status || "").toUpperCase();
+  return upper === "RUNNING" || upper === "PAUSED" || upper === "STALLED_RECOVERING" || upper === "PENDING";
+}
+
+function updateActiveRunsSummary() {
+  const countEl = document.getElementById("cowork-active-runs-count");
+  const emptyEl = document.getElementById("cowork-active-runs-empty");
+  const tasksTable = document.getElementById("cowork-tasks-table");
+  const supContainer = document.getElementById("cowork-supervisor-runs");
+
+  let activeSolo = 0;
+  _coworkTasksById.forEach((t) => {
+    if (t && _isSoloTaskActiveStatus(t.status)) activeSolo += 1;
+  });
+  let activeSup = 0;
+  _supervisorRuns.forEach((r) => {
+    if (r && _isSupervisorActiveStatus(r.status)) activeSup += 1;
+  });
+  const totalActive = activeSolo + activeSup;
+
+  if (countEl) {
+    countEl.textContent = `${totalActive} Active`;
+  }
+  const hasAnyRows = Boolean(
+    (tasksTable && tasksTable.children.length > 0) ||
+    (supContainer && supContainer.children.length > 0)
+  );
+  if (emptyEl) {
+    emptyEl.classList.toggle("hidden", hasAnyRows);
+  }
+}
+
+async function triggerSoloTaskAutoRun(taskId, title = "") {
+  const tid = String(taskId || "").trim();
+  if (!tid) return false;
+  try {
+    const res = await fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task_id: tid, mode: "solo" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      const errMsg = data.error || data.message || `HTTP ${res.status} starting auto-execution`;
+      _soloTaskDispatchErrors.set(tid, errMsg);
+      showToast(
+        `Solo task #${tid} auto-execution failed: ${errMsg}`,
+        "error",
+        "Auto-Execution Failed"
+      );
+      await loadCoworkTasks();
+      return false;
+    }
+    _soloTaskDispatchErrors.delete(tid);
+    ensureOfficePolling("", tid);
+    if (!_sseConnected) {
+      _coworkFallbackPoller.start(false);
+    }
+    await loadCoworkTasks();
+    return true;
+  } catch (err) {
+    const errMsg = err?.message || String(err || "Network error");
+    _soloTaskDispatchErrors.set(tid, errMsg);
+    showToast(
+      `Solo task #${tid} auto-execution failed: ${errMsg}`,
+      "error",
+      "Auto-Execution Failed"
+    );
+    await loadCoworkTasks();
+    return false;
+  }
+}
+
+function renderSupervisorRuns() {
+  const container = document.getElementById("cowork-supervisor-runs");
+  if (!container) return;
+
+  if (!Array.isArray(_supervisorRuns) || _supervisorRuns.length === 0) {
+    container.innerHTML = "";
+    updateActiveRunsSummary();
+    return;
+  }
+
+  container.innerHTML = _supervisorRuns.map((run) => {
+    const rid = String(run.run_id || "");
+    const statusUpper = String(run.status || "RUNNING").toUpperCase();
+    const statusClass = statusUpper === "RUNNING"
+      ? "status-running"
+      : (statusUpper === "STOPPING"
+        ? "status-stopping"
+        : (statusUpper === "COMPLETED"
+          ? "status-completed"
+          : (statusUpper === "FAILED" ? "status-stalled" : "status-stopped")));
+    const isRunning = statusUpper === "RUNNING";
+    const isStopping = statusUpper === "STOPPING";
+    const canStop = isRunning || isStopping;
+    const expanded = _supervisorLogsExpanded.has(rid)
+      ? Boolean(_supervisorLogsExpanded.get(rid))
+      : canStop;
+    const currentTurn = Number(run.current_turn || 1);
+    const maxTurns = Number(run.max_turns || 6);
+    const logs = Array.isArray(run.logs) ? run.logs : [];
+    const logsHtml = logs.length > 0
+      ? logs.map((entry) => {
+          const ts = escapeHtml(entry?.ts || "");
+          const txt = escapeHtml(entry?.text || "");
+          const lvl = String(entry?.level || "info");
+          const lvlClass = lvl === "error" ? " is-error" : (lvl === "warn" ? " is-warn" : "");
+          return `<div class="supervisor-log-line${lvlClass}"><span class="supervisor-log-ts">[${ts}]</span>${txt}</div>`;
+        }).join("")
+      : `<div class="supervisor-log-line">Waiting for supervisor telemetry...</div>`;
+
+    return `
+      <div class="supervisor-run-row" data-run-id="${escapeHtml(rid)}">
+        <div class="supervisor-run-header">
+          <div class="cowork-task-title-line">
+            <span class="cowork-run-mode-tag">Supervisor</span>
+            <span class="cowork-task-status-badge ${statusClass}">${escapeHtml(statusUpper)}</span>
+            <strong>${escapeHtml(run.task || "Continuous Supervisor")}</strong>
+            <span class="supervisor-run-meta">${escapeHtml(rid)} &middot; Turn ${escapeHtml(String(currentTurn))} of ${escapeHtml(String(maxTurns))}</span>
+          </div>
+          <div class="cowork-task-actions">
+            <button type="button" class="btn btn-secondary btn-xs btn-toggle-supervisor-logs" data-run-id="${escapeHtml(rid)}" aria-expanded="${expanded ? "true" : "false"}">Logs</button>
+            ${canStop ? `
+              <button type="button" class="btn btn-secondary btn-xs btn-stop-supervisor" data-run-id="${escapeHtml(rid)}" ${isStopping ? "disabled" : ""}>${isStopping ? "Stopping..." : "Stop Supervisor"}</button>
+            ` : ""}
+          </div>
+        </div>
+        <div class="supervisor-telemetry-console${expanded ? "" : " hidden"}" data-run-log-id="${escapeHtml(rid)}" role="log" aria-live="polite">
+          ${logsHtml}
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  container.querySelectorAll(".btn-toggle-supervisor-logs").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rid = btn.getAttribute("data-run-id") || "";
+      const logBox = container.querySelector(`[data-run-log-id="${CSS.escape(rid)}"]`);
+      const nextExpanded = logBox ? logBox.classList.contains("hidden") : true;
+      _supervisorLogsExpanded.set(rid, nextExpanded);
+      if (logBox) {
+        logBox.classList.toggle("hidden", !nextExpanded);
+        if (nextExpanded) {
+          logBox.scrollTop = logBox.scrollHeight;
+        }
+      }
+      btn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
+    });
+  });
+
+  container.querySelectorAll(".btn-stop-supervisor").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const rid = btn.getAttribute("data-run-id") || "";
+      if (!rid) return;
+      await stopSupervisorRun(rid, btn);
+    });
+  });
+
+  container.querySelectorAll(".supervisor-telemetry-console:not(.hidden)").forEach((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+
+  updateActiveRunsSummary();
+}
+
+async function loadSupervisorRuns({ fromPoller = false } = {}) {
+  const container = document.getElementById("cowork-supervisor-runs");
+  if (!container) {
+    if (fromPoller) _supervisorPoller.stop();
+    return;
+  }
+  const res = await fetchBridgeJson("/api/antigravity/status");
+  if (!res.ok || !res.data || res.data.success === false) {
+    if (fromPoller && !_supervisorRuns.some((r) => _isSupervisorActiveStatus(r.status))) {
+      _supervisorPoller.stop();
+    }
+    return;
+  }
+  const runs = Array.isArray(res.data.runs) ? res.data.runs : [];
+  _supervisorRuns = runs;
+  renderSupervisorRuns();
+
+  const hasActive = _supervisorRuns.some((r) => _isSupervisorActiveStatus(r.status));
+  if (hasActive) {
+    if (!_supervisorPoller.isRunning()) {
+      _supervisorPoller.start(false);
+    }
+  } else {
+    _supervisorPoller.stop();
+  }
+}
+
+async function stopSupervisorRun(runId, triggerBtn = null) {
+  const rid = String(runId || "").trim();
+  if (!rid) return;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "Stopping...";
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/antigravity/stop`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run_id: rid }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      showToast(data.error || "Could not stop supervisor run.", "error", "Stop Failed");
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = "Stop Supervisor";
+      }
+      return;
+    }
+    if (data.run) {
+      const idx = _supervisorRuns.findIndex((r) => r.run_id === rid);
+      if (idx >= 0) {
+        _supervisorRuns[idx] = data.run;
+      } else {
+        _supervisorRuns.unshift(data.run);
+      }
+      renderSupervisorRuns();
+    }
+    showToast(`Stop requested for supervisor ${rid}.`, "info", "Stopping Supervisor");
+    if (!_supervisorPoller.isRunning()) {
+      _supervisorPoller.start(false);
+    }
+  } catch (err) {
+    showToast(`Failed to stop supervisor: ${err?.message || err}`, "error", "Stop Failed");
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = "Stop Supervisor";
+    }
+  }
+}
+
 async function runContinuousSupervisor({ task, project_path = "", use_team = true }) {
   if (!task) return;
   const targetPath = project_path || activeProjectPath || "";
@@ -38815,11 +39057,6 @@ async function runContinuousSupervisor({ task, project_path = "", use_team = tru
   });
   if (!ok) return;
 
-  if (antigravityLog) antigravityLog.classList.remove("hidden");
-  appendLog(`[START] Running continuous supervisor: "${task}"`);
-  if (use_team) {
-    appendLog(`[AI TEAM] Delegating execution steps to PM, Architect, Specialist & QA...`);
-  }
   if (btnRunTeam) btnRunTeam.disabled = true;
   try {
     const res = await fetch(`${API_BASE}/api/antigravity/run`, {
@@ -38827,23 +39064,36 @@ async function runContinuousSupervisor({ task, project_path = "", use_team = tru
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         task,
-        project_path: project_path || activeProjectPath || "",
+        project_path: targetPath,
         use_team,
         confirm: true,
       }),
     });
-    const data = await res.json();
-    if (data.success) {
-      appendLog(`[STEERING] ${data.message || data.summary || "Continuous supervisor loop started."}`);
-      appendLog(`[STATUS] Continuous supervisor loop iterating across SDLC milestones...`);
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      const runObj = data.run || {
+        run_id: data.run_id || "run-active",
+        task,
+        project_dir: targetPath,
+        use_team,
+        status: data.status || "RUNNING",
+        current_turn: 1,
+        max_turns: 6,
+        logs: [],
+      };
+      _supervisorLogsExpanded.set(runObj.run_id, true);
+      _supervisorRuns = [
+        runObj,
+        ..._supervisorRuns.filter((r) => r.run_id !== runObj.run_id),
+      ];
+      renderSupervisorRuns();
+      _supervisorPoller.start(false);
       showToast(data.message || "Continuous supervisor started.", "success", "Supervisor Active");
     } else {
-      appendLog(`[ERROR] ${data.error}`);
-      showToast(data.error || "Continuous supervisor failed", "error");
+      showToast(data.error || "Continuous supervisor failed", "error", "Supervisor Error");
     }
   } catch (err) {
-    appendLog(`[CONNECTION ERROR] ${err.message}`);
-    showToast(`Supervisor connection error: ${err.message}`, "error");
+    showToast(`Supervisor connection error: ${err.message}`, "error", "Supervisor Error");
   } finally {
     if (btnRunTeam) btnRunTeam.disabled = false;
   }
@@ -45567,20 +45817,35 @@ async function loadCoworkTasks() {
         : "";
       const isActive = statusUpper === "RUNNING" || statusUpper === "STALLED_RECOVERING";
       const isPaused = statusUpper === "PAUSED";
+      const dispatchErr = _soloTaskDispatchErrors.get(String(t.task_id)) || "";
+      const wsRaw = String(t.workspace_dir || t.folder || "").trim();
+      const wsLabel = wsRaw ? wsRaw.split(/[\\/]/).filter(Boolean).pop() || wsRaw : "";
+      const metaParts = [`Checklist: ${completedCount}/${totalCount} completed`];
+      if (wsLabel) metaParts.push(`Workspace: ${escapeHtml(wsLabel)}`);
+      if (t.last_stall_reason) metaParts.push(`Last stall: ${escapeHtml(t.last_stall_reason)}`);
+      const errorBannerHtml = dispatchErr
+        ? `
+          <div class="cowork-task-error-banner" role="alert">
+            <span class="cowork-task-error-text">Auto-execution failed: ${escapeHtml(dispatchErr)}</span>
+            <button type="button" class="btn btn-secondary btn-xs btn-retry-task" data-id="${escapeHtml(t.task_id)}">Retry</button>
+          </div>
+        `
+        : "";
       return `
-        <div class="cowork-task-row">
-          <div>
-            <div class="flex-center-gap mb-1">
-              <span class="cowork-task-status-badge ${statusClass}">${escapeHtml(t.status)}</span>
+        <div class="cowork-task-row" data-task-id="${escapeHtml(t.task_id)}">
+          <div class="cowork-task-main">
+            <div class="cowork-task-title-line">
+              <span class="cowork-run-mode-tag">Solo Task</span>
+              <span class="cowork-task-status-badge ${statusClass}">${escapeHtml(statusUpper)}</span>
               <strong>${escapeHtml(t.title)}</strong>
               <span class="font-mono text-xs text-muted">#${escapeHtml(t.task_id)}</span>
               ${stallBadge}
               ${qualBadge}
             </div>
-            <div class="text-xs text-muted">${escapeHtml(t.goal)}</div>
-            <div class="text-xs font-mono" style="margin-top:4px;">Checklist: ${completedCount}/${totalCount} completed${t.last_stall_reason ? ` · Last stall: ${escapeHtml(t.last_stall_reason)}` : ""}</div>
+            <div class="text-xs font-mono text-muted">${metaParts.join(" &middot; ")}</div>
+            ${errorBannerHtml}
           </div>
-          <div class="flex-center-gap">
+          <div class="cowork-task-actions">
             <button type="button" class="btn btn-secondary btn-xs btn-graph-task" data-id="${escapeHtml(t.task_id)}" title="View Deep Thought Graph">Graph</button>
             <button type="button" class="btn btn-secondary btn-xs btn-handoff-task" data-id="${escapeHtml(t.task_id)}" title="Generate Cursor-style author handoff artifact">Handoff</button>
             ${isActive ? `
@@ -45598,6 +45863,17 @@ async function loadCoworkTasks() {
         </div>
       `;
     }).join("");
+
+    tasksTable.querySelectorAll(".btn-retry-task").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const tid = btn.getAttribute("data-id");
+        if (!tid) return;
+        btn.disabled = true;
+        btn.textContent = "Retrying...";
+        const taskObj = _coworkTasksById.get(String(tid));
+        await triggerSoloTaskAutoRun(tid, taskObj?.title || "");
+      });
+    });
 
     tasksTable.querySelectorAll(".btn-package-cowork-skill").forEach((btn) => {
       btn.addEventListener("click", (e) => {
@@ -45709,17 +45985,9 @@ async function loadCoworkTasks() {
       });
     });
   } else {
-    tasksTable.innerHTML = `
-      <div class="empty-state-box">
-        <svg class="empty-state-icon" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-          <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
-          <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
-        </svg>
-        <div class="empty-state-title">No Active Task Sessions</div>
-        <div class="empty-state-subtitle">Dispatch an autonomous agent workflow using &lsquo;New Task Session&rsquo; above.</div>
-      </div>
-    `;
+    tasksTable.innerHTML = "";
   }
+  updateActiveRunsSummary();
 }
 
 async function loadCoworkData() {
@@ -45727,14 +45995,16 @@ async function loadCoworkData() {
   const memoryList = document.getElementById("cowork-memory-list");
   const voiceBox = document.getElementById("cowork-voice-summary");
   const tasksTable = document.getElementById("cowork-tasks-table");
+  const supervisorRuns = document.getElementById("cowork-supervisor-runs");
 
-  if (!foldersList && !memoryList && !voiceBox && !tasksTable) return;
+  if (!foldersList && !memoryList && !voiceBox && !tasksTable && !supervisorRuns) return;
 
   await Promise.all([
     loadCoworkFolders(),
     loadCoworkMemory(),
     loadCoworkVoiceProfile(),
     loadCoworkTasks(),
+    loadSupervisorRuns(),
   ]);
 
   // 5. Refresh live Virtual Software Office floor state

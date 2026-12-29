@@ -3148,8 +3148,89 @@ _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
 _TEAM_LATEST_RUN_ID: str = ""
+_SUPERVISOR_RUNS_LOCK = threading.Lock()
+_SUPERVISOR_RUNS: Dict[str, Dict[str, Any]] = {}
+_SUPERVISOR_CANCEL_EVENTS: Dict[str, threading.Event] = {}
+_SUPERVISOR_LATEST_RUN_ID: str = ""
+_SUPERVISOR_MAX_LOG_LINES = 200
+_SUPERVISOR_MAX_RUNS = 50
+_SUPERVISOR_MAX_LINE_CHARS = 500
 _STATIC_PREVIEW_LOCK = threading.Lock()
 _STATIC_PREVIEW_SERVERS: Dict[str, Dict[str, Any]] = {}
+
+
+def _prune_supervisor_runs_locked() -> None:
+    """Keep the in-memory supervisor run registry bounded by removing oldest terminal runs."""
+    if len(_SUPERVISOR_RUNS) <= _SUPERVISOR_MAX_RUNS:
+        return
+    terminal_ids = [
+        rid
+        for rid, entry in sorted(
+            _SUPERVISOR_RUNS.items(),
+            key=lambda kv: float(kv[1].get("started_at", 0.0)),
+        )
+        if entry.get("status") not in ("RUNNING", "STOPPING")
+    ]
+    excess = len(_SUPERVISOR_RUNS) - _SUPERVISOR_MAX_RUNS
+    for rid in terminal_ids[:excess]:
+        _SUPERVISOR_RUNS.pop(rid, None)
+        _SUPERVISOR_CANCEL_EVENTS.pop(rid, None)
+
+
+def _append_supervisor_log(run_id: str, line: str, *, level: str = "info") -> None:
+    """Append a bounded, single-line log entry to a supervisor run's in-memory ring buffer."""
+    cleaned = str(line or "").replace("\r", "").strip()
+    if not cleaned:
+        return
+    if len(cleaned) > _SUPERVISOR_MAX_LINE_CHARS:
+        cleaned = cleaned[: _SUPERVISOR_MAX_LINE_CHARS - 3] + "..."
+    ts_str = time.strftime("%H:%M:%S")
+    with _SUPERVISOR_RUNS_LOCK:
+        entry = _SUPERVISOR_RUNS.get(run_id)
+        if entry is None:
+            return
+        logs = entry.setdefault("logs", [])
+        logs.append({"ts": ts_str, "text": cleaned, "level": level})
+        if len(logs) > _SUPERVISOR_MAX_LOG_LINES:
+            del logs[:-_SUPERVISOR_MAX_LOG_LINES]
+        entry["updated_at"] = time.time()
+
+
+def _snapshot_supervisor_run(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a JSON-safe snapshot of a Continuous Supervisor run entry."""
+    return {
+        "run_id": str(entry.get("run_id") or ""),
+        "task": str(entry.get("task") or ""),
+        "project_dir": str(entry.get("project_dir") or ""),
+        "use_team": bool(entry.get("use_team", True)),
+        "status": str(entry.get("status") or "RUNNING"),
+        "current_turn": int(entry.get("current_turn") or 0),
+        "max_turns": int(entry.get("max_turns") or 6),
+        "started_at": float(entry.get("started_at") or 0.0),
+        "updated_at": float(entry.get("updated_at") or 0.0),
+        "finished_at": entry.get("finished_at"),
+        "error": str(entry.get("error") or ""),
+        "summary": str(entry.get("summary") or ""),
+        "logs": list(entry.get("logs") or []),
+    }
+
+
+class _SupervisorLogStream:
+    """Minimal text stream forwarding lines into a supervisor run's bounded log buffer."""
+
+    def __init__(self, run_id: str) -> None:
+        self._run_id = run_id
+
+    def write(self, text: str) -> int:
+        raw = str(text or "")
+        for part in raw.splitlines():
+            stripped = part.strip()
+            if stripped:
+                _append_supervisor_log(self._run_id, stripped)
+        return len(raw)
+
+    def flush(self) -> None:
+        return None
 
 
 def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
@@ -7510,6 +7591,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/roster"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/antigravity/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp_apps/list"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp_apps/resource"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
@@ -7697,6 +7779,7 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/projects/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/assign"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/antigravity/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/ticket"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/hire"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/budget"): _WORKSPACE_FREE_POLICY,
@@ -19519,6 +19602,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_roster()
         elif path == "/api/team/status":
             self._handle_team_status(query_params)
+        elif path == "/api/antigravity/status":
+            self._handle_antigravity_status(query_params)
         elif path == "/api/team/office_control":
             self._handle_team_office_control(query_params)
         elif path == "/api/graph/overview":
@@ -22562,9 +22647,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             ]
             report = format_factcheck_report(claims)
             self._send_json({"success": True, "claims": claims_data, "report": report})
-        # 12. Antigravity Supervisor Run
+        # 12. Antigravity Supervisor Run / Stop
         elif path == "/api/antigravity/run":
             self._handle_antigravity_run(body)
+        elif path == "/api/antigravity/stop":
+            self._handle_antigravity_stop(body)
         # 13. Native Folder Picker
         elif path == "/api/utils/select_folder":
             dlg_title = (
@@ -32912,6 +32999,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
+        global _SUPERVISOR_LATEST_RUN_ID
         task_prompt = str(body.get("task") or "").strip()
         project_path = str(body.get("project_path") or "").strip()
         use_team = bool(body.get("use_team", True))
@@ -32926,43 +33014,274 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
 
         p_dir: Optional[Path] = Path(project_path) if project_path else None
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        cancel_ev = threading.Event()
+        now = time.time()
+        max_turns = 6
+
+        with _SUPERVISOR_RUNS_LOCK:
+            _SUPERVISOR_RUNS[run_id] = {
+                "run_id": run_id,
+                "task": task_prompt,
+                "project_dir": str(p_dir) if p_dir else "",
+                "use_team": use_team,
+                "status": "RUNNING",
+                "current_turn": 1,
+                "max_turns": max_turns,
+                "started_at": now,
+                "updated_at": now,
+                "finished_at": None,
+                "error": "",
+                "summary": "",
+                "logs": [],
+            }
+            _SUPERVISOR_CANCEL_EVENTS[run_id] = cancel_ev
+            _SUPERVISOR_LATEST_RUN_ID = run_id
+            _prune_supervisor_runs_locked()
+
+        mode_label = (
+            "AI Team (PM, Architect, Specialist, QA)"
+            if use_team
+            else "Antigravity CLI Supervisor"
+        )
+        _append_supervisor_log(
+            run_id, f"SDLC::Start — Launching {mode_label} for: {task_prompt}"
+        )
 
         ensure_ollama_server()
 
+        def _on_turn(turn_num: int, turn_limit: int) -> None:
+            with _SUPERVISOR_RUNS_LOCK:
+                entry = _SUPERVISOR_RUNS.get(run_id)
+                if entry is not None:
+                    entry["current_turn"] = int(turn_num)
+                    entry["max_turns"] = int(turn_limit)
+                    entry["updated_at"] = time.time()
+
+        def _on_team_event(evt: Dict[str, Any]) -> None:
+            if not isinstance(evt, dict):
+                return
+            role = str(evt.get("role") or evt.get("stage") or "Team")
+            msg = str(
+                evt.get("message")
+                or evt.get("task")
+                or evt.get("summary")
+                or evt.get("event")
+                or ""
+            ).strip()
+            if msg:
+                _append_supervisor_log(run_id, f"SDLC::{role} — {msg}")
+            step_num = evt.get("turn") or evt.get("step")
+            if isinstance(step_num, int) and step_num > 0:
+                _on_turn(min(step_num, max_turns), max_turns)
+
         def _bg_run():
-            if use_team:
-                try:
-                    from research.multi_agent import MultiAgentTeam
-                except ImportError:
-                    from multi_agent import MultiAgentTeam
-                team = MultiAgentTeam()
-                team.run_collaborative_workflow(
-                    f"[Antigravity Autonomous Sprint] {task_prompt}",
-                    active_project_dir=p_dir,
-                )
-            else:
-                try:
-                    from research.antigravity_driver import (
-                        run_antigravity_continuous_task,
+            log_stream = _SupervisorLogStream(run_id)
+            final_status = "COMPLETED"
+            final_error = ""
+            final_summary = ""
+            try:
+                if cancel_ev.is_set():
+                    final_status = "STOPPED"
+                    final_summary = "Supervisor stopped by user before execution."
+                    _append_supervisor_log(
+                        run_id, "SDLC::Stop — Cancelled before start."
                     )
-                except ImportError:
-                    from antigravity_driver import run_antigravity_continuous_task
-                ok, msg = run_antigravity_continuous_task(
-                    task_prompt,
-                    max_turns=6,
-                    open_browser=True,
-                    base_dir=p_dir,
-                )
-                append_log(
-                    f"[Antigravity] Completed (ok={ok}): {msg.splitlines()[0] if msg else ''}"
-                )
+                    return
+
+                if use_team:
+                    try:
+                        from research.multi_agent import MultiAgentTeam
+                    except ImportError:
+                        from multi_agent import MultiAgentTeam
+
+                    def _team_out(line: str) -> None:
+                        _append_supervisor_log(run_id, str(line))
+
+                    team = MultiAgentTeam(
+                        output_fn=_team_out,
+                        event_callback=_on_team_event,
+                        cancel_event=cancel_ev,
+                    )
+                    team.run_collaborative_workflow(
+                        f"[Antigravity Autonomous Sprint] {task_prompt}",
+                        active_project_dir=p_dir,
+                    )
+                    if cancel_ev.is_set():
+                        final_status = "STOPPED"
+                        final_summary = "Supervisor stopped by user."
+                        _append_supervisor_log(
+                            run_id, "SDLC::Stop — Supervisor halted cleanly."
+                        )
+                    else:
+                        final_status = "COMPLETED"
+                        final_summary = "Autonomous AI Team supervisor completed."
+                        _append_supervisor_log(
+                            run_id, "SDLC::Done — Autonomous supervisor completed."
+                        )
+                else:
+                    try:
+                        from research.antigravity_driver import (
+                            run_antigravity_continuous_task,
+                        )
+                    except ImportError:
+                        from antigravity_driver import run_antigravity_continuous_task
+
+                    ok, msg = run_antigravity_continuous_task(
+                        task_prompt,
+                        stream=log_stream,
+                        max_turns=max_turns,
+                        open_browser=True,
+                        base_dir=p_dir,
+                        cancel_event=cancel_ev,
+                        turn_callback=_on_turn,
+                    )
+                    first_line = msg.splitlines()[0] if msg else ""
+                    append_log(f"[Antigravity] Completed (ok={ok}): {first_line}")
+                    final_summary = first_line
+                    if cancel_ev.is_set():
+                        final_status = "STOPPED"
+                        _append_supervisor_log(
+                            run_id, "SDLC::Stop — Supervisor halted cleanly."
+                        )
+                    elif ok:
+                        final_status = "COMPLETED"
+                        _append_supervisor_log(
+                            run_id, f"SDLC::Done — {first_line or 'Completed.'}"
+                        )
+                    else:
+                        final_status = "FAILED"
+                        final_error = first_line or "Supervisor run did not complete."
+                        _append_supervisor_log(
+                            run_id,
+                            f"SDLC::Error — {final_error}",
+                            level="error",
+                        )
+            except Exception as exc:
+                if cancel_ev.is_set():
+                    final_status = "STOPPED"
+                    final_summary = "Supervisor stopped by user."
+                    _append_supervisor_log(
+                        run_id, "SDLC::Stop — Supervisor halted cleanly."
+                    )
+                else:
+                    final_status = "FAILED"
+                    final_error = str(exc) or "Supervisor execution failed."
+                    _append_supervisor_log(
+                        run_id, f"SDLC::Error — {final_error}", level="error"
+                    )
+            finally:
+                with _SUPERVISOR_RUNS_LOCK:
+                    entry = _SUPERVISOR_RUNS.get(run_id)
+                    if entry is not None:
+                        entry["status"] = final_status
+                        entry["error"] = final_error
+                        if final_summary:
+                            entry["summary"] = final_summary
+                        done_ts = time.time()
+                        entry["finished_at"] = done_ts
+                        entry["updated_at"] = done_ts
 
         _agent_executor.submit(_bg_run)
+        with _SUPERVISOR_RUNS_LOCK:
+            initial_snap = _snapshot_supervisor_run(_SUPERVISOR_RUNS[run_id])
+
         self._send_json(
             {
                 "success": True,
-                "message": f"Autonomous agent supervisor started with AI Team for: '{task_prompt}'.",
+                "run_id": run_id,
+                "status": initial_snap["status"],
+                "run": initial_snap,
+                "message": f"Autonomous agent supervisor started ({run_id}) for: '{task_prompt}'.",
                 "project_dir": str(p_dir) if p_dir else "None",
+            }
+        )
+
+    def _handle_antigravity_status(self, query_params: Dict[str, List[str]]) -> None:
+        """Return live status and bounded telemetry logs for Continuous Supervisor runs."""
+        run_id = str((query_params.get("run_id") or [""])[0] or "").strip()
+        with _SUPERVISOR_RUNS_LOCK:
+            if run_id:
+                entry = _SUPERVISOR_RUNS.get(run_id)
+                if entry is None:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Supervisor run '{run_id}' not found",
+                        },
+                        status=404,
+                    )
+                    return
+                snap = _snapshot_supervisor_run(entry)
+                self._send_json(
+                    {
+                        "success": True,
+                        "run_id": run_id,
+                        "status": snap["status"],
+                        "run": snap,
+                        "runs": [snap],
+                        "active_count": 1
+                        if snap["status"] in ("RUNNING", "STOPPING")
+                        else 0,
+                    }
+                )
+                return
+
+            ordered = sorted(
+                _SUPERVISOR_RUNS.values(),
+                key=lambda item: float(item.get("started_at", 0.0)),
+                reverse=True,
+            )
+            snaps = [_snapshot_supervisor_run(item) for item in ordered]
+            active_count = sum(
+                1 for item in snaps if item.get("status") in ("RUNNING", "STOPPING")
+            )
+
+        self._send_json(
+            {
+                "success": True,
+                "runs": snaps,
+                "active_count": active_count,
+            }
+        )
+
+    def _handle_antigravity_stop(self, body: Dict[str, Any]) -> None:
+        """Signal cooperative cancellation for an active Continuous Supervisor run."""
+        run_id = str(body.get("run_id") or "").strip()
+        with _SUPERVISOR_RUNS_LOCK:
+            target_id = run_id or _SUPERVISOR_LATEST_RUN_ID
+            entry = _SUPERVISOR_RUNS.get(target_id) if target_id else None
+            ev = _SUPERVISOR_CANCEL_EVENTS.get(target_id) if target_id else None
+            if entry is None:
+                self._send_json(
+                    {"success": False, "error": "Supervisor run not found"},
+                    status=404,
+                )
+                return
+            if ev is not None and hasattr(ev, "set"):
+                ev.set()
+            if entry.get("status") == "RUNNING":
+                entry["status"] = "STOPPING"
+                entry["updated_at"] = time.time()
+            snap = _snapshot_supervisor_run(entry)
+
+        if snap["status"] == "STOPPING":
+            _append_supervisor_log(
+                target_id,
+                "SDLC::Stop — Stop requested by user; waiting for active step to halt...",
+                level="warn",
+            )
+            with _SUPERVISOR_RUNS_LOCK:
+                if target_id in _SUPERVISOR_RUNS:
+                    snap = _snapshot_supervisor_run(_SUPERVISOR_RUNS[target_id])
+
+        self._send_json(
+            {
+                "success": True,
+                "run_id": target_id,
+                "status": snap["status"],
+                "stopping": snap["status"] in ("STOPPING", "STOPPED"),
+                "run": snap,
             }
         )
 
