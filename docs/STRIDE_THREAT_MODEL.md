@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Session clone/split path traversal, source corruption, and partial-stream copy (`POST /api/sessions/<id>/clone`, B1/B7)
+- **Spoofing:** `POST /api/sessions/<session_id>/clone` is gated by the existing loopback `X-PAI-Token` / `X-HUGUR-Token`, `Host`, and `Origin` checks in `desktop/bridge_server.py`, preventing unauthenticated cross-origin callers from cloning or splitting local conversations.
+- **Tampering:** `_parse_session_dag_path` and `ChatJobManager.clone_session` reject path traversal (`..`, `/`, `\`, `\x00`) in both `session_id` and `up_to_turn_id` with HTTP `400`, enforce strict string type checks on optional `up_to_turn_id` and `title` fields, snapshot source turns read-only under `get_session_lock(clean_src)` before allocating a fresh unique target ID via `_allocate_unique_session_id`, and write the new linear DAG atomically via `persist_session_mutation(..., force_compact=True)` so the source session DAG and flat JSON remain unmodified.
+- **Repudiation:** Clone responses return explicit `source_session_id`, `up_to_turn_id`, and newly allocated `session.id`, and return structured fail-closed `400`/`404` JSON errors (`session_not_found`, `turn_not_found`) rather than silently creating empty or mismatched sessions.
+- **Information disclosure:** Cloned sessions copy only the active path (full clone) or ancestor prefix up to `up_to_turn_id` (split) along with flat turn metadata (`thinking`, `model`, `sources`, `timestamp`) and user-visible tags; inactive sibling branches and other sessions are not exposed. Client sidebar rendering continues to escape titles via `escapeHtml` (`desktop/ui/app.js`).
+- **Denial of service:** `cloneOrSplitChatSession` blocks cloning or splitting while `isSessionGenerating(sourceSession.id)` is active to avoid copying partial streaming output or racing with active writes, and the backend releases the source session lock before persisting the new session to prevent lock-ordering deadlocks.
+- **Elevation of privilege:** Covered by `("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY)` with no filesystem write outside `sessions_dir` (`is_relative_to` enforced by `_validate_session_id` and `compact_session`) and no new capability grants.
+Residual: authenticated local processes holding `X-PAI-Token` can still call `POST /api/sessions/<id>/clone` repeatedly on `B1`, consuming local disk space in `sessions_dir` (`B7`), and cloned conversations remain stored in plaintext JSON/IndexedDB consistent with existing local chat storage. Verified by `tests/test_chat_clone_and_split.py`.
 
 ## 4. Feature-Change Sync Protocol
 

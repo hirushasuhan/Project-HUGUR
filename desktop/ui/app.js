@@ -12377,6 +12377,165 @@ async function forkFromTurnId(turnId, previewText = "") {
   }
 }
 
+async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
+  if (typeof ensureChatHistoryReady === "function") {
+    await ensureChatHistoryReady();
+  }
+  const sourceSession = Array.isArray(chatSessions)
+    ? chatSessions.find((s) => s && s.id === sourceSessionId)
+    : null;
+  if (!sourceSession) return null;
+
+  if (typeof isSessionGenerating === "function" && isSessionGenerating(sourceSession.id)) {
+    showToast("Please wait or stop current generation before cloning or splitting", "info");
+    return null;
+  }
+
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  if (typeof ensureSessionMessagesLoaded === "function") {
+    await ensureSessionMessagesLoaded(sourceSession);
+  }
+
+  const opts = options && typeof options === "object" ? options : {};
+  const upToTurnId = String(opts.upToTurnId || "").trim() || null;
+  const hasExplicitIndex = typeof opts.upToMessageIndex === "number" && Number.isFinite(opts.upToMessageIndex);
+  const isSplit = Boolean(upToTurnId || hasExplicitIndex || opts.messageEl || opts.sessionMsgRef);
+
+  const baseTitle = String(sourceSession.title || "Conversation").trim() || "Conversation";
+  const defaultTitle =
+    typeof opts.title === "string" && opts.title.trim()
+      ? opts.title.trim()
+      : `${baseTitle} (${isSplit ? "Split" : "Copy"})`;
+
+  const sourceMsgs = Array.isArray(sourceSession.messages) ? sourceSession.messages : [];
+  const cloneMsgRecord = (msg) => {
+    try {
+      return JSON.parse(JSON.stringify(msg));
+    } catch (_) {
+      return { ...msg };
+    }
+  };
+
+  let newId = null;
+  let newTitle = defaultTitle;
+  let clonedMessages = null;
+  let useLocalFallback = Boolean(sourceSession.ephemeral);
+
+  if (!useLocalFallback) {
+    try {
+      const payload = { title: defaultTitle };
+      if (upToTurnId) {
+        payload.up_to_turn_id = upToTurnId;
+      }
+      const res = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sourceSession.id)}/clone`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data && data.success && data.session && data.session.id) {
+        newId = String(data.session.id);
+        newTitle = String(data.session.title || defaultTitle).trim() || defaultTitle;
+        const backendMsgs = Array.isArray(data.session.messages) ? data.session.messages : [];
+        clonedMessages = backendMsgs.map((bm, idx) => {
+          const rec = cloneMsgRecord(bm);
+          const matchingLocal = sourceMsgs[idx];
+          if (matchingLocal && typeof matchingLocal === "object" && matchingLocal.role === rec.role) {
+            if (rec.attachments === undefined && Array.isArray(matchingLocal.attachments)) {
+              rec.attachments = cloneMsgRecord(matchingLocal.attachments);
+            }
+          }
+          return rec;
+        });
+      } else if (res.status === 404) {
+        // Source session or turn exists only in client IndexedDB; fall back to local slicing.
+        useLocalFallback = true;
+      } else {
+        showToast(data.error || `Failed to ${isSplit ? "split" : "clone"} conversation`, "error");
+        return null;
+      }
+    } catch (err) {
+      console.debug("[ChatClone] Bridge unavailable; falling back to local IndexedDB clone:", err);
+      useLocalFallback = true;
+    }
+  }
+
+  if (useLocalFallback) {
+    let endIdx = sourceMsgs.length - 1;
+    if (isSplit) {
+      let resolvedIdx = -1;
+      if (hasExplicitIndex) {
+        resolvedIdx = Math.max(0, Math.min(sourceMsgs.length - 1, Math.floor(opts.upToMessageIndex)));
+      }
+      if (resolvedIdx < 0 && upToTurnId) {
+        resolvedIdx = sourceMsgs.findIndex((m) => m && String(m.turn_id || "") === upToTurnId);
+      }
+      if (resolvedIdx < 0 && opts.sessionMsgRef) {
+        resolvedIdx = sourceMsgs.indexOf(opts.sessionMsgRef);
+      }
+      if (resolvedIdx < 0 && opts.messageEl && typeof messagesList !== "undefined" && messagesList) {
+        const renderedMsgs = Array.from(messagesList.querySelectorAll(".message"));
+        const domIdx = renderedMsgs.indexOf(opts.messageEl);
+        if (domIdx >= 0 && domIdx < sourceMsgs.length) {
+          resolvedIdx = domIdx;
+        }
+      }
+      if (resolvedIdx >= 0) {
+        endIdx = resolvedIdx;
+      }
+    }
+    const sliced = endIdx >= 0 ? sourceMsgs.slice(0, endIdx + 1) : [];
+    clonedMessages = sliced.map((m) => cloneMsgRecord(m));
+    newId = "session_" + Date.now() + "_" + Math.random().toString(36).substring(2, 6);
+  }
+
+  const nowIso = new Date().toISOString();
+  const clonedInferenceParams =
+    typeof normalizeChatInferenceParams === "function"
+      ? normalizeChatInferenceParams(sourceSession.inferenceParams)
+      : sourceSession.inferenceParams && typeof sourceSession.inferenceParams === "object"
+        ? cloneMsgRecord(sourceSession.inferenceParams)
+        : {
+            custom_system_prompt: "",
+            temperature: 0.3,
+            top_p: 0.9,
+            max_tokens: null,
+            num_ctx: null,
+          };
+
+  const newSession = {
+    id: newId,
+    title: newTitle,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    pinned: false,
+    titleEdited: true,
+    archived: false,
+    archivedAt: null,
+    messageCount: Array.isArray(clonedMessages) ? clonedMessages.length : 0,
+    searchText: "",
+    searchIndexed: false,
+    ephemeral: false,
+    folderId: sourceSession.folderId ?? null,
+    tags: Array.isArray(sourceSession.tags) ? [...sourceSession.tags] : [],
+    messages: Array.isArray(clonedMessages) ? clonedMessages : [],
+    _messagesLoaded: true,
+    presetId: sourceSession.presetId || "",
+    inferenceParams: clonedInferenceParams,
+  };
+
+  chatSessions.unshift(newSession);
+  await saveChatSessions(newSession.id, { immediate: true });
+  await switchChatSession(newSession.id, { skipTempConfirm: Boolean(sourceSession.ephemeral) });
+  showToast(
+    isSplit ? "Split conversation into new chat" : "Cloned conversation into new chat",
+    "success"
+  );
+  return newSession;
+}
+
 async function renameDagBranch(topicId, currentLabel = "", options = {}) {
   if (!activeSessionId || !topicId) return;
   if (isSessionGenerating(activeSessionId)) {
@@ -18986,6 +19145,12 @@ function createChatHistoryItemElement(session, searchQuery = "", precomputedSnip
             <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
           </svg>
         </button>
+        <button type="button" class="btn-session-action btn-clone-session" title="Clone conversation" aria-label="Clone conversation: ${safeTitle}">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+          </svg>
+        </button>
         <button type="button" class="btn-session-action btn-export-session" title="Export conversation" aria-label="Export conversation" aria-haspopup="menu" aria-expanded="false">
           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -19091,6 +19256,12 @@ function createChatHistoryItemElement(session, searchQuery = "", precomputedSnip
   btnRename?.addEventListener("click", (e) => {
     e.stopPropagation();
     startSidebarRename(session.id, ".btn-rename-session");
+  });
+
+  const btnClone = item.querySelector(".btn-clone-session");
+  btnClone?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    cloneOrSplitChatSession(session.id);
   });
 
   const btnExport = item.querySelector(".btn-export-session");
@@ -23781,6 +23952,16 @@ function bindUserMessageActions(msg, text, attachments = [], turnMeta = null) {
       forkFromTurnId(tid, text);
     });
   }
+  const btnSplit = msg.querySelector(".btn-split-msg");
+  if (btnSplit) {
+    btnSplit.addEventListener("click", () => {
+      const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      cloneOrSplitChatSession(activeSessionId, {
+        upToTurnId: tid || null,
+        messageEl: msg,
+      });
+    });
+  }
   const btnDelete = msg.querySelector(".btn-delete-msg");
   if (btnDelete) {
     btnDelete.addEventListener("click", () => {
@@ -23825,6 +24006,10 @@ function appendUserMessage(text, attachments = [], turnMeta = null, options = {}
         <button type="button" class="btn-msg-action btn-fork-msg" title="Fork a new branch from this turn">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
           <span>Fork</span>
+        </button>
+        <button type="button" class="btn-msg-action btn-split-msg" title="Split history up to this turn into a new chat">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
+          <span>Split</span>
         </button>
         <button type="button" class="btn-msg-action btn-delete-msg" title="Delete only this turn">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
@@ -25035,6 +25220,10 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
           <span>Fork</span>
         </button>
+        <button type="button" class="btn-msg-action btn-split-msg" title="Split history up to this turn into a new chat">
+          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
+          <span>Split</span>
+        </button>
         <button type="button" class="btn-msg-action btn-delete-msg" title="Delete only this reply">
           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
           <span>Delete</span>
@@ -25265,6 +25454,18 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     btnFork.addEventListener("click", () => {
       const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
       forkFromTurnId(tid, promptForRetry || text);
+    });
+  }
+
+  const btnSplit = body.querySelector(".btn-split-msg");
+  if (btnSplit) {
+    btnSplit.addEventListener("click", () => {
+      const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      cloneOrSplitChatSession(activeSessionId, {
+        upToTurnId: tid || null,
+        messageEl: msg,
+        sessionMsgRef: (extra && extra.sessionMsgRef) || null,
+      });
     });
   }
 

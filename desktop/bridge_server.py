@@ -5358,6 +5358,158 @@ class ChatJobManager:
             "error_count": len(errors),
         }
 
+    def clone_session(
+        self,
+        source_session_id: str,
+        *,
+        up_to_turn_id: Optional[str] = None,
+        title: Optional[str] = None,
+        now_iso: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Clones a full session or splits history up to `up_to_turn_id` into a new standalone session.
+
+        Returns None if the source session does not exist on disk.
+        Raises KeyError if `up_to_turn_id` is not found in the source DAG.
+        Raises ValueError on invalid session_id or turn_id.
+        """
+        clean_src = self._validate_session_id(source_session_id)
+        clean_turn_id: Optional[str] = None
+        if up_to_turn_id is not None:
+            if not isinstance(up_to_turn_id, str):
+                raise ValueError("Field 'up_to_turn_id' must be a string.")
+            stripped_tid = up_to_turn_id.strip()
+            if stripped_tid:
+                if (
+                    ".." in stripped_tid
+                    or "/" in stripped_tid
+                    or "\\" in stripped_tid
+                    or "\x00" in stripped_tid
+                ):
+                    raise ValueError("Invalid up_to_turn_id.")
+                clean_turn_id = stripped_tid
+
+        ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with self.get_session_lock(clean_src):
+            if not self._session_exists_on_disk(clean_src):
+                return None
+
+            src_dag = self.load_or_migrate_session_dag(
+                clean_src, persist_if_migrated=False
+            )
+            cached = self._get_cached_entry_locked(clean_src)
+            src_flat = self.load_flat_session(clean_src)
+
+            if clean_turn_id is not None:
+                if clean_turn_id not in src_dag.turns:
+                    raise KeyError(f"Turn not found: {clean_turn_id}")
+                source_turns = src_dag.get_path_to_turn(clean_turn_id)
+            else:
+                source_turns = src_dag.get_active_path()
+
+            flat_by_turn: Dict[str, Dict[str, Any]] = {}
+            if isinstance(src_flat, dict) and isinstance(
+                src_flat.get("messages"), list
+            ):
+                for msg in src_flat["messages"]:
+                    if isinstance(msg, dict):
+                        tid_key = str(msg.get("turn_id") or "").strip()
+                        if tid_key:
+                            flat_by_turn[tid_key] = dict(msg)
+            if cached is not None and isinstance(cached.flat_records, dict):
+                for tid_key, rec in cached.flat_records.items():
+                    if isinstance(rec, dict):
+                        merged = dict(flat_by_turn.get(str(tid_key), {}))
+                        merged.update(rec)
+                        flat_by_turn[str(tid_key)] = merged
+
+            src_title = ""
+            if isinstance(src_flat, dict) and isinstance(src_flat.get("title"), str):
+                src_title = src_flat["title"].strip()
+            if (
+                not src_title
+                and cached is not None
+                and isinstance(cached.flat_meta.get("title"), str)
+            ):
+                src_title = cached.flat_meta["title"].strip()
+            if not src_title:
+                src_title = "Conversation"
+
+            src_tags = self._normalize_chat_tags(
+                src_flat.get("tags") if isinstance(src_flat, dict) else []
+            )
+
+            # Snapshot copied turn tuples before releasing the source lock
+            copied_nodes: List[Tuple[str, str, Dict[str, Any]]] = []
+            for node in source_turns:
+                src_meta = flat_by_turn.get(node.turn_id, {})
+                extra_rec: Dict[str, Any] = {}
+                for keep_key in ("thinking", "model", "sources", "timestamp"):
+                    if src_meta.get(keep_key) is not None:
+                        extra_rec[keep_key] = src_meta[keep_key]
+                if "timestamp" not in extra_rec and getattr(node, "timestamp", None):
+                    extra_rec["timestamp"] = node.timestamp
+                copied_nodes.append((node.role, node.content, extra_rec))
+
+        suffix = " (Split)" if clean_turn_id is not None else " (Copy)"
+        if isinstance(title, str) and title.strip():
+            new_title = title.strip()[:_TITLE_MAX_LEN]
+        else:
+            max_base = max(1, _TITLE_MAX_LEN - len(suffix))
+            new_title = f"{src_title[:max_base].rstrip()}{suffix}"
+
+        target_sid = self._allocate_unique_session_id(clean_src)
+        new_dag = ConversationDAG(session_id=target_sid)
+        main_branch = new_dag.spawn_branch(
+            label=new_title[:120] or "Main", activate=True
+        )
+        turn_records: Dict[str, Dict[str, Any]] = {}
+        prev_tid: Optional[str] = None
+        for role, content, extra_rec in copied_nodes:
+            turn = new_dag.append_turn(
+                main_branch.topic_id,
+                role,
+                content,
+                parent_turn_id=prev_tid,
+            )
+            if extra_rec:
+                turn_records[turn.turn_id] = extra_rec
+            prev_tid = turn.turn_id
+
+        meta_overrides: Dict[str, Any] = {
+            "title": new_title,
+            "force_title": True,
+            "titleEdited": True,
+            "pinned": False,
+            "archived": False,
+            "archivedAt": None,
+            "createdAt": ts_iso,
+            "updatedAt": ts_iso,
+            "tags": src_tags,
+        }
+        self.persist_session_mutation(
+            target_sid,
+            new_dag,
+            turn_records=turn_records if turn_records else None,
+            force_compact=True,
+            meta_overrides=meta_overrides,
+            replace_existing_flat=True,
+        )
+        flat_payload = self._build_flat_session_payload(
+            target_sid,
+            new_dag,
+            turn_records=turn_records if turn_records else None,
+            meta_overrides=meta_overrides,
+            now_iso=ts_iso,
+        )
+        return {
+            "success": True,
+            "source_session_id": clean_src,
+            "up_to_turn_id": clean_turn_id,
+            "session": flat_payload,
+            "dag": new_dag.serialize_tree_response(include_turns=True),
+        }
+
     def compact_all_sessions(self) -> int:
         """Compacts all sessions with uncompacted WAL entries in `self.sessions_dir`."""
         base = self.sessions_dir.resolve()
@@ -20575,6 +20727,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return session_id, "dag", None
         if len(raw_parts) == 4 and raw_parts[3] == "archive":
             return session_id, "archive", None
+        if len(raw_parts) == 4 and raw_parts[3] == "clone":
+            return session_id, "clone", None
         if len(raw_parts) == 5 and raw_parts[3] == "branches":
             segment = raw_parts[4]
             if segment in ("switch", "fork"):
@@ -20852,6 +21006,73 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         self._execute_session_dag_mutation(
             session_id, _mutate, error_prefix="Failed to fork branch"
         )
+
+    def _handle_session_clone(self, path: str, body: Dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "clone":
+            self._send_json(
+                {"success": False, "error": "Invalid session clone route or ID."},
+                status=400,
+            )
+            return
+        if body is not None and not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Request body must be a JSON object."},
+                status=400,
+            )
+            return
+        payload = body if isinstance(body, dict) else {}
+        raw_turn_id = payload.get("up_to_turn_id")
+        if raw_turn_id is not None and not isinstance(raw_turn_id, str):
+            self._send_json(
+                {"success": False, "error": "Field 'up_to_turn_id' must be a string."},
+                status=400,
+            )
+            return
+        raw_title = payload.get("title")
+        if raw_title is not None and not isinstance(raw_title, str):
+            self._send_json(
+                {"success": False, "error": "Field 'title' must be a string."},
+                status=400,
+            )
+            return
+        try:
+            res = _chat_job_manager.clone_session(
+                session_id,
+                up_to_turn_id=raw_turn_id,
+                title=raw_title,
+            )
+        except KeyError as exc:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": str(exc).strip("'\""),
+                    "error_code": "turn_not_found",
+                },
+                status=404,
+            )
+            return
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            _log.exception("Failed to clone chat session")
+            self._send_json(
+                {"success": False, "error": f"Failed to clone session: {exc}"},
+                status=500,
+            )
+            return
+        if res is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Session not found.",
+                    "error_code": "session_not_found",
+                },
+                status=404,
+            )
+            return
+        self._send_json(res, status=200)
 
     def _handle_session_branch_patch(self, path: str, body: Dict[str, Any]) -> None:
         session_id, action, topic_id = self._parse_session_dag_path(path)
@@ -25169,6 +25390,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_sessions_unarchive_all()
         elif path.startswith("/api/sessions/") and path.endswith("/archive"):
             self._handle_session_archive(path, body)
+        elif path.startswith("/api/sessions/") and path.endswith("/clone"):
+            self._handle_session_clone(path, body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/switch"):
             self._handle_session_branch_switch(path, body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/fork"):
