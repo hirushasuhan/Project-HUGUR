@@ -50,8 +50,10 @@ jobs:
           ./tools/stylelint/node_modules/.bin/stylelint "desktop/ui/**/*.css"
 
       - name: Run Stylelint Negative-Control Tests
+        env:
+          HUGUR_REQUIRE_STYLELINT_TESTS: "1"
         run: |
-          python3 -m unittest tools/test_ui_stylelint_gate.py -v
+          python3 tools/ci_gate_runner.py tools-suite --profile ui-stylelint
 
   python-lint:
     runs-on: ubuntu-latest
@@ -89,6 +91,10 @@ jobs:
       - name: Win32 Subprocess Lint Guard
         run: |
           python tools/check_subprocess_win32.py
+
+      - name: Run Python Lint & Typing Gate Unit Tests (Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py tools-suite --profile python-lint
 
   release-preflight:
     runs-on: ubuntu-latest
@@ -273,9 +279,7 @@ jobs:
 
       - name: Run CI Gate & Ruleset Governance Tests
         run: |
-          python tools/test_ci_gate_workflow.py -v
-          python tools/test_check_ruleset_drift.py -v
-          python tools/test_ci_gate_runner_timeout.py -v
+          python tools/ci_gate_runner.py tools-suite --profile trust-root-guard
 
   threat-model-sync:
     if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -297,7 +301,7 @@ jobs:
 
       - name: Run Threat-Model Sync Gate Unit Tests
         run: |
-          python tools/test_check_threat_model_sync.py -v
+          python tools/ci_gate_runner.py tools-suite --profile threat-model-sync
 
       - name: Verify Threat-Model Synchronization for Boundary Changes
         env:
@@ -412,7 +416,7 @@ jobs:
 
       - name: Run CODEOWNERS Parity Gate Unit Tests (Negative Controls)
         run: |
-          python tools/test_check_codeowners_parity.py -v
+          python tools/ci_gate_runner.py tools-suite --profile codeowners-parity
 
       - name: Verify CODEOWNERS Security-Boundary Parity
         run: |
@@ -511,9 +515,9 @@ jobs:
         run: |
           python tools/ci_gate_runner.py terminal-security-suite
 
-      - name: Run Shadow BA & BB Gate Tests
+      - name: Run Core Tooling & Security Control Suites (Zero Skips)
         run: |
-          python tools/test_shadow_ba_gate.py
+          python tools/ci_gate_runner.py tools-suite --profile core-tools
 
       - name: Run Tooling, Pin & E2E Security Suites (Zero Skips)
         run: |
@@ -584,7 +588,7 @@ jobs:
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
           python tools/check_unsafe_isolation.py
-          python tools/test_check_unsafe_isolation.py -v
+          python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
 
       - name: Conformance Vectors CLI Runner
         working-directory: core
@@ -696,7 +700,7 @@ jobs:
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
         run: |
           python tools/check_unsafe_isolation.py
-          python tools/test_check_unsafe_isolation.py -v
+          python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
 
       - name: Run Full Test Suite on Linux (Procfs Telemetry & Bubblewrap Sandbox)
         env:
@@ -717,9 +721,9 @@ jobs:
         run: |
           python tools/ci_gate_runner.py terminal-security-suite
 
-      - name: Run Shadow BA & BB Gate Tests on Linux
+      - name: Run Core Tooling & Security Control Suites on Linux (Zero Skips)
         run: |
-          python tools/test_shadow_ba_gate.py
+          python tools/ci_gate_runner.py tools-suite --profile core-tools
 
       - name: Test PAI CLI Doctor on Linux
         working-directory: research
@@ -743,10 +747,11 @@ jobs:
         run: |
           python tools/ci_gate_runner.py differential
 
-      - name: Run Cross-Platform Rust Verifier, Launcher & Payload Suites on Linux
+      - name: Run Cross-Platform Rust Verifier & Payload Suites on Linux (Zero Skips)
+        env:
+          HUGUR_REQUIRE_PACKAGING_TESTS: "1"
         run: |
-          python tools/test_rust_verifier_e2e.py -v
-          python tools/test_build_payload.py -v
+          python tools/ci_gate_runner.py tools-suite --profile packaging-linux
 
       - name: Run Tooling, Pin & E2E Security Suites on Linux (Zero Skips)
         run: |
@@ -844,21 +849,11 @@ jobs:
               sys.exit(proc.returncode)
           "
 
-      - name: Run Rust Verifier & Launcher E2E Suite (Zero Skips)
+      - name: Run Windows Packaging, Verifier, Launcher & Installer Suites (Zero Unauthorized Skips)
+        env:
+          HUGUR_REQUIRE_PACKAGING_TESTS: "1"
         run: |
-          python tools/ci_gate_runner.py packaging-suite --module test_rust_verifier_e2e
-
-      - name: Run Payload Builder Suite (Zero Unauthorized Skips)
-        run: |
-          python tools/ci_gate_runner.py packaging-suite --module test_build_payload --allow-skip "Symlinks not permitted by OS user privileges"
-
-      - name: Run Launcher, Portable Zip & Batch Installer Suite (Zero Skips)
-        run: |
-          python tools/ci_gate_runner.py packaging-suite --module test_launcher_and_zip
-
-      - name: Run Inno Setup Installer P5 Suite (Zero Skips)
-        run: |
-          python tools/ci_gate_runner.py packaging-suite --module test_installer_p5
+          python tools/ci_gate_runner.py tools-suite --profile packaging-win32
 
   ci-gate:
     name: ci-gate

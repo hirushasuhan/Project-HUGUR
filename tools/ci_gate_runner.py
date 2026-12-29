@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across ten gate modes:
+structured pass (0) and fail (1) exit codes across eleven gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -16,12 +16,16 @@ structured pass (0) and fail (1) exit codes across ten gate modes:
 - differential: Runs Rust-vs-Python differential suites under both
   `PAI_USE_RUST_CORE=0` and `PAI_USE_RUST_CORE=1` with minimum test floors
   (`>= 90`) and explicit skip allowlists.
-- browser-suite: Discovers all Playwright browser test modules under
-  `research/tests/` and `tests/`, sets `HUGUR_REQUIRE_BROWSER_TESTS=1`,
-  enforces zero skips, and enforces a minimum test floor (`>= 270`).
-- root-unit-suite: Discovers all non-Playwright Python unit test modules under
-  root `tests/` (excluding `tests/e2e_security/`), loads them by file path,
-  enforces zero skips, and enforces a minimum test floor (`>= 120`).
+- browser-suite: Discovers all Playwright browser test modules directly from
+  `desktop/tests/browser/` and `research/tests/`, sets
+  `HUGUR_REQUIRE_BROWSER_TESTS=1`, enforces zero skips, and enforces a minimum
+  test floor (`>= 360`).
+- root-unit-suite: Discovers all Python unit test modules under root `tests/`
+  (excluding `tests/e2e_security/`), enforces zero skips, and enforces a minimum
+  test floor (`>= 180`).
+- tools-suite: Discovers all `tools/test_*.py` suites, verifies every file is
+  assigned to a CI profile (failing closed on unassigned or missing files), and
+  runs the selected profile with zero-skip or allowlisted-skip enforcement.
 - tools-unit-suite: Discovers `tools/test_*.py` suites (excluding dedicated-job
   packaging/OS-specific suites) plus `tests/e2e_security/test_harness_smoke.py`,
   enforces zero skips, and enforces a minimum test floor (`>= 200`).
@@ -38,7 +42,6 @@ structured pass (0) and fail (1) exit codes across ten gate modes:
 from __future__ import annotations
 
 import argparse
-import ast
 import faulthandler
 import importlib.util
 import os
@@ -57,7 +60,88 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 TESTS_DIR = RESEARCH_DIR / "tests"
 ROOT_TESTS_DIR = REPO_ROOT / "tests"
+DESKTOP_BROWSER_TESTS_DIR = REPO_ROOT / "desktop" / "tests" / "browser"
 TOOLS_DIR = REPO_ROOT / "tools"
+
+# Frozen Playwright browser test modules kept in research/tests/ to preserve
+# research/ release-tree hashes and typing ignore scopes.
+RESEARCH_BROWSER_TEST_FILES: tuple[str, ...] = (
+    "test_assistant_presets.py",
+    "test_chat_folders.py",
+    "test_desktop_accessibility.py",
+    "test_desktop_command_palette.py",
+    "test_desktop_dag_reconciliation.py",
+    "test_modular_css_browser_regression.py",
+    "test_ui_layout_regressions.py",
+)
+
+# Exhaustive CI profile assignment for every tools/test_*.py suite.
+# tools-suite fails closed if any tools/test_*.py file on disk is unassigned
+# or if any mapped file is missing.
+TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
+    "ui-stylelint": ("test_ui_stylelint_gate.py",),
+    "ui-eslint": ("test_ui_eslint_gate.py",),
+    "python-lint": (
+        "test_check_import_boundaries.py",
+        "test_check_subprocess_win32.py",
+        "test_mypy_ratchet.py",
+        "test_ruff_typing_gate.py",
+    ),
+    "trust-root-guard": (
+        "test_check_ruleset_drift.py",
+        "test_ci_gate_runner_timeout.py",
+        "test_ci_gate_workflow.py",
+    ),
+    "threat-model-sync": ("test_check_threat_model_sync.py",),
+    "codeowners-parity": ("test_check_codeowners_parity.py",),
+    "unsafe-isolation": ("test_check_unsafe_isolation.py",),
+    "core-tools": (
+        "test_check_n_plus_1.py",
+        "test_check_pins.py",
+        "test_docs_supported_exts.py",
+        "test_make_catalog_input.py",
+        "test_release_gates.py",
+        "test_release_packaging.py",
+        "test_save_unit_test_evidence.py",
+        "test_shadow_ba_gate.py",
+        "test_sign_catalog.py",
+        "test_stitch_pr_review_sync.py",
+        "test_stitch_sync.py",
+    ),
+    "packaging-linux": (
+        "test_build_payload.py",
+        "test_rust_verifier_e2e.py",
+    ),
+    "packaging-win32": (
+        "test_build_payload.py",
+        "test_installer_p5.py",
+        "test_launcher_and_zip.py",
+        "test_rust_verifier_e2e.py",
+    ),
+}
+
+# Strict environment overrides applied when running targeted CI profiles so
+# missing required binaries fail closed instead of skipping.
+TOOLS_PROFILE_ENV: dict[str, dict[str, str]] = {
+    "ui-stylelint": {"HUGUR_REQUIRE_STYLELINT_TESTS": "1"},
+    "packaging-linux": {"HUGUR_REQUIRE_PACKAGING_TESTS": "1"},
+    "packaging-win32": {"HUGUR_REQUIRE_PACKAGING_TESTS": "1"},
+}
+
+# Narrowly scoped skip allowlists for tools-suite profiles.
+# Profiles not listed here enforce strict zero skips.
+TOOLS_PROFILE_ALLOWED_SKIPS: dict[str, tuple[str, ...]] = {
+    "packaging-win32": ("Symlinks not permitted by OS user privileges",),
+    "all": (
+        "Windows-only Inno Setup/PowerShell installer test",
+        "Release binary core/target/release/",
+        "Locked Stylelint binary not installed",
+        "ruff CLI not installed",
+        "Production pai-core not built",
+        "Evaluated core binary not found",
+        "Symlinks not permitted by OS user privileges",
+    ),
+}
 
 # Default minimum test floors per gate mode and platform.
 DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
@@ -153,6 +237,7 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "differential": 600,
     "browser-suite": 600,
     "root-unit-suite": 600,
+    "tools-suite": 600,
     "tools-unit-suite": 600,
     "js-suite": 300,
     "terminal-security-suite": 600,
@@ -308,60 +393,27 @@ def ensure_research_paths() -> None:
             sys.path.insert(0, p)
 
 
-def is_playwright_test_file(path: Path) -> bool:
-    """Return True if a Python test file imports playwright or playwright_test_helper."""
-    try:
-        source = path.read_text(encoding="utf-8", errors="ignore")
-        tree = ast.parse(source, filename=str(path))
-    except (OSError, SyntaxError):
-        return False
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                name = alias.name
-                if (
-                    name == "playwright"
-                    or name.startswith("playwright.")
-                    or name
-                    in ("playwright_test_helper", "tools.playwright_test_helper")
-                ):
-                    return True
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if (
-                mod == "playwright"
-                or mod.startswith("playwright.")
-                or mod in ("playwright_test_helper", "tools.playwright_test_helper")
-            ):
-                return True
-            if mod == "tools" and any(
-                alias.name == "playwright_test_helper" for alias in node.names
-            ):
-                return True
-    return False
-
-
 def discover_browser_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Discover all Playwright test modules under research/tests/ and tests/."""
+    """Discover all Playwright browser test modules directly from research/tests/ and desktop/tests/browser/."""
     discovered: list[Path] = []
-    search_dirs = (
-        repo_root / "research" / "tests",
-        repo_root / "tests",
-    )
-    for base_dir in search_dirs:
-        if not base_dir.is_dir():
-            continue
-        for candidate in sorted(base_dir.rglob("test_*.py")):
+    research_tests_dir = repo_root / "research" / "tests"
+    if research_tests_dir.is_dir():
+        for filename in sorted(RESEARCH_BROWSER_TEST_FILES):
+            candidate = research_tests_dir / filename
+            if candidate.is_file():
+                discovered.append(candidate)
+
+    desktop_browser_dir = repo_root / "desktop" / "tests" / "browser"
+    if desktop_browser_dir.is_dir():
+        for candidate in sorted(desktop_browser_dir.rglob("test_*.py")):
             if "__pycache__" in candidate.parts:
                 continue
-            if is_playwright_test_file(candidate):
-                discovered.append(candidate)
+            discovered.append(candidate)
     return discovered
 
 
 def discover_root_unit_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Discover all non-Playwright Python test modules under root tests/, excluding tests/e2e_security/."""
+    """Discover all Python unit test modules under root tests/, excluding tests/e2e_security/."""
     root_tests_dir = repo_root / "tests"
     if not root_tests_dir.is_dir():
         return []
@@ -370,9 +422,31 @@ def discover_root_unit_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
         rel_parts = candidate.relative_to(root_tests_dir).parts
         if "__pycache__" in rel_parts or "e2e_security" in rel_parts:
             continue
-        if not is_playwright_test_file(candidate):
-            discovered.append(candidate)
+        discovered.append(candidate)
     return discovered
+
+
+def discover_tools_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all Python test modules matching tools/test_*.py."""
+    tools_dir = repo_root / "tools"
+    if not tools_dir.is_dir():
+        return []
+    return sorted(
+        candidate
+        for candidate in tools_dir.glob("test_*.py")
+        if candidate.is_file() and "__pycache__" not in candidate.parts
+    )
+
+
+def validate_tools_suite_mapping(
+    repo_root: Path = REPO_ROOT,
+) -> tuple[list[str], list[str]]:
+    """Return (unassigned_files, missing_files) comparing tools/test_*.py against TOOLS_SUITE_PROFILES."""
+    discovered_names = {p.name for p in discover_tools_test_files(repo_root=repo_root)}
+    assigned_names = {name for files in TOOLS_SUITE_PROFILES.values() for name in files}
+    unassigned = sorted(discovered_names - assigned_names)
+    missing = sorted(assigned_names - discovered_names)
+    return unassigned, missing
 
 
 def discover_root_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
@@ -578,6 +652,19 @@ def _load_root_unit_test_module(
     rel = test_file.relative_to(repo_root)
     mod_name = ".".join(rel.with_suffix("").parts)
     return _load_test_module_from_file(mod_name, test_file)
+
+
+def _load_tools_test_module(test_file: Path, repo_root: Path = REPO_ROOT) -> ModuleType:
+    """Load a discovered tools/test_*.py module by file path."""
+    rel = test_file.relative_to(repo_root)
+    mod_name = ".".join(rel.with_suffix("").parts)
+    spec = importlib.util.spec_from_file_location(mod_name, test_file)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not create module spec for {test_file}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def validate_test_result(
@@ -1128,7 +1215,7 @@ def run_browser_suite(
         load_module_fn=_load_browser_test_module,
         empty_discovery_msg=(
             "FATAL: browser-suite discovered 0 Playwright test modules under "
-            "research/tests/ and tests/"
+            "research/tests/ and desktop/tests/browser/"
         ),
         discovered_heading="PLAYWRIGHT BROWSER TEST MODULE(S)",
         failure_context="browser test suite",
@@ -1156,12 +1243,146 @@ def run_root_unit_suite(
         discover_fn=discover_root_unit_test_files,
         load_module_fn=_load_root_unit_test_module,
         empty_discovery_msg=(
-            "FATAL: root-unit-suite discovered 0 non-Playwright Python test modules under tests/"
+            "FATAL: root-unit-suite discovered 0 Python test modules under tests/"
         ),
         discovered_heading="ROOT UNIT TEST MODULE(S)",
         failure_context="root unit test suite",
         gate_label_prefix="Root unit test suite",
     )
+
+
+def run_tools_suite(
+    platform_name: str | None = None,
+    *,
+    profile: str = "all",
+    min_tests: int | None = None,
+    extra_allowed_skips: Sequence[str] | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers tools/test_*.py suites, fails closed on unassigned files, and runs a CI profile."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["tools-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    if profile != "all" and profile not in TOOLS_SUITE_PROFILES:
+        print(
+            f"FATAL: unknown tools-suite profile {profile!r}; "
+            f"valid profiles: {', '.join(('all', *sorted(TOOLS_SUITE_PROFILES)))}",
+            file=sys.stderr,
+        )
+        return 1
+
+    unassigned, missing = validate_tools_suite_mapping(repo_root=repo_root)
+    if unassigned:
+        print(
+            "FATAL: tools-suite found unassigned tools/test_*.py file(s) not mapped in "
+            f"TOOLS_SUITE_PROFILES: {', '.join(unassigned)}",
+            file=sys.stderr,
+        )
+        return 1
+    if missing:
+        print(
+            "FATAL: tools-suite profile mapping references missing tools/test_*.py file(s): "
+            f"{', '.join(missing)}",
+            file=sys.stderr,
+        )
+        return 1
+
+    if profile == "all":
+        test_files = discover_tools_test_files(repo_root=repo_root)
+    else:
+        test_files = [
+            repo_root / "tools" / name for name in TOOLS_SUITE_PROFILES[profile]
+        ]
+
+    if not test_files:
+        print(
+            f"FATAL: tools-suite (profile={profile}) discovered 0 test modules under tools/",
+            file=sys.stderr,
+        )
+        return 1
+
+    ensure_research_paths()
+    tools_dir_str = str(repo_root / "tools")
+    for p in (str(repo_root), tools_dir_str):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+
+    profile_env = TOOLS_PROFILE_ENV.get(profile, {})
+    orig_env = {key: os.environ.get(key) for key in profile_env}
+    orig_cwd = os.getcwd()
+    try:
+        for key, value in profile_env.items():
+            os.environ[key] = value
+        os.chdir(str(repo_root))
+        print(
+            f"=== DISCOVERED {len(test_files)} TOOLS TEST MODULE(S) (profile={profile}) ==="
+        )
+        for tf in test_files:
+            try:
+                rel_display = tf.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_display = str(tf)
+            print(f"  - {rel_display}")
+
+        loader = unittest.TestLoader()
+        suites: list[unittest.TestSuite] = []
+        for tf in test_files:
+            mod = _load_tools_test_module(tf, repo_root=repo_root)
+            suites.append(loader.loadTestsFromModule(mod))
+
+        all_suite = unittest.TestSuite(suites)
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(all_suite)
+    except Exception as exc:
+        print(
+            f"FATAL: Failed to discover or execute tools test suite (profile={profile}): {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+        for key, orig_val in orig_env.items():
+            if orig_val is not None:
+                os.environ[key] = orig_val
+            else:
+                os.environ.pop(key, None)
+
+    skipped = list(getattr(result, "skipped", []))
+    if skipped:
+        print(
+            f"=== TOOLS SUITE SKIPS ({len(skipped)} skipped in profile={profile}) ==="
+        )
+        for test_case, reason in skipped:
+            print(f"  - SKIP {test_case}: {str(reason).strip()}")
+
+    allowlist = list(TOOLS_PROFILE_ALLOWED_SKIPS.get(profile, ()))
+    if extra_allowed_skips:
+        allowlist.extend(extra_allowed_skips)
+    allow_any_skips = bool(allowlist)
+
+    gate_label = f"Tools test suite ({plat}, profile={profile})"
+    passed, msg = validate_test_result(
+        result,
+        gate_label=gate_label,
+        min_tests=max(1, min_tests if min_tests is not None else 1),
+        allowed_skips=allowlist,
+        allow_any_skips=allow_any_skips,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
 
 
 def run_tools_unit_suite(
@@ -1638,7 +1859,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
-            "browser-suite, root-unit-suite, tools-unit-suite, js-suite, "
+            "browser-suite, root-unit-suite, tools-suite, tools-unit-suite, js-suite, "
             "terminal-security-suite, packaging-suite)."
         )
     )
@@ -1651,6 +1872,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "differential",
             "browser-suite",
             "root-unit-suite",
+            "tools-suite",
             "tools-unit-suite",
             "js-suite",
             "terminal-security-suite",
@@ -1668,6 +1890,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="auto",
         choices=("auto", "win32", "linux"),
         help="Target platform policy (default: auto-detected from sys.platform).",
+    )
+    parser.add_argument(
+        "--profile",
+        default="all",
+        choices=("all", *sorted(TOOLS_SUITE_PROFILES)),
+        help="Target CI profile for tools-suite mode (default: all).",
     )
     parser.add_argument(
         "--min-tests",
@@ -1694,8 +1922,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
             "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
-            "browser-suite=600, root-unit-suite=600, tools-unit-suite=600, js-suite=300, "
-            "terminal-security-suite=600, packaging-suite=600)."
+            "browser-suite=600, root-unit-suite=600, tools-suite=600, "
+            "tools-unit-suite=600, js-suite=300, terminal-security-suite=600, "
+            "packaging-suite=600)."
         ),
     )
     return parser
@@ -1741,6 +1970,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_root_unit_suite(
             platform_name=args.platform,
             min_tests=args.min_tests,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "tools-suite":
+        return run_tools_suite(
+            platform_name=args.platform,
+            profile=args.profile,
+            min_tests=args.min_tests,
+            extra_allowed_skips=args.allow_skip,
             verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )
