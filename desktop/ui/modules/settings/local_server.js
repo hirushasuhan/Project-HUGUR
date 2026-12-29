@@ -1,0 +1,1046 @@
+// HUGUR Studio ES Module: settings/local_server.js
+import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+
+// ============================================================================
+// Developer Tab · Local OpenAI-Compatible Loopback Server Controller
+// ============================================================================
+
+export const _devServerState = {
+  running: false,
+  host: "127.0.0.1",
+  port: 1234,
+  baseUrl: "http://127.0.0.1:1234/v1",
+  requireAuth: true,
+  apiKey: "",
+  apiKeyMasked: "sk-hugur-••••••••",
+  corsEnabled: false,
+  autoStart: false,
+  suggestedPort: null,
+  snippetTab: "cursor",
+  logFilter: "all",
+  lastLogId: null,
+  lastRenderedFilter: null,
+  logRequestSeq: 0,
+  logsPaused: false,
+  pollTimer: null,
+  selectedLogId: null,
+  inspectorTab: "request",
+  inspectorDetail: null,
+  inspectorRequestSeq: 0,
+  inspectorTriggerEl: null,
+};
+
+export function _devDefaultModelName() {
+  if (Array.isArray(availableModels) && availableModels.length > 0) {
+    const first = availableModels.find((m) => m && m.name && m.model_type !== "image");
+    if (first && first.name) return first.name;
+  }
+  return "qwen2.5-coder:7b";
+}
+
+export function _devRenderQuickConnectSnippet() {
+  const codeEl = document.getElementById("dev-quick-connect-code");
+  if (!codeEl) return;
+  const baseUrl = _devServerState.baseUrl || `http://127.0.0.1:${_devServerState.port}/v1`;
+  const model = _devDefaultModelName();
+  const keyDisplay = _devServerState.requireAuth
+    ? (_devServerState.apiKeyMasked || "sk-hugur-••••••••")
+    : "hugur-local";
+
+  let text = "";
+  if (_devServerState.snippetTab === "continue") {
+    text = JSON.stringify(
+      {
+        models: [
+          {
+            title: "HUGUR Local",
+            provider: "openai",
+            model,
+            apiBase: baseUrl,
+            apiKey: keyDisplay,
+          },
+        ],
+        embeddingsProvider: {
+          provider: "openai",
+          model: "nomic-embed-text",
+          apiBase: baseUrl,
+          apiKey: keyDisplay,
+        },
+      },
+      null,
+      2
+    );
+  } else if (_devServerState.snippetTab === "curl") {
+    const authLine = _devServerState.requireAuth
+      ? `  -H "Authorization: Bearer ${keyDisplay}" \\\n`
+      : "";
+    text =
+      `# Chat completions\n` +
+      `curl ${baseUrl}/chat/completions \\\n` +
+      authLine +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Hello"}]}'\n\n` +
+      `# Embeddings\n` +
+      `curl ${baseUrl}/embeddings \\\n` +
+      authLine +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`;
+  } else {
+    text = JSON.stringify(
+      {
+        "openai.apiBase": baseUrl,
+        "openai.apiKey": keyDisplay,
+        model,
+      },
+      null,
+      2
+    );
+  }
+  codeEl.textContent = text;
+}
+
+export function _devRenderPortConflict(errorMsg, suggestedPort) {
+  const banner = document.getElementById("dev-port-conflict-banner");
+  const msgEl = document.getElementById("dev-port-conflict-msg");
+  const altBtn = document.getElementById("dev-use-alt-port-btn");
+  if (!banner) return;
+  if (errorMsg) {
+    banner.classList.remove("hidden");
+    if (msgEl) msgEl.textContent = errorMsg;
+    if (altBtn) {
+      if (suggestedPort) {
+        altBtn.classList.remove("hidden");
+        altBtn.textContent = `Use Port ${suggestedPort}`;
+        altBtn.dataset.altPort = String(suggestedPort);
+      } else {
+        altBtn.classList.add("hidden");
+      }
+    }
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+export function _devApplyStatusToUI(data) {
+  if (!data || typeof data !== "object") return;
+  _devServerState.running = Boolean(data.running);
+  if (data.host) _devServerState.host = data.host;
+  if (data.port) _devServerState.port = Number(data.port);
+  _devServerState.baseUrl = data.base_url || `http://${_devServerState.host}:${_devServerState.port}/v1`;
+  if (typeof data.require_auth === "boolean") _devServerState.requireAuth = data.require_auth;
+  if (typeof data.api_key === "string") _devServerState.apiKey = data.api_key;
+  if (typeof data.api_key_masked === "string") _devServerState.apiKeyMasked = data.api_key_masked;
+  if (typeof data.cors_enabled === "boolean") _devServerState.corsEnabled = data.cors_enabled;
+  if (typeof data.auto_start === "boolean") _devServerState.autoStart = data.auto_start;
+  _devServerState.suggestedPort = data.suggested_port || null;
+
+  const toggleBtn = document.getElementById("dev-server-toggle-btn");
+  const toggleLabel = document.getElementById("dev-server-toggle-label");
+  const dot = document.getElementById("dev-endpoint-dot");
+  const urlEl = document.getElementById("dev-endpoint-url");
+  const portInput = document.getElementById("dev-port-input");
+  const authToggle = document.getElementById("dev-auth-toggle");
+  const keyInput = document.getElementById("dev-api-key-input");
+  const corsToggle = document.getElementById("dev-cors-toggle");
+  const autoStartCb = document.getElementById("dev-autostart-checkbox");
+
+  if (toggleBtn) toggleBtn.setAttribute("aria-pressed", String(_devServerState.running));
+  if (toggleLabel) toggleLabel.textContent = _devServerState.running ? "Server Running" : "Server Stopped";
+  if (dot) dot.classList.toggle("running", _devServerState.running);
+  if (urlEl) urlEl.textContent = _devServerState.baseUrl;
+  if (portInput && document.activeElement !== portInput) {
+    portInput.value = String(_devServerState.port);
+  }
+  if (authToggle) authToggle.setAttribute("aria-checked", String(_devServerState.requireAuth));
+  if (keyInput) keyInput.value = _devServerState.apiKeyMasked || "sk-hugur-••••••••";
+  if (corsToggle) corsToggle.setAttribute("aria-checked", String(_devServerState.corsEnabled));
+  if (autoStartCb) autoStartCb.checked = _devServerState.autoStart;
+
+  if (data.last_error) {
+    _devRenderPortConflict(data.last_error, data.suggested_port);
+  } else {
+    _devRenderPortConflict("", null);
+  }
+  _devRenderQuickConnectSnippet();
+}
+
+export function _devFormatLatency(ms) {
+  const n = Number(ms || 0);
+  if (n >= 1000) return `${(n / 1000).toFixed(2)}s`;
+  return `${Math.round(n)}ms`;
+}
+
+export function _devFormatTokens(entry) {
+  const total = Number(entry?.total_tokens ?? entry?.token_estimate ?? 0);
+  if (!Number.isFinite(total) || total <= 0) return "--";
+  return `${total.toLocaleString()} tok`;
+}
+
+export function _devScrubSecretsText(text) {
+  if (typeof text !== "string" || !text) return "";
+  return text
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, "Bearer [REDACTED]")
+    .replace(/sk-hugur-[A-Za-z0-9_-]+/g, "sk-hugur-[REDACTED]");
+}
+
+export function _devCreateEmptyLogRow(filter) {
+  const tr = document.createElement("tr");
+  const td = document.createElement("td");
+  td.colSpan = 7;
+  td.className = "dev-logs-empty";
+  td.textContent =
+    filter === "all"
+      ? "No API requests recorded yet. Start the Local Server and send a request to /v1/models or /v1/chat/completions."
+      : "No matching server logs for this filter.";
+  tr.appendChild(td);
+  return tr;
+}
+
+export function _devCreateLogRow(entry) {
+  const tr = document.createElement("tr");
+  const entryId = entry && entry.id !== undefined ? Number(entry.id) : null;
+  tr.className = "dev-log-row";
+  if (entryId !== null && Number.isFinite(entryId)) {
+    tr.dataset.logId = String(entryId);
+    tr.tabIndex = 0;
+    tr.setAttribute("role", "button");
+    tr.setAttribute(
+      "aria-label",
+      `Inspect ${entry.method || "GET"} ${entry.path || ""} (${entry.status_text || entry.status || ""})`
+    );
+    const isSelected = _devServerState.selectedLogId === entryId;
+    if (isSelected) {
+      tr.classList.add("dev-log-row-selected");
+      tr.setAttribute("aria-selected", "true");
+    } else {
+      tr.setAttribute("aria-selected", "false");
+    }
+    tr.addEventListener("click", () => {
+      openDeveloperLogInspector(entryId, tr);
+    });
+    tr.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        openDeveloperLogInspector(entryId, tr);
+      } else if (ev.key === "ArrowDown") {
+        const next = tr.nextElementSibling;
+        if (next && next.classList.contains("dev-log-row")) {
+          ev.preventDefault();
+          next.focus();
+        }
+      } else if (ev.key === "ArrowUp") {
+        const prev = tr.previousElementSibling;
+        if (prev && prev.classList.contains("dev-log-row")) {
+          ev.preventDefault();
+          prev.focus();
+        }
+      }
+    });
+  }
+
+  const tdTime = document.createElement("td");
+  tdTime.className = "dev-log-time";
+  tdTime.textContent = entry.time_display || "";
+  tr.appendChild(tdTime);
+
+  const tdMethod = document.createElement("td");
+  const mPill = document.createElement("span");
+  mPill.className = "dev-method-pill";
+  mPill.textContent = entry.method || "GET";
+  tdMethod.appendChild(mPill);
+  tr.appendChild(tdMethod);
+
+  const tdPath = document.createElement("td");
+  tdPath.textContent = entry.path || "";
+  if (entry.error) {
+    const errSpan = document.createElement("span");
+    errSpan.className = "dev-log-error-sub";
+    errSpan.title = entry.error;
+    errSpan.textContent = entry.error;
+    tdPath.appendChild(errSpan);
+  }
+  tr.appendChild(tdPath);
+
+  const tdModel = document.createElement("td");
+  const modelSpan = document.createElement("span");
+  modelSpan.textContent = entry.model || "-";
+  tdModel.appendChild(modelSpan);
+  if (entry.stream) {
+    const streamBadge = document.createElement("span");
+    streamBadge.className = "dev-stream-pill";
+    streamBadge.textContent = "stream";
+    tdModel.appendChild(streamBadge);
+  }
+  tr.appendChild(tdModel);
+
+  const tdStatus = document.createElement("td");
+  const st = Number(entry.status || 0);
+  tdStatus.className = st >= 400 ? "dev-status-err" : "dev-status-ok";
+  tdStatus.textContent = entry.status_text || String(st);
+  tr.appendChild(tdStatus);
+
+  const tdTokens = document.createElement("td");
+  tdTokens.className = "dev-col-right dev-log-tokens";
+  tdTokens.textContent = _devFormatTokens(entry);
+  tr.appendChild(tdTokens);
+
+  const tdLatency = document.createElement("td");
+  tdLatency.className = "dev-col-right";
+  tdLatency.textContent = _devFormatLatency(entry.latency_ms);
+  tr.appendChild(tdLatency);
+
+  return tr;
+}
+
+export function _devSyncSelectedLogRowHighlight() {
+  const tbody = document.getElementById("dev-logs-tbody");
+  if (!tbody) return;
+  const sel = _devServerState.selectedLogId;
+  tbody.querySelectorAll("tr.dev-log-row").forEach((row) => {
+    const isMatch = sel !== null && Number(row.dataset.logId) === sel;
+    row.classList.toggle("dev-log-row-selected", isMatch);
+    row.setAttribute("aria-selected", isMatch ? "true" : "false");
+  });
+}
+
+export function _devExtractToolsView(detail) {
+  if (!detail || typeof detail !== "object") {
+    return { count: 0, payload: { tools: [], tool_choice: null, tool_calls: [] } };
+  }
+  const req = detail.request_payload && typeof detail.request_payload === "object"
+    ? detail.request_payload
+    : null;
+  const resp = detail.response_payload && typeof detail.response_payload === "object"
+    ? detail.response_payload
+    : null;
+  const declaredTools = req && Array.isArray(req.tools) ? req.tools : [];
+  const toolChoice = req && req.tool_choice !== undefined ? req.tool_choice : null;
+  let returnedToolCalls = [];
+  if (resp && Array.isArray(resp.choices) && resp.choices[0]?.message?.tool_calls) {
+    returnedToolCalls = resp.choices[0].message.tool_calls;
+  }
+  const count = returnedToolCalls.length > 0
+    ? returnedToolCalls.length
+    : (Number(detail.tool_call_count || 0) || declaredTools.length);
+  return {
+    count,
+    payload: {
+      tool_choice: toolChoice,
+      tools: declaredTools,
+      tool_calls: returnedToolCalls,
+    },
+  };
+}
+
+export function _devFormatPayloadText(value, emptyLabel) {
+  if (value === null || value === undefined) {
+    return emptyLabel;
+  }
+  if (typeof value === "string") {
+    return _devScrubSecretsText(value);
+  }
+  try {
+    return _devScrubSecretsText(JSON.stringify(value, null, 2));
+  } catch (_) {
+    return _devScrubSecretsText(String(value));
+  }
+}
+
+export function _devBuildReplayCurl(detail) {
+  if (!detail || typeof detail !== "object") return "";
+  const method = String(detail.method || "POST").toUpperCase();
+  const origin = (_devServerState.baseUrl || `http://${_devServerState.host}:${_devServerState.port}/v1`)
+    .replace(/\/v1\/?$/, "");
+  const path = String(detail.path || "/v1/chat/completions");
+  const url = `${origin}${path.startsWith("/") ? path : `/${path}`}`;
+  const lines = [`curl -X ${method} "${url}"`];
+  lines.push(`  -H "Content-Type: application/json"`);
+  if (_devServerState.requireAuth || (detail.headers && detail.headers.Authorization)) {
+    lines.push(`  -H "Authorization: Bearer <YOUR_HUGUR_API_KEY>"`);
+  }
+  if (method !== "GET" && method !== "HEAD" && detail.request_payload !== null && detail.request_payload !== undefined) {
+    let bodyStr = "";
+    if (typeof detail.request_payload === "string") {
+      bodyStr = _devScrubSecretsText(detail.request_payload);
+    } else {
+      bodyStr = _devScrubSecretsText(JSON.stringify(detail.request_payload));
+    }
+    const escaped = bodyStr.replace(/'/g, "'\\''");
+    lines.push(`  -d '${escaped}'`);
+  }
+  return lines.join(" \\\n");
+}
+
+export function _devRenderInspectorTabContent() {
+  const codeEl = document.getElementById("dev-inspector-code");
+  const panelEl = document.getElementById("dev-inspector-panel");
+  const noticeEl = document.getElementById("dev-inspector-notice");
+  const detail = _devServerState.inspectorDetail;
+  const activeTab = _devServerState.inspectorTab || "request";
+
+  document.querySelectorAll("[data-dev-inspector-tab]").forEach((btn) => {
+    const isAct = btn.getAttribute("data-dev-inspector-tab") === activeTab;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    btn.tabIndex = isAct ? 0 : -1;
+    if (isAct && panelEl && btn.id) {
+      panelEl.setAttribute("aria-labelledby", btn.id);
+    }
+  });
+
+  if (!codeEl) return;
+  if (!detail) {
+    codeEl.textContent = "Loading request details...";
+    if (noticeEl) noticeEl.classList.add("hidden");
+    return;
+  }
+
+  const notices = [];
+  if (detail.payload_evicted) {
+    notices.push(
+      "Full request/response payloads for this entry were evicted from the bounded in-memory cache to cap memory usage. Summary metadata, token breakdown, and redacted headers remain available."
+    );
+  } else {
+    if (activeTab === "request" && detail.request_truncated) {
+      notices.push(
+        `Request payload exceeded the 64 KiB cap (${Number(detail.request_bytes || 0).toLocaleString()} bytes) and was truncated.`
+      );
+    }
+    if (activeTab === "response" && detail.response_truncated) {
+      notices.push(
+        `Response payload exceeded the 64 KiB cap (${Number(detail.response_bytes || 0).toLocaleString()} bytes) and was truncated.`
+      );
+    }
+  }
+  if (noticeEl) {
+    if (notices.length > 0) {
+      noticeEl.textContent = notices.join(" ");
+      noticeEl.classList.remove("hidden");
+    } else {
+      noticeEl.textContent = "";
+      noticeEl.classList.add("hidden");
+    }
+  }
+
+  if (activeTab === "request") {
+    codeEl.textContent = detail.payload_evicted
+      ? "// Request payload evicted from bounded cache."
+      : _devFormatPayloadText(detail.request_payload, "// No request body captured for this request.");
+  } else if (activeTab === "response") {
+    codeEl.textContent = detail.payload_evicted
+      ? "// Response payload evicted from bounded cache."
+      : _devFormatPayloadText(detail.response_payload, "// No response body captured for this request.");
+  } else if (activeTab === "tools") {
+    if (detail.payload_evicted) {
+      codeEl.textContent = "// Tool schemas and tool calls evicted from bounded cache.";
+    } else {
+      const toolsInfo = _devExtractToolsView(detail);
+      codeEl.textContent = _devFormatPayloadText(toolsInfo.payload, "// No tools or tool_calls recorded.");
+    }
+  } else if (activeTab === "headers") {
+    codeEl.textContent = _devFormatPayloadText(
+      detail.headers || {},
+      "// No request headers recorded."
+    );
+  }
+}
+
+export function _devRenderInspectorDetail(detail) {
+  _devServerState.inspectorDetail = detail;
+  const endpointEl = document.getElementById("dev-inspector-endpoint");
+  const statusEl = document.getElementById("dev-inspector-status");
+  const latencyEl = document.getElementById("dev-inspector-latency");
+  const modelEl = document.getElementById("dev-inspector-model");
+  const promptEl = document.getElementById("dev-inspector-prompt-tok");
+  const completionEl = document.getElementById("dev-inspector-completion-tok");
+  const totalEl = document.getElementById("dev-inspector-total-tok");
+  const finishEl = document.getElementById("dev-inspector-finish-reason");
+  const toolsTabBtn = document.getElementById("dev-inspector-tab-tools");
+
+  if (!detail) {
+    if (endpointEl) endpointEl.textContent = "Loading...";
+    _devRenderInspectorTabContent();
+    return;
+  }
+
+  if (endpointEl) {
+    endpointEl.textContent = `${detail.method || "GET"} ${detail.path || ""}`;
+  }
+  if (statusEl) {
+    const st = Number(detail.status || 0);
+    statusEl.textContent = detail.status_text || String(st);
+    statusEl.classList.toggle("ok", st >= 200 && st < 400);
+    statusEl.classList.toggle("err", st >= 400);
+  }
+  if (latencyEl) latencyEl.textContent = _devFormatLatency(detail.latency_ms);
+  if (modelEl) modelEl.textContent = detail.model || "--";
+
+  const pTok = Number(detail.prompt_tokens || 0);
+  const cTok = Number(detail.completion_tokens || 0);
+  const tTok = Number(detail.total_tokens ?? detail.token_estimate ?? (pTok + cTok));
+  if (promptEl) promptEl.textContent = pTok.toLocaleString();
+  if (completionEl) completionEl.textContent = cTok.toLocaleString();
+  if (totalEl) totalEl.textContent = tTok.toLocaleString();
+  if (finishEl) finishEl.textContent = detail.finish_reason || "--";
+
+  if (toolsTabBtn) {
+    const toolsInfo = _devExtractToolsView(detail);
+    toolsTabBtn.textContent = toolsInfo.count > 0 ? `Tools (${toolsInfo.count})` : "Tools";
+  }
+
+  _devRenderInspectorTabContent();
+}
+
+export async function openDeveloperLogInspector(logId, triggerEl = null) {
+  const drawer = document.getElementById("dev-request-inspector");
+  if (!drawer) return;
+  if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("dev-request-inspector");
+  }
+  _devServerState.selectedLogId = Number(logId);
+  if (triggerEl) _devServerState.inspectorTriggerEl = triggerEl;
+  _devSyncSelectedLogRowHighlight();
+
+  drawer.classList.remove("hidden");
+  drawer.setAttribute("aria-hidden", "false");
+  _devRenderInspectorDetail(null);
+
+  const reqSeq = ++_devServerState.inspectorRequestSeq;
+  try {
+    const resp = await fetch(`${API_BASE}/api/local-server/logs/${encodeURIComponent(logId)}`);
+    if (reqSeq !== _devServerState.inspectorRequestSeq) return;
+    if (!resp.ok) {
+      const codeEl = document.getElementById("dev-inspector-code");
+      if (codeEl) codeEl.textContent = `// Failed to load log #${logId} (HTTP ${resp.status}).`;
+      return;
+    }
+    const data = await resp.json();
+    if (reqSeq !== _devServerState.inspectorRequestSeq) return;
+    if (data && data.log) {
+      _devRenderInspectorDetail(data.log);
+    }
+  } catch (err) {
+    if (reqSeq !== _devServerState.inspectorRequestSeq) return;
+    const codeEl = document.getElementById("dev-inspector-code");
+    if (codeEl) codeEl.textContent = `// Error loading log #${logId}: ${err?.message || "network error"}`;
+  }
+}
+
+export function closeDeveloperLogInspector(options = {}) {
+  const drawer = document.getElementById("dev-request-inspector");
+  if (!drawer) return;
+  _devServerState.inspectorRequestSeq += 1;
+  _devServerState.selectedLogId = null;
+  _devServerState.inspectorDetail = null;
+  drawer.classList.add("hidden");
+  drawer.setAttribute("aria-hidden", "true");
+  _devSyncSelectedLogRowHighlight();
+  if (options.restoreFocus !== false && _devServerState.inspectorTriggerEl && typeof _devServerState.inspectorTriggerEl.focus === "function") {
+    try {
+      _devServerState.inspectorTriggerEl.focus();
+    } catch (_) {}
+  }
+  _devServerState.inspectorTriggerEl = null;
+}
+
+export function _devRenderLogs(payload, options = {}) {
+  const tbody = document.getElementById("dev-logs-tbody");
+  const countBadge = document.getElementById("dev-logs-count");
+  if (!tbody) return;
+  const logs = Array.isArray(payload?.logs) ? payload.logs : [];
+  const total = Number(payload?.total ?? logs.length);
+  const latestId = typeof payload?.latest_id === "number" ? payload.latest_id : null;
+  const reset = Boolean(payload?.reset);
+  const filter = options.filter || _devServerState.logFilter || "all";
+  const incremental = Boolean(options.incremental) && !reset;
+
+  const badgeText = `${total} ${total === 1 ? "event" : "events"}`;
+  if (countBadge && countBadge.textContent !== badgeText) {
+    countBadge.textContent = badgeText;
+  }
+
+  const isShowingEmpty =
+    tbody.children.length === 1 &&
+    Boolean(tbody.firstElementChild?.querySelector(".dev-logs-empty"));
+
+  if (incremental) {
+    if (latestId !== null) {
+      _devServerState.lastLogId = latestId;
+    }
+    _devServerState.lastRenderedFilter = filter;
+    if (logs.length === 0) {
+      if (total === 0 && !isShowingEmpty) {
+        const frag = document.createDocumentFragment();
+        frag.appendChild(_devCreateEmptyLogRow(filter));
+        tbody.textContent = "";
+        tbody.appendChild(frag);
+      }
+      return;
+    }
+    const emptyRow = tbody.querySelector(".dev-logs-empty")?.closest("tr");
+    if (emptyRow && emptyRow.parentElement === tbody) {
+      emptyRow.remove();
+    }
+    const frag = document.createDocumentFragment();
+    for (const entry of logs) {
+      frag.appendChild(_devCreateLogRow(entry));
+    }
+    tbody.insertBefore(frag, tbody.firstChild);
+    while (tbody.children.length > 200) {
+      tbody.removeChild(tbody.lastElementChild);
+    }
+    return;
+  }
+
+  _devServerState.lastLogId = latestId;
+  _devServerState.lastRenderedFilter = filter;
+
+  const frag = document.createDocumentFragment();
+  if (logs.length === 0) {
+    frag.appendChild(_devCreateEmptyLogRow(filter));
+  } else {
+    for (const entry of logs) {
+      frag.appendChild(_devCreateLogRow(entry));
+    }
+  }
+  tbody.textContent = "";
+  tbody.appendChild(frag);
+}
+
+export async function fetchDeveloperServerStatus() {
+  try {
+    const resp = await fetch(`${API_BASE}/api/local-server/status`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    _devApplyStatusToUI(data);
+  } catch (_) {}
+}
+
+export async function fetchDeveloperServerLogs() {
+  if (_devServerState.logsPaused) return;
+  const reqFilter = _devServerState.logFilter || "all";
+  const reqSeq = ++_devServerState.logRequestSeq;
+  const useCursor =
+    _devServerState.lastLogId !== null &&
+    _devServerState.lastRenderedFilter === reqFilter;
+  try {
+    const q = encodeURIComponent(reqFilter);
+    let url = `${API_BASE}/api/local-server/logs?status=${q}&limit=200&include_headers=false`;
+    if (useCursor) {
+      url += `&after_id=${encodeURIComponent(_devServerState.lastLogId)}`;
+    }
+    const resp = await fetch(url);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (
+      reqSeq !== _devServerState.logRequestSeq ||
+      reqFilter !== (_devServerState.logFilter || "all")
+    ) {
+      return;
+    }
+    _devRenderLogs(data, {
+      incremental: useCursor && !data?.reset,
+      filter: reqFilter,
+    });
+  } catch (_) {}
+}
+
+export async function updateDeveloperServerConfig(updates) {
+  try {
+    const resp = await fetch(`${API_BASE}/api/local-server/config`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updates),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 409 && data.port_conflict) {
+      _devApplyStatusToUI(data);
+      const portInputEl = document.getElementById("dev-port-input");
+      if (portInputEl && data.port) {
+        portInputEl.value = String(_devServerState.port);
+      }
+      _devRenderPortConflict(data.error, data.suggested_port);
+      showToast(data.error || "Port already in use.", "warning", "Port Conflict");
+      return data;
+    }
+    if (!resp.ok || data.success === false) {
+      showToast(data.error || "Failed to update local server configuration.", "error");
+      return data;
+    }
+    _devApplyStatusToUI(data);
+    return data;
+  } catch (err) {
+    showToast(`Config update failed: ${err.message}`, "error");
+    return null;
+  }
+}
+
+export const _devServerLogsPoller = createSingleFlightPoller(async () => {
+  if (currentTab !== "developer" || isAppWindowHidden()) {
+    _devServerLogsPoller.stop();
+    return;
+  }
+  await fetchDeveloperServerLogs();
+}, 1000);
+
+registerVisibilityListener((hidden) => {
+  if (hidden) {
+    _devServerLogsPoller.stop();
+  } else if (currentTab === "developer") {
+    fetchDeveloperServerStatus();
+    _devServerLogsPoller.start(true);
+  }
+});
+
+export function onEnterDeveloperTab() {
+  fetchDeveloperServerStatus();
+  fetchDeveloperServerLogs();
+  _devServerLogsPoller.start(false);
+}
+
+export function onLeaveDeveloperTab() {
+  _devServerLogsPoller.stop();
+}
+
+export function setupDeveloperLocalServer() {
+  const toggleBtn = document.getElementById("dev-server-toggle-btn");
+  const copyUrlBtn = document.getElementById("dev-copy-url-btn");
+  const portInput = document.getElementById("dev-port-input");
+  const portApplyBtn = document.getElementById("dev-port-apply-btn");
+  const altPortBtn = document.getElementById("dev-use-alt-port-btn");
+  const authToggle = document.getElementById("dev-auth-toggle");
+  const copyKeyBtn = document.getElementById("dev-copy-key-btn");
+  const rotateKeyBtn = document.getElementById("dev-rotate-key-btn");
+  const corsToggle = document.getElementById("dev-cors-toggle");
+  const autoStartCb = document.getElementById("dev-autostart-checkbox");
+  const copySnippetBtn = document.getElementById("dev-copy-snippet-btn");
+  const pauseBtn = document.getElementById("dev-logs-pause-btn");
+  const clearBtn = document.getElementById("dev-logs-clear-btn");
+
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", async () => {
+      toggleBtn.disabled = true;
+      try {
+        if (_devServerState.running) {
+          const resp = await fetch(`${API_BASE}/api/local-server/stop`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          const data = await resp.json().catch(() => ({}));
+          _devApplyStatusToUI(data);
+          showToast("Local OpenAI server stopped.", "info", "Developer Server");
+        } else {
+          const reqPort = portInput ? Number(portInput.value || _devServerState.port) : _devServerState.port;
+          const resp = await fetch(`${API_BASE}/api/local-server/start`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ port: reqPort }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (resp.status === 409 && data.port_conflict) {
+            _devApplyStatusToUI(data);
+            _devRenderPortConflict(data.error, data.suggested_port);
+            showToast(data.error || "Port already in use.", "warning", "Port Conflict");
+          } else if (resp.ok && data.running) {
+            _devApplyStatusToUI(data);
+            showToast(`Listening on ${data.base_url}`, "success", "Local Server Running");
+          } else {
+            showToast(data.error || "Failed to start local OpenAI server.", "error");
+          }
+        }
+      } catch (err) {
+        showToast(`Local server error: ${err.message}`, "error");
+      } finally {
+        toggleBtn.disabled = false;
+      }
+    });
+  }
+
+  if (copyUrlBtn) {
+    copyUrlBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(_devServerState.baseUrl);
+        const orig = copyUrlBtn.textContent;
+        copyUrlBtn.textContent = "Copied!";
+        setTimeout(() => { copyUrlBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy URL to clipboard.", "warning");
+      }
+    });
+  }
+
+  const applyPort = async () => {
+    if (!portInput) return;
+    const p = Number(portInput.value);
+    if (!Number.isInteger(p) || p < 1024 || p > 65535) {
+      showToast("Port must be an integer between 1024 and 65535.", "warning");
+      portInput.value = String(_devServerState.port);
+      return;
+    }
+    const res = await updateDeveloperServerConfig({ port: p });
+    if (res && res.success) {
+      showToast(`Local server port set to ${res.port}.`, "success", "Developer Server");
+    }
+  };
+
+  if (portApplyBtn) portApplyBtn.addEventListener("click", applyPort);
+  if (portInput) {
+    portInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        applyPort();
+      }
+    });
+  }
+
+  if (altPortBtn) {
+    altPortBtn.addEventListener("click", async () => {
+      const alt = Number(altPortBtn.dataset.altPort || 0);
+      if (!alt) return;
+      if (portInput) portInput.value = String(alt);
+      const resp = await fetch(`${API_BASE}/api/local-server/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ port: alt }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.running) {
+        _devApplyStatusToUI(data);
+        showToast(`Switched to ${data.base_url}`, "success", "Local Server Running");
+      } else {
+        showToast(data.error || "Failed to bind alternate port.", "error");
+      }
+    });
+  }
+
+  if (authToggle) {
+    authToggle.addEventListener("click", async () => {
+      const nextVal = !_devServerState.requireAuth;
+      const res = await updateDeveloperServerConfig({ require_auth: nextVal });
+      if (res && res.success) {
+        showToast(
+          nextVal ? "Bearer API key authentication enabled." : "Bearer API key authentication disabled.",
+          "info",
+          "Developer Server"
+        );
+      }
+    });
+  }
+
+  if (copyKeyBtn) {
+    copyKeyBtn.addEventListener("click", async () => {
+      if (!_devServerState.apiKey) return;
+      try {
+        await navigator.clipboard.writeText(_devServerState.apiKey);
+        const orig = copyKeyBtn.textContent;
+        copyKeyBtn.textContent = "Copied";
+        setTimeout(() => { copyKeyBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy API key to clipboard.", "warning");
+      }
+    });
+  }
+
+  if (rotateKeyBtn) {
+    rotateKeyBtn.addEventListener("click", async () => {
+      const res = await updateDeveloperServerConfig({ rotate_key: true });
+      if (res && res.success) {
+        showToast("Generated a new local Bearer API key.", "success", "Key Rotated");
+      }
+    });
+  }
+
+  if (corsToggle) {
+    corsToggle.addEventListener("click", async () => {
+      const nextVal = !_devServerState.corsEnabled;
+      const res = await updateDeveloperServerConfig({ cors_enabled: nextVal });
+      if (res && res.success) {
+        showToast(
+          nextVal ? "CORS enabled for Local OpenAI Server." : "CORS disabled for Local OpenAI Server.",
+          "info",
+          "Developer Server"
+        );
+      }
+    });
+  }
+
+  if (autoStartCb) {
+    autoStartCb.addEventListener("change", async () => {
+      await updateDeveloperServerConfig({ auto_start: Boolean(autoStartCb.checked) });
+    });
+  }
+
+  const snippetTabs = Array.from(document.querySelectorAll("[data-dev-snippet]"));
+  const snippetPanel = document.getElementById("dev-quick-connect-code");
+  const activateSnippetTab = (targetBtn, moveFocus = false) => {
+    if (!targetBtn) return;
+    snippetTabs.forEach((b) => {
+      const isSelected = b === targetBtn;
+      b.classList.toggle("active", isSelected);
+      b.setAttribute("aria-selected", isSelected ? "true" : "false");
+      b.setAttribute("tabindex", isSelected ? "0" : "-1");
+    });
+    if (snippetPanel && targetBtn.id) {
+      snippetPanel.setAttribute("aria-labelledby", targetBtn.id);
+    }
+    _devServerState.snippetTab = targetBtn.getAttribute("data-dev-snippet") || "cursor";
+    _devRenderQuickConnectSnippet();
+    if (moveFocus) {
+      targetBtn.focus();
+    }
+  };
+
+  snippetTabs.forEach((btn, idx) => {
+    btn.addEventListener("click", () => {
+      activateSnippetTab(btn, false);
+    });
+    btn.addEventListener("keydown", (ev) => {
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") {
+        nextIdx = (idx + 1) % snippetTabs.length;
+      } else if (ev.key === "ArrowLeft") {
+        nextIdx = (idx - 1 + snippetTabs.length) % snippetTabs.length;
+      } else if (ev.key === "Home") {
+        nextIdx = 0;
+      } else if (ev.key === "End") {
+        nextIdx = snippetTabs.length - 1;
+      }
+      if (nextIdx !== -1) {
+        ev.preventDefault();
+        activateSnippetTab(snippetTabs[nextIdx], true);
+      }
+    });
+  });
+
+  if (copySnippetBtn) {
+    copySnippetBtn.addEventListener("click", async () => {
+      const codeEl = document.getElementById("dev-quick-connect-code");
+      if (!codeEl) return;
+      try {
+        await navigator.clipboard.writeText(codeEl.textContent || "");
+        const orig = copySnippetBtn.textContent;
+        copySnippetBtn.textContent = "Copied!";
+        setTimeout(() => { copySnippetBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy snippet.", "warning");
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-dev-log-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("[data-dev-log-filter]").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      _devServerState.logFilter = btn.getAttribute("data-dev-log-filter") || "all";
+      _devServerState.lastLogId = null;
+      fetchDeveloperServerLogs();
+    });
+  });
+
+  if (pauseBtn) {
+    pauseBtn.addEventListener("click", () => {
+      _devServerState.logsPaused = !_devServerState.logsPaused;
+      pauseBtn.textContent = _devServerState.logsPaused ? "Resume" : "Pause";
+      pauseBtn.classList.toggle("active", _devServerState.logsPaused);
+      if (!_devServerState.logsPaused) fetchDeveloperServerLogs();
+    });
+  }
+
+  if (clearBtn) {
+    clearBtn.addEventListener("click", async () => {
+      try {
+        closeDeveloperLogInspector({ restoreFocus: false });
+        _devServerState.logRequestSeq += 1;
+        _devServerState.lastLogId = null;
+        _devServerState.lastRenderedFilter = null;
+        await fetch(`${API_BASE}/api/local-server/logs/clear`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        _devRenderLogs(
+          { total: 0, logs: [], reset: true },
+          { incremental: false, filter: _devServerState.logFilter || "all" }
+        );
+      } catch (_) {}
+    });
+  }
+
+  const inspectorCloseBtn = document.getElementById("dev-inspector-close-btn");
+  if (inspectorCloseBtn) {
+    inspectorCloseBtn.addEventListener("click", () => {
+      closeDeveloperLogInspector({ restoreFocus: true });
+    });
+  }
+
+  const inspectorTabs = Array.from(document.querySelectorAll("[data-dev-inspector-tab]"));
+  inspectorTabs.forEach((btn, idx) => {
+    btn.addEventListener("click", () => {
+      _devServerState.inspectorTab = btn.getAttribute("data-dev-inspector-tab") || "request";
+      _devRenderInspectorTabContent();
+    });
+    btn.addEventListener("keydown", (ev) => {
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") nextIdx = (idx + 1) % inspectorTabs.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + inspectorTabs.length) % inspectorTabs.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = inspectorTabs.length - 1;
+      if (nextIdx !== -1) {
+        ev.preventDefault();
+        const target = inspectorTabs[nextIdx];
+        _devServerState.inspectorTab = target.getAttribute("data-dev-inspector-tab") || "request";
+        _devRenderInspectorTabContent();
+        target.focus();
+      }
+    });
+  });
+
+  const copyJsonBtn = document.getElementById("dev-inspector-copy-json-btn");
+  if (copyJsonBtn) {
+    copyJsonBtn.addEventListener("click", async () => {
+      const codeEl = document.getElementById("dev-inspector-code");
+      const text = _devScrubSecretsText(codeEl ? codeEl.textContent || "" : "");
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = copyJsonBtn.textContent;
+        copyJsonBtn.textContent = "Copied!";
+        setTimeout(() => { copyJsonBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy JSON.", "warning");
+      }
+    });
+  }
+
+  const copyCurlBtn = document.getElementById("dev-inspector-copy-curl-btn");
+  if (copyCurlBtn) {
+    copyCurlBtn.addEventListener("click", async () => {
+      const curlText = _devBuildReplayCurl(_devServerState.inspectorDetail);
+      if (!curlText) return;
+      try {
+        await navigator.clipboard.writeText(curlText);
+        const orig = copyCurlBtn.textContent;
+        copyCurlBtn.textContent = "Copied!";
+        setTimeout(() => { copyCurlBtn.textContent = orig; }, 1400);
+      } catch (_) {
+        showToast("Unable to copy cURL command.", "warning");
+      }
+    });
+  }
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      const drawer = document.getElementById("dev-request-inspector");
+      if (drawer && !drawer.classList.contains("hidden")) {
+        ev.preventDefault();
+        closeDeveloperLogInspector({ restoreFocus: true });
+      }
+    }
+  });
+
+  _devRenderQuickConnectSnippet();
+}
+
+
+registerCompatGlobals({ _devDefaultModelName, _devRenderQuickConnectSnippet, _devRenderPortConflict, _devApplyStatusToUI, _devFormatLatency, _devFormatTokens, _devScrubSecretsText, _devCreateEmptyLogRow, _devCreateLogRow, _devSyncSelectedLogRowHighlight, _devExtractToolsView, _devFormatPayloadText, _devBuildReplayCurl, _devRenderInspectorTabContent, _devRenderInspectorDetail, openDeveloperLogInspector, closeDeveloperLogInspector, _devRenderLogs, fetchDeveloperServerStatus, fetchDeveloperServerLogs, updateDeveloperServerConfig, onEnterDeveloperTab, onLeaveDeveloperTab, setupDeveloperLocalServer, _devServerState, _devServerLogsPoller }, "settings/local_server.js");

@@ -1,3 +1,4 @@
+import { readAllUiModulesSource } from "./_ui_module_loader.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -258,7 +259,7 @@ describe("desktop/ui/sse_stream.js shared SSE parser", () => {
 
 describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
   it("connectRuntimeTelemetryStream handles CRLF and LF frames identically", async () => {
-    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
+    const appSrc = readAllUiModulesSource();
     const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
     const fnSrc = extractFunction(appSrc, "connectRuntimeTelemetryStream");
 
@@ -319,7 +320,7 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
   });
 
   it("startModelDownload handles data: and ' data:  ' frames and EOF tail flushing", async () => {
-    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
+    const appSrc = readAllUiModulesSource();
     const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
     const fnSrc = extractFunction(appSrc, "startModelDownload");
 
@@ -379,7 +380,7 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
   });
 
   it("startDeveloperLogStream preserves JSON log ingestion and skips keepalive comments", async () => {
-    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
+    const appSrc = readAllUiModulesSource();
     const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
     const fnSrc = extractFunction(appSrc, "startDeveloperLogStream");
 
@@ -444,14 +445,14 @@ describe("static audit of desktop/ui/app.js, desktop/ui/sse_stream.js, and deskt
   it("desktop/ui/index.html loads sse_stream.js before app.js", () => {
     const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
     const sseIdx = html.indexOf('src="sse_stream.js');
-    const appIdx = html.indexOf('src="app.js');
+    const appIdx = html.indexOf('src="modules/main.js');
     assert.ok(sseIdx !== -1, "index.html must include sse_stream.js");
     assert.ok(appIdx !== -1, "index.html must include app.js");
     assert.ok(sseIdx < appIdx, "sse_stream.js must be loaded before app.js");
   });
 
   it("desktop/ui/app.js has 0 inline getReader() calls and delegates all six SSE consumers to consumeSseStream", () => {
-    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
+    const appSrc = readAllUiModulesSource();
     const getReaderMatches = appSrc.match(/\.getReader\s*\(/g) || [];
     assert.equal(
       getReaderMatches.length,

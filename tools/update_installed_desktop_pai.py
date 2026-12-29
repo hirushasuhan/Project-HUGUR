@@ -12,16 +12,20 @@ if str(REPO_ROOT) not in sys.path:
 
 from desktop.asset_manifest import (  # noqa: E402
     DESKTOP_BACKEND_FILES,
+    DESKTOP_BACKEND_PACKAGES,
     RESEARCH_DATA_FILES,
     RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS,
     UI_FILES,
     UI_ROOT_PROTECTED_FILES,
+    UI_SUBDIRS,
 )
 from research.subprocess_win32 import no_window_kwargs  # noqa: E402
 from tools.release_manifest import (  # noqa: E402
     ARTIFACT_MANIFEST_REL,
     load_safe_research_data_files,
 )
+
+_PYCACHE_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
 
 _log = logging.getLogger(__name__)
 
@@ -174,14 +178,21 @@ def update_pai_installation():
                 dest_f = dest / fname
                 shutil.copy2(src_f, dest_f)
                 _log.info("Synced UI %s -> %s", fname, dest_f)
-        ui_assets = ui_src / "assets"
-        if ui_assets.is_dir():
-            shutil.copytree(ui_assets, dest / "assets", dirs_exist_ok=True)
-            shutil.copytree(ui_assets, target_pai / "assets", dirs_exist_ok=True)
-        ui_styles = ui_src / "styles"
-        if ui_styles.is_dir():
-            shutil.copytree(ui_styles, dest / "styles", dirs_exist_ok=True)
-            shutil.copytree(ui_styles, target_pai / "styles", dirs_exist_ok=True)
+        for subdir in UI_SUBDIRS:
+            ui_sub_src = ui_src / subdir
+            if ui_sub_src.is_dir():
+                shutil.copytree(
+                    ui_sub_src,
+                    dest / subdir,
+                    dirs_exist_ok=True,
+                    ignore=_PYCACHE_IGNORE,
+                )
+                shutil.copytree(
+                    ui_sub_src,
+                    target_pai / subdir,
+                    dirs_exist_ok=True,
+                    ignore=_PYCACHE_IGNORE,
+                )
 
     # 2.1 Sync VERSION file to install root if not already covered by ui_destinations
     v_src = ui_src / "VERSION"
@@ -240,6 +251,26 @@ def update_pai_installation():
                 _log.info("Updated python module: %s -> %s", src_rel, dest_path)
             except Exception as e:
                 _log.warning("Could not copy %s: %s", dest_path, e)
+
+    for pkg_name in DESKTOP_BACKEND_PACKAGES:
+        pkg_src = repo_root / "desktop" / pkg_name
+        if pkg_src.is_dir():
+            for pkg_dest in (
+                target_pai / pkg_name,
+                target_pai / "desktop" / pkg_name,
+            ):
+                try:
+                    shutil.copytree(
+                        pkg_src,
+                        pkg_dest,
+                        dirs_exist_ok=True,
+                        ignore=_PYCACHE_IGNORE,
+                    )
+                    _log.info(
+                        "Updated python package: desktop/%s -> %s", pkg_name, pkg_dest
+                    )
+                except Exception as e:
+                    _log.warning("Could not sync package %s: %s", pkg_dest, e)
 
     # 3b. Sync native core + CLI launchers (bin/hugur.exe, bin/pai.exe, bin/pai-core.exe) & User PATH
     bin_dir = target_pai / "bin"

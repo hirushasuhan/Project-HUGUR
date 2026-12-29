@@ -16,11 +16,12 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { readAllUiModulesSource } = require("./_ui_module_loader.cjs");
 const vm = require("node:vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const UI_DIR = path.join(REPO_ROOT, "desktop", "ui");
-const APP_JS_SRC = fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8");
+const APP_JS_SRC = readAllUiModulesSource();
 const MARKDOWN_CORE_SRC = fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8");
 const WORKER_SRC = fs.readFileSync(path.join(UI_DIR, "markdown_worker.js"), "utf8");
 const HLJS_SRC = fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "hljs.min.js"), "utf8");

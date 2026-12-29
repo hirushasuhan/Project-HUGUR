@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from desktop import bridge_server
+from tests._ui_modules import read_all_ui_modules_source
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
@@ -186,7 +187,7 @@ class TestChatTagsFrontendUnit(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.app_src = APP_JS.read_text(encoding="utf-8")
+        cls.app_src = read_all_ui_modules_source()
 
     def _run_node(self, script: str) -> dict[str, Any]:
         proc = subprocess.run(

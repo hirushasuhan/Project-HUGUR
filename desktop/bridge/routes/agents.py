@@ -1,0 +1,664 @@
+# ruff: noqa: E402, F821, F841
+"""Bridge HTTP route handlers for the `agents` domain namespace."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Any, Optional, Tuple
+
+sys.dont_write_bytecode = True
+
+from ..router import RouteContext, RouteRegistry
+
+
+def _get_route_11(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_roster()
+
+
+def _get_route_12(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_status(query_params)
+
+
+def _get_route_13(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_office_control(query_params)
+
+
+def _get_route_17(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    self._handle_skills_list(query_params)
+
+
+def _get_route_18(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    sid = query_params.get("id", [""])[0].strip()
+    proj_q = query_params.get("project_path", [""])[0].strip()
+    detail = (
+        _plugin_mgr.read_skill_bundle_detail(
+            sid, project_path=proj_q, include_external=True
+        )
+        if sid
+        else None
+    )
+    if detail is None:
+        self._send_json(
+            {"success": False, "error": f"Skill '{sid}' not found."}, status=404
+        )
+    else:
+        self._send_json({"success": True, "skill": detail})
+
+
+def _get_route_33(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    plugins = load_plugins_list()
+    self._send_json({"success": True, "plugins": plugins})
+
+
+def _get_route_34(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    proj_q = query_params.get("project_path", [""])[0]
+    self._send_json(
+        {
+            "success": True,
+            "skills": _skill_learner.list_learned_skills(),
+            "instincts": _skill_learner.list_instincts(project_path=proj_q),
+            "agency_presets": AGENCY_SPECIALIST_SKILLS,
+            "runbooks": list(NEXUS_RUNBOOKS.values()),
+        }
+    )
+
+
+def _get_route_35(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    agent_id = query_params.get("id", [""])[0].strip()
+    if agent_id:
+        ag = get_agency_agent(agent_id)
+        if ag is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": f"Unknown agency agent: {agent_id}",
+                },
+                status=404,
+            )
+        else:
+            self._send_json({"success": True, "agent": ag})
+    else:
+        q_str = query_params.get("q", [""])[0]
+        div_str = query_params.get("division", [""])[0]
+        try:
+            lim = int(query_params.get("limit", ["600"])[0] or "600")
+        except ValueError:
+            lim = 600
+        full_list = load_agency_catalog()
+        matched_list = search_agency_agents(query=q_str, division=div_str, limit=lim)
+        compact = [
+            {
+                "id": a.get("id"),
+                "short_alias": a.get("short_alias") or a.get("id"),
+                "name": a.get("name"),
+                "division": a.get("division"),
+                "category": a.get("category"),
+                "description": a.get("description"),
+                "vibe": a.get("vibe"),
+                "nexus_role": a.get("nexus_role"),
+                "tags": a.get("tags", []),
+                "ecc_aliases": a.get("ecc_aliases", []),
+                "merged_sources": a.get("merged_sources", []),
+            }
+            for a in matched_list
+        ]
+        self._send_json(
+            {
+                "success": True,
+                "total": len(full_list),
+                "divisions": list_agency_divisions(),
+                "agents": compact,
+            }
+        )
+
+
+def _post_route_129(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_assign(body)
+
+
+def _post_route_130(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_run(body)
+
+
+def _post_route_131(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_cancel(body)
+
+
+def _post_route_132(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_explore(body)
+
+
+def _post_route_133(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_plan(body)
+
+
+def _post_route_134(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_debug(body)
+
+
+def _post_route_135(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_ticket(body)
+
+
+def _post_route_136(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_hire(body)
+
+
+def _post_route_137(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_budget(body)
+
+
+def _post_route_138(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_routine(body)
+
+
+def _post_route_139(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_team_para_memory(body)
+
+
+def _post_route_143(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    self._handle_skill_toggle(body)
+
+
+def _post_route_146(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    self._handle_antigravity_run(body)
+
+
+def _post_route_176(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    skill_id = str(body.get("skill_id") or "").strip()
+    proj_p = str(body.get("project_path") or "").strip()
+    scenarios = (
+        body.get("scenarios") if isinstance(body.get("scenarios"), list) else None
+    )
+    criteria = body.get("criteria") if isinstance(body.get("criteria"), list) else None
+    rounds = max(1, min(int(body.get("max_rounds") or 2), 4))
+    active_m = get_current_model()
+    local_m_list, _ = get_all_installed_local_models()
+    inst_names = [m["name"] for m in local_m_list]
+
+    def _opt_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+        comb = f"{sys_p}\n\n{usr_p}"
+        if _can_route_model_via_cloud(active_m):
+            ok_c, rep_c = query_cloud_ai(prompt=comb, model=active_m, temperature=0.2)
+            if ok_c and rep_c:
+                return True, rep_c
+        if inst_names:
+            tgt = (
+                active_m
+                if active_m in inst_names
+                else resolve_local_virtual_model(active_m, inst_names)
+            )
+            return _execute_local_ollama_query(tgt, comb, temperature=0.2, num_ctx=4096)
+        return False, ""
+
+    opt_res = _skill_learner.optimize_skill_with_autoresearch(
+        skill_id=skill_id,
+        llm_fn=_opt_llm,
+        scenarios=scenarios,
+        criteria=criteria,
+        max_rounds=rounds,
+        project_path=proj_p,
+    )
+    self._send_json(opt_res, status=200 if opt_res.get("success") else 400)
+
+
+def _post_route_177(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    p_name = body.get("name", "").strip()
+    p_desc = body.get("description", "").strip()
+    p_cat = body.get("category", "Custom Extensions").strip()
+    p_skill = str(body.get("skill_prompt") or "").strip()
+    if not p_name:
+        self._send_json(
+            {"success": False, "error": "Plugin name is required."}, status=400
+        )
+    else:
+        p_id = re.sub(r"[^a-z0-9_]+", "_", p_name.lower()).strip("_")
+        new_plug = {
+            "id": p_id,
+            "name": p_name,
+            "description": p_desc or "Custom agentic plugin extension.",
+            "category": p_cat,
+            "skill_prompt": p_skill,
+            "slash_commands": body.get("slash_commands")
+            if isinstance(body.get("slash_commands"), list)
+            else [],
+            "mcp_servers": body.get("mcp_servers")
+            if isinstance(body.get("mcp_servers"), list)
+            else [],
+            "icon": "zap",
+            "enabled": True,
+        }
+        ok_p, scan_res = _plugin_mgr.save_plugin(
+            new_plug, save_bundle_dir=bool(body.get("save_bundle_dir", False))
+        )
+        if not ok_p:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Plugin rejected by PluginScanner security policy.",
+                    "scan": scan_res.to_dict(),
+                },
+                status=400,
+            )
+            return
+        new_plug["trust_score"] = scan_res.trust_score
+        new_plug["trust_badge"] = scan_res.trust_badge
+        self._send_json(
+            {
+                "success": True,
+                "plugin": new_plug,
+                "scan": scan_res.to_dict(),
+                "plugins": load_plugins_list(),
+            }
+        )
+
+
+def _post_route_178(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    p_id = body.get("id", "").strip()
+    proj_p = str(body.get("project_path") or "").strip()
+    resolved_ws: Optional[Path] = Path(proj_p) if proj_p else None
+    cfg_p = get_plugins_config_path()
+    curr = []
+    if cfg_p.is_file():
+        try:
+            curr = json.loads(cfg_p.read_text(encoding="utf-8"))
+        except Exception:
+            curr = []
+    filtered = [x for x in curr if x.get("id") != p_id]
+    try:
+        cfg_p.write_text(json.dumps(filtered, indent=2), encoding="utf-8")
+        if p_id:
+            safe_pid = re.sub(r"[^a-zA-Z0-9_\-]", "_", p_id)
+            bundle_dir = _plugin_mgr.bundles_dir / safe_pid
+            if bundle_dir.is_dir():
+                shutil.rmtree(bundle_dir, ignore_errors=True)
+            if resolved_ws is not None and p_id.startswith("proj_"):
+                slug_part = sanitize_skill_slug(p_id[len("proj_") :].replace("_", "-"))
+                ws_skill_dir = resolved_ws / ".hugur" / "skills" / slug_part
+                if ws_skill_dir.is_dir() and not workspace_guard.has_symlink_component(
+                    ws_skill_dir, root=resolved_ws
+                ):
+                    try:
+                        if ws_skill_dir.resolve().is_relative_to(resolved_ws):
+                            shutil.rmtree(ws_skill_dir, ignore_errors=True)
+                    except Exception:
+                        _log.debug(
+                            "PAIBridgeHandler.do_POST (line 5763) suppressed exception",
+                            exc_info=True,
+                        )
+        self._send_json(
+            {"success": True, "plugins": load_plugins_list(project_path=proj_p)}
+        )
+    except Exception as e:
+        self._send_json({"success": False, "error": str(e)}, status=500)
+
+
+def _post_route_179(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    u_prompt = str(body.get("prompt") or "").strip()
+    a_reply = str(body.get("response") or "").strip()
+    sess_id = str(body.get("session_id") or "").strip()
+    task_id = str(body.get("task_id") or "").strip()
+    proj_p = str(body.get("project_path") or "").strip()
+    scope_val = str(body.get("scope") or "global").strip().lower()
+    hist = body.get("history") if isinstance(body.get("history"), list) else None
+    use_llm = bool(body.get("use_llm", True))
+
+    task_summary = None
+    if task_id:
+        t_obj = _cowork_orchestrator._tasks.get(task_id)
+        if t_obj is not None:
+            task_summary = asdict(t_obj)
+            if not proj_p and t_obj.workspace_dir:
+                resolved_ws = self._resolve_workspace_or_send_error(
+                    str(t_obj.workspace_dir), require_existing_dir=True
+                )
+                if resolved_ws is None:
+                    return
+                proj_p = str(resolved_ws)
+    if not hist and sess_id and not task_summary:
+        hist = _chat_job_manager.load_session_history(sess_id, max_messages=12)
+
+    llm_helper = None
+    if use_llm:
+        active_m = get_current_model()
+        local_m_list, _ = get_all_installed_local_models()
+        inst_names = [m["name"] for m in local_m_list]
+        can_cloud = _can_route_model_via_cloud(active_m)
+        if can_cloud or (inst_names and is_ollama_running()):
+
+            def _distill_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+                comb = f"{sys_p}\n\n{usr_p}"
+                if can_cloud:
+                    ok_c, rep_c = query_cloud_ai(
+                        prompt=comb, model=active_m, temperature=0.2
+                    )
+                    if ok_c and rep_c:
+                        return True, rep_c
+                if inst_names and is_ollama_running():
+                    tgt = (
+                        active_m
+                        if active_m in inst_names
+                        else resolve_local_virtual_model(active_m, inst_names)
+                    )
+                    return _execute_local_ollama_query(
+                        tgt, comb, temperature=0.2, num_ctx=4096
+                    )
+                return False, ""
+
+            llm_helper = _distill_llm
+
+    draft_res = _skill_learner.distill_workflow_draft(
+        prompt=u_prompt,
+        response=a_reply,
+        history=hist,
+        task_summary=task_summary,
+        project_path=proj_p,
+        scope=scope_val,
+        llm_fn=llm_helper,
+    )
+    self._send_json(draft_res, status=200 if draft_res.get("success") else 400)
+
+
+def _post_route_180(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    proj_p = str(body.get("project_path") or "").strip()
+    scope_val = str(body.get("scope") or "global").strip().lower()
+    if scope_val == "project" and not proj_p:
+        self._send_json(
+            {"success": False, "error": "Path cannot be empty."},
+            status=400,
+        )
+        return
+    res_save = _skill_learner.save_distilled_skill(
+        skill_id=str(body.get("id") or "").strip(),
+        name=str(body.get("name") or "").strip(),
+        slug=str(body.get("slug") or "").strip(),
+        description=str(body.get("description") or "").strip(),
+        skill_md=str(body.get("skill_md") or "").strip(),
+        category=str(body.get("category") or "Workflow Skill").strip(),
+        tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+        scope=scope_val,
+        project_path=proj_p,
+    )
+    if res_save.get("success"):
+        res_save["plugins"] = load_plugins_list(project_path=proj_p)
+    self._send_json(res_save, status=200 if res_save.get("success") else 400)
+
+
+def _post_route_181(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    sid = str(body.get("id") or "").strip()
+    new_md = str(body.get("skill_md") or "").strip()
+    proj_p = str(body.get("project_path") or "").strip()
+    req_scope = str(body.get("scope") or "").strip().lower()
+    if req_scope == "project" and not proj_p:
+        self._send_json(
+            {"success": False, "error": "Path cannot be empty."},
+            status=400,
+        )
+        return
+    existing = (
+        _plugin_mgr.read_skill_bundle_detail(
+            sid, project_path=proj_p, include_external=True
+        )
+        if sid
+        else None
+    )
+    if not existing:
+        self._send_json(
+            {"success": False, "error": f"Skill '{sid}' not found."}, status=404
+        )
+    else:
+        target_scope = (
+            str(body.get("scope") or existing.get("scope") or "global").strip().lower()
+        )
+        if (
+            existing.get("workspace_source")
+            and existing["workspace_source"] != ".hugur/skills"
+        ):
+            # Promoting/updating an external workspace skill writes a trusted copy to .hugur/skills
+            target_scope = "project" if proj_p else "global"
+        if target_scope == "project" and not proj_p:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Registered workspace project_path is required for project scope.",
+                },
+                status=400,
+            )
+            return
+        upd_res = _skill_learner.save_distilled_skill(
+            skill_id=existing.get("id", sid),
+            name=str(body.get("name") or existing.get("name") or sid),
+            slug=str(body.get("slug") or existing.get("slug") or sid),
+            description=str(
+                body.get("description") or existing.get("description") or ""
+            ),
+            skill_md=new_md,
+            category=str(
+                body.get("category") or existing.get("category") or "Workflow Skill"
+            ),
+            tags=existing.get("tags") or [],
+            scope=target_scope,
+            project_path=proj_p,
+        )
+        if upd_res.get("success"):
+            upd_res["plugins"] = load_plugins_list(project_path=proj_p)
+        self._send_json(upd_res, status=200 if upd_res.get("success") else 400)
+
+
+def _post_route_182(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    _ensure_agency_presets_seeded_once()
+    u_prompt = str(body.get("prompt") or "").strip()
+    a_reply = str(body.get("response") or "").strip()
+    sess_id = str(body.get("session_id") or "").strip()
+    proj_p = str(body.get("project_path") or "").strip()
+    is_eph_skill = _is_ephemeral_request(body)
+    if is_eph_skill:
+        self._send_json(
+            {
+                "success": False,
+                "error": "Cannot persist learned skills from an ephemeral chat session.",
+            },
+            status=400,
+        )
+    elif not u_prompt or not a_reply:
+        self._send_json(
+            {
+                "success": False,
+                "error": "Prompt and response required to learn a skill.",
+            },
+            status=400,
+        )
+    else:
+        learned = _skill_learner.learn_from_chat_turn(
+            u_prompt,
+            a_reply,
+            session_id=sess_id,
+            project_path=proj_p,
+            force_save=True,
+            ephemeral=is_eph_skill,
+        )
+        if learned is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Skill rejected (secret material or unsafe content detected).",
+                },
+                status=400,
+            )
+        else:
+            self._send_json(
+                {
+                    "success": True,
+                    "learned_skill": asdict(learned),
+                    "plugins": load_plugins_list(),
+                }
+            )
+
+
+def _post_route_183(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    agent_id = body.get("id", "").strip()
+    enabled_flag = bool(body.get("enabled", True))
+    ok_act, msg_act, plug_obj = activate_agent_as_skill(
+        agent_id, _plugin_mgr, enabled=enabled_flag
+    )
+    if not ok_act:
+        self._send_json({"success": False, "error": msg_act}, status=400)
+    else:
+        self._send_json(
+            {
+                "success": True,
+                "message": msg_act,
+                "plugin": plug_obj,
+                "plugins": load_plugins_list(),
+            }
+        )
+
+
+def register_routes(registry: RouteRegistry) -> None:
+    """Register all `agents` routes on the central RouteRegistry."""
+    registry.register("GET", "/api/team/roster", _get_route_11, namespace="agents")
+    registry.register("GET", "/api/team/status", _get_route_12, namespace="agents")
+    registry.register(
+        "GET", "/api/team/office_control", _get_route_13, namespace="agents"
+    )
+    registry.register("GET", "/api/skills", _get_route_17, namespace="agents")
+    registry.register("GET", "/api/skills/read", _get_route_18, namespace="agents")
+    registry.register("GET", "/api/plugins/list", _get_route_33, namespace="agents")
+    registry.register("GET", "/api/skills/learned", _get_route_34, namespace="agents")
+    registry.register("GET", "/api/agents/catalog", _get_route_35, namespace="agents")
+    registry.register("POST", "/api/team/assign", _post_route_129, namespace="agents")
+    registry.register("POST", "/api/team/run", _post_route_130, namespace="agents")
+    registry.register("POST", "/api/team/cancel", _post_route_131, namespace="agents")
+    registry.register("POST", "/api/team/explore", _post_route_132, namespace="agents")
+    registry.register("POST", "/api/team/plan", _post_route_133, namespace="agents")
+    registry.register("POST", "/api/team/debug", _post_route_134, namespace="agents")
+    registry.register("POST", "/api/team/ticket", _post_route_135, namespace="agents")
+    registry.register("POST", "/api/team/hire", _post_route_136, namespace="agents")
+    registry.register("POST", "/api/team/budget", _post_route_137, namespace="agents")
+    registry.register("POST", "/api/team/routine", _post_route_138, namespace="agents")
+    registry.register(
+        "POST", "/api/team/para_memory", _post_route_139, namespace="agents"
+    )
+    registry.register("POST", "/api/skills/toggle", _post_route_143, namespace="agents")
+    registry.register(
+        "POST", "/api/antigravity/run", _post_route_146, namespace="agents"
+    )
+    registry.register(
+        "POST", "/api/skills/optimize", _post_route_176, namespace="agents"
+    )
+    registry.register("POST", "/api/plugins/save", _post_route_177, namespace="agents")
+    registry.register(
+        "POST", "/api/plugins/delete", _post_route_178, namespace="agents"
+    )
+    registry.register(
+        "POST", "/api/skills/preview_distill", _post_route_179, namespace="agents"
+    )
+    registry.register(
+        "POST", "/api/skills/save_distilled", _post_route_180, namespace="agents"
+    )
+    registry.register("POST", "/api/skills/update", _post_route_181, namespace="agents")
+    registry.register(
+        "POST", "/api/skills/learn_from_chat", _post_route_182, namespace="agents"
+    )
+    registry.register(
+        "POST", "/api/agents/activate", _post_route_183, namespace="agents"
+    )

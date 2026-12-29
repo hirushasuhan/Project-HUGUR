@@ -1,0 +1,45 @@
+"""Shared helper for reading modularized UI ES modules under desktop/ui/modules/."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+UI_MODULES_DIR = REPO_ROOT / "desktop" / "ui" / "modules"
+
+_EXPORT_PREFIX_RE = re.compile(
+    r"^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)",
+    re.MULTILINE,
+)
+_IMPORT_COMPAT_RE = re.compile(
+    r'^import\s+.*from\s+["\']\.\./compat/globals\.js["\'];\s*$',
+    re.MULTILINE,
+)
+_COMPAT_CALL_RE = re.compile(
+    r"^(?:registerCompatGlobals|defineGlobalState)\(.*\);\s*$",
+    re.MULTILINE,
+)
+
+
+def _ordered_module_paths() -> list[Path]:
+    main_js = (UI_MODULES_DIR / "main.js").read_text(encoding="utf-8")
+    ordered: list[Path] = []
+    for match in re.finditer(r'import\s+"\.\/([^"]+\.js)";', main_js):
+        cand = UI_MODULES_DIR / match.group(1)
+        if cand.is_file():
+            ordered.append(cand)
+    return ordered
+
+
+def read_all_ui_modules_source(*, strip_esm_syntax: bool = True) -> str:
+    """Return combined source of all domain ES modules in main.js load order."""
+    parts: list[str] = []
+    for path in _ordered_module_paths():
+        text = path.read_text(encoding="utf-8")
+        if strip_esm_syntax:
+            text = _IMPORT_COMPAT_RE.sub("", text)
+            text = _COMPAT_CALL_RE.sub("", text)
+            text = _EXPORT_PREFIX_RE.sub("", text)
+        parts.append(text)
+    return "\n".join(parts)

@@ -99,14 +99,33 @@ def _create_mock_repo(
     for fname in (
         "attachment_vault.py",
         "bridge_server.py",
-        "attachment_vault.py",
         "apply_pending_update.py",
         "desktop_launcher.py",
         "launch_desktop.bat",
     ):
         (root / "desktop" / fname).write_text(f"# {fname}\n", encoding="utf-8")
+    for bfile in (
+        "__init__.py",
+        "router.py",
+        "handler.py",
+        "routes/__init__.py",
+    ):
+        bpath = root / "desktop" / "bridge" / bfile
+        bpath.parent.mkdir(parents=True, exist_ok=True)
+        bpath.write_text(f"# bridge/{bfile}\n", encoding="utf-8")
 
     (ui_dir / "app.js").write_text("console.log('ok');", encoding="utf-8")
+    (ui_dir / "modules" / "compat").mkdir(parents=True, exist_ok=True)
+    (ui_dir / "modules" / "main.js").write_text(
+        "export const LOADED_UI_MODULES = [];\n", encoding="utf-8"
+    )
+    (ui_dir / "modules" / "compat" / "globals.js").write_text(
+        "export function registerCompatGlobals() {}\n", encoding="utf-8"
+    )
+    (ui_dir / "styles" / "views").mkdir(parents=True, exist_ok=True)
+    (ui_dir / "styles" / "views" / "chat.css").write_text(
+        "@layer views { .chat-view { display: flex; } }\n", encoding="utf-8"
+    )
     (ui_dir / "style.css").write_text("body {}", encoding="utf-8")
     (ui_dir / "manifest.json").write_text('{"name":"HUGUR Studio"}', encoding="utf-8")
     (ui_dir / "assets" / "openui").mkdir(parents=True, exist_ok=True)

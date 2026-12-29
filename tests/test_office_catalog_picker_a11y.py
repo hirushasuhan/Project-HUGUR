@@ -306,7 +306,10 @@ class TestOfficeCatalogPickerStatic(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.html_text = INDEX_HTML.read_text(encoding="utf-8")
-        cls.css_text = VIEWS_CSS.read_text(encoding="utf-8")
+        cls.css_text = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((UI_DIR / "styles" / "views").glob("*.css"))
+        )
         cls.inspector = _OfficeCatalogHtmlInspector()
         cls.inspector.feed(cls.html_text)
 

@@ -69,7 +69,16 @@
       "packaging/release_artifacts.json"
     ],
     "desktop_backend": [
-      "attachment_vault.py"
+      "attachment_vault.py",
+      "bridge_server.py",
+      "bridge/__init__.py",
+      "bridge/router.py",
+      "bridge/handler.py"
+    ],
+    "desktop_ui_modules": [
+      "ui/modules/main.js",
+      "ui/modules/compat/globals.js",
+      "ui/styles/views/chat.css"
     ]
   },
   "forbidden_paths": [

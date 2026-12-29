@@ -29,6 +29,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -123,10 +125,13 @@ class TestCompareCardsA11yStatic(unittest.TestCase):
         self.assertIn("flex-wrap: wrap;", media_block)
 
     def test_a11y_scroll_region_focus_style_and_js_attributes_exist(self) -> None:
-        views_css = VIEWS_CSS.read_text(encoding="utf-8")
+        views_css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((UI_DIR / "styles" / "views").glob("*.css"))
+        )
         self.assertIn(".a11y-scroll-region:focus-visible", views_css)
 
-        js = APP_JS.read_text(encoding="utf-8")
+        js = read_all_ui_modules_source()
         self.assertIn("compare-columns-scroll a11y-scroll-region", js)
         self.assertIn('scrollWrap.setAttribute("role", "region")', js)
         self.assertIn(

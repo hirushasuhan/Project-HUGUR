@@ -1,0 +1,1063 @@
+// HUGUR Studio ES Module: ui/command_palette.js
+import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+
+// ==========================================================================
+// Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/)
+// ==========================================================================
+
+let _paletteFlatItems = [];
+let _paletteActiveIndex = 0;
+let _paletteLastAnnouncedCount = null;
+
+export function isEditableKeyboardTarget(target) {
+  if (!target || !(target instanceof Element)) return false;
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
+// === IN-CHAT FIND BAR START ===
+export const CHAT_FIND_MAX_MATCHES = 2000;
+export const CHAT_FIND_REINDEX_DEBOUNCE_MS = 120;
+export const CHAT_FIND_SKIP_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "TEXTAREA",
+  "INPUT",
+  "SELECT",
+  "BUTTON",
+  "SVG",
+  "MATH",
+  "IFRAME",
+  "OBJECT",
+  "CANVAS",
+  "TEMPLATE",
+]);
+
+export const chatFindState = {
+  isOpen: false,
+  query: "",
+  matches: [],
+  activeIndex: -1,
+  reindexTimer: null,
+  isMutating: false,
+  observer: null,
+  returnFocusEl: null,
+  initialized: false,
+};
+
+export function getChatFindElements() {
+  return {
+    bar: document.getElementById("chat-find-bar"),
+    input: document.getElementById("chat-find-input"),
+    countEl: document.getElementById("chat-find-count"),
+    prevBtn: document.getElementById("btn-chat-find-prev"),
+    nextBtn: document.getElementById("btn-chat-find-next"),
+    closeBtn: document.getElementById("btn-chat-find-close"),
+    list: document.getElementById("messages-list"),
+  };
+}
+
+export function shouldSkipChatFindElement(el) {
+  if (!el || el.nodeType !== 1) return true;
+  const tag = String(el.tagName || "").toUpperCase();
+  if (CHAT_FIND_SKIP_TAGS.has(tag)) return true;
+  if (el.shadowRoot) return true;
+  if (typeof el.getAttribute === "function") {
+    if (el.getAttribute("contenteditable") === "true") return true;
+    if (el.getAttribute("role") === "button") return true;
+    if (el.getAttribute("data-openui-root") !== null) return true;
+  }
+  if (el.classList && typeof el.classList.contains === "function") {
+    if (
+      el.classList.contains("openui-host") ||
+      el.classList.contains("btn-copy-code") ||
+      el.classList.contains("code-block-header") ||
+      el.classList.contains("msg-actions") ||
+      el.classList.contains("chat-find-bar") ||
+      el.classList.contains("chat-find-match")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function collectChatFindTextNodes(root, out) {
+  const results = Array.isArray(out) ? out : [];
+  if (!root || !root.childNodes) return results;
+  const children = Array.from(root.childNodes);
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (!child) continue;
+    if (child.nodeType === 3) {
+      if (child.nodeValue && child.nodeValue.length > 0) {
+        results.push(child);
+      }
+    } else if (child.nodeType === 1) {
+      if (!shouldSkipChatFindElement(child)) {
+        collectChatFindTextNodes(child, results);
+      }
+    }
+  }
+  return results;
+}
+
+export function updateChatFindUi() {
+  const { countEl, prevBtn, nextBtn } = getChatFindElements();
+  const total = chatFindState.matches.length;
+  const hasQuery = chatFindState.query.length > 0;
+  if (countEl) {
+    if (!hasQuery) {
+      countEl.textContent = "";
+      countEl.classList?.remove("is-empty-result");
+    } else if (total === 0) {
+      countEl.textContent = "0 of 0";
+      countEl.classList?.add("is-empty-result");
+    } else {
+      countEl.textContent = `${chatFindState.activeIndex + 1} of ${total}`;
+      countEl.classList?.remove("is-empty-result");
+    }
+  }
+  if (prevBtn) prevBtn.disabled = total === 0;
+  if (nextBtn) nextBtn.disabled = total === 0;
+}
+
+export function clearChatFindHighlights() {
+  const { list } = getChatFindElements();
+  const affectedParents = new Set();
+  chatFindState.isMutating = true;
+  try {
+    if (list && typeof list.querySelectorAll === "function") {
+      const marks = Array.from(list.querySelectorAll("mark.chat-find-match"));
+      for (let i = 0; i < marks.length; i++) {
+        const mark = marks[i];
+        const parent = mark.parentNode;
+        if (!parent) continue;
+        affectedParents.add(parent);
+        while (mark.firstChild) {
+          parent.insertBefore(mark.firstChild, mark);
+        }
+        parent.removeChild(mark);
+      }
+      affectedParents.forEach((parent) => {
+        if (typeof parent.normalize === "function") {
+          parent.normalize();
+        }
+      });
+    }
+  } finally {
+    chatFindState.isMutating = false;
+  }
+  chatFindState.matches = [];
+  chatFindState.activeIndex = -1;
+  updateChatFindUi();
+}
+
+export function setActiveChatFindMatch(index, opts) {
+  const total = chatFindState.matches.length;
+  if (total === 0) {
+    chatFindState.activeIndex = -1;
+    updateChatFindUi();
+    return null;
+  }
+  if (chatFindState.activeIndex >= 0 && chatFindState.activeIndex < total) {
+    chatFindState.matches[chatFindState.activeIndex]?.classList?.remove("is-active");
+  }
+  const wrapped = ((index % total) + total) % total;
+  chatFindState.activeIndex = wrapped;
+  const activeMark = chatFindState.matches[wrapped];
+  if (activeMark) {
+    activeMark.classList?.add("is-active");
+    if (!(opts && opts.skipScroll) && typeof activeMark.scrollIntoView === "function") {
+      activeMark.scrollIntoView({ block: "center" });
+    }
+  }
+  updateChatFindUi();
+  return activeMark || null;
+}
+
+export function applyChatFindHighlights(rawQuery, opts) {
+  const query = String(rawQuery || "");
+  const prevIndex = chatFindState.activeIndex;
+  chatFindState.query = query;
+  clearChatFindHighlights();
+  if (!query) {
+    return 0;
+  }
+  const { list } = getChatFindElements();
+  if (!list || typeof list.querySelectorAll !== "function") {
+    updateChatFindUi();
+    return 0;
+  }
+
+  const lowerQuery = query.toLowerCase();
+  const queryLen = query.length;
+  const matches = [];
+  const bodies = Array.from(list.querySelectorAll(".msg-body"));
+
+  chatFindState.isMutating = true;
+  try {
+    for (let b = 0; b < bodies.length && matches.length < CHAT_FIND_MAX_MATCHES; b++) {
+      const textNodes = collectChatFindTextNodes(bodies[b]);
+      for (let t = 0; t < textNodes.length && matches.length < CHAT_FIND_MAX_MATCHES; t++) {
+        const node = textNodes[t];
+        const parent = node.parentNode;
+        if (!parent) continue;
+        const text = node.nodeValue || "";
+        const lowerText = text.toLowerCase();
+        let searchPos = 0;
+        let matchIdx = lowerText.indexOf(lowerQuery, searchPos);
+        if (matchIdx === -1) continue;
+
+        const frag = document.createDocumentFragment();
+        let lastEnd = 0;
+        while (matchIdx !== -1 && matches.length < CHAT_FIND_MAX_MATCHES) {
+          if (matchIdx > lastEnd) {
+            frag.appendChild(document.createTextNode(text.slice(lastEnd, matchIdx)));
+          }
+          const mark = document.createElement("mark");
+          mark.className = "chat-find-match";
+          mark.textContent = text.slice(matchIdx, matchIdx + queryLen);
+          frag.appendChild(mark);
+          matches.push(mark);
+          lastEnd = matchIdx + queryLen;
+          searchPos = lastEnd;
+          matchIdx = lowerText.indexOf(lowerQuery, searchPos);
+        }
+        if (lastEnd < text.length) {
+          frag.appendChild(document.createTextNode(text.slice(lastEnd)));
+        }
+        parent.insertBefore(frag, node);
+        parent.removeChild(node);
+      }
+    }
+  } finally {
+    chatFindState.isMutating = false;
+  }
+
+  chatFindState.matches = matches;
+  if (matches.length > 0) {
+    const nextIdx = opts && opts.preserveIndex && prevIndex >= 0
+      ? Math.min(prevIndex, matches.length - 1)
+      : 0;
+    setActiveChatFindMatch(nextIdx, { skipScroll: Boolean(opts && opts.skipScroll) });
+  } else {
+    chatFindState.activeIndex = -1;
+    updateChatFindUi();
+  }
+  return matches.length;
+}
+
+export function stepChatFindMatch(delta) {
+  if (!chatFindState.matches.length) return null;
+  const step = Number(delta) || 1;
+  return setActiveChatFindMatch(chatFindState.activeIndex + step, { skipScroll: false });
+}
+
+export function scheduleChatFindReindex() {
+  if (!chatFindState.isOpen || !chatFindState.query || chatFindState.isMutating) return;
+  if (chatFindState.reindexTimer) {
+    clearTimeout(chatFindState.reindexTimer);
+  }
+  chatFindState.reindexTimer = setTimeout(() => {
+    chatFindState.reindexTimer = null;
+    if (!chatFindState.isOpen || !chatFindState.query || chatFindState.isMutating) return;
+    applyChatFindHighlights(chatFindState.query, { preserveIndex: true, skipScroll: true });
+  }, CHAT_FIND_REINDEX_DEBOUNCE_MS);
+}
+
+export function stopChatFindObserver() {
+  if (chatFindState.reindexTimer) {
+    clearTimeout(chatFindState.reindexTimer);
+    chatFindState.reindexTimer = null;
+  }
+  if (chatFindState.observer) {
+    try {
+      chatFindState.observer.disconnect();
+    } catch (_) {}
+    chatFindState.observer = null;
+  }
+}
+
+export function startChatFindObserver() {
+  stopChatFindObserver();
+  if (typeof MutationObserver === "undefined") return;
+  const { list } = getChatFindElements();
+  if (!list) return;
+  chatFindState.observer = new MutationObserver(() => {
+    if (!chatFindState.isMutating) {
+      scheduleChatFindReindex();
+    }
+  });
+  chatFindState.observer.observe(list, {
+    childList: true,
+    subtree: true,
+    characterData: true,
+  });
+}
+
+export function openChatFindBar(initialQuery, opts) {
+  const { bar, input } = getChatFindElements();
+  if (!bar || !input) return false;
+  initChatFindBar();
+  if (!chatFindState.isOpen) {
+    const active = document.activeElement;
+    if (active && typeof bar.contains === "function" && !bar.contains(active)) {
+      chatFindState.returnFocusEl = active;
+    }
+  }
+  chatFindState.isOpen = true;
+  bar.classList.remove("hidden");
+  bar.inert = false;
+  bar.setAttribute("aria-hidden", "false");
+  if (typeof initialQuery === "string") {
+    input.value = initialQuery;
+  }
+  if (typeof input.focus === "function") {
+    input.focus();
+  }
+  if (typeof input.select === "function") {
+    input.select();
+  }
+  startChatFindObserver();
+  applyChatFindHighlights(input.value, {
+    preserveIndex: false,
+    skipScroll: Boolean(opts && opts.skipScroll),
+  });
+  return true;
+}
+
+export function closeChatFindBar(opts) {
+  const { bar } = getChatFindElements();
+  stopChatFindObserver();
+  chatFindState.isOpen = false;
+  chatFindState.query = "";
+  clearChatFindHighlights();
+  if (bar) {
+    bar.classList.add("hidden");
+    bar.inert = true;
+    bar.setAttribute("aria-hidden", "true");
+  }
+  const shouldRestore = !(opts && opts.restoreFocus === false);
+  const returnTarget = chatFindState.returnFocusEl;
+  chatFindState.returnFocusEl = null;
+  if (shouldRestore) {
+    if (returnTarget && returnTarget.isConnected && typeof returnTarget.focus === "function") {
+      returnTarget.focus();
+    } else {
+      const composer = document.getElementById("chat-input");
+      if (composer && typeof composer.focus === "function") {
+        composer.focus();
+      }
+    }
+  }
+}
+
+export function focusSidebarChatSearch() {
+  if (typeof switchTab === "function" && typeof currentTab !== "undefined" && currentTab !== "chat") {
+    switchTab("chat");
+  }
+  const sidebar = document.getElementById("chat-history-sidebar");
+  if (sidebar && sidebar.classList.contains("collapsed")) {
+    if (typeof setChatHistoryCollapsed === "function") {
+      setChatHistoryCollapsed(false);
+    } else {
+      sidebar.classList.remove("collapsed");
+      sidebar.inert = false;
+      sidebar.setAttribute("aria-hidden", "false");
+    }
+  }
+  const searchInput = document.getElementById("chat-history-search");
+  if (searchInput && typeof searchInput.focus === "function") {
+    searchInput.focus();
+    if (typeof searchInput.select === "function") {
+      searchInput.select();
+    }
+    return true;
+  }
+  return false;
+}
+
+export function initChatFindBar() {
+  if (chatFindState.initialized) return;
+  const { input, prevBtn, nextBtn, closeBtn } = getChatFindElements();
+  if (!input) return;
+  chatFindState.initialized = true;
+  input.addEventListener("input", () => {
+    applyChatFindHighlights(input.value, { preserveIndex: false, skipScroll: false });
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      stepChatFindMatch(e.shiftKey ? -1 : 1);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeChatFindBar({ restoreFocus: true });
+    }
+  });
+  prevBtn?.addEventListener("click", () => stepChatFindMatch(-1));
+  nextBtn?.addEventListener("click", () => stepChatFindMatch(1));
+  closeBtn?.addEventListener("click", () => closeChatFindBar({ restoreFocus: true }));
+}
+// === IN-CHAT FIND BAR END ===
+
+export function isElementVisibleOverlay(el) {
+  if (!el) return false;
+  if (el.classList.contains("hidden") || el.hasAttribute("hidden")) return false;
+  if (el.style && el.style.display === "none") return false;
+  return true;
+}
+
+export function hasOpenOverlayForEscape() {
+  const openModals = Array.from(document.querySelectorAll(".modal-backdrop")).some(isElementVisibleOverlay);
+  if (openModals) return true;
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.hasOpenOverlay()) return true;
+  if (isElementVisibleOverlay(slashCommandsPopup)) return true;
+  if (isElementVisibleOverlay(mentionAgentsPopup)) return true;
+  if (isElementVisibleOverlay(contextMentionsPopup)) return true;
+  if (isElementVisibleOverlay(document.getElementById("custom-model-menu"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("engine-health-popover"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("chat-find-bar"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("msg-selection-popover"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("clarification-dock"))) return true;
+  const secDrawer = document.getElementById("security-verification-drawer");
+  if (secDrawer && !secDrawer.classList.contains("collapsed")) return true;
+  const brDrawer = document.getElementById("branches-drawer");
+  if (brDrawer && !brDrawer.classList.contains("collapsed")) return true;
+  const docDrawer = document.getElementById("documents-drawer");
+  if (docDrawer && !docDrawer.classList.contains("collapsed")) return true;
+  const promptsDrawer = document.getElementById("prompts-drawer");
+  if (promptsDrawer && !promptsDrawer.classList.contains("collapsed")) return true;
+  const previewDrawer = document.getElementById("artifact-preview-drawer");
+  if (previewDrawer && !previewDrawer.classList.contains("collapsed")) return true;
+  if (isElementVisibleOverlay(document.getElementById("vram-inspector-drawer"))) return true;
+  if (isElementVisibleOverlay(document.getElementById("developer-log-drawer"))) return true;
+  const mcpAppDrawer = document.getElementById("hugur-mcp-app-drawer");
+  if (mcpAppDrawer && mcpAppDrawer.style && mcpAppDrawer.style.display && mcpAppDrawer.style.display !== "none") return true;
+  if (window.innerWidth <= 900 && chatHistorySidebar && !chatHistorySidebar.classList.contains("collapsed")) return true;
+  if (document.querySelector(".edit-msg-textarea")) return true;
+  return false;
+}
+
+export function closeTopmostGenericModal() {
+  const openModals = Array.from(document.querySelectorAll(".modal-backdrop")).filter(isElementVisibleOverlay);
+  if (!openModals.length) return;
+  const topModal = openModals[openModals.length - 1];
+  const closeBtn = topModal.querySelector(".btn-close-modal, .btn-modal-close");
+  if (closeBtn) {
+    closeBtn.click();
+  } else {
+    topModal.classList.add("hidden");
+    topModal.style.display = "none";
+  }
+}
+
+export function buildCommandPaletteGroups(rawQuery) {
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const matches = (...fields) => {
+    if (!q) return true;
+    return fields.some((f) => String(f || "").toLowerCase().includes(q));
+  };
+
+  const groups = [];
+
+  // 1. ACTIONS
+  const actionItems = [
+    {
+      id: "action:new-chat",
+      label: "New Chat",
+      shortcut: "Ctrl+N",
+      keywords: "new conversation session start chat",
+      run: async () => {
+        switchTab("chat");
+        if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+        if (prevTemp) discardTemporarySession(prevTemp.id);
+        createNewChatSession();
+      },
+    },
+    {
+      id: "action:new-temp-chat",
+      label: "New Temporary Chat",
+      shortcut: "Ctrl+Shift+'",
+      keywords: "temporary temp incognito ephemeral private unsaved chat",
+      run: async () => {
+        switchTab("chat");
+        if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+        if (prevTemp) discardTemporarySession(prevTemp.id);
+        createNewTemporaryChatSession(true);
+      },
+    },
+    {
+      id: "action:archive-current-chat",
+      label: "Archive Current Chat",
+      keywords: "archive hide conversation current thread chat",
+      run: async () => {
+        switchTab("chat");
+        if (activeSessionId) {
+          await archiveChatSession(activeSessionId);
+        }
+      },
+    },
+    {
+      id: "action:archive-all-chats",
+      label: "Archive All Chats",
+      keywords: "archive all bulk hide declutter sidebar chats",
+      run: async () => {
+        switchTab("chat");
+        await archiveAllChatSessions();
+      },
+    },
+    {
+      id: "action:manage-archived-chats",
+      label: "Manage Archived Chats",
+      keywords: "archived chats modal restore unarchive search history",
+      run: () => {
+        openArchivedChatsModal();
+      },
+    },
+    {
+      id: "action:shortcuts",
+      label: "Keyboard Shortcuts",
+      shortcut: "Ctrl+/",
+      keywords: "help hotkeys keys bindings shortcuts",
+      run: () => openShortcutsHelpModal(),
+    },
+    {
+      id: "action:toggle-theme",
+      label: "Toggle Dark / Light Theme",
+      shortcut: "Ctrl+Shift+D",
+      keywords: "theme dark light mode appearance color",
+      run: () => {
+        const next = (currentColorMode === "light") ? "dark" : "light";
+        setColorMode(next);
+        showToast(`Switched to ${next.toUpperCase()} mode theme!`, "info", "Theme Changed");
+      },
+    },
+    {
+      id: "action:toggle-sidebar",
+      label: "Toggle Sidebar Rail",
+      shortcut: "Ctrl+B",
+      keywords: "sidebar rail collapse expand navigation",
+      run: () => toggleSidebarCollapse(),
+    },
+  ];
+  if (isSessionGenerating(activeSessionId)) {
+    actionItems.unshift({
+      id: "action:stop-generation",
+      label: "Stop Active Generation",
+      shortcut: "Esc",
+      keywords: "stop abort cancel generation streaming",
+      run: () => stopCurrentChatGeneration(),
+    });
+  }
+  const filteredActions = actionItems.filter((a) => matches(a.label, a.shortcut, a.keywords));
+  if (filteredActions.length) {
+    groups.push({ title: "Actions", items: filteredActions });
+  }
+
+  // 2. SAVED CHATS (single-pass match + snippet extraction with early limit stop)
+  const sessionItems = [];
+  const maxSessionItems = q ? 12 : 5;
+  const allSessions = Array.isArray(chatSessions) ? chatSessions : [];
+  for (let i = 0; i < allSessions.length && sessionItems.length < maxSessionItems; i++) {
+    const s = allSessions[i];
+    if (!s || s.ephemeral || s.archived) continue;
+    let bodySnippet = "";
+    if (q) {
+      const titleOrDraftMatches = matches(s.title || "New Conversation", getChatDraft(s.id));
+      if (typeof matchChatSearchWithSnippet === "function") {
+        const res = matchChatSearchWithSnippet(s, rawQuery, 84);
+        if (!titleOrDraftMatches && !res.matched) continue;
+        bodySnippet = res.snippet;
+      } else {
+        const bodyMatched = typeof matchesChatSearch === "function" ? matchesChatSearch(s, rawQuery) : false;
+        if (!titleOrDraftMatches && !bodyMatched) continue;
+        bodySnippet = typeof getChatSearchSnippet === "function" ? getChatSearchSnippet(s, rawQuery, 84) : "";
+      }
+    }
+    const isCurrent = s.id === activeSessionId;
+    const meta = isCurrent ? "Active" : (hasChatDraft(s.id) ? "Draft saved" : "");
+    sessionItems.push({
+      id: `chat:${s.id}`,
+      label: s.title || "New Conversation",
+      sub: bodySnippet || undefined,
+      meta,
+      run: async () => {
+        switchTab("chat");
+        await switchChatSession(s.id);
+        if (q && bodySnippet && typeof openChatFindBar === "function") {
+          openChatFindBar(String(rawQuery || "").trim());
+        } else {
+          chatInput?.focus();
+        }
+      },
+    });
+  }
+  if (sessionItems.length) {
+    groups.push({ title: "Saved Chats", items: sessionItems });
+  }
+
+  // 3. SWITCH MODEL
+  const modelItems = [];
+  if (headerModelSelect && headerModelSelect.options) {
+    const currentVal = headerModelSelect.value || activeModel || "auto";
+    Array.from(headerModelSelect.options).forEach((opt) => {
+      const val = opt.value || "";
+      const label = (opt.textContent || val).trim();
+      const parentLabel = opt.parentElement && opt.parentElement.tagName === "OPTGROUP" ? (opt.parentElement.label || "") : "";
+      if (!matches(label, val, parentLabel)) return;
+      const isCurrent = val === currentVal;
+      let meta = isCurrent ? "Current" : "";
+      if (!meta) {
+        meta = parentLabel.toLowerCase().includes("strategy") ? "Strategy" : (parentLabel || "Model");
+      }
+      modelItems.push({
+        id: `model:${val}`,
+        label,
+        meta,
+        run: () => {
+          if (headerModelSelect) {
+            headerModelSelect.value = val;
+            headerModelSelect.dispatchEvent(new Event("change"));
+          }
+        },
+      });
+    });
+  }
+  const visibleModels = modelItems.slice(0, q ? 12 : 4);
+  if (visibleModels.length) {
+    groups.push({ title: "Switch Model", items: visibleModels });
+  }
+
+  // 4. WORKSPACE TABS
+  const tabDefs = [
+    { tab: "chat", label: "Chat & Reasoning", meta: "Ctrl+1" },
+    { tab: "cowork", label: "AI Team Cowork", meta: "Ctrl+2" },
+    { tab: "projects", label: "Projects", meta: "Ctrl+3" },
+    { tab: "skills", label: "Plugins & MCPs", meta: "Ctrl+4" },
+    { tab: "models", label: "Model Manager", meta: "Ctrl+5" },
+    { tab: "cloud", label: "Cloud & Images", meta: "Ctrl+6" },
+    { tab: "developer", label: "Developer", meta: "Ctrl+7" },
+    { tab: "settings", label: "Settings & System", meta: "Ctrl+8" },
+  ];
+  const filteredTabs = tabDefs
+    .filter((t) => matches(t.label, t.tab, "tab navigate view"))
+    .map((t) => ({
+      id: `tab:${t.tab}`,
+      label: t.label,
+      meta: currentTab === t.tab ? "Active" : t.meta,
+      run: () => switchTab(t.tab),
+    }));
+  if (filteredTabs.length) {
+    groups.push({ title: "Navigation", items: filteredTabs });
+  }
+
+  // 5. SLASH COMMANDS
+  const cmdItems = (SLASH_COMMANDS || [])
+    .filter((c) => matches(c.cmd, c.desc, c.cat))
+    .slice(0, q ? 16 : 6)
+    .map((c) => ({
+      id: `cmd:${c.cmd}`,
+      label: c.cmd,
+      sub: c.desc,
+      meta: c.cat || "Command",
+      run: () => {
+        switchTab("chat");
+        if (chatInput) {
+          const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(c.cmd || "").toLowerCase());
+          chatInput.value = isZeroArg ? c.cmd : (c.cmd + (c.cmd.includes(" ") ? "" : " "));
+          resizeChatInput();
+          setChatDraft(activeSessionId, chatInput.value);
+          chatInput.focus();
+          chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+        }
+      },
+    }));
+  if (cmdItems.length) {
+    groups.push({ title: "Commands", items: cmdItems });
+  }
+
+  return groups;
+}
+
+export function updateCommandPaletteSelection(nextIndex) {
+  const listEl = document.getElementById("command-palette-list");
+  const input = document.getElementById("command-palette-input");
+  if (!listEl || !_paletteFlatItems.length) {
+    input?.removeAttribute("aria-activedescendant");
+    return;
+  }
+  _paletteActiveIndex = ((nextIndex % _paletteFlatItems.length) + _paletteFlatItems.length) % _paletteFlatItems.length;
+  const buttons = listEl.querySelectorAll(".command-palette-item");
+  let activeOptionId = "";
+  buttons.forEach((btn, idx) => {
+    const isAct = idx === _paletteActiveIndex;
+    btn.classList.toggle("active", isAct);
+    btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    if (isAct) {
+      activeOptionId = btn.id || "";
+      btn.scrollIntoView({ block: "nearest" });
+    }
+  });
+  if (input) {
+    if (activeOptionId) {
+      input.setAttribute("aria-activedescendant", activeOptionId);
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
+}
+
+export function executeCommandPaletteItem(item) {
+  if (!item || typeof item.run !== "function") return;
+  const closeResult = closeCommandPalette({ skipRestoreFocus: true });
+  item.run();
+
+  const hasOpenModal = Boolean(_modalA11yController && _modalA11yController.hasOpenModal());
+  const appContainer = document.querySelector(".app-container");
+  const active = document.activeElement;
+  const focusedInsideApp = Boolean(
+    appContainer &&
+    active &&
+    active !== document.body &&
+    appContainer.contains(active)
+  );
+
+  if (!hasOpenModal && !focusedInsideApp && closeResult && closeResult.previousFocus) {
+    if (_modalA11yController && typeof _modalA11yController.restoreFocus === "function") {
+      _modalA11yController.restoreFocus(closeResult.previousFocus);
+    } else if (typeof closeResult.previousFocus.focus === "function") {
+      try { closeResult.previousFocus.focus(); } catch (_) {}
+    }
+  }
+}
+
+let commandPaletteDebounceTimer = null;
+
+export function cancelPendingCommandPaletteRender() {
+  if (commandPaletteDebounceTimer !== null) {
+    clearTimeout(commandPaletteDebounceTimer);
+    commandPaletteDebounceTimer = null;
+  }
+}
+
+export function flushPendingCommandPaletteRender() {
+  if (commandPaletteDebounceTimer !== null) {
+    clearTimeout(commandPaletteDebounceTimer);
+    commandPaletteDebounceTimer = null;
+    const modal = document.getElementById("command-palette-modal");
+    const input = document.getElementById("command-palette-input");
+    if (modal && !modal.classList.contains("hidden")) {
+      renderCommandPalette(input ? input.value : "");
+    }
+  }
+}
+
+let _isRenderingCommandPalette = false;
+
+export function handleCommandPaletteSearchBackfillUpdate() {
+  if (_isRenderingCommandPalette) return;
+  const modal = document.getElementById("command-palette-modal");
+  const input = document.getElementById("command-palette-input");
+  if (modal && !modal.classList.contains("hidden")) {
+    renderCommandPalette(input ? input.value : "");
+  } else if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.unsubscribeSearchBackfill === "function") {
+    chatHistoryStore.unsubscribeSearchBackfill(handleCommandPaletteSearchBackfillUpdate);
+  }
+}
+
+export function renderCommandPalette(rawQuery = "", opts = {}) {
+  const listEl = document.getElementById("command-palette-list");
+  const input = document.getElementById("command-palette-input");
+  if (!listEl) return;
+
+  _isRenderingCommandPalette = true;
+  try {
+    const trimmedQuery = String(rawQuery || "").trim();
+    if (
+      trimmedQuery &&
+      typeof chatHistoryStore !== "undefined" &&
+      typeof chatHistoryStore.needsSearchBackfill === "function" &&
+      chatHistoryStore.needsSearchBackfill(chatSessions)
+    ) {
+      chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate);
+    }
+
+    const backfillState =
+      typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.getSearchBackfillState === "function"
+        ? chatHistoryStore.getSearchBackfillState()
+        : { status: "idle", total: 0, indexed: 0, error: null };
+
+    let statusBannerHtml = "";
+    if (trimmedQuery && backfillState.status === "running") {
+      statusBannerHtml = `<div class="command-palette-status" role="status" aria-live="polite">Indexing saved chats...</div>`;
+    } else if (trimmedQuery && backfillState.status === "error") {
+      statusBannerHtml = `
+      <div class="command-palette-error" role="alert">
+        <span>Could not index all older chats for search.</span>
+        <button type="button" class="command-palette-retry-btn" aria-label="Retry indexing saved chats">Retry</button>
+      </div>
+    `;
+    }
+
+    const groups = buildCommandPaletteGroups(rawQuery);
+    _paletteFlatItems = [];
+    _paletteActiveIndex = 0;
+
+    if (!groups.length) {
+      if (statusBannerHtml) {
+        listEl.innerHTML = statusBannerHtml;
+        const retryBtn = listEl.querySelector(".command-palette-retry-btn");
+        retryBtn?.addEventListener("click", () => {
+          chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate, { forceRetry: true });
+        });
+        return;
+      }
+      listEl.innerHTML = `<div class="command-palette-empty">No matching actions, chats, models, or commands.</div>`;
+      input?.removeAttribute("aria-activedescendant");
+      if (opts.announce !== false && _paletteLastAnnouncedCount !== 0) {
+        window.HugurA11y?.announceStatus("No matching commands found.");
+      }
+      _paletteLastAnnouncedCount = 0;
+      return;
+    }
+
+    let html = statusBannerHtml;
+    let flatIdx = 0;
+    groups.forEach((group, groupIdx) => {
+      const groupTitleId = `command-palette-group-title-${groupIdx}`;
+      html += `<div class="command-palette-group" role="group" aria-labelledby="${groupTitleId}">`;
+      html += `<div id="${groupTitleId}" class="command-palette-group-title">${escapeHtml(group.title)}</div>`;
+      html += `<div class="command-palette-items">`;
+      group.items.forEach((item) => {
+        const idx = flatIdx++;
+        _paletteFlatItems.push(item);
+        const isAct = idx === 0;
+        const optionId = `command-palette-option-${idx}`;
+        const rightHtml = item.shortcut
+          ? `<kbd class="command-palette-kbd">${escapeHtml(item.shortcut)}</kbd>`
+          : (item.meta ? `<span class="command-palette-item-meta">${escapeHtml(item.meta)}</span>` : "");
+        const subHtml = item.sub ? `<span class="command-palette-item-sub">${escapeHtml(item.sub)}</span>` : "";
+        html += `
+        <button type="button" id="${optionId}" class="command-palette-item ${isAct ? "active" : ""}" role="option" aria-selected="${isAct ? "true" : "false"}" tabindex="-1" data-palette-idx="${idx}">
+          <span class="command-palette-item-main">
+            <span class="command-palette-item-label">${escapeHtml(item.label)}</span>
+            ${subHtml}
+          </span>
+          ${rightHtml}
+        </button>
+      `;
+      });
+      html += `</div></div>`;
+    });
+
+    listEl.innerHTML = html;
+    const retryBtn = listEl.querySelector(".command-palette-retry-btn");
+    retryBtn?.addEventListener("click", () => {
+      chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate, { forceRetry: true });
+    });
+    input?.setAttribute("aria-activedescendant", "command-palette-option-0");
+    const count = _paletteFlatItems.length;
+    if (opts.announce !== false && count !== _paletteLastAnnouncedCount) {
+      const msg = count === 1 ? "1 matching command available." : `${count} matching commands available.`;
+      window.HugurA11y?.announceStatus(msg);
+    }
+    _paletteLastAnnouncedCount = count;
+
+    listEl.querySelectorAll(".command-palette-item").forEach((btn) => {
+      const idx = parseInt(btn.getAttribute("data-palette-idx"), 10);
+      btn.addEventListener("mouseenter", () => updateCommandPaletteSelection(idx));
+      btn.addEventListener("click", () => executeCommandPaletteItem(_paletteFlatItems[idx]));
+    });
+  } finally {
+    _isRenderingCommandPalette = false;
+  }
+}
+
+export function openCommandPalette() {
+  const modal = document.getElementById("command-palette-modal");
+  const input = document.getElementById("command-palette-input");
+  if (!modal) return;
+  cancelPendingCommandPaletteRender();
+  closeShortcutsHelpModal({ skipRestoreFocus: true });
+  if (activeSessionId && chatInput) {
+    setChatDraft(activeSessionId, chatInput.value);
+  }
+  modal.classList.remove("hidden");
+  _paletteLastAnnouncedCount = null;
+  if (input) {
+    input.value = "";
+    input.setAttribute("aria-expanded", "true");
+    renderCommandPalette("", { announce: false });
+    input.focus();
+  }
+}
+
+export function closeCommandPalette(options = {}) {
+  cancelPendingCommandPaletteRender();
+  if (typeof chatHistoryStore !== "undefined" && typeof chatHistoryStore.unsubscribeSearchBackfill === "function") {
+    chatHistoryStore.unsubscribeSearchBackfill(handleCommandPaletteSearchBackfillUpdate);
+  }
+  const modal = document.getElementById("command-palette-modal");
+  const input = document.getElementById("command-palette-input");
+  if (input) {
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  }
+  _paletteLastAnnouncedCount = null;
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
+  modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
+}
+
+export function toggleCommandPalette() {
+  const modal = document.getElementById("command-palette-modal");
+  if (!modal) return;
+  if (modal.classList.contains("hidden")) {
+    openCommandPalette();
+  } else {
+    closeCommandPalette();
+  }
+}
+
+export function renderShortcutsHelpModal() {
+  const container = document.getElementById("shortcuts-help-list");
+  if (!container) return;
+  const byCategory = new Map();
+  KEYBOARD_SHORTCUTS.forEach((item) => {
+    const cat = item.category || "General";
+    if (!byCategory.has(cat)) byCategory.set(cat, []);
+    byCategory.get(cat).push(item);
+  });
+
+  let html = "";
+  byCategory.forEach((items, category) => {
+    html += `<div class="shortcuts-help-group">`;
+    html += `<div class="shortcuts-help-group-title">${escapeHtml(category)}</div>`;
+    html += `<div class="shortcuts-help-rows">`;
+    items.forEach((item) => {
+      html += `
+        <div class="shortcuts-help-row">
+          <span class="shortcuts-help-desc">${escapeHtml(item.desc)}</span>
+          <span class="shortcuts-help-keys"><kbd class="command-palette-kbd">${escapeHtml(item.keys)}</kbd></span>
+        </div>
+      `;
+    });
+    html += `</div></div>`;
+  });
+  container.innerHTML = html;
+}
+
+export function openShortcutsHelpModal() {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return;
+  closeCommandPalette({ skipRestoreFocus: true });
+  renderShortcutsHelpModal();
+  modal.classList.remove("hidden");
+}
+
+export function closeShortcutsHelpModal(options = {}) {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
+  modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
+}
+
+export function toggleShortcutsHelpModal() {
+  const modal = document.getElementById("shortcuts-help-modal");
+  if (!modal) return;
+  if (modal.classList.contains("hidden")) {
+    openShortcutsHelpModal();
+  } else {
+    closeShortcutsHelpModal();
+  }
+}
+
+export function setupCommandPaletteAndShortcuts() {
+  const paletteModal = document.getElementById("command-palette-modal");
+  const paletteInput = document.getElementById("command-palette-input");
+  const btnPaletteShortcuts = document.getElementById("btn-palette-open-shortcuts");
+
+  const shortcutsModal = document.getElementById("shortcuts-help-modal");
+  const btnCloseShortcuts = document.getElementById("btn-close-shortcuts-modal");
+  const btnDoneShortcuts = document.getElementById("btn-done-shortcuts-modal");
+
+  paletteModal?.addEventListener("click", (e) => {
+    if (e.target === paletteModal) closeCommandPalette();
+  });
+
+  paletteInput?.addEventListener("input", () => {
+    cancelPendingCommandPaletteRender();
+    const pendingQuery = paletteInput.value;
+    commandPaletteDebounceTimer = setTimeout(() => {
+      commandPaletteDebounceTimer = null;
+      const modal = document.getElementById("command-palette-modal");
+      if (modal && !modal.classList.contains("hidden")) {
+        renderCommandPalette(paletteInput.value ?? pendingQuery);
+      }
+    }, CHAT_SEARCH_DEBOUNCE_MS);
+  });
+
+  paletteInput?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      flushPendingCommandPaletteRender();
+      updateCommandPaletteSelection(_paletteActiveIndex + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      flushPendingCommandPaletteRender();
+      updateCommandPaletteSelection(_paletteActiveIndex - 1);
+    } else if (e.key === "Home") {
+      flushPendingCommandPaletteRender();
+      if (_paletteFlatItems.length > 0) {
+        e.preventDefault();
+        updateCommandPaletteSelection(0);
+      }
+    } else if (e.key === "End") {
+      flushPendingCommandPaletteRender();
+      if (_paletteFlatItems.length > 0) {
+        e.preventDefault();
+        updateCommandPaletteSelection(_paletteFlatItems.length - 1);
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      flushPendingCommandPaletteRender();
+      if (_paletteFlatItems[_paletteActiveIndex]) {
+        executeCommandPaletteItem(_paletteFlatItems[_paletteActiveIndex]);
+      }
+    }
+  });
+
+  btnPaletteShortcuts?.addEventListener("click", () => {
+    openShortcutsHelpModal();
+  });
+
+  shortcutsModal?.addEventListener("click", (e) => {
+    if (e.target === shortcutsModal) closeShortcutsHelpModal();
+  });
+  btnCloseShortcuts?.addEventListener("click", closeShortcutsHelpModal);
+  btnDoneShortcuts?.addEventListener("click", closeShortcutsHelpModal);
+}
+
+
+registerCompatGlobals({ isEditableKeyboardTarget, getChatFindElements, shouldSkipChatFindElement, collectChatFindTextNodes, updateChatFindUi, clearChatFindHighlights, setActiveChatFindMatch, applyChatFindHighlights, stepChatFindMatch, scheduleChatFindReindex, stopChatFindObserver, startChatFindObserver, openChatFindBar, closeChatFindBar, focusSidebarChatSearch, initChatFindBar, isElementVisibleOverlay, hasOpenOverlayForEscape, closeTopmostGenericModal, buildCommandPaletteGroups, updateCommandPaletteSelection, executeCommandPaletteItem, cancelPendingCommandPaletteRender, flushPendingCommandPaletteRender, handleCommandPaletteSearchBackfillUpdate, renderCommandPalette, openCommandPalette, closeCommandPalette, toggleCommandPalette, renderShortcutsHelpModal, openShortcutsHelpModal, closeShortcutsHelpModal, toggleShortcutsHelpModal, setupCommandPaletteAndShortcuts, CHAT_FIND_MAX_MATCHES, CHAT_FIND_REINDEX_DEBOUNCE_MS, CHAT_FIND_SKIP_TAGS, chatFindState }, "ui/command_palette.js");
+defineGlobalState("_paletteFlatItems", () => _paletteFlatItems, (__v) => { _paletteFlatItems = __v; });
+defineGlobalState("_paletteActiveIndex", () => _paletteActiveIndex, (__v) => { _paletteActiveIndex = __v; });
+defineGlobalState("_paletteLastAnnouncedCount", () => _paletteLastAnnouncedCount, (__v) => { _paletteLastAnnouncedCount = __v; });
+defineGlobalState("commandPaletteDebounceTimer", () => commandPaletteDebounceTimer, (__v) => { commandPaletteDebounceTimer = __v; });
+defineGlobalState("_isRenderingCommandPalette", () => _isRenderingCommandPalette, (__v) => { _isRenderingCommandPalette = __v; });

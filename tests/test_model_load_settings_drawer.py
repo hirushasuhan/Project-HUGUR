@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESEARCH_DIR = REPO_ROOT / "research"
 for p in (str(REPO_ROOT), str(RESEARCH_DIR)):
@@ -295,7 +297,7 @@ class TestModelLoadSettingsDrawerDynamicBehavior(unittest.TestCase):
         node_bin = shutil.which("node")
         if not node_bin:
             raise AssertionError("Node.js is required for drawer behavioral tests")
-        js = APP_JS.read_text(encoding="utf-8")
+        js = read_all_ui_modules_source()
         fit_src = _extract_js_block(
             js,
             "function formatFitModeInfo(",

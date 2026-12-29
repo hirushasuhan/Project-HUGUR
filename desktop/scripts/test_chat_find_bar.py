@@ -17,7 +17,7 @@ class TestChatFindBar(unittest.TestCase):
 
     def test_find_bar_markup_and_tokens_present(self) -> None:
         index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").glob("*.css"))]
+        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").rglob("*.css"))]
         style_css = "\n".join(p.read_text(encoding="utf-8") for p in css_paths)
 
         self.assertIn('id="chat-find-bar"', index_html)

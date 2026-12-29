@@ -15,6 +15,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -392,7 +394,7 @@ class TestLocalAudioVoice(unittest.TestCase):
         index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
             encoding="utf-8"
         )
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_all_ui_modules_source()
 
         for expected_id in (
             'id="btn-dictate"',

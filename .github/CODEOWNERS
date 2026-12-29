@@ -92,14 +92,30 @@
 /research/conformance.py @hirushasuhan
 /research/conformance/ @hirushasuhan
 
-# --- Domain 6: Tauri Desktop Shell, Capabilities, UI & Bridge Server ---
+# --- Domain 6: Tauri Desktop Shell, Capabilities, Security-Critical UI & Bridge Package ---
 /desktop/bridge_server.py @hirushasuhan
+/desktop/bridge/ @hirushasuhan
+/desktop/workspace_guard.py @hirushasuhan
 /desktop/desktop_launcher.py @hirushasuhan
 /desktop/src-tauri/ @hirushasuhan
 /desktop/src-tauri/tauri.conf.json @hirushasuhan
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
 /desktop/scripts/validate_tauri_config.py @hirushasuhan
-/desktop/ui/ @hirushasuhan
+/desktop/ui/index.html @hirushasuhan
+/desktop/ui/app.js @hirushasuhan
+/desktop/ui/csp_sanitizer.js @hirushasuhan
+/desktop/ui/openui_host.js @hirushasuhan
+/desktop/ui/mcp_app_host.js @hirushasuhan
+/desktop/ui/markdown_core.js @hirushasuhan
+/desktop/ui/markdown_worker.js @hirushasuhan
+/desktop/ui/rich_render.js @hirushasuhan
+/desktop/ui/sse_stream.js @hirushasuhan
+/desktop/ui/modules/main.js @hirushasuhan
+/desktop/ui/modules/compat/ @hirushasuhan
+/desktop/ui/modules/api/ @hirushasuhan
+/desktop/ui/modules/security/ @hirushasuhan
+/desktop/ui/modules/settings/preflight_runtime.js @hirushasuhan
+/desktop/ui/modules/settings/updater_controller.js @hirushasuhan
 /desktop/bin/ @hirushasuhan
 /desktop/openui_bundle/ @hirushasuhan
 

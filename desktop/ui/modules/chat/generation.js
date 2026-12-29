@@ -1,0 +1,321 @@
+// HUGUR Studio ES Module: chat/generation.js
+import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+
+// -----------------------------------------------------------------------------
+// Chat Generation State & Controller Management (Per-Session Stop / Abort)
+// -----------------------------------------------------------------------------
+
+export function setSendButtonState(state) {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", state === "generating" ? "true" : "false");
+  }
+  if (!btnSend) return;
+  if (state === "generating") {
+    btnSend.classList.add("btn-stop-mode");
+    btnSend.setAttribute("type", "button");
+    btnSend.setAttribute("title", "Stop generation (Cancel thinking & grounding)");
+    btnSend.innerHTML = `
+      <svg class="stop-icon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+        <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+      </svg>
+    `;
+    btnSend.disabled = false;
+  } else {
+    const waitingAttachments = typeof hasPendingAttachmentParses === "function" && hasPendingAttachmentParses();
+    const waitLabel = waitingAttachments ? getPendingAttachmentWaitLabel() : "";
+    btnSend.classList.remove("btn-stop-mode");
+    btnSend.classList.toggle("is-waiting-attachments", waitingAttachments);
+    btnSend.setAttribute("type", "submit");
+    btnSend.setAttribute("title", waitingAttachments ? waitLabel : "Send message");
+    btnSend.setAttribute("aria-label", waitingAttachments ? waitLabel : "Send message");
+    btnSend.innerHTML = `
+      <svg class="send-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="12" y1="19" x2="12" y2="5"></line>
+        <polyline points="5 12 12 5 19 12"></polyline>
+      </svg>
+    `;
+    btnSend.disabled = waitingAttachments;
+  }
+}
+
+export function finalizeAbortedChatJob(jobInfo, payload = {}) {
+  if (!jobInfo || jobInfo._finalized) return;
+  jobInfo._finalized = true;
+
+  if (jobInfo.taskId) {
+    if (typeof _cancelStreamingMarkdownJob === "function") {
+      _cancelStreamingMarkdownJob(jobInfo.taskId);
+    }
+    activeChatJobs.delete(jobInfo.taskId);
+  }
+  if (jobInfo.pendingKey) {
+    activeChatJobs.delete(jobInfo.pendingKey);
+  }
+
+  const payloadText = typeof payload.partial_text === "string" ? payload.partial_text : "";
+  const payloadThink = typeof payload.partial_thinking === "string" ? payload.partial_thinking : "";
+  const partialText = payloadText.length > (jobInfo.streamText || "").length ? payloadText : (jobInfo.streamText || "");
+  const partialThink = payloadThink.length > (jobInfo.streamThink || "").length ? payloadThink : (jobInfo.streamThink || "");
+
+  if (partialText.trim() || partialThink.trim()) {
+    const partialRecord = {
+      role: "assistant",
+      text: partialText,
+      thinking: partialThink,
+      stopped: true,
+      aborted: true,
+      task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
+      userPrompt: jobInfo.promptToSend || "",
+      model: activeModel,
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+    saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
+
+    if (activeSessionId === jobInfo.targetSessionId) {
+      if (jobInfo.promptToSend) {
+        chatHistory.push({ role: "user", content: jobInfo.promptToSend });
+      }
+      chatHistory.push({ role: "assistant", content: partialText });
+    }
+  }
+
+  if (activeSessionId === jobInfo.targetSessionId) {
+    renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, {
+      partialText,
+      partialThinking: partialThink,
+      sessionMsgRef: jobInfo.targetMsgRef || null,
+    });
+  }
+
+  syncSendButtonForActiveSession();
+  renderChatHistorySidebar();
+}
+
+export function stopChatGenerationForSession(sessionId, options = {}) {
+  const targetId = sessionId || activeSessionId;
+  const sessionJobs = Array.from(activeChatJobs.values()).filter(
+    (j) => j.targetSessionId === targetId
+  );
+  if (sessionJobs.length === 0) {
+    if (targetId === activeSessionId) {
+      syncSendButtonForActiveSession();
+    }
+    return false;
+  }
+
+  let stoppedCompare = false;
+  sessionJobs.forEach((activeJob) => {
+    if (activeJob.isCompareChild) {
+      stoppedCompare = true;
+      stopCompareColumnJob(activeJob.taskId, { silentToast: true });
+      return;
+    }
+    try {
+      activeJob.abortController?.abort();
+    } catch (_) {}
+
+    if (!activeJob.isPendingSubmit) {
+      try {
+        if (activeJob.isSyncFallback) {
+          fetch(`${API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
+        } else if (activeJob.taskId) {
+          fetch(`${API_BASE}/api/chat/stop`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ task_id: activeJob.taskId }),
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    }
+
+    finalizeAbortedChatJob(activeJob);
+  });
+
+  if (!options || !options.silentToast) {
+    showToast(
+      stoppedCompare ? "Stopped all active compare generations" : "Generation stopped for this conversation",
+      "info"
+    );
+  }
+  return true;
+}
+
+export function stopCurrentChatGeneration() {
+  stopChatGenerationForSession(activeSessionId, { silentToast: false });
+}
+
+export function continueFromPartialResponse(partialText, originalPrompt = "") {
+  if (isSessionGenerating(activeSessionId)) {
+    showToast("A response is already generating in this conversation", "info");
+    return;
+  }
+  const snippet = String(partialText || "").trim().slice(-180);
+  const continuationPrompt = snippet
+    ? `Continue your previous response seamlessly from where it stopped without repeating what was already written.`
+    : (originalPrompt || "Continue your previous response.");
+  if (chatInput) {
+    chatInput.value = continuationPrompt;
+    chatForm?.dispatchEvent(new Event("submit"));
+  }
+}
+
+export function continueAssistantMessageInPlace(msgEl, existingText = "", extra = {}) {
+  if (isSessionGenerating(activeSessionId)) {
+    showToast("A response is already generating in this conversation", "info");
+    return;
+  }
+  const turnId = (
+    (msgEl && typeof msgEl.getAttribute === "function" && msgEl.getAttribute("data-turn-id")) ||
+    (extra && extra.turnMeta && extra.turnMeta.turn_id) ||
+    (extra && extra.sessionMsgRef && extra.sessionMsgRef.turn_id) ||
+    ""
+  ).trim();
+  const promptForFallback = (extra && extra.userPrompt) || lastSentPrompt || "";
+  const rawExisting = (
+    (msgEl && typeof msgEl.getAttribute === "function" && msgEl.getAttribute("data-raw-content")) ||
+    String(existingText || "")
+  );
+
+  // Fall back to separate continuation prompt when no persisted turn ID exists (unsaved local draft)
+  if (!turnId || !msgEl || !msgEl.id) {
+    continueFromPartialResponse(rawExisting, promptForFallback);
+    return;
+  }
+
+  // Disable continue button immediately to prevent overlapping clicks
+  const continueBtns = msgEl.querySelectorAll(".btn-continue-msg");
+  continueBtns.forEach((btn) => { btn.disabled = true; });
+
+  const body = msgEl.querySelector(".msg-body");
+  if (body) {
+    body.innerHTML = `
+      <div class="stream-live-content"></div>
+      <div class="loading-status-line">
+        <span class="status-spinner"></span>
+        <span class="status-note-text">Continuing response in place...</span>
+      </div>
+    `;
+    const liveBox = body.querySelector(".stream-live-content");
+    if (liveBox && rawExisting) {
+      renderHybridContentIntoContainer(liveBox, rawExisting, { isStreaming: true });
+    }
+  }
+  if (typeof msgEl.setAttribute === "function") {
+    msgEl.setAttribute("aria-busy", "true");
+  }
+
+  dispatchChatRequest(promptForFallback || "Continue", msgEl.id, [], null, false, {
+    isContinue: true,
+    continueTurnId: turnId,
+    continuePrefix: rawExisting,
+    targetSessionId: (extra && extra.sessionId) || activeSessionId,
+    targetMsgRef: (extra && extra.sessionMsgRef) || null,
+    targetMsgId: (msgEl.dataset && msgEl.dataset.sessionMsgId) || (extra && extra.sessionMsgId) || "",
+  });
+}
+
+export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
+  if (messagesList && typeof messagesList.setAttribute === "function") {
+    messagesList.setAttribute("aria-busy", "false");
+  }
+  const msg = opts.msgEl || document.getElementById(id);
+  if (!msg) return;
+  if (typeof msg.setAttribute === "function") {
+    msg.setAttribute("aria-busy", "false");
+  }
+  if (opts.turnMeta && typeof applyTurnMetaAttributes === "function") {
+    applyTurnMetaAttributes(msg, opts.turnMeta);
+  }
+  const body = msg.querySelector(".msg-body");
+  if (!body) return;
+
+  const existingLiveEl = body.querySelector(".stream-live-content");
+  const existingThinkEl = body.querySelector(".stream-think-preview pre");
+  const partialText = typeof opts.partialText === "string"
+    ? opts.partialText
+    : (existingLiveEl ? existingLiveEl.innerText : "");
+  const partialThinking = typeof opts.partialThinking === "string"
+    ? opts.partialThinking
+    : (existingThinkEl ? existingThinkEl.textContent : "");
+
+  if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
+    window.HugurOpenUIHost.unmountContainer(body);
+  }
+  msg.classList.remove("msg-error-card");
+  body.classList.remove("loading-indicator");
+
+  const promptForRetry = userPrompt || lastSentPrompt;
+  const hasPartialText = Boolean(partialText && partialText.trim());
+  const hasPartialThink = Boolean(partialThinking && partialThinking.trim());
+  const hasAnyPartial = hasPartialText || hasPartialThink;
+
+  body.innerHTML = "";
+
+  if (hasPartialThink) {
+    const thinkBox = document.createElement("details");
+    thinkBox.className = "thinking-accordion mb-2";
+    thinkBox.innerHTML = `<summary class="thinking-summary"><span>Thinking Process (Partial)</span></summary><div class="thinking-body"><pre></pre></div>`;
+    const pre = thinkBox.querySelector("pre");
+    if (pre) pre.textContent = partialThinking;
+    body.appendChild(thinkBox);
+  }
+
+  if (hasPartialText) {
+    const contentDiv = document.createElement("div");
+    contentDiv.className = "stopped-partial-content";
+    renderHybridContentIntoContainer(contentDiv, partialText, { isStreaming: false });
+    body.appendChild(contentDiv);
+  }
+
+  const noticeBar = document.createElement("div");
+  noticeBar.className = "stopped-notice-bar";
+  const statusLabel = hasAnyPartial
+    ? "Stopped by user · Partial response saved"
+    : "Stopped by user";
+
+  noticeBar.innerHTML = `
+    <div class="stopped-notice-status">
+      <span class="stopped-notice-dot"></span>
+      <span>${escapeHtml(statusLabel)}</span>
+    </div>
+    <div class="stopped-notice-actions">
+      ${hasPartialText ? `<button type="button" class="btn-stopped-action btn-continue-msg" title="Continue generating from partial response">Continue</button>` : ""}
+      ${promptForRetry ? `<button type="button" class="btn-stopped-action btn-regenerate-msg" title="Retry generation from scratch">Retry</button>` : ""}
+    </div>
+  `;
+  body.appendChild(noticeBar);
+
+  const btnContinue = noticeBar.querySelector(".btn-continue-msg");
+  if (btnContinue) {
+    btnContinue.addEventListener("click", () => {
+      const turnId = (
+        msg.getAttribute("data-turn-id") ||
+        (opts && opts.turnMeta && opts.turnMeta.turn_id) ||
+        (opts && opts.sessionMsgRef && opts.sessionMsgRef.turn_id) ||
+        ""
+      ).trim();
+      if (turnId) {
+        continueAssistantMessageInPlace(msg, partialText, {
+          turnMeta: opts && opts.turnMeta ? opts.turnMeta : null,
+          sessionMsgRef: (opts && opts.sessionMsgRef) || null,
+          sessionMsgId: (msg.dataset && msg.dataset.sessionMsgId) || (opts && opts.sessionMsgId) || "",
+          userPrompt: promptForRetry,
+        });
+      } else {
+        continueFromPartialResponse(partialText, promptForRetry);
+      }
+    });
+  }
+
+  const btnRegen = noticeBar.querySelector(".btn-regenerate-msg");
+  if (btnRegen && promptForRetry) {
+    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry, {
+      botMsgId: id,
+      sessionMsgRef: opts?.sessionMsgRef || null,
+      sessionMsgId: msg.dataset.sessionMsgId || opts?.sessionMsgId || "",
+    }));
+  }
+}
+
+
+registerCompatGlobals({ setSendButtonState, finalizeAbortedChatJob, stopChatGenerationForSession, stopCurrentChatGeneration, continueFromPartialResponse, continueAssistantMessageInPlace, renderGenerationStopped }, "chat/generation.js");

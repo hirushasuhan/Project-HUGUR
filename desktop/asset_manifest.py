@@ -62,6 +62,13 @@ RESEARCH_FLAT_ROOT_EXCLUDED_SHIMS: frozenset[str] = frozenset(
     }
 )
 
+# Canonical subdirectories inside desktop/ui/
+UI_SUBDIRS: tuple[str, ...] = (
+    "assets",
+    "styles",
+    "modules",
+)
+
 # Canonical root desktop backend files shipped from desktop/
 DESKTOP_BACKEND_FILES: tuple[str, ...] = (
     "asset_manifest.py",
@@ -72,3 +79,6 @@ DESKTOP_BACKEND_FILES: tuple[str, ...] = (
     "workspace_guard.py",
     "launch_desktop.bat",
 )
+
+# Canonical desktop backend Python packages shipped from desktop/
+DESKTOP_BACKEND_PACKAGES: tuple[str, ...] = ("bridge",)
