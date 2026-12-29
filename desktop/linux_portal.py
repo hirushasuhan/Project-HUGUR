@@ -23,8 +23,10 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from pathlib import Path
-from typing import AbstractSet, Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any
 
 _log = logging.getLogger("hugur.linux_portal")
 
@@ -44,7 +46,7 @@ except ImportError:
     )
 
 _CAP_CACHE_LOCK = threading.Lock()
-_CAP_CACHE: Optional[Dict[str, Any]] = None
+_CAP_CACHE: dict[str, Any] | None = None
 _CAP_CACHE_TS: float = 0.0
 _CAP_CACHE_TTL_SEC = 15.0
 
@@ -59,10 +61,10 @@ def invalidate_capability_cache() -> None:
 
 def _resolve_trusted_linux_binary(
     name: str,
-    search_dirs: Optional[Sequence[str]] = None,
-    allowed_roots: Optional[Sequence[str]] = None,
+    search_dirs: Sequence[str] | None = None,
+    allowed_roots: Sequence[str] | None = None,
     require_root_owner: bool = True,
-) -> Optional[Path]:
+) -> Path | None:
     """Resolves a Linux system binary with T53-safe symlink verification.
 
     Follows standard distro symlinks (e.g., /usr/bin -> /bin or alternatives) ONLY if
@@ -247,14 +249,14 @@ def _dbus_name_has_owner_strict(bus_name: str, timeout: float = 1.2) -> bool:
         return False
 
 
-def _parse_gdbus_name_list(stdout: str) -> Set[str]:
+def _parse_gdbus_name_list(stdout: str) -> set[str]:
     """Parses single-quoted bus names returned by gdbus ListNames/ListActivatableNames."""
     return set(re.findall(r"'([^']+)'", stdout or ""))
 
 
 def _query_dbus_name_set(
-    method: str, *, gdbus: Optional[Path] = None, timeout: float = 1.2
-) -> Optional[Set[str]]:
+    method: str, *, gdbus: Path | None = None, timeout: float = 1.2
+) -> set[str] | None:
     """Queries a session org.freedesktop.DBus name-listing method via trusted gdbus."""
     resolved_gdbus = _resolve_trusted_linux_binary("gdbus") if gdbus is None else gdbus
     if resolved_gdbus is None:
@@ -288,7 +290,7 @@ def _query_dbus_name_set(
 
 def _query_session_dbus_names(
     timeout: float = 1.2,
-) -> Tuple[Optional[Set[str]], Optional[Set[str]]]:
+) -> tuple[set[str] | None, set[str] | None]:
     """Queries owned and (when needed) activatable session D-Bus names in at most 2 gdbus calls."""
     if not is_dbus_session_available():
         return None, None
@@ -315,8 +317,8 @@ def _query_session_dbus_names(
 
 
 def is_portal_available(
-    owned_names: Optional[AbstractSet[str]] = None,
-    activatable_names: Optional[AbstractSet[str]] = None,
+    owned_names: AbstractSet[str] | None = None,
+    activatable_names: AbstractSet[str] | None = None,
 ) -> bool:
     """Checks whether org.freedesktop.portal.Desktop is available on the session D-Bus."""
     if owned_names is not None or activatable_names is not None:
@@ -327,12 +329,12 @@ def is_portal_available(
 
 
 def is_notifications_available(
-    owned_names: Optional[AbstractSet[str]] = None,
-    activatable_names: Optional[AbstractSet[str]] = None,
+    owned_names: AbstractSet[str] | None = None,
+    activatable_names: AbstractSet[str] | None = None,
     *,
-    portal_ok: Optional[bool] = None,
-    session_type: Optional[str] = None,
-) -> Tuple[bool, str]:
+    portal_ok: bool | None = None,
+    session_type: str | None = None,
+) -> tuple[bool, str]:
     """Returns (available, backend_name) for Linux desktop notifications."""
     if not sys.platform.startswith("linux"):
         return (
@@ -369,12 +371,12 @@ def is_notifications_available(
 
 
 def is_tray_supported(
-    owned_names: Optional[AbstractSet[str]] = None,
+    owned_names: AbstractSet[str] | None = None,
     *,
-    session_type: Optional[str] = None,
-    desktop_environment: Optional[str] = None,
-    dbus_available: Optional[bool] = None,
-) -> Tuple[bool, str]:
+    session_type: str | None = None,
+    desktop_environment: str | None = None,
+    dbus_available: bool | None = None,
+) -> tuple[bool, str]:
     """Checks whether the active Linux desktop session supports system tray (StatusNotifierWatcher)."""
     if sys.platform == "win32":
         return True, ""
@@ -436,7 +438,7 @@ def is_tray_supported(
     )
 
 
-def get_linux_desktop_capabilities(force_refresh: bool = False) -> Dict[str, Any]:
+def get_linux_desktop_capabilities(force_refresh: bool = False) -> dict[str, Any]:
     """Returns cached Linux desktop capabilities for /api/system/capabilities."""
     global _CAP_CACHE, _CAP_CACHE_TS
     now = time.monotonic()
@@ -520,7 +522,7 @@ def get_linux_desktop_capabilities(force_refresh: bool = False) -> Dict[str, Any
     return caps
 
 
-def _parse_portal_response_output(output: str) -> Tuple[Optional[str], str]:
+def _parse_portal_response_output(output: str) -> tuple[str | None, str]:
     """Parses gdbus monitor output for org.freedesktop.portal.Request.Response.
 
     Response code 0 = success, 1 = user cancelled, 2 = other error.
@@ -552,7 +554,7 @@ def _open_folder_via_xdg_portal(
     title: str,
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     """Invokes org.freedesktop.portal.FileChooser.OpenFile(directory=true) via trusted gdbus."""
     if not is_dbus_session_available():
         return None, "unavailable"
@@ -561,7 +563,7 @@ def _open_folder_via_xdg_portal(
         return None, "unavailable"
 
     token = f"hugur_{secrets.token_hex(8)}"
-    opts: List[str] = [
+    opts: list[str] = [
         f"'handle_token': <'{token}'>",
         "'directory': <true>",
         "'modal': <true>",
@@ -576,7 +578,7 @@ def _open_folder_via_xdg_portal(
     clean_title = _escape_gvariant_string(title or "Select Folder")
 
     # Monitor portal Request responses before invoking OpenFile so we don't miss fast signals
-    mon_proc: Optional[subprocess.Popen] = None
+    mon_proc: subprocess.Popen | None = None
     try:
         mon_proc = subprocess.Popen(
             [
@@ -622,7 +624,7 @@ def _open_folder_via_xdg_portal(
         req_path = m_req.group(1) if m_req else token
 
         deadline = time.monotonic() + max(5.0, float(timeout))
-        collected: List[str] = []
+        collected: list[str] = []
         assert mon_proc.stdout is not None
         import select
 
@@ -660,7 +662,7 @@ def _open_folder_via_zenity(
     title: str,
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     zenity = _resolve_trusted_linux_binary("zenity")
     if zenity is None:
         return None, "unavailable"
@@ -698,7 +700,7 @@ def _open_folder_via_kdialog(
     title: str,
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     kdialog = _resolve_trusted_linux_binary("kdialog")
     if kdialog is None:
         return None, "unavailable"
@@ -738,7 +740,7 @@ def _open_folder_via_tkinter(
     title: str,
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     if detect_session_type() == "headless":
         return None, "unavailable"
     tmp_path = ""
@@ -802,7 +804,7 @@ def open_portal_folder_dialog(
     title: str = "Select Project Workspace Folder",
     initial_path: str = "",
     timeout: float = 180.0,
-) -> Tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     """Opens a native Linux folder picker using XDG Desktop Portal with fallback chain.
 
     Order:

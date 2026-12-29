@@ -10,31 +10,31 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional, Tuple
 
 if __package__:
     from .subprocess_win32 import no_window_kwargs
 else:
     from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
 
-DesktopLauncherHook = Callable[[bool], Tuple[bool, str]]
+DesktopLauncherHook = Callable[[bool], tuple[bool, str]]
 
-_DESKTOP_LAUNCHER_HOOK: Optional[DesktopLauncherHook] = None
+_DESKTOP_LAUNCHER_HOOK: DesktopLauncherHook | None = None
 
 
-def register_desktop_launcher_hook(hook: Optional[DesktopLauncherHook]) -> None:
+def register_desktop_launcher_hook(hook: DesktopLauncherHook | None) -> None:
     """Register (or clear) an in-process desktop launcher callback for embedding or tests."""
     global _DESKTOP_LAUNCHER_HOOK
     _DESKTOP_LAUNCHER_HOOK = hook
 
 
-def get_desktop_launcher_hook() -> Optional[DesktopLauncherHook]:
+def get_desktop_launcher_hook() -> DesktopLauncherHook | None:
     """Return the currently registered desktop launcher callback, if any."""
     return _DESKTOP_LAUNCHER_HOOK
 
 
-def launch_desktop_app_via_boundary(wait_for_exit: bool = False) -> Tuple[bool, str]:
+def launch_desktop_app_via_boundary(wait_for_exit: bool = False) -> tuple[bool, str]:
     """Invoke the desktop launcher via registered hook or isolated subprocess boundary."""
     if _DESKTOP_LAUNCHER_HOOK is not None:
         return _DESKTOP_LAUNCHER_HOOK(wait_for_exit)

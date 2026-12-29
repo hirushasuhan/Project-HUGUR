@@ -9,18 +9,18 @@ from __future__ import annotations
 import logging
 import os
 import stat
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Optional, Sequence, Tuple
 
 _log = logging.getLogger("hugur.linux_binary_resolver")
 
-_TRUSTED_BIN_DIRS: Tuple[str, ...] = (
+_TRUSTED_BIN_DIRS: tuple[str, ...] = (
     "/usr/bin",
     "/bin",
     "/usr/local/bin",
 )
 
-_TRUSTED_RESOLVED_ROOTS: Tuple[str, ...] = (
+_TRUSTED_RESOLVED_ROOTS: tuple[str, ...] = (
     "/usr/bin",
     "/bin",
     "/usr/local/bin",
@@ -45,10 +45,10 @@ def _is_within_roots(resolved_path: str, allowed_roots: Sequence[str]) -> bool:
 
 def resolve_trusted_linux_binary_candidates(
     candidates: Sequence[str | os.PathLike[str]],
-    allowed_roots: Optional[Sequence[str]] = None,
+    allowed_roots: Sequence[str] | None = None,
     require_root_owner: bool = True,
-    allowed_uid: Optional[int] = None,
-) -> Optional[Path]:
+    allowed_uid: int | None = None,
+) -> Path | None:
     """Resolves the first T53-safe Linux executable from explicit candidate paths.
 
     Follows standard distro symlinks (e.g., /usr/bin -> /bin or alternatives) ONLY if

@@ -31,7 +31,7 @@ import shutil
 import stat
 import tempfile
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import ed25519_ref
 import pai_core_bridge
@@ -64,11 +64,11 @@ class UpdateRejected(Exception):
 class VerifiedRelease:
     version: str
     key_id: str
-    files: List[str]
-    manifest: Dict
+    files: list[str]
+    manifest: dict
 
 
-def parse_version(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ...]]:
+def parse_version(v: str) -> tuple[int, int, int, int, tuple[tuple[int, Any], ...]]:
     if (
         not isinstance(v, str)
         or "+" in v
@@ -83,7 +83,7 @@ def parse_version(v: str) -> Tuple[int, int, int, int, Tuple[Tuple[int, Any], ..
     nums = [int(p) for p in core.split(".")]
     if any(n > _MAX_U32 for n in nums):
         raise UpdateRejected(f"bad version '{v}' (exceeds u32)")
-    pre_parts: List[Tuple[int, Any]] = []
+    pre_parts: list[tuple[int, Any]] = []
     if sep:
         for ident in pre.split("."):
             if ident.isascii() and ident.isdigit():
@@ -202,7 +202,7 @@ class Updater:
         if not _SHA_RE.match(const_sha):
             raise ValueError(f"invalid constitution_sha256: {const_sha}")
         self.constitution_sha256: str = const_sha
-        self.keys: Dict[str, bytes] = {}
+        self.keys: dict[str, bytes] = {}
         for k in trust["keys"]:
             hex_key = k.get("public_hex", "")
             if (
@@ -226,13 +226,13 @@ class Updater:
         self._current_path = os.path.join(install_root, "current.json")
 
     # ------------------------------------------------------------------ state
-    def _state(self) -> Dict:
+    def _state(self) -> dict:
         if os.path.exists(self._state_path):
             with open(self._state_path, encoding="utf-8") as f:
                 return json.load(f)
         return {"highest_seen": "0.0.0"}
 
-    def current_version(self) -> Optional[str]:
+    def current_version(self) -> str | None:
         if not os.path.exists(self._current_path):
             return None
         with open(self._current_path, encoding="utf-8") as f:

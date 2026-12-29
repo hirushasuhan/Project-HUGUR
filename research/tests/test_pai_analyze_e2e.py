@@ -30,7 +30,7 @@ import shutil
 import tempfile
 import threading
 import unittest
-from typing import Any, Dict, List
+from typing import Any
 
 try:
     import _bootstrap  # noqa: E402, F401
@@ -45,7 +45,7 @@ class MockAnalyzeServer:
 
     def __init__(self):
         self.handler_fn = None
-        self.requests: List[Dict[str, Any]] = []
+        self.requests: list[dict[str, Any]] = []
 
         outer = self
 
