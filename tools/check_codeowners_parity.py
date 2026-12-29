@@ -50,6 +50,12 @@ import check_threat_model_sync  # noqa: E402
 
 from tools import check_trust_root  # noqa: E402
 
+CodeownersRule = check_trust_root.CodeownersRule
+normalize_repo_path = check_trust_root.normalize_repo_path
+compile_codeowners_pattern = check_trust_root.compile_codeowners_pattern
+parse_codeowners = check_trust_root.parse_codeowners
+resolve_owners = check_trust_root.resolve_owners
+
 REQUIRED_OWNER = "@hirushasuhan"
 DEFAULT_CODEOWNERS_REL = ".github/CODEOWNERS"
 DEFAULT_WORKFLOWS_REL = ".github/workflows"
@@ -245,17 +251,6 @@ CORE_SECURITY_BOUNDARY_DOMAINS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 
 
 @dataclasses.dataclass(frozen=True)
-class CodeownersRule:
-    line_number: int
-    raw_pattern: str
-    owners: Tuple[str, ...]
-    regex: re.Pattern[str]
-
-    def matches(self, repo_rel_path: str) -> bool:
-        return bool(self.regex.match(repo_rel_path))
-
-
-@dataclasses.dataclass(frozen=True)
 class ParityReport:
     passed: bool
     core_total: int
@@ -276,129 +271,6 @@ class ParityReport:
     pre_commit_trust_root_total: int = 0
     pre_commit_trust_root_matched: int = 0
     unmatched_pre_commit_trust_root: List[str] = dataclasses.field(default_factory=list)
-
-
-def normalize_repo_path(raw_path: str) -> str:
-    norm = raw_path.strip().replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm.lstrip("/")
-
-
-def _glob_to_regex_fragment(pattern: str) -> str:
-    """Translate a gitignore/CODEOWNERS glob fragment into a regex string."""
-    out: List[str] = []
-    i = 0
-    n = len(pattern)
-    while i < n:
-        ch = pattern[i]
-        if ch == "*":
-            if i + 1 < n and pattern[i + 1] == "*":
-                # Double-star wildcard
-                if i + 2 < n and pattern[i + 2] == "/":
-                    out.append("(?:.*/)?")
-                    i += 3
-                    continue
-                out.append(".*")
-                i += 2
-                continue
-            out.append("[^/]*")
-            i += 1
-        elif ch == "?":
-            out.append("[^/]")
-            i += 1
-        else:
-            out.append(re.escape(ch))
-            i += 1
-    return "".join(out)
-
-
-def compile_codeowners_pattern(raw_pattern: str) -> re.Pattern[str]:
-    """Compile a GitHub CODEOWNERS pattern into a full-path regex."""
-    pattern = raw_pattern.strip()
-    if not pattern:
-        raise ValueError("CODEOWNERS pattern must be non-empty.")
-
-    directory_only = pattern.endswith("/")
-    stripped = pattern.rstrip("/")
-    anchored = stripped.startswith("/") or ("/" in stripped)
-    body = stripped.lstrip("/")
-
-    body_re = _glob_to_regex_fragment(body)
-    prefix = "^" if anchored else "^(?:.*/)?"
-
-    if directory_only:
-        full_re = f"{prefix}{body_re}/.+$"
-    else:
-        # In GitHub CODEOWNERS, a pattern without trailing slash matches both a
-        # file at that path and any file underneath if it is a directory.
-        full_re = f"{prefix}{body_re}(?:/.*)?$"
-
-    return re.compile(full_re)
-
-
-def _split_codeowners_line(line: str) -> List[str]:
-    """Split a CODEOWNERS rule line into [pattern, owner1, ...], respecting escaped spaces."""
-    tokens: List[str] = []
-    buf: List[str] = []
-    i = 0
-    n = len(line)
-    while i < n:
-        ch = line[i]
-        if ch == "\\" and i + 1 < n and line[i + 1] == " ":
-            buf.append(" ")
-            i += 2
-            continue
-        if ch == "#" and (not buf):
-            # Start of inline comment
-            break
-        if ch.isspace():
-            if buf:
-                tokens.append("".join(buf))
-                buf = []
-            i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    if buf:
-        tokens.append("".join(buf))
-    return tokens
-
-
-def parse_codeowners(text: str) -> List[CodeownersRule]:
-    """Parse `.github/CODEOWNERS` content into ordered rules (last match wins)."""
-    rules: List[CodeownersRule] = []
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
-        stripped = raw_line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        tokens = _split_codeowners_line(stripped)
-        if not tokens:
-            continue
-        pattern = tokens[0]
-        owners = tuple(tokens[1:])
-        regex = compile_codeowners_pattern(pattern)
-        rules.append(
-            CodeownersRule(
-                line_number=line_no,
-                raw_pattern=pattern,
-                owners=owners,
-                regex=regex,
-            )
-        )
-    return rules
-
-
-def resolve_owners(
-    rules: Sequence[CodeownersRule], repo_rel_path: str
-) -> Tuple[str, ...]:
-    """Return effective owners for repo_rel_path using last-match-wins semantics."""
-    norm = normalize_repo_path(repo_rel_path)
-    effective: Tuple[str, ...] = ()
-    for rule in rules:
-        if rule.matches(norm):
-            effective = rule.owners
-    return effective
 
 
 def list_tracked_files(repo_root: Path = REPO_ROOT) -> List[str]:
