@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Ephemeral temporary-chat disk & SQLite RAG leakage via URL attachments (`POST /api/chat/attach_url`) (B1/B2/B7)
+- **Spoofing:** `POST /api/chat/attach_url` retains existing `B1` loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, `_WORKSPACE_FREE_POLICY`, fail-closed offline air-gap checks, and `net_guard` SSRF validation (`T178`).
+- **Tampering:** Calling `ephemeral_policy.register_ephemeral_session(session_id)` whenever `_is_ephemeral_request(body)` is true ensures that once a temporary session attaches a URL (even as its first action), subsequent requests targeting that `session_id` cannot downgrade it to persistent disk or RAG storage by omitting `ephemeral: true`.
+- **Repudiation:** `/api/chat/attach_url` no longer hardcodes `vault_saved: True`; it returns truthful `vault_saved` (`bool(meta.get("vault_saved", not is_ephemeral))`), `ephemeral`, and `storage` (`"memory"` vs `"disk"`) fields matching `/api/chat/parse_file`.
+- **Information disclosure:** `desktop/ui/app.js` (`attachUrlToChat`) forwards `ephemeral: isTemporarySession(targetSid)` to `/api/chat/attach_url`, and `desktop/bridge_server.py` passes `ephemeral=is_ephemeral` to `AttachmentVault.save_attachment(...)` (storing temporary webpage text strictly in RAM without writing vault files to disk) while guarding `_local_rag_store.index_document` with `not is_ephemeral` so large webpages exceeding `get_rag_char_budget()` are never indexed into SQLite during temporary chats.
+- **Denial of service:** In-memory ephemeral URL attachments remain bounded by `fetch_url_text(..., max_chars=256 * 1024, timeout=8.0)` and `AttachmentVault` `max_file_bytes`/`max_session_bytes` quotas and TTL expiration (`T165`).
+- **Elevation of privilege:** No new privilege surface or persistent write paths are introduced; normal non-ephemeral URL attachments retain existing disk vault persistence and auto-RAG indexing behavior.
+Residual: active ephemeral URL attachment content remains in process RAM until session close, TTL expiry, or process exit, and client-side `savePinnedChatAttachments` behavior is unchanged. Verified by `tests/test_chat_attach_url.py`.
 
 ## 4. Feature-Change Sync Protocol
 
