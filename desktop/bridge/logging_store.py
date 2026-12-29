@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -101,15 +101,15 @@ _HOME_PATH_PATTERNS = [
 ]
 
 
-def _normalize_log_level(raw: Optional[str]) -> str:
+def _normalize_log_level(raw: str | None) -> str:
     if not raw:
         return "INFO"
     return _LOG_LEVEL_MAP.get(str(raw).strip().upper(), "INFO")
 
 
 def _infer_log_level_and_source(
-    msg: str, level: Optional[str] = None, source: Optional[str] = None
-) -> Tuple[str, str, str]:
+    msg: str, level: str | None = None, source: str | None = None
+) -> tuple[str, str, str]:
     text = str(msg or "").strip()
     inferred_source = (source or "").strip()
     if not inferred_source:
@@ -158,16 +158,14 @@ def _infer_log_level_and_source(
     return resolved_level, inferred_source, text
 
 
-def redact_diagnostics_text(
-    text: str, extra_secrets: Optional[List[str]] = None
-) -> str:
+def redact_diagnostics_text(text: str, extra_secrets: list[str] | None = None) -> str:
     """Redact bridge tokens, API keys, bearer credentials, and OS home paths from text."""
     if not isinstance(text, str) or not text:
         return ""
     out = text
 
     # 1. Exact known secrets (bridge token + configured provider keys)
-    tokens_to_strip: List[str] = []
+    tokens_to_strip: list[str] = []
     for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
         tok_val = globals().get(tok_name)
         if isinstance(tok_val, str) and len(tok_val) >= 6:
@@ -200,7 +198,7 @@ def redact_diagnostics_text(
 
 
 def redact_diagnostics_value(
-    val: Any, extra_secrets: Optional[List[str]] = None, _depth: int = 0
+    val: Any, extra_secrets: list[str] | None = None, _depth: int = 0
 ) -> Any:
     """Recursively redact secrets, chat prompts, and home paths from JSON-serializable values."""
     if _depth > 20:
@@ -208,7 +206,7 @@ def redact_diagnostics_value(
     if isinstance(val, str):
         return redact_diagnostics_text(val, extra_secrets=extra_secrets)
     if isinstance(val, dict):
-        cleaned: Dict[str, Any] = {}
+        cleaned: dict[str, Any] = {}
         for k, v in val.items():
             k_str = str(k)
             if k_str.lower() in _SENSITIVE_DIAG_KEYS:
@@ -235,9 +233,9 @@ def redact_diagnostics_value(
     return val
 
 
-def _collect_known_runtime_secrets() -> List[str]:
+def _collect_known_runtime_secrets() -> list[str]:
     """Best-effort collection of live runtime API keys so diagnostics redaction strips them."""
-    found: List[str] = []
+    found: list[str] = []
     for env_key in (
         "PAI_BRIDGE_TOKEN",
         "HUGUR_BRIDGE_TOKEN",
@@ -336,14 +334,14 @@ class _BridgeLogStore:
     """Thread-safe bounded ring buffer + rotating file sink + bounded SSE fanout."""
 
     def __init__(
-        self, log_file: Optional[Path] = None, max_entries: int = _LOG_RING_BUFFER_MAX
+        self, log_file: Path | None = None, max_entries: int = _LOG_RING_BUFFER_MAX
     ) -> None:
         self._lock = threading.Lock()
         self._tls = threading.local()
         self._entries: collections.deque = collections.deque(maxlen=max_entries)
         self._next_id: int = 0
-        self._subscribers: Set[queue.Queue] = set()
-        self._file_handler: Optional[logging.handlers.RotatingFileHandler] = None
+        self._subscribers: set[queue.Queue] = set()
+        self._file_handler: logging.handlers.RotatingFileHandler | None = None
         self._log_file: Path = log_file or (
             Path.home() / ".pai" / "logs" / "bridge.log"
         )
@@ -422,7 +420,7 @@ class _BridgeLogStore:
 
     def record(
         self, message: str, level: str = "INFO", source: str = "bridge-server"
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         now = time.time()
         lt = time.localtime(now)
         ms = int((now - int(now)) * 1000)
@@ -435,7 +433,7 @@ class _BridgeLogStore:
         # Redact before acquiring self._lock so provider key lookups cannot deadlock
         # or block concurrent writers, and guard against re-entrant debug logging.
         if getattr(self._tls, "in_redact", False):
-            extra_secrets: Optional[List[str]] = None
+            extra_secrets: list[str] | None = None
             clean_source = (
                 redact_diagnostics_text(raw_source, extra_secrets=None).strip()
                 or "bridge-server"
@@ -459,7 +457,7 @@ class _BridgeLogStore:
 
         with self._lock:
             self._next_id += 1
-            entry: Dict[str, Any] = {
+            entry: dict[str, Any] = {
                 "id": self._next_id,
                 "seq": self._next_id,
                 "ts": ts_display,
@@ -516,7 +514,7 @@ class _BridgeLogStore:
         limit: int = 200,
         after_id: int = 0,
         since_seq: int = 0,
-    ) -> Tuple[List[Dict[str, Any]], int]:
+    ) -> tuple[list[dict[str, Any]], int]:
         norm_lvl = (
             _normalize_log_level(level)
             if level and level.strip().upper() != "ALL"
@@ -531,7 +529,7 @@ class _BridgeLogStore:
             snapshot = list(self._entries)
             total = len(snapshot)
 
-        matched: List[Dict[str, Any]] = []
+        matched: list[dict[str, Any]] = []
         for entry in snapshot:
             if min_id and entry["id"] <= min_id:
                 continue
@@ -549,7 +547,7 @@ class _BridgeLogStore:
             matched = matched[-capped_limit:]
         return matched, total
 
-    def subscribe(self) -> Optional[queue.Queue]:
+    def subscribe(self) -> queue.Queue | None:
         with self._lock:
             if len(self._subscribers) >= _MAX_LOG_STREAM_CLIENTS:
                 return None

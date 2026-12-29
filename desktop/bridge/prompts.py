@@ -11,12 +11,12 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
 
-def load_mcp_servers() -> List[Dict[str, Any]]:
+def load_mcp_servers() -> list[dict[str, Any]]:
     p = get_mcp_config_path()
     if p.is_file():
         try:
@@ -59,7 +59,7 @@ def load_mcp_servers() -> List[Dict[str, Any]]:
     return defaults
 
 
-def save_mcp_servers(servers: List[Dict[str, Any]]) -> bool:
+def save_mcp_servers(servers: list[dict[str, Any]]) -> bool:
     try:
         p = get_mcp_config_path()
         p.write_text(json.dumps(servers, indent=2), encoding="utf-8")
@@ -118,7 +118,7 @@ def normalize_prompt_command(raw_command: Any) -> str:
 class PromptTemplateStore:
     """Local JSON persistence for global and workspace-scoped plain-text prompt templates."""
 
-    def __init__(self, global_path: Optional[Path] = None) -> None:
+    def __init__(self, global_path: Path | None = None) -> None:
         self._global_path = global_path
         self._lock = threading.RLock()
 
@@ -129,7 +129,7 @@ class PromptTemplateStore:
 
     def _resolve_workspace_file(
         self, project_path: str, create_dir: bool = False
-    ) -> Tuple[Optional[Path], Optional[str]]:
+    ) -> tuple[Path | None, str | None]:
         raw = str(project_path or "").strip()
         if not raw:
             return None, None
@@ -156,7 +156,7 @@ class PromptTemplateStore:
         return target, None
 
     @staticmethod
-    def _atomic_write_list(target: Path, items: List[Dict[str, Any]]) -> None:
+    def _atomic_write_list(target: Path, items: list[dict[str, Any]]) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
         payload = {
@@ -178,8 +178,8 @@ class PromptTemplateStore:
 
     @staticmethod
     def _sanitize_record(
-        raw: Dict[str, Any], scope: str, existing: Optional[Dict[str, Any]] = None
-    ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        raw: dict[str, Any], scope: str, existing: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any] | None, str | None]:
         if not isinstance(raw, dict):
             return None, "Prompt template payload must be an object."
         cmd = normalize_prompt_command(raw.get("command"))
@@ -202,7 +202,7 @@ class PromptTemplateStore:
         description = str(raw.get("description") or "").strip()[:400]
         category = str(raw.get("category") or "General").strip()[:48] or "General"
         raw_tags = raw.get("tags")
-        tags: List[str] = []
+        tags: list[str] = []
         if isinstance(raw_tags, list):
             for t in raw_tags[:16]:
                 if isinstance(t, str) and t.strip():
@@ -234,7 +234,7 @@ class PromptTemplateStore:
             None,
         )
 
-    def _read_file(self, path: Path, scope: str) -> List[Dict[str, Any]]:
+    def _read_file(self, path: Path, scope: str) -> list[dict[str, Any]]:
         if not path.is_file() or path.is_symlink():
             return []
         try:
@@ -244,7 +244,7 @@ class PromptTemplateStore:
         raw_list = parsed.get("prompts") if isinstance(parsed, dict) else parsed
         if not isinstance(raw_list, list):
             return []
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         seen_cmds: set[str] = set()
         for item in raw_list[:_PROMPT_TEMPLATE_MAX_PER_SCOPE]:
             rec, err = self._sanitize_record(item, scope=scope)
@@ -255,10 +255,10 @@ class PromptTemplateStore:
 
     def list_templates(
         self, project_path: str = ""
-    ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    ) -> tuple[list[dict[str, Any]], str | None]:
         with self._lock:
             global_items = self._read_file(self._resolve_global_path(), scope="global")
-            ws_items: List[Dict[str, Any]] = []
+            ws_items: list[dict[str, Any]] = []
             if str(project_path or "").strip():
                 ws_file, ws_err = self._resolve_workspace_file(
                     project_path, create_dir=False
@@ -274,8 +274,8 @@ class PromptTemplateStore:
             return merged, None
 
     def save_template(
-        self, payload: Dict[str, Any], project_path: str = ""
-    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+        self, payload: dict[str, Any], project_path: str = ""
+    ) -> tuple[dict[str, Any] | None, str | None, int]:
         scope = str(payload.get("scope") or "global").strip().lower()
         if scope not in ("global", "workspace"):
             return None, "Scope must be 'global' or 'workspace'.", 400
@@ -334,7 +334,7 @@ class PromptTemplateStore:
         command: str = "",
         scope: str = "global",
         project_path: str = "",
-    ) -> Tuple[bool, Optional[str], int]:
+    ) -> tuple[bool, str | None, int]:
         norm_scope = str(scope or "global").strip().lower()
         if norm_scope not in ("global", "workspace"):
             return False, "Scope must be 'global' or 'workspace'.", 400
@@ -371,7 +371,7 @@ class PromptTemplateStore:
         scope: str = "global",
         project_path: str = "",
         mode: str = "skip",
-    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
+    ) -> tuple[dict[str, Any] | None, str | None, int]:
         norm_scope = str(scope or "global").strip().lower()
         if norm_scope not in ("global", "workspace"):
             return None, "Scope must be 'global' or 'workspace'.", 400
@@ -407,12 +407,12 @@ class PromptTemplateStore:
                 target = self._resolve_global_path()
 
             existing_items = self._read_file(target, scope=norm_scope)
-            by_cmd: Dict[str, int] = {
+            by_cmd: dict[str, int] = {
                 it["command"]: idx for idx, it in enumerate(existing_items)
             }
-            imported: List[Dict[str, Any]] = []
-            skipped: List[str] = []
-            errors: List[str] = []
+            imported: list[dict[str, Any]] = []
+            skipped: list[str] = []
+            errors: list[str] = []
 
             for idx, entry in enumerate(raw_items):
                 if not isinstance(entry, dict):

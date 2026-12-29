@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import sys
 from types import ModuleType
-from typing import Any, Dict, Tuple
+from typing import Any
 
 # Signed release slot invariant: never emit .pyc files under desktop/bridge/.
 sys.dont_write_bytecode = True
@@ -36,7 +36,7 @@ from . import (  # noqa: E402
 )
 
 # Ordered core domain modules (later modules override nothing; each owns distinct symbols).
-DOMAIN_MODULES: Tuple[ModuleType, ...] = (
+DOMAIN_MODULES: tuple[ModuleType, ...] = (
     logging_store,
     lazy,
     auth,
@@ -55,7 +55,7 @@ DOMAIN_MODULES: Tuple[ModuleType, ...] = (
     server,
 )
 
-ALL_BRIDGE_MODULES: Tuple[ModuleType, ...] = (
+ALL_BRIDGE_MODULES: tuple[ModuleType, ...] = (
     *DOMAIN_MODULES,
     *routes.ROUTE_MODULES,
 )
@@ -77,9 +77,9 @@ _SKIP_EXPORT_NAMES = frozenset(
 )
 
 
-def _bind_shared_symbols() -> Dict[str, Any]:
+def _bind_shared_symbols() -> dict[str, Any]:
     """Collect domain exports and bind cross-module references across bridge modules."""
-    shared: Dict[str, Any] = {}
+    shared: dict[str, Any] = {}
     for mod in DOMAIN_MODULES:
         for name, val in vars(mod).items():
             if name in _SKIP_EXPORT_NAMES:
@@ -98,7 +98,7 @@ def _bind_shared_symbols() -> Dict[str, Any]:
     return shared
 
 
-_EXPORTED_SYMBOLS: Dict[str, Any] = _bind_shared_symbols()
+_EXPORTED_SYMBOLS: dict[str, Any] = _bind_shared_symbols()
 
 # Export collected symbols onto the desktop.bridge package namespace as well.
 for _sym_name, _sym_val in _EXPORTED_SYMBOLS.items():

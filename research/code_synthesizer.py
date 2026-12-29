@@ -9,7 +9,6 @@ from intent specifications and evidence atoms, verified against the Tier-1 AST G
 from __future__ import annotations
 
 import re
-from typing import List, Optional, Tuple
 
 from ast_guard import check_source
 from symbolic_core import EvidenceAtom, GroundingValidator, IntentKind
@@ -28,10 +27,10 @@ class CodeSynthesizer:
         self,
         intent: IntentKind,
         query: str,
-        premises: List[str],
+        premises: list[str],
         tier: str,
-        atoms: Optional[List[EvidenceAtom]] = None,
-        unresolved_conflicts: Optional[List[Tuple[str, str, str]]] = None,
+        atoms: list[EvidenceAtom] | None = None,
+        unresolved_conflicts: list[tuple[str, str, str]] | None = None,
     ) -> str:
         """Main dispatch to synthesize results according to intent."""
         if intent == IntentKind.GENERATE_CODE:
@@ -54,10 +53,10 @@ class CodeSynthesizer:
     def _synthesize_explanation(
         self,
         query: str,
-        premises: List[str],
+        premises: list[str],
         tier: str,
-        atoms: Optional[List[EvidenceAtom]] = None,
-        unresolved_conflicts: Optional[List[Tuple[str, str, str]]] = None,
+        atoms: list[EvidenceAtom] | None = None,
+        unresolved_conflicts: list[tuple[str, str, str]] | None = None,
     ) -> str:
         out = []
         if not atoms and not premises:
@@ -119,9 +118,9 @@ class CodeSynthesizer:
     def _synthesize_code(
         self,
         query: str,
-        premises: List[str],
+        premises: list[str],
         tier: str,
-        atoms: Optional[List[EvidenceAtom]] = None,
+        atoms: list[EvidenceAtom] | None = None,
     ) -> str:
         lang = "rust" if "rust" in query.lower() else "python"
         target_name = self._extract_subject(query) or "solution"
@@ -190,9 +189,9 @@ class CodeSynthesizer:
     def _synthesize_optimization(
         self,
         query: str,
-        premises: List[str],
+        premises: list[str],
         tier: str,
-        atoms: Optional[List[EvidenceAtom]] = None,
+        atoms: list[EvidenceAtom] | None = None,
     ) -> str:
         out = [
             f"=== Neuro-Symbolic Algorithm Optimization [{tier} TIER] ===",
@@ -227,10 +226,10 @@ class CodeSynthesizer:
     def _synthesize_verification(
         self,
         query: str,
-        premises: List[str],
+        premises: list[str],
         tier: str,
-        atoms: Optional[List[EvidenceAtom]] = None,
-        unresolved_conflicts: Optional[List[Tuple[str, str, str]]] = None,
+        atoms: list[EvidenceAtom] | None = None,
+        unresolved_conflicts: list[tuple[str, str, str]] | None = None,
     ) -> str:
         return self._synthesize_explanation(
             query, premises, tier, atoms, unresolved_conflicts
@@ -239,10 +238,10 @@ class CodeSynthesizer:
     def _synthesize_general(
         self,
         query: str,
-        premises: List[str],
+        premises: list[str],
         tier: str,
-        atoms: Optional[List[EvidenceAtom]] = None,
-        unresolved_conflicts: Optional[List[Tuple[str, str, str]]] = None,
+        atoms: list[EvidenceAtom] | None = None,
+        unresolved_conflicts: list[tuple[str, str, str]] | None = None,
     ) -> str:
         return self._synthesize_explanation(
             query, premises, tier, atoms, unresolved_conflicts
@@ -251,8 +250,8 @@ class CodeSynthesizer:
     def _formulate_deduction(
         self,
         query: str,
-        premises: List[str],
-        atoms: Optional[List[EvidenceAtom]] = None,
+        premises: list[str],
+        atoms: list[EvidenceAtom] | None = None,
     ) -> str:
         if atoms:
             a1 = atoms[0]

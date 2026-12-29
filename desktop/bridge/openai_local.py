@@ -22,7 +22,7 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -47,7 +47,7 @@ def _sanitize_openai_payload_value(value: Any, _depth: int = 0) -> Any:
             return f"[base64 data omitted: {len(value):,} bytes]"
         return _scrub_openai_secrets_in_text(value)
     if isinstance(value, dict):
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
         for k, v in value.items():
             key_str = str(k)
             if key_str.strip().lower() in _OPENAI_SENSITIVE_FIELD_KEYS:
@@ -67,7 +67,7 @@ def _sanitize_and_bound_openai_payload(
     payload: Any,
     max_bytes: int = _OPENAI_PAYLOAD_MAX_BYTES,
     force_truncated: bool = False,
-) -> Tuple[Any, bool, int]:
+) -> tuple[Any, bool, int]:
     """Sanitize an OpenAI payload and enforce a hard UTF-8 byte cap."""
     if payload is None:
         return None, bool(force_truncated), 0
@@ -90,16 +90,16 @@ def _sanitize_and_bound_openai_payload(
     )
 
 
-def _format_openai_messages_to_prompt(messages: List[Dict[str, Any]]) -> str:
+def _format_openai_messages_to_prompt(messages: list[dict[str, Any]]) -> str:
     """Convert OpenAI chat messages array into a structured prompt for local inference."""
-    lines: List[str] = []
+    lines: list[str] = []
     for msg in messages:
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role", "user")).strip().lower() or "user"
         raw_content = msg.get("content", "")
         if isinstance(raw_content, list):
-            parts: List[str] = []
+            parts: list[str] = []
             for item in raw_content:
                 if isinstance(item, dict) and item.get("type") == "text":
                     parts.append(str(item.get("text", "")))
@@ -171,7 +171,7 @@ def _is_loopback_origin(origin: str) -> bool:
 _OPENAI_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
-def _parse_http_origin(origin_header: str) -> Optional[Tuple[str, str, Optional[int]]]:
+def _parse_http_origin(origin_header: str) -> tuple[str, str, int | None] | None:
     """Parse an HTTP(S) Origin header into (scheme, hostname, port) or None if invalid."""
     raw = (origin_header or "").strip()
     if not raw or raw == "*" or raw.lower() == "null":
@@ -196,7 +196,7 @@ def _parse_http_origin(origin_header: str) -> Optional[Tuple[str, str, Optional[
 
 def _is_valid_openai_origin(
     origin_header: str,
-    allowed_origins: Optional[List[str]] = None,
+    allowed_origins: list[str] | None = None,
 ) -> bool:
     """Allow only loopback http(s) origins (127.0.0.1, localhost, ::1) or explicit allowlist."""
     parsed = _parse_http_origin(origin_header)
@@ -239,7 +239,7 @@ class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
 
     def __init__(
         self,
-        server_address: Tuple[str, int],
+        server_address: tuple[str, int],
         handler_cls: Any,
         owner: OpenAILocalServer,
     ):
@@ -308,7 +308,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             except OSError:
                 pass
 
-    def _send_openai_json(self, payload: Dict[str, Any], status: int = 200) -> None:
+    def _send_openai_json(self, payload: dict[str, Any], status: int = 200) -> None:
         try:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
@@ -329,8 +329,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         status: int,
         message: str,
         err_type: str = "invalid_request_error",
-        code: Optional[str] = None,
-        param: Optional[str] = None,
+        code: str | None = None,
+        param: str | None = None,
     ) -> None:
         if getattr(self, "command", "") in ("POST", "PUT", "PATCH") and status != 413:
             self._drain_small_request_body()
@@ -692,7 +692,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         self._handle_chat_completions(started, body)
 
-    def _handle_embeddings(self, started: float, body: Dict[str, Any]) -> None:
+    def _handle_embeddings(self, started: float, body: dict[str, Any]) -> None:
         model_name = str(body.get("model") or "").strip()
         if not model_name:
             msg = "Missing required parameter: 'model'."
@@ -708,7 +708,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         raw_input = body.get("input")
-        inputs: List[str] = []
+        inputs: list[str] = []
         if isinstance(raw_input, str):
             if not raw_input:
                 msg = "Invalid parameter: 'input' must be a non-empty string or list of non-empty strings."
@@ -761,7 +761,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             return
 
-        dimensions: Optional[int] = None
+        dimensions: int | None = None
         if "dimensions" in body and body.get("dimensions") is not None:
             raw_dim = body.get("dimensions")
             if (
@@ -816,7 +816,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
 
         embeddings_list = res.get("embeddings") or []
-        data_items: List[Dict[str, Any]] = []
+        data_items: list[dict[str, Any]] = []
         if encoding_format == "base64":
             import struct
 
@@ -867,7 +867,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         )
         self._send_openai_json(resp_payload, status=200)
 
-    def _handle_chat_completions(self, started: float, body: Dict[str, Any]) -> None:
+    def _handle_chat_completions(self, started: float, body: dict[str, Any]) -> None:
         model_name = str(body.get("model") or "").strip()
         messages = body.get("messages")
         if not model_name:
@@ -958,7 +958,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         max_tokens_raw = body.get("max_completion_tokens")
         if max_tokens_raw is None:
             max_tokens_raw = body.get("max_tokens")
-        max_tokens: Optional[int] = None
+        max_tokens: int | None = None
         num_ctx = 4096
         if max_tokens_raw is not None:
             try:
@@ -972,14 +972,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     max_tokens_raw,
                 )
 
-        top_p: Optional[float] = None
+        top_p: float | None = None
         if body.get("top_p") is not None:
             try:
                 top_p = max(0.0, min(1.0, float(body.get("top_p"))))
             except (TypeError, ValueError):
                 _log.debug("_handle_chat_completions: ignoring invalid top_p")
 
-        stop: Optional[List[str]] = None
+        stop: list[str] | None = None
         raw_stop = body.get("stop")
         if isinstance(raw_stop, str) and raw_stop:
             stop = [raw_stop]
@@ -988,14 +988,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             if stop_list:
                 stop = stop_list
 
-        seed: Optional[int] = None
+        seed: int | None = None
         if body.get("seed") is not None and not isinstance(body.get("seed"), bool):
             try:
                 seed = int(body.get("seed"))
             except (TypeError, ValueError):
                 _log.debug("_handle_chat_completions: ignoring invalid seed")
 
-        presence_penalty: Optional[float] = None
+        presence_penalty: float | None = None
         if body.get("presence_penalty") is not None:
             try:
                 presence_penalty = max(
@@ -1006,7 +1006,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     "_handle_chat_completions: ignoring invalid presence_penalty"
                 )
 
-        frequency_penalty: Optional[float] = None
+        frequency_penalty: float | None = None
         if body.get("frequency_penalty") is not None:
             try:
                 frequency_penalty = max(
@@ -1086,7 +1086,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     or "not installed" in err_msg.lower()
                     else 502
                 )
-                res_obj: Dict[str, Any] = {"error": err_msg, "status": status_code}
+                res_obj: dict[str, Any] = {"error": err_msg, "status": status_code}
             else:
                 res_obj = {
                     "content": str(reply_text or ""),
@@ -1179,7 +1179,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             completion_tokens = max(1, len(reply_text) // 4) if reply_text else 0
             total_tokens = prompt_tokens + completion_tokens
 
-        assistant_msg: Dict[str, Any] = {
+        assistant_msg: dict[str, Any] = {
             "role": "assistant",
             "content": reply_text if reply_text else (None if tool_calls else ""),
         }
@@ -1233,20 +1233,20 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         prompt_tokens: int,
         temperature: float,
         num_ctx: int,
-        ollama_messages: Optional[List[Dict[str, Any]]] = None,
-        passthrough_messages: Optional[List[Dict[str, Any]]] = None,
-        max_tokens: Optional[int] = None,
-        top_p: Optional[float] = None,
-        stop: Optional[List[str]] = None,
-        seed: Optional[int] = None,
-        presence_penalty: Optional[float] = None,
-        frequency_penalty: Optional[float] = None,
-        tools: Optional[List[Dict[str, Any]]] = None,
-        tool_choice: Optional[Any] = None,
-        response_format: Optional[Dict[str, Any]] = None,
-        reasoning_effort: Optional[str] = None,
+        ollama_messages: list[dict[str, Any]] | None = None,
+        passthrough_messages: list[dict[str, Any]] | None = None,
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        stop: list[str] | None = None,
+        seed: int | None = None,
+        presence_penalty: float | None = None,
+        frequency_penalty: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any | None = None,
+        response_format: dict[str, Any] | None = None,
+        reasoning_effort: str | None = None,
         include_usage: bool = False,
-        request_body: Optional[Dict[str, Any]] = None,
+        request_body: dict[str, Any] | None = None,
     ) -> None:
         disconnected = [False]
         emitted_chars = [0]
@@ -1255,13 +1255,13 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             256,
             int(getattr(self._owner, "_payload_max_bytes", _OPENAI_PAYLOAD_MAX_BYTES)),
         )
-        acc_content_parts: List[str] = []
+        acc_content_parts: list[str] = []
         acc_content_bytes = [0]
-        acc_tool_calls: Dict[int, Dict[str, Any]] = {}
+        acc_tool_calls: dict[int, dict[str, Any]] = {}
         acc_tool_bytes = [0]
         stream_truncated = [False]
 
-        def _write_sse_chunk(chunk_obj: Dict[str, Any]) -> None:
+        def _write_sse_chunk(chunk_obj: dict[str, Any]) -> None:
             if disconnected[0]:
                 return
             try:
@@ -1339,7 +1339,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 }
             )
 
-        def _on_delta(delta_obj: Dict[str, Any]) -> None:
+        def _on_delta(delta_obj: dict[str, Any]) -> None:
             if disconnected[0] or not isinstance(delta_obj, dict):
                 return
             tok = delta_obj.get("content")
@@ -1413,7 +1413,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 on_token=_on_token,
                 abort_fn=lambda: disconnected[0],
             )
-            res_obj: Dict[str, Any] = (
+            res_obj: dict[str, Any] = (
                 {
                     "content": str(full_text or ""),
                     "tool_calls": [],
@@ -1502,7 +1502,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             final_total_tokens = final_prompt_tokens + final_completion_tokens
 
-        reconstructed_tool_calls: List[Dict[str, Any]] = []
+        reconstructed_tool_calls: list[dict[str, Any]] = []
         if acc_tool_calls:
             for tc_idx in sorted(acc_tool_calls.keys()):
                 reconstructed_tool_calls.append(acc_tool_calls[tc_idx])
@@ -1511,7 +1511,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
 
         if ok:
             acc_text = "".join(acc_content_parts)
-            stream_assistant_msg: Dict[str, Any] = {
+            stream_assistant_msg: dict[str, Any] = {
                 "role": "assistant",
                 "content": acc_text
                 if acc_text
@@ -1519,7 +1519,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             }
             if reconstructed_tool_calls:
                 stream_assistant_msg["tool_calls"] = reconstructed_tool_calls
-            stream_resp_payload: Dict[str, Any] = {
+            stream_resp_payload: dict[str, Any] = {
                 "id": completion_id,
                 "object": "chat.completion",
                 "created": created_ts,
@@ -1616,7 +1616,7 @@ class OpenAILocalServer:
 
     def __init__(
         self,
-        config_path: Optional[Path] = None,
+        config_path: Path | None = None,
         payload_cache_max: int = _OPENAI_PAYLOAD_CACHE_MAX,
         payload_max_bytes: int = _OPENAI_PAYLOAD_MAX_BYTES,
     ) -> None:
@@ -1626,23 +1626,23 @@ class OpenAILocalServer:
             Path.home() / ".pai" / "local_server_config.json"
         )
         self._logs: deque = deque(maxlen=_OPENAI_LOG_BUFFER_MAX)
-        self._payloads: OrderedDict[int, Dict[str, Any]] = OrderedDict()
+        self._payloads: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._payload_cache_max: int = max(1, int(payload_cache_max))
         self._payload_max_bytes: int = max(256, int(payload_max_bytes))
         self._log_seq: int = 0
         self._cleared_at_seq: int = 0
-        self._httpd: Optional[_LoopbackOpenAIHTTPServer] = None
-        self._thread: Optional[threading.Thread] = None
-        self._bound_port: Optional[int] = None
+        self._httpd: _LoopbackOpenAIHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self._bound_port: int | None = None
         self._last_error: str = ""
-        self._suggested_port: Optional[int] = None
+        self._suggested_port: int | None = None
 
         self.host: str = HOST  # Strictly 127.0.0.1 (Threat T21)
         self.port: int = _OPENAI_DEFAULT_PORT
         self.require_auth: bool = True
         self.api_key: str = _generate_local_openai_api_key()
         self.cors_enabled: bool = False
-        self.cors_allowed_origins: List[str] = []
+        self.cors_allowed_origins: list[str] = []
         self.auto_start: bool = False
         self._load_config()
 
@@ -1700,10 +1700,10 @@ class OpenAILocalServer:
             and self._thread.is_alive()
         )
 
-    def list_openai_models(self) -> Dict[str, Any]:
+    def list_openai_models(self) -> dict[str, Any]:
         """Return OpenAI /v1/models payload from Ollama + installed GGUF sidecar models."""
-        seen: Set[str] = set()
-        items: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+        items: list[dict[str, Any]] = []
         now_ts = int(time.time())
 
         try:
@@ -1765,13 +1765,13 @@ class OpenAILocalServer:
         headers: Any = None,
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
-        total_tokens: Optional[int] = None,
+        total_tokens: int | None = None,
         finish_reason: str = "",
         tool_call_count: int = 0,
         request_payload: Any = None,
         response_payload: Any = None,
         response_truncated_hint: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         p_tokens = max(0, int(prompt_tokens or 0))
         c_tokens = max(0, int(completion_tokens or 0))
         if total_tokens is not None:
@@ -1783,7 +1783,7 @@ class OpenAILocalServer:
         est_tokens = max(0, int(token_estimate or t_tokens))
 
         has_payload = request_payload is not None or response_payload is not None
-        payload_record: Optional[Dict[str, Any]] = None
+        payload_record: dict[str, Any] | None = None
         if has_payload:
             req_val, req_trunc, req_bytes = _sanitize_and_bound_openai_payload(
                 request_payload, max_bytes=self._payload_max_bytes
@@ -1834,7 +1834,7 @@ class OpenAILocalServer:
                     self._payloads.popitem(last=False)
             return entry
 
-    def get_log_detail(self, log_id: int) -> Optional[Dict[str, Any]]:
+    def get_log_detail(self, log_id: int) -> dict[str, Any] | None:
         """Return full metadata, redacted headers, and cached payloads for a single log ID."""
         target_id = int(log_id)
         with self._logs_lock:
@@ -1866,9 +1866,9 @@ class OpenAILocalServer:
         self,
         status_filter: str = "all",
         limit: int = 200,
-        after_id: Optional[int] = None,
+        after_id: int | None = None,
         include_headers: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         with self._logs_lock:
             latest_id = self._log_seq
             total = len(self._logs)
@@ -1888,7 +1888,7 @@ class OpenAILocalServer:
         )
         effective_after_id = None if reset else after_id
         max_items = max(0, int(limit))
-        filtered: List[Dict[str, Any]] = []
+        filtered: list[dict[str, Any]] = []
         if max_items > 0:
             # Newest first for live log table
             for entry in reversed(all_entries):
@@ -1916,14 +1916,14 @@ class OpenAILocalServer:
             "logs": filtered,
         }
 
-    def clear_logs(self) -> Dict[str, Any]:
+    def clear_logs(self) -> dict[str, Any]:
         with self._logs_lock:
             self._logs.clear()
             self._payloads.clear()
             self._cleared_at_seq = self._log_seq
         return {"success": True, "total": 0}
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         with self._lock:
             running = self.is_running
             active_port = (
@@ -1948,8 +1948,8 @@ class OpenAILocalServer:
 
     @staticmethod
     def _stop_listener(
-        httpd: Optional[_LoopbackOpenAIHTTPServer],
-        thread: Optional[threading.Thread],
+        httpd: _LoopbackOpenAIHTTPServer | None,
+        thread: threading.Thread | None,
     ) -> None:
         if httpd is not None:
             try:
@@ -1973,7 +1973,7 @@ class OpenAILocalServer:
         ):
             thread.join(timeout=2.0)
 
-    def _apply_staged_config(self, staged_config: Dict[str, Any]) -> None:
+    def _apply_staged_config(self, staged_config: dict[str, Any]) -> None:
         if "require_auth" in staged_config:
             self.require_auth = bool(staged_config["require_auth"])
         if "cors_enabled" in staged_config:
@@ -1988,8 +1988,8 @@ class OpenAILocalServer:
     def _unlocked_start(
         self,
         target_port: int,
-        staged_config: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        staged_config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Bind target_port before stopping any active listener (caller holds self._lock)."""
         if self.is_running and self._bound_port == target_port:
             if staged_config is not None:
@@ -2051,7 +2051,7 @@ class OpenAILocalServer:
         self._stop_listener(old_httpd, old_thread)
         return self._unlocked_status()
 
-    def start(self, port: Optional[Any] = None) -> Dict[str, Any]:
+    def start(self, port: Any | None = None) -> dict[str, Any]:
         with self._lock:
             target_port = self.port
             if port is not None and str(port).strip() != "":
@@ -2081,7 +2081,7 @@ class OpenAILocalServer:
         self._bound_port = None
         self._stop_listener(httpd, thread)
 
-    def _unlocked_status(self) -> Dict[str, Any]:
+    def _unlocked_status(self) -> dict[str, Any]:
         running = self.is_running
         active_port = self._bound_port if running and self._bound_port else self.port
         return {
@@ -2101,14 +2101,14 @@ class OpenAILocalServer:
             "log_count": len(self._logs),
         }
 
-    def stop(self) -> Dict[str, Any]:
+    def stop(self) -> dict[str, Any]:
         with self._lock:
             self._unlocked_stop()
             self._last_error = ""
             self._suggested_port = None
             return self._unlocked_status()
 
-    def update_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+    def update_config(self, updates: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             was_running = self.is_running
             new_port = self.port
@@ -2136,7 +2136,7 @@ class OpenAILocalServer:
                         "error": "Port must be a valid integer.",
                     }
 
-            staged_config: Dict[str, Any] = {}
+            staged_config: dict[str, Any] = {}
             if "require_auth" in updates:
                 staged_config["require_auth"] = bool(updates["require_auth"])
             if "cors_enabled" in updates:

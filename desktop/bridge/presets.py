@@ -11,7 +11,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -47,7 +47,7 @@ class AssistantPresetStore:
     EXPORT_FORMAT = "hugur-assistant-presets"
     VALID_CONFLICT_MODES = ("skip", "overwrite", "rename")
 
-    def __init__(self, db_path: Optional[Path] = None) -> None:
+    def __init__(self, db_path: Path | None = None) -> None:
         if db_path is not None:
             self.db_path = Path(db_path)
         else:
@@ -108,11 +108,11 @@ class AssistantPresetStore:
                 conn.close()
 
     @classmethod
-    def _clean_str_list(cls, raw: Any) -> List[str]:
+    def _clean_str_list(cls, raw: Any) -> list[str]:
         if not isinstance(raw, (list, tuple)):
             return []
-        out: List[str] = []
-        seen: Set[str] = set()
+        out: list[str] = []
+        seen: set[str] = set()
         for item in raw:
             val = str(item or "").strip()[: cls.MAX_ITEM_LEN]
             if val and val not in seen:
@@ -123,7 +123,7 @@ class AssistantPresetStore:
         return out
 
     @classmethod
-    def _row_to_dict(cls, row: sqlite3.Row) -> Dict[str, Any]:
+    def _row_to_dict(cls, row: sqlite3.Row) -> dict[str, Any]:
         try:
             col_ids = json.loads(row["collection_ids"] or "[]")
             if not isinstance(col_ids, list):
@@ -163,10 +163,10 @@ class AssistantPresetStore:
     @classmethod
     def _normalize_fields(
         cls,
-        payload: Dict[str, Any],
+        payload: dict[str, Any],
         *,
-        existing: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+        existing: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise ValueError("Preset payload must be a JSON object.")
         base = existing or {}
@@ -261,7 +261,7 @@ class AssistantPresetStore:
             "source_agency_id": source_agency_id,
         }
 
-    def list_presets(self) -> List[Dict[str, Any]]:
+    def list_presets(self) -> list[dict[str, Any]]:
         with self._lock:
             conn = self._connect()
             try:
@@ -272,7 +272,7 @@ class AssistantPresetStore:
             finally:
                 conn.close()
 
-    def get_preset(self, preset_id: str) -> Optional[Dict[str, Any]]:
+    def get_preset(self, preset_id: str) -> dict[str, Any] | None:
         pid = str(preset_id or "").strip()
         if not pid or not _PRESET_ID_RE.match(pid):
             return None
@@ -286,7 +286,7 @@ class AssistantPresetStore:
             finally:
                 conn.close()
 
-    def create_preset(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def create_preset(self, payload: dict[str, Any]) -> dict[str, Any]:
         fields = self._normalize_fields(payload)
         now = time.time()
         preset_id = f"preset_{uuid.uuid4().hex[:12]}"
@@ -329,8 +329,8 @@ class AssistantPresetStore:
         }
 
     def update_preset(
-        self, preset_id: str, payload: Dict[str, Any]
-    ) -> Optional[Dict[str, Any]]:
+        self, preset_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
         pid = str(preset_id or "").strip()
         if not pid or not _PRESET_ID_RE.match(pid):
             raise ValueError("Invalid preset id.")
@@ -391,7 +391,7 @@ class AssistantPresetStore:
                 conn.close()
 
     @classmethod
-    def export_preset_dict(cls, preset: Dict[str, Any]) -> Dict[str, Any]:
+    def export_preset_dict(cls, preset: dict[str, Any]) -> dict[str, Any]:
         """Serialize a preset to its portable schema (no internal IDs, timestamps, keys, or paths)."""
         return {
             "name": str(preset.get("name") or "").strip()[: cls.MAX_NAME_LEN],
@@ -419,9 +419,7 @@ class AssistantPresetStore:
             ],
         }
 
-    def export_presets(
-        self, preset_id: Optional[str] = None
-    ) -> Optional[Dict[str, Any]]:
+    def export_presets(self, preset_id: str | None = None) -> dict[str, Any] | None:
         """Export either all saved presets or one requested preset in a versioned JSON envelope."""
         if preset_id is not None and str(preset_id).strip() != "":
             pid = str(preset_id).strip()
@@ -440,7 +438,7 @@ class AssistantPresetStore:
         }
 
     @classmethod
-    def _extract_import_items(cls, raw_payload: Any) -> List[Any]:
+    def _extract_import_items(cls, raw_payload: Any) -> list[Any]:
         """Extract raw preset objects from native HUGUR, Open WebUI, or LM Studio JSON payloads."""
         if isinstance(raw_payload, list):
             return raw_payload
@@ -467,7 +465,7 @@ class AssistantPresetStore:
         )
 
     @classmethod
-    def _map_import_entry(cls, entry: Any) -> Dict[str, Any]:
+    def _map_import_entry(cls, entry: Any) -> dict[str, Any]:
         """Normalize a native HUGUR, Open WebUI, or LM Studio preset entry."""
         if not isinstance(entry, dict):
             raise ValueError("Preset entry must be a JSON object.")
@@ -486,7 +484,7 @@ class AssistantPresetStore:
         )
 
         # LM Studio v0.3+ operation.fields key/value format
-        op_fields: Dict[str, Any] = {}
+        op_fields: dict[str, Any] = {}
         operation = entry.get("operation")
         if isinstance(operation, dict) and isinstance(operation.get("fields"), list):
             for field in operation["fields"]:
@@ -572,7 +570,7 @@ class AssistantPresetStore:
             if raw_max_tokens <= 0:
                 raw_max_tokens = None
 
-        raw_collections: List[str] = []
+        raw_collections: list[str] = []
         if isinstance(entry.get("collection_ids"), list):
             raw_collections.extend(str(c) for c in entry["collection_ids"] if c)
         elif isinstance(meta.get("knowledge"), list):
@@ -610,7 +608,7 @@ class AssistantPresetStore:
         return cls._normalize_fields(mapped)
 
     @classmethod
-    def _make_unique_name(cls, base_name: str, taken_lower: Set[str]) -> str:
+    def _make_unique_name(cls, base_name: str, taken_lower: set[str]) -> str:
         """Generate a unique renamed copy name within MAX_NAME_LEN."""
         clean_base = str(base_name or "").strip()[: cls.MAX_NAME_LEN]
         suffix_num = 2
@@ -627,7 +625,7 @@ class AssistantPresetStore:
         raw_payload: Any,
         *,
         conflict_mode: str = "skip",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Validate, normalize, and bulk-import presets with skip/overwrite/rename conflict handling."""
         mode = str(conflict_mode or "skip").strip().lower()
         if mode not in self.VALID_CONFLICT_MODES:
@@ -642,8 +640,8 @@ class AssistantPresetStore:
                 f"Import exceeds maximum of {self.MAX_IMPORT_ITEMS} presets per upload."
             )
 
-        normalized_entries: List[Dict[str, Any]] = []
-        errors: List[str] = []
+        normalized_entries: list[dict[str, Any]] = []
+        errors: list[str] = []
         for idx, entry in enumerate(raw_items):
             try:
                 normalized_entries.append(self._map_import_entry(entry))
@@ -655,13 +653,13 @@ class AssistantPresetStore:
 
         with self._lock:
             existing_list = self.list_presets()
-            by_name_lower: Dict[str, Dict[str, Any]] = {
+            by_name_lower: dict[str, dict[str, Any]] = {
                 str(p["name"]).strip().lower(): p for p in existing_list
             }
-            taken_lower: Set[str] = set(by_name_lower.keys())
+            taken_lower: set[str] = set(by_name_lower.keys())
 
-            imported_presets: List[Dict[str, Any]] = []
-            skipped_names: List[str] = []
+            imported_presets: list[dict[str, Any]] = []
+            skipped_names: list[str] = []
             created_count = 0
             overwritten_count = 0
             renamed_count = 0
@@ -828,8 +826,8 @@ _sync_chat_abort_event = threading.Event()
 # (background /api/chat/submit jobs use per-task events inside ChatJobManager).
 _chat_abort_event = _sync_chat_abort_event
 _TEAM_RUNS_LOCK = threading.Lock()
-_TEAM_RUNS: Dict[str, Dict[str, Any]] = {}
-_TEAM_CANCEL_EVENTS: Dict[str, threading.Event] = {}
+_TEAM_RUNS: dict[str, dict[str, Any]] = {}
+_TEAM_CANCEL_EVENTS: dict[str, threading.Event] = {}
 _TEAM_LATEST_RUN_ID: str = ""
 _STATIC_PREVIEW_LOCK = threading.Lock()
-_STATIC_PREVIEW_SERVERS: Dict[str, Dict[str, Any]] = {}
+_STATIC_PREVIEW_SERVERS: dict[str, dict[str, Any]] = {}

@@ -29,13 +29,13 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
 
-def _default_update_verification(pai_dir: Optional[Path] = None) -> Dict[str, Any]:
-    trust_root: Optional[Path] = None
+def _default_update_verification(pai_dir: Path | None = None) -> dict[str, Any]:
+    trust_root: Path | None = None
     try:
         base_dir = pai_dir or Path(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -76,11 +76,11 @@ def _build_update_verification_snapshot(
     digest_status: str,
     digest_label: str,
     digest_detail: str,
-    digest_sha256: Optional[str] = None,
-    trust_root: Optional[Path] = None,
+    digest_sha256: str | None = None,
+    trust_root: Path | None = None,
     trust_root_verified: bool = False,
-    error: Optional[str] = None,
-) -> Dict[str, Any]:
+    error: str | None = None,
+) -> dict[str, Any]:
     if trust_root_verified and trust_root:
         tr_status = "verified"
         tr_label = "Trust Root Verified"
@@ -113,7 +113,7 @@ def _build_update_verification_snapshot(
     }
 
 
-def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
+def _store_pending_hitl(action: dict[str, Any] | None) -> None:
     if not action or not action.get("action_id"):
         return
     enriched = dict(action)
@@ -141,13 +141,13 @@ def _store_pending_hitl(action: Optional[Dict[str, Any]]) -> None:
 
 def _record_resolved_hitl(
     action_id: str,
-    pending: Optional[Dict[str, Any]] = None,
-    status: Optional[str] = None,
-    summary: Optional[str] = None,
+    pending: dict[str, Any] | None = None,
+    status: str | None = None,
+    summary: str | None = None,
     *,
     approved: bool = False,
-    error: Optional[str] = None,
-) -> Dict[str, Any]:
+    error: str | None = None,
+) -> dict[str, Any]:
     if not action_id:
         return {}
     if (
@@ -158,7 +158,7 @@ def _record_resolved_hitl(
         and "action_id" not in pending
     ):
         outcome = pending
-        rec: Dict[str, Any] = {
+        rec: dict[str, Any] = {
             "action_id": action_id,
             "kind": outcome.get("kind", "desktop_action"),
             "app": outcome.get("app", "Desktop Action"),
@@ -199,8 +199,8 @@ def _record_resolved_hitl(
 
 
 def _get_vault_storage_metadata(
-    platform: Optional[str] = None,
-) -> Dict[str, str]:
+    platform: str | None = None,
+) -> dict[str, str]:
     """Return plain-language vault storage metadata matching credential_store.protect_secret."""
     active_platform = platform if platform is not None else sys.platform
     if active_platform == "win32":
@@ -220,11 +220,11 @@ def _get_vault_storage_metadata(
     }
 
 
-def _get_enriched_mcp_servers() -> List[Dict[str, Any]]:
+def _get_enriched_mcp_servers() -> list[dict[str, Any]]:
     servers = load_mcp_servers()
     live = _mcp_hub.get_live_clients()
     vault_refs = set(_mcp_vault.list_refs())
-    enriched: List[Dict[str, Any]] = []
+    enriched: list[dict[str, Any]] = []
     for s in servers:
         item = dict(s)
         client = live.get(s.get("name", ""))
@@ -276,12 +276,12 @@ def _can_route_model_via_cloud(model_name: str) -> bool:
 def _call_cloud_chat_with_fallback(
     model_name: str,
     prompt: str,
-    history: Optional[List[Dict[str, Any]]] = None,
+    history: list[dict[str, Any]] | None = None,
     system_prompt: str = "",
     temperature: float = 0.3,
     max_tokens: int = 2048,
     timeout: float = 45.0,
-) -> Tuple[bool, str, str, str]:
+) -> tuple[bool, str, str, str]:
     """Delegate a cloud chat fallback request to query_cloud_ai with policy checks.
 
     Returns a 4-tuple ``(ok, reply_text, used_model, error_message)``.
@@ -302,7 +302,7 @@ def _call_cloud_chat_with_fallback(
 
     effective_prompt = str(prompt or "")
     if history:
-        turns: List[str] = []
+        turns: list[str] = []
         for item in history:
             if not isinstance(item, dict):
                 continue
@@ -484,9 +484,9 @@ def _sanitize_generated_title(raw_title: str, max_len: int = _TITLE_MAX_LEN) -> 
     return _clamp_title_words(clean, max_len=max_len)
 
 
-def _build_title_generation_prompt(messages: List[Dict[str, Any]]) -> str:
+def _build_title_generation_prompt(messages: list[dict[str, Any]]) -> str:
     """Builds a compact prompt for generating a 3-to-6 word conversation title."""
-    snippets: List[str] = []
+    snippets: list[str] = []
     for raw_msg in messages[:6]:
         if not isinstance(raw_msg, dict):
             continue
@@ -540,7 +540,7 @@ def _get_resident_local_model_name() -> str:
 
 def _resolve_title_generation_model(
     requested_model: str = "", active_model: str = ""
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """Resolves (model_name, provider_kind) for title generation obeying air-gap mode."""
     req = str(requested_model or "").strip()
     act = str(active_model or "").strip()
@@ -577,7 +577,7 @@ def _resolve_title_generation_model(
             return act, "local"
 
     # 4. Installed local models (preferring fast local model)
-    installed_names: List[str] = []
+    installed_names: list[str] = []
     try:
         local_models, _ = get_all_installed_local_models()
         installed_names = [
@@ -606,12 +606,12 @@ def _resolve_title_generation_model(
 
 
 def _generate_chat_title_with_llm(
-    messages: List[Dict[str, Any]],
+    messages: list[dict[str, Any]],
     *,
     requested_model: str = "",
     active_model: str = "",
     timeout: float = _TITLE_GENERATION_TIMEOUT_S,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Generates a concise chat title using the configured title model with clean fallback."""
     first_user_text = next(
         (
@@ -789,7 +789,7 @@ def _build_desktop_model_callbacks(active_model: str):
     return _local_plan, None, "none", ""
 
 
-def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
+def _resolve_static_preview_entry(root: Path) -> Path | None:
     """Find a safe HTML entry file inside root without following symlinks or exposing secrets."""
     candidates = (
         "index.html",
@@ -828,7 +828,7 @@ def _resolve_static_preview_entry(root: Path) -> Optional[Path]:
     return None
 
 
-def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
+def _start_or_reuse_static_preview(project_dir: str) -> dict[str, Any]:
     """Start a strictly contained, capability-authenticated localhost static preview server."""
     p_raw = (project_dir or "").strip()
     root, ws_status, ws_err = workspace_guard.resolve_registered_workspace(
@@ -1034,11 +1034,11 @@ def _start_or_reuse_static_preview(project_dir: str) -> Dict[str, Any]:
     }
 
 
-def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
+def _build_idle_office_state(registry: Any | None = None) -> dict[str, Any]:
     """Return baseline Virtual Software Office state & host RAM/VRAM execution policy."""
-    org_roster: Dict[str, Dict[str, Any]] = {}
-    budget_snap: Dict[str, Any] = {}
-    ctrl_snap: Dict[str, Any] = {}
+    org_roster: dict[str, dict[str, Any]] = {}
+    budget_snap: dict[str, Any] = {}
+    ctrl_snap: dict[str, Any] = {}
     try:
         ctrl_snap = _office_control.snapshot()
         raw_roster = ctrl_snap.get("org_chart") if isinstance(ctrl_snap, dict) else {}
@@ -1066,7 +1066,7 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
             from multi_agent import TeamRoleModelRegistry, assess_team_execution_policy
         reg = registry if registry is not None else TeamRoleModelRegistry()
         policy = assess_team_execution_policy(prefer_parallel=False)
-        roles: Dict[str, Dict[str, Any]] = {}
+        roles: dict[str, dict[str, Any]] = {}
         for rid, title in TeamRoleModelRegistry.ROLE_TITLES.items():
             org_meta = org_roster.get(rid, {})
             lifecycle = str(org_meta.get("lifecycle_state") or "active")
@@ -1139,7 +1139,7 @@ def _build_idle_office_state(registry: Optional[Any] = None) -> Dict[str, Any]:
     }
 
 
-_OFFICE_DELIVERABLE_KEYS: Tuple[str, ...] = (
+_OFFICE_DELIVERABLE_KEYS: tuple[str, ...] = (
     "plan",
     "specialist_assets",
     "code_updates",
@@ -1151,7 +1151,7 @@ _OFFICE_DELIVERABLE_KEYS: Tuple[str, ...] = (
     "nexus_runbook",
     "learned_skill",
 )
-_OFFICE_DELTA_SCALAR_KEYS: Tuple[str, ...] = (
+_OFFICE_DELTA_SCALAR_KEYS: tuple[str, ...] = (
     "current_handoff",
     "execution_policy",
     "task",
@@ -1164,10 +1164,10 @@ def _canonical_office_json(val: Any) -> str:
     return json.dumps(val, sort_keys=True, ensure_ascii=False, default=str)
 
 
-def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
+def _store_team_run_snapshot(run_id: str, patch: dict[str, Any]) -> None:
     """Thread-safely merge full telemetry into _TEAM_RUNS and publish compact SSE deltas."""
     global _TEAM_LATEST_RUN_ID
-    delta_payload: Optional[Dict[str, Any]] = None
+    delta_payload: dict[str, Any] | None = None
     with _TEAM_RUNS_LOCK:
         entry = _TEAM_RUNS.setdefault(
             run_id,
@@ -1208,11 +1208,11 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
             if oldest != run_id:
                 _TEAM_RUNS.pop(oldest, None)
 
-        last_scalar_json: Dict[str, str] = entry.setdefault("_last_scalar_json", {})
-        last_role_json: Dict[str, str] = entry.setdefault("_last_role_json", {})
+        last_scalar_json: dict[str, str] = entry.setdefault("_last_scalar_json", {})
+        last_role_json: dict[str, str] = entry.setdefault("_last_role_json", {})
         seen_msg_keys: set[str] = entry.setdefault("_seen_msg_keys", set())
-        last_section_json: Dict[str, str] = entry.setdefault("_last_section_json", {})
-        revisions: Dict[str, int] = entry.setdefault(
+        last_section_json: dict[str, str] = entry.setdefault("_last_section_json", {})
+        revisions: dict[str, int] = entry.setdefault(
             "_revisions",
             {
                 "tickets": 0,
@@ -1242,7 +1242,7 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
 
         roles = entry.get("roles")
         if isinstance(roles, dict):
-            roles_patch: Dict[str, Any] = {}
+            roles_patch: dict[str, Any] = {}
             for rid, r_val in roles.items():
                 r_json = _canonical_office_json(r_val)
                 if last_role_json.get(rid) != r_json:
@@ -1253,7 +1253,7 @@ def _store_team_run_snapshot(run_id: str, patch: Dict[str, Any]) -> None:
 
         msgs = entry.get("messages")
         if isinstance(msgs, list) and msgs:
-            new_msgs: List[Any] = []
+            new_msgs: list[Any] = []
             for m in msgs:
                 if isinstance(m, dict) and m.get("id") is not None:
                     m_key = f"id:{m.get('id')}"
@@ -1303,8 +1303,8 @@ def _run_cowork_step_llm(
     sys_prompt: str,
     num_ctx: int,
     max_tokens: int,
-    target_model: Optional[str] = None,
-) -> Tuple[bool, str]:
+    target_model: str | None = None,
+) -> tuple[bool, str]:
     active_m = (target_model or "").strip() or get_current_model()
     use_cloud = _can_route_model_via_cloud(active_m)
     if use_cloud:
@@ -1408,8 +1408,8 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
     )
 
     total_steps = max(1, len(task.checklist))
-    step_outputs: List[str] = []
-    confidences: List[float] = []
+    step_outputs: list[str] = []
+    confidences: list[float] = []
 
     idx = 0
     while idx < len(task.checklist):
@@ -1745,8 +1745,8 @@ def _run_cowork_background_loop(task_id: str, mode: str = "team") -> None:
 
 
 def detect_system_hardware(
-    deep_snapshot: Optional[Dict[str, Any]] = None, fresh: bool = False
-) -> Dict[str, Any]:
+    deep_snapshot: dict[str, Any] | None = None, fresh: bool = False
+) -> dict[str, Any]:
     """Inspect local hardware: exact OS, CPU, GPU, RAM, Commit, VRAM and Storage."""
     global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     now = time.time()
@@ -1928,10 +1928,10 @@ def detect_system_hardware(
     return hw
 
 
-def get_system_hardware_info() -> Dict[str, Any]:
+def get_system_hardware_info() -> dict[str, Any]:
     """Return normalized system hardware info with keys expected by pc_diagnostics."""
     raw = detect_system_hardware()
-    info: Dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+    info: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
     if info.get("cpu_cores") is None:
         info["cpu_cores"] = info.get("cores", "-")
     if info.get("cpu_threads") is None:
@@ -1942,10 +1942,10 @@ def get_system_hardware_info() -> Dict[str, Any]:
     return info
 
 
-def get_system_capabilities() -> Dict[str, Any]:
+def get_system_capabilities() -> dict[str, Any]:
     """Returns host OS, desktop environment, portal, tray, and Ollama service ownership capabilities."""
 
-    def _probe_ownership() -> Dict[str, Any]:
+    def _probe_ownership() -> dict[str, Any]:
         try:
             return _get_ollama_service_manager().get_ownership_info()
         except Exception:
@@ -1958,7 +1958,7 @@ def get_system_capabilities() -> Dict[str, Any]:
                 "pid": None,
             }
 
-    def _probe_linux_desktop_caps() -> Dict[str, Any]:
+    def _probe_linux_desktop_caps() -> dict[str, Any]:
         try:
             try:
                 from desktop import linux_portal
@@ -2037,7 +2037,7 @@ def get_system_capabilities() -> Dict[str, Any]:
     }
 
 
-def _get_or_compile_windows_folder_picker() -> Optional[str]:
+def _get_or_compile_windows_folder_picker() -> str | None:
     """Return precompiled Win32 GUI folder picker binary (FINDING-14: no on-demand csc.exe compilation)."""
     if sys.platform != "win32":
         return None
@@ -2057,7 +2057,7 @@ def open_native_file_dialog(
     title: str = "Select GGUF Model File",
     initial_path: str = "",
     file_filter: str = "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*",
-) -> Optional[str]:
+) -> str | None:
     """Open native OS file picker dialog (OpenFileDialog on Windows, zenity/kdialog on Linux) for .gguf files."""
     if sys.platform == "win32":
         try:
@@ -2168,7 +2168,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
 
 def open_native_folder_dialog(
     title: str = "Select Project Workspace Folder", initial_path: str = ""
-) -> Optional[str]:
+) -> str | None:
     """Open native OS folder picker dialog via desktop.platform_ops and return selected path (or None)."""
     res = platform_ops.open_native_folder_dialog(
         title=title,
@@ -2246,7 +2246,7 @@ def _image_mime_type(ext: str) -> str:
     return mapping.get(clean, "application/octet-stream")
 
 
-def _extract_image_dimensions(raw_bytes: bytes, ext: str) -> Optional[Tuple[int, int]]:
+def _extract_image_dimensions(raw_bytes: bytes, ext: str) -> tuple[int, int] | None:
     """Best-effort pure-Python header parser for PNG/JPEG/GIF/BMP/WebP dimensions."""
     import struct
 
@@ -2346,17 +2346,17 @@ _BRIDGE_MAX_XLSX_SHEETS = 3
 def parse_uploaded_file_content(
     filename: str,
     raw_bytes: bytes,
-    max_chars: Optional[int] = None,
-) -> Dict[str, Any]:
+    max_chars: int | None = None,
+) -> dict[str, Any]:
     """Extract readable text from txt, md, pdf, docx, xlsx, csv, images, and code files."""
     import os
 
     ext = os.path.splitext(filename)[1].lower().lstrip(".")
     text = ""
     truncated = False
-    truncation_reasons: List[str] = []
-    total_sheets: Optional[int] = None
-    parsed_sheets: Optional[int] = None
+    truncation_reasons: list[str] = []
+    total_sheets: int | None = None
+    parsed_sheets: int | None = None
     page_count = 0
 
     try:
@@ -2469,7 +2469,7 @@ def parse_uploaded_file_content(
     }
 
 
-_FIRST_MODEL_PRIORITY: Dict[str, int] = {
+_FIRST_MODEL_PRIORITY: dict[str, int] = {
     "qwen2.5-coder:7b": 100,
     "mistral:7b": 90,
     "deepseek-r1:7b": 85,
@@ -2512,7 +2512,7 @@ def _parse_model_size_bytes(size_str: Any, size_gb: Any = None) -> int:
     return int(val * mult)
 
 
-def _extract_vram_mb_from_hw(hw: Optional[Dict[str, Any]]) -> float:
+def _extract_vram_mb_from_hw(hw: dict[str, Any] | None) -> float:
     """Extract dedicated GPU VRAM in MB from detect_system_hardware() output."""
     if not isinstance(hw, dict):
         return 0.0
@@ -2548,10 +2548,10 @@ def _extract_vram_mb_from_hw(hw: Optional[Dict[str, Any]]) -> float:
 
 
 def select_recommended_first_model(
-    hw: Optional[Dict[str, Any]],
-    storage: Optional[Dict[str, Any]] = None,
-    candidates: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
+    hw: dict[str, Any] | None,
+    storage: dict[str, Any] | None = None,
+    candidates: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Score DEFAULT_RECOMMENDED_MODELS with pai_setup.evaluate_model_fit and pick the best first model."""
     try:
         from research.pai_setup import HardwareProfile, evaluate_model_fit
@@ -2568,7 +2568,7 @@ def select_recommended_first_model(
     )
 
     raw_catalog = candidates if candidates is not None else DEFAULT_RECOMMENDED_MODELS
-    eligible: List[Dict[str, Any]] = []
+    eligible: list[dict[str, Any]] = []
     for item in raw_catalog:
         if not isinstance(item, dict):
             continue
@@ -2596,7 +2596,7 @@ def select_recommended_first_model(
 
     def _compact_fallback(
         reason: str, fits_disk: bool = True, fits_ram: bool = True
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         # Prefer llama3.2:3b if disk allows, else llama3.2:1b
         free_gb_val = 0.0
         try:
@@ -2648,7 +2648,7 @@ def select_recommended_first_model(
         ram_avail_gb = None
 
     vram_mb = _extract_vram_mb_from_hw(hw_dict)
-    avail_ram_mb: Optional[float] = (
+    avail_ram_mb: float | None = (
         (ram_avail_gb * 1024.0)
         if ram_avail_gb is not None
         else ((ram_total_gb * 1024.0 * 0.7) if ram_total_gb is not None else None)
@@ -2710,7 +2710,7 @@ def select_recommended_first_model(
         "cpu": "CPU Fit",
     }
 
-    scored: List[Tuple[Tuple[int, int, int, int], Dict[str, Any]]] = []
+    scored: list[tuple[tuple[int, int, int, int], dict[str, Any]]] = []
     for item in eligible:
         tag = str(item.get("tag") or item.get("name") or "").strip()
         size_bytes = _parse_model_size_bytes(item.get("size"), item.get("size_gb"))
@@ -2796,11 +2796,11 @@ def select_recommended_first_model(
     return runnable_candidates[0][1]
 
 
-def _get_zero_key_cloud_recommendation() -> Dict[str, Any]:
+def _get_zero_key_cloud_recommendation() -> dict[str, Any]:
     """Return the preferred built-in zero-key cloud provider config from CLOUD_PROVIDERS."""
     preferred_order = ("pollinations", "kilo", "llm7", "ovh", "aihorde")
     chosen_id = None
-    chosen_cfg: Dict[str, Any] = {}
+    chosen_cfg: dict[str, Any] = {}
     for pid in preferred_order:
         cfg = CLOUD_PROVIDERS.get(pid)
         if (
@@ -2848,7 +2848,7 @@ def _get_zero_key_cloud_recommendation() -> Dict[str, Any]:
 _ZERO_KEY_PREFLIGHT_ORDER = ("kilo", "llm7", "ovh", "aihorde", "pollinations")
 
 
-def _get_ollama_install_info(system_name: Optional[str] = None) -> Dict[str, str]:
+def _get_ollama_install_info(system_name: str | None = None) -> dict[str, str]:
     """Return OS-accurate Ollama download URL and CLI install guidance."""
     raw_sys = (system_name if system_name is not None else platform.system()) or ""
     sys_low = raw_sys.strip().lower()
@@ -2892,12 +2892,12 @@ def _strip_chat_completions_suffix(endpoint: str) -> str:
     return ep
 
 
-def _collect_zero_key_chat_providers() -> List[Dict[str, Any]]:
+def _collect_zero_key_chat_providers() -> list[dict[str, Any]]:
     """Collect built-in zero-key cloud chat providers in canonical priority order."""
     ordered_ids = list(_ZERO_KEY_PREFLIGHT_ORDER) + [
         pid for pid in CLOUD_PROVIDERS.keys() if pid not in _ZERO_KEY_PREFLIGHT_ORDER
     ]
-    providers: List[Dict[str, Any]] = []
+    providers: list[dict[str, Any]] = []
     for pid in ordered_ids:
         meta = CLOUD_PROVIDERS.get(pid)
         if not isinstance(meta, dict):
@@ -2921,7 +2921,7 @@ def _collect_zero_key_chat_providers() -> List[Dict[str, Any]]:
     return providers
 
 
-def get_system_preflight() -> Dict[str, Any]:
+def get_system_preflight() -> dict[str, Any]:
     """Inspect local prerequisites without blocking on Ollama boot, and report local & cloud readiness."""
     py_ver = platform.python_version()
     py_exe = sys.executable
@@ -3074,8 +3074,8 @@ def get_system_preflight() -> Dict[str, Any]:
 
 
 def _sanitize_bounded_int(
-    raw: Any, *, cap: int, default: Optional[int] = None
-) -> Optional[int]:
+    raw: Any, *, cap: int, default: int | None = None
+) -> int | None:
     """Return a positive finite int <= cap, or default (Auto) for None/auto/invalid/non-finite."""
     if raw is None or isinstance(raw, bool):
         return default
@@ -3124,7 +3124,7 @@ _IMAGE_ACTION_VERB_RE = re.compile(
 )
 
 
-def _extract_natural_image_prompt(prompt_text: str) -> Optional[str]:
+def _extract_natural_image_prompt(prompt_text: str) -> str | None:
     """Detects natural-language image synthesis requests (with or without `/image`, even with typos like `genarate`)."""
     raw = (prompt_text or "").strip()
     if not raw:
@@ -3186,7 +3186,7 @@ def _extract_natural_image_prompt(prompt_text: str) -> Optional[str]:
     return None
 
 
-def _extract_llm_image_action_json(reply_text: str) -> Optional[str]:
+def _extract_llm_image_action_json(reply_text: str) -> str | None:
     """Recovers `{ "action": "generate_image", "prompt": "..." }` JSON accidentally emitted by text models."""
     txt = str(reply_text or "").strip()
     if '"generate_image"' not in txt and "'generate_image'" not in txt:
@@ -3282,7 +3282,7 @@ _STATIC_COMPRESSIBLE_MEDIA_TYPES = frozenset(
     }
 )
 _STATIC_GZIP_CACHE_LOCK = threading.Lock()
-_STATIC_GZIP_CACHE: OrderedDict[Tuple[str, int, int], bytes] = OrderedDict()
+_STATIC_GZIP_CACHE: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
 _STATIC_GZIP_CACHE_MAX_ENTRIES = 64
 _STATIC_GZIP_CACHE_MAX_BYTES = 16 * 1024 * 1024
 _STATIC_GZIP_CACHE_MAX_ENTRY_BYTES = 4 * 1024 * 1024
@@ -3386,7 +3386,7 @@ _AUDIO_MIME_TO_EXT = {
     "audio/mpeg": ".mp3",
     "audio/flac": ".flac",
 }
-_FASTER_WHISPER_MODELS: Dict[str, Any] = {}
+_FASTER_WHISPER_MODELS: dict[str, Any] = {}
 _FASTER_WHISPER_LOCK = threading.Lock()
 
 
@@ -3438,9 +3438,9 @@ def _module_available(module_name: str) -> bool:
         return False
 
 
-def _detect_local_audio_capabilities() -> Dict[str, Any]:
+def _detect_local_audio_capabilities() -> dict[str, Any]:
     """Probe local offline STT and TTS runtimes without making any network calls."""
-    stt_engines: List[str] = []
+    stt_engines: list[str] = []
     if _module_available("faster_whisper"):
         stt_engines.append("faster-whisper")
     whisper_cpp_model = os.environ.get("HUGUR_WHISPER_CPP_MODEL", "").strip()
@@ -3455,8 +3455,8 @@ def _detect_local_audio_capabilities() -> Dict[str, Any]:
         stt_engines.append(bin_name)
         break
 
-    tts_engines: List[str] = []
-    tts_voices: List[Dict[str, str]] = []
+    tts_engines: list[str] = []
+    tts_voices: list[dict[str, str]] = []
     piper_bin = shutil.which("piper")
     piper_model = os.environ.get("HUGUR_PIPER_MODEL", "").strip()
     piper_model_valid = bool(piper_model and os.path.isfile(piper_model))
@@ -3550,7 +3550,7 @@ def _transcribe_local_audio(
     mime_type: str = "audio/webm",
     model_size: str = "base",
     language: str = "",
-) -> Tuple[int, Dict[str, Any]]:
+) -> tuple[int, dict[str, Any]]:
     """Transcribe local audio bytes strictly offline using faster-whisper or whisper-cli."""
     if not audio_bytes:
         return 400, {
@@ -3778,7 +3778,7 @@ def _synthesize_local_speech(
     text: str,
     voice: str = "system:default",
     speed: float = 1.0,
-) -> Tuple[int, Optional[bytes], Dict[str, Any]]:
+) -> tuple[int, bytes | None, dict[str, Any]]:
     """Synthesize speech WAV bytes strictly offline via piper or OS-native TTS."""
     raw_text = str(text or "")
     if len(raw_text) > _MAX_TTS_TEXT_CHARS:

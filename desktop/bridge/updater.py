@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -65,12 +65,12 @@ class PAIUpdateManager:
             "PAI_GITHUB_REPO", repo
         )
         self.lock = threading.Lock()
-        self.last_checked_time: Optional[float] = None
-        self.cached_update_info: Optional[Dict[str, Any]] = None
+        self.last_checked_time: float | None = None
+        self.cached_update_info: dict[str, Any] | None = None
         self._pause_event = threading.Event()
         self._pause_event.set()
         self._cancel_flag = threading.Event()
-        self._active_pkg_path: Optional[str] = None
+        self._active_pkg_path: str | None = None
         self.download_state = {
             "status": "idle",  # "idle", "checking", "downloading", "paused", "verifying", "ready", "error"
             "percentage": 0,
@@ -86,9 +86,9 @@ class PAIUpdateManager:
             "verification": _default_update_verification(),
             "verification_mode": "unverified",  # "ed25519_verified", "sha256_only", "simulated", "unverified"
         }
-        self._download_thread: Optional[threading.Thread] = None
+        self._download_thread: threading.Thread | None = None
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self) -> dict[str, Any]:
         self.current_version = get_pai_version()
         with self.lock:
             state = dict(self.download_state)
@@ -167,7 +167,7 @@ class PAIUpdateManager:
             return hugur_prog
         return Path(__file__).resolve().parent.parent.parent
 
-    def _find_trust_root(self, pai_dir: Path) -> Optional[Path]:
+    def _find_trust_root(self, pai_dir: Path) -> Path | None:
         return _apu_find_trust_root(pai_dir)
 
     def _validate_zip_safety(self, zf) -> None:
@@ -176,8 +176,8 @@ class PAIUpdateManager:
     def _verify_staged_release_signature(
         self,
         pkg_path: str,
-        manifest_local_path: Optional[str],
-        sig_local_path: Optional[str],
+        manifest_local_path: str | None,
+        sig_local_path: str | None,
     ) -> None:
         """Require manifest.json + manifest.sig (external or embedded) and verify Ed25519 against trust.json."""
         import zipfile as _zipfile
@@ -230,7 +230,7 @@ class PAIUpdateManager:
 
     def _fetch_github_releases_atom_fallback(
         self, channel: str, max_bytes: int = 2 * 1024 * 1024
-    ) -> List[Dict[str, Any]]:
+    ) -> list[dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
         import xml.etree.ElementTree as ET
 
@@ -252,7 +252,7 @@ class PAIUpdateManager:
         root = ET.fromstring(xml_txt)
         ns = {"a": "http://www.w3.org/2005/Atom"}
         expected_dl_prefix = f"/{self.owner}/{self.repo}/releases/download/"
-        results: List[Dict[str, Any]] = []
+        results: list[dict[str, Any]] = []
 
         for entry in root.findall("a:entry", ns)[:25]:
             eid = entry.findtext("a:id", default="", namespaces=ns)
@@ -324,8 +324,8 @@ class PAIUpdateManager:
                 if len(raw_html) <= max_bytes:
                     html_txt = raw_html.decode("utf-8", errors="replace")
                     prefix = top.pop("_dl_prefix", expected_dl_prefix)
-                    seen_urls: Set[str] = set()
-                    extracted_assets: List[Dict[str, Any]] = []
+                    seen_urls: set[str] = set()
+                    extracted_assets: list[dict[str, Any]] = []
                     for href in re.findall(r'href="([^"]+)"', html_txt):
                         clean_href = href.strip()
                         if clean_href.startswith(prefix):
@@ -359,7 +359,7 @@ class PAIUpdateManager:
             top.pop("_dl_prefix", None)
         return results
 
-    def check_for_updates(self, channel: str = "stable") -> Dict[str, Any]:
+    def check_for_updates(self, channel: str = "stable") -> dict[str, Any]:
         self.current_version = get_pai_version()
         if not is_internet_enabled():
             return {
@@ -402,10 +402,10 @@ class PAIUpdateManager:
             "Accept": "application/vnd.github.v3+json",
         }
 
-        data: Optional[List[Dict[str, Any]]] = None
+        data: list[dict[str, Any]] | None = None
         source = "github_rest_api"
-        rate_limited_err: Optional[Exception] = None
-        other_err: Optional[Exception] = None
+        rate_limited_err: Exception | None = None
+        other_err: Exception | None = None
 
         try:
             req = urllib.request.Request(url, headers=headers)
@@ -580,7 +580,7 @@ class PAIUpdateManager:
             self.download_state["status"] = "idle"
         return info
 
-    def simulate_test_update(self) -> Dict[str, Any]:
+    def simulate_test_update(self) -> dict[str, Any]:
         """Provides a test update simulation for developer demonstration without requiring an upstream GitHub release."""
         if not _is_simulated_update_allowed():
             return {
@@ -630,7 +630,7 @@ class PAIUpdateManager:
         self._publish_update_event()
         return info
 
-    def pause_download(self) -> Dict[str, Any]:
+    def pause_download(self) -> dict[str, Any]:
         """Pause active update download stream."""
         paused = False
         with self.lock:
@@ -650,7 +650,7 @@ class PAIUpdateManager:
             self._publish_update_event()
         return {"success": True, "status": "paused", "message": "Download paused."}
 
-    def resume_download(self) -> Dict[str, Any]:
+    def resume_download(self) -> dict[str, Any]:
         """Resume paused update download stream."""
         resumed = False
         with self.lock:
@@ -673,7 +673,7 @@ class PAIUpdateManager:
             "message": "Download resumed.",
         }
 
-    def cancel_download(self) -> Dict[str, Any]:
+    def cancel_download(self) -> dict[str, Any]:
         """Cancel active or paused update download and purge partial artifacts."""
         with self.lock:
             self._cancel_flag.set()
@@ -709,12 +709,12 @@ class PAIUpdateManager:
 
     def start_download(
         self,
-        target_version: Optional[str] = None,
-        download_url: Optional[str] = None,
-        manifest_url: Optional[str] = None,
-        signature_url: Optional[str] = None,
+        target_version: str | None = None,
+        download_url: str | None = None,
+        manifest_url: str | None = None,
+        signature_url: str | None = None,
         is_simulated: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         with self.lock:
             is_simulated = bool(is_simulated)
             if self.download_state["status"] == "downloading":
@@ -1205,7 +1205,7 @@ class PAIUpdateManager:
             "message": f"Download initiated for v{target_version}.",
         }
 
-    def apply_update(self) -> Dict[str, Any]:
+    def apply_update(self) -> dict[str, Any]:
         with self.lock:
             if self.download_state["status"] != "ready":
                 return {
@@ -1249,7 +1249,7 @@ class PAIUpdateManager:
             app_pid_raw = (
                 os.environ.get("HUGUR_APP_PID") or os.environ.get("PAI_APP_PID") or ""
             ).strip()
-            app_pid: Optional[int] = (
+            app_pid: int | None = (
                 int(app_pid_raw)
                 if app_pid_raw.isdigit() and int(app_pid_raw) > 1
                 else None
@@ -1305,7 +1305,7 @@ class PAIUpdateManager:
             if not applicator.is_file():
                 applicator = pai_dir / "desktop" / "apply_pending_update.py"
 
-            popen_kwargs: Dict[str, Any] = {"cwd": str(pai_dir)}
+            popen_kwargs: dict[str, Any] = {"cwd": str(pai_dir)}
             if sys.platform == "win32":
                 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
                 CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -1343,7 +1343,7 @@ def _is_simulated_update_allowed() -> bool:
 _update_manager = _LazySingletonProxy(lambda: PAIUpdateManager())
 
 
-def _resolve_ui_dir(desktop_dir: Optional[Path] = None) -> Path:
+def _resolve_ui_dir(desktop_dir: Path | None = None) -> Path:
     """Resolve static UI directory (active release slot first when desktop_dir is None, then ui/ and flat fallback)."""
     if desktop_dir is None:
         active_rel = _resolve_active_release_dir_from_pointer()

@@ -12,7 +12,7 @@ import time
 import uuid
 from collections import OrderedDict, deque
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -117,11 +117,11 @@ class _CachedSessionEntry:
         self,
         dag: ConversationDAG,
         *,
-        dag_stat: Optional[Tuple[int, int, int]] = None,
-        wal_stat: Optional[Tuple[int, int, int]] = None,
-        flat_stat: Optional[Tuple[int, int, int]] = None,
-        flat_meta: Optional[Dict[str, Any]] = None,
-        flat_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        dag_stat: tuple[int, int, int] | None = None,
+        wal_stat: tuple[int, int, int] | None = None,
+        flat_stat: tuple[int, int, int] | None = None,
+        flat_meta: dict[str, Any] | None = None,
+        flat_records: dict[str, dict[str, Any]] | None = None,
         wal_entry_count: int = 0,
         wal_byte_size: int = 0,
     ) -> None:
@@ -129,8 +129,8 @@ class _CachedSessionEntry:
         self.dag_stat = dag_stat
         self.wal_stat = wal_stat
         self.flat_stat = flat_stat
-        self.flat_meta: Dict[str, Any] = dict(flat_meta) if flat_meta else {}
-        self.flat_records: Dict[str, Dict[str, Any]] = (
+        self.flat_meta: dict[str, Any] = dict(flat_meta) if flat_meta else {}
+        self.flat_records: dict[str, dict[str, Any]] = (
             {str(k): dict(v) for k, v in flat_records.items()} if flat_records else {}
         )
         self.wal_entry_count = int(wal_entry_count)
@@ -144,14 +144,14 @@ class ChatJobManager:
     """
 
     def __init__(self):
-        self.jobs: Dict[str, Dict[str, Any]] = {}
-        self._abort_events: Dict[str, threading.Event] = {}
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self._abort_events: dict[str, threading.Event] = {}
         self.lock = threading.Lock()
         self.cond = threading.Condition(self.lock)
         self._session_locks_guard = threading.Lock()
-        self._session_locks: Dict[str, threading.RLock] = {}
+        self._session_locks: dict[str, threading.RLock] = {}
         self._session_cache_guard = threading.Lock()
-        self._session_cache: OrderedDict[Tuple[Path, str], _CachedSessionEntry] = (
+        self._session_cache: OrderedDict[tuple[Path, str], _CachedSessionEntry] = (
             OrderedDict()
         )
         self._session_cache_max_entries: int = 32
@@ -174,7 +174,7 @@ class ChatJobManager:
             return lock
 
     @staticmethod
-    def _atomic_write_json(target: Path, payload: Dict[str, Any]) -> None:
+    def _atomic_write_json(target: Path, payload: dict[str, Any]) -> None:
         """Atomically writes JSON to a dot-prefixed temp file in target.parent and replaces target."""
         _atomic_io_mod.atomic_write_json(target, payload, indent=2, ensure_ascii=False)
 
@@ -199,13 +199,13 @@ class ChatJobManager:
         session_id: str,
         prompt: str,
         model: str,
-        user_record: Optional[Dict[str, Any]] = None,
+        user_record: dict[str, Any] | None = None,
         *,
         compare_group_id: str = "",
         shared_user_turn_id: str = "",
         ephemeral: bool = False,
         continue_turn_id: str = "",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         is_eph = bool(ephemeral) or ephemeral_policy.is_ephemeral_active(session_id)
         if is_eph and session_id:
             ephemeral_policy.register_ephemeral_session(session_id)
@@ -248,7 +248,7 @@ class ChatJobManager:
             self.cond.notify_all()
             return dict(job)
 
-    def get_abort_event(self, task_id: str) -> Optional[threading.Event]:
+    def get_abort_event(self, task_id: str) -> threading.Event | None:
         with self.lock:
             return self._abort_events.get(task_id)
 
@@ -261,7 +261,7 @@ class ChatJobManager:
             return bool(job and job.get("status") == "aborted")
 
     def update_job(self, task_id: str, **kwargs) -> None:
-        terminal_payload: Optional[Dict[str, Any]] = None
+        terminal_payload: dict[str, Any] | None = None
         with self.lock:
             if task_id in self.jobs:
                 job = self.jobs[task_id]
@@ -300,7 +300,7 @@ class ChatJobManager:
                 "chat_job", terminal_payload, background_eligible=True
             )
 
-    def emit_event(self, task_id: str, ev_type: str, data: Dict[str, Any]) -> None:
+    def emit_event(self, task_id: str, ev_type: str, data: dict[str, Any]) -> None:
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -326,7 +326,7 @@ class ChatJobManager:
             job["updated_at"] = time.time()
             self.cond.notify_all()
 
-    def get_job(self, task_id: str) -> Optional[Dict[str, Any]]:
+    def get_job(self, task_id: str) -> dict[str, Any] | None:
         with self.lock:
             job = self.jobs.get(task_id)
             if not job:
@@ -359,9 +359,9 @@ class ChatJobManager:
             return True
 
     def cancel_job(self, task_id: str) -> bool:
-        persist_payload: Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]] = None
-        compare_persist_payload: Optional[Tuple[str, str, Dict[str, Any], str]] = None
-        cancelled_payload: Optional[Dict[str, Any]] = None
+        persist_payload: tuple[str, dict[str, Any], dict[str, Any]] | None = None
+        compare_persist_payload: tuple[str, str, dict[str, Any], str] | None = None
+        cancelled_payload: dict[str, Any] | None = None
         found = False
         with self.lock:
             job = self.jobs.get(task_id)
@@ -462,7 +462,7 @@ class ChatJobManager:
             )
         return found
 
-    def list_jobs(self) -> List[Dict[str, Any]]:
+    def list_jobs(self) -> list[dict[str, Any]]:
         with self.lock:
             out = []
             for j in sorted(
@@ -491,7 +491,7 @@ class ChatJobManager:
         return clean_sid
 
     @staticmethod
-    def _stat_sig(path: Path) -> Optional[Tuple[int, int, int]]:
+    def _stat_sig(path: Path) -> tuple[int, int, int] | None:
         """Returns `(st_mtime_ns, st_size, st_ino)` for cache validation, or None if missing."""
         try:
             st = os.stat(path)
@@ -499,7 +499,7 @@ class ChatJobManager:
         except OSError:
             return None
 
-    def invalidate_session_cache(self, session_id: Optional[str] = None) -> None:
+    def invalidate_session_cache(self, session_id: str | None = None) -> None:
         """Evicts one session (or all sessions) from the in-memory LRU cache."""
         with self._session_cache_guard:
             if session_id is None:
@@ -512,7 +512,7 @@ class ChatJobManager:
             base = self.sessions_dir.resolve()
             self._session_cache.pop((base, clean_sid), None)
 
-    def _get_cached_entry_locked(self, clean_sid: str) -> Optional[_CachedSessionEntry]:
+    def _get_cached_entry_locked(self, clean_sid: str) -> _CachedSessionEntry | None:
         """Returns a stat-validated cached entry; caller must hold `get_session_lock(clean_sid)`."""
         base = self.sessions_dir.resolve()
         cache_key = (base, clean_sid)
@@ -637,11 +637,11 @@ class ChatJobManager:
         return slug
 
     @classmethod
-    def _normalize_chat_tags(cls, raw_tags: Any) -> List[str]:
+    def _normalize_chat_tags(cls, raw_tags: Any) -> list[str]:
         if not isinstance(raw_tags, (list, tuple)):
             return []
-        normalized: List[str] = []
-        seen: Set[str] = set()
+        normalized: list[str] = []
+        seen: set[str] = set()
         for entry in raw_tags:
             slug = cls._normalize_chat_tag(entry)
             if not slug or slug in seen:
@@ -654,9 +654,9 @@ class ChatJobManager:
 
     @classmethod
     def _extract_import_tags(
-        cls, item: Dict[str, Any], nested_chat: Optional[Dict[str, Any]] = None
-    ) -> List[str]:
-        raw_combined: List[Any] = []
+        cls, item: dict[str, Any], nested_chat: dict[str, Any] | None = None
+    ) -> list[str]:
+        raw_combined: list[Any] = []
         item_meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
         if isinstance(item_meta.get("tags"), (list, tuple)):
             raw_combined.extend(item_meta["tags"])
@@ -679,14 +679,14 @@ class ChatJobManager:
         session_id: str,
         dag: ConversationDAG,
         *,
-        existing_data: Optional[Dict[str, Any]] = None,
-        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
-        meta_overrides: Optional[Dict[str, Any]] = None,
-        now_iso: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        existing_data: dict[str, Any] | None = None,
+        turn_records: dict[str, dict[str, Any]] | None = None,
+        meta_overrides: dict[str, Any] | None = None,
+        now_iso: str | None = None,
+    ) -> dict[str, Any]:
         """Projects a DAG's active path onto a flat session dict preserving rich message metadata."""
         ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
-        data: Dict[str, Any] = {
+        data: dict[str, Any] = {
             "id": session_id,
             "title": "Conversation",
             "createdAt": ts_iso,
@@ -712,8 +712,8 @@ class ChatJobManager:
         existing_msgs = (
             data.get("messages") if isinstance(data.get("messages"), list) else []
         )
-        by_turn_id: Dict[str, Dict[str, Any]] = {}
-        by_role_text: Dict[Tuple[str, str], deque] = {}
+        by_turn_id: dict[str, dict[str, Any]] = {}
+        by_role_text: dict[tuple[str, str], deque] = {}
         for msg in existing_msgs:
             if not isinstance(msg, dict):
                 continue
@@ -732,9 +732,9 @@ class ChatJobManager:
                 by_role_text.setdefault((m_role, m_text), deque()).append(msg)
 
         active_path = dag.get_active_path()
-        merged_messages: List[Dict[str, Any]] = []
+        merged_messages: list[dict[str, Any]] = []
         for node in active_path:
-            base_rec: Dict[str, Any] = {}
+            base_rec: dict[str, Any] = {}
             if node.turn_id in by_turn_id:
                 base_rec = dict(by_turn_id[node.turn_id])
             else:
@@ -829,9 +829,9 @@ class ChatJobManager:
         self,
         session_id: str,
         dag: ConversationDAG,
-        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        turn_records: dict[str, dict[str, Any]] | None = None,
         *,
-        meta_overrides: Optional[Dict[str, Any]] = None,
+        meta_overrides: dict[str, Any] | None = None,
         replace_existing_flat: bool = False,
         raise_on_error: bool = False,
     ) -> None:
@@ -844,7 +844,7 @@ class ChatJobManager:
                 sess_file = (base / f"{clean_sid}.json").resolve()
                 if not sess_file.is_relative_to(base):
                     return
-                existing_data: Optional[Dict[str, Any]] = None
+                existing_data: dict[str, Any] | None = None
                 if not replace_existing_flat and sess_file.is_file():
                     try:
                         parsed = json.loads(sess_file.read_text(encoding="utf-8"))
@@ -872,10 +872,10 @@ class ChatJobManager:
     def compact_session(
         self,
         session_id: str,
-        dag: Optional[ConversationDAG] = None,
+        dag: ConversationDAG | None = None,
         *,
-        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
-        meta_overrides: Optional[Dict[str, Any]] = None,
+        turn_records: dict[str, dict[str, Any]] | None = None,
+        meta_overrides: dict[str, Any] | None = None,
         replace_existing_flat: bool = False,
     ) -> bool:
         """Atomically compacts `{sid}_dag.json` and `{sid}.json`, removing WAL only after both succeed."""
@@ -895,7 +895,7 @@ class ChatJobManager:
                     dag = self.load_or_migrate_session_dag(session_id)
                     cached = self._get_cached_entry_locked(clean_sid)
 
-            merged_records: Dict[str, Dict[str, Any]] = (
+            merged_records: dict[str, dict[str, Any]] = (
                 {}
                 if replace_existing_flat
                 else (dict(cached.flat_records) if cached is not None else {})
@@ -950,9 +950,9 @@ class ChatJobManager:
         session_id: str,
         dag: ConversationDAG,
         *,
-        turn_records: Optional[Dict[str, Dict[str, Any]]] = None,
+        turn_records: dict[str, dict[str, Any]] | None = None,
         force_compact: bool = False,
-        meta_overrides: Optional[Dict[str, Any]] = None,
+        meta_overrides: dict[str, Any] | None = None,
         replace_existing_flat: bool = False,
     ) -> bool:
         """Persists a DAG mutation via O(1) WAL append, compacting when thresholds are reached.
@@ -989,7 +989,7 @@ class ChatJobManager:
                 cached.dag = dag
 
             now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-            title_update: Optional[str] = None
+            title_update: str | None = None
             if not cached.flat_meta.get("titleEdited") and cached.flat_meta.get(
                 "title"
             ) in (
@@ -1074,7 +1074,7 @@ class ChatJobManager:
     @staticmethod
     def _extract_chatgpt_node_message(
         node_obj: Any,
-    ) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    ) -> tuple[str, str, dict[str, Any]] | None:
         """Extracts (role, text, extra_record) from a ChatGPT mapping node, or None if skipped."""
         if not isinstance(node_obj, dict):
             return None
@@ -1097,7 +1097,7 @@ class ChatJobManager:
         if isinstance(content, dict):
             parts = content.get("parts")
             if isinstance(parts, list):
-                collected: List[str] = []
+                collected: list[str] = []
                 for part in parts:
                     if isinstance(part, str) and part.strip():
                         collected.append(part)
@@ -1120,7 +1120,7 @@ class ChatJobManager:
             # Skip ChatGPT system placeholder nodes from conversation turns
             return None
         role_norm = "user" if raw_role == "user" else "assistant"
-        extra: Dict[str, Any] = {}
+        extra: dict[str, Any] = {}
         if msg.get("create_time") is not None:
             extra["timestamp"] = ChatJobManager._normalize_import_iso_ts(
                 msg.get("create_time"), time.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1131,15 +1131,15 @@ class ChatJobManager:
     def _build_dag_from_tree_map(
         session_id: str,
         title: str,
-        raw_nodes: Dict[str, Dict[str, Any]],
-        current_node_id: Optional[str],
+        raw_nodes: dict[str, dict[str, Any]],
+        current_node_id: str | None,
         *,
         mode: str,
-    ) -> Tuple[ConversationDAG, Dict[str, Dict[str, Any]]]:
+    ) -> tuple[ConversationDAG, dict[str, dict[str, Any]]]:
         """Builds a ConversationDAG preserving parent-child branches from ChatGPT or Open WebUI trees."""
-        valid_msgs: Dict[str, Tuple[str, str, Dict[str, Any]]] = {}
-        raw_parent: Dict[str, Optional[str]] = {}
-        raw_children: Dict[str, List[str]] = {}
+        valid_msgs: dict[str, tuple[str, str, dict[str, Any]]] = {}
+        raw_parent: dict[str, str | None] = {}
+        raw_children: dict[str, list[str]] = {}
 
         for nid, node in raw_nodes.items():
             if not isinstance(node, dict):
@@ -1163,7 +1163,7 @@ class ChatJobManager:
                     extracted = None
                 else:
                     role_norm = "user" if raw_role == "user" else "assistant"
-                    extra: Dict[str, Any] = {}
+                    extra: dict[str, Any] = {}
                     if node.get("timestamp") is not None:
                         extra["timestamp"] = ChatJobManager._normalize_import_iso_ts(
                             node.get("timestamp"), time.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1177,8 +1177,8 @@ class ChatJobManager:
                 valid_msgs[sid_key] = extracted
 
         # Re-stitch valid nodes by skipping null/system placeholder ancestors
-        def nearest_valid_ancestor(nid: str) -> Optional[str]:
-            seen_anc: Set[str] = {nid}
+        def nearest_valid_ancestor(nid: str) -> str | None:
+            seen_anc: set[str] = {nid}
             cur = raw_parent.get(nid)
             while cur and cur not in seen_anc:
                 seen_anc.add(cur)
@@ -1187,18 +1187,18 @@ class ChatJobManager:
                 cur = raw_parent.get(cur)
             return None
 
-        valid_parent: Dict[str, Optional[str]] = {}
-        valid_children: Dict[str, List[str]] = {nid: [] for nid in valid_msgs}
-        roots: List[str] = []
+        valid_parent: dict[str, str | None] = {}
+        valid_children: dict[str, list[str]] = {nid: [] for nid in valid_msgs}
+        roots: list[str] = []
 
         # Preserve order from raw_children traversal starting at raw roots
-        ordered_raw: List[str] = []
+        ordered_raw: list[str] = []
         raw_roots = [
             nid
             for nid in raw_parent
             if not raw_parent.get(nid) or raw_parent.get(nid) not in raw_parent
         ]
-        seen_order: Set[str] = set()
+        seen_order: set[str] = set()
         queue: deque = deque(raw_roots)
         while queue:
             cur = queue.popleft()
@@ -1224,15 +1224,15 @@ class ChatJobManager:
                 valid_children.setdefault(anc, []).append(nid)
 
         dag = ConversationDAG(session_id)
-        turn_records: Dict[str, Dict[str, Any]] = {}
+        turn_records: dict[str, dict[str, Any]] = {}
         if not valid_msgs:
             return dag, turn_records
 
         # Determine active leaf node
-        active_leaf: Optional[str] = None
+        active_leaf: str | None = None
         if current_node_id and str(current_node_id) in raw_parent:
             cur = str(current_node_id)
-            seen_leaf: Set[str] = set()
+            seen_leaf: set[str] = set()
             while cur and cur not in seen_leaf:
                 seen_leaf.add(cur)
                 if cur in valid_msgs:
@@ -1242,8 +1242,8 @@ class ChatJobManager:
         if active_leaf is None:
             # Pick deepest leaf from first root
             best_depth = -1
-            stack: List[Tuple[str, int]] = [(r, 0) for r in roots]
-            visited_depth: Set[str] = set()
+            stack: list[tuple[str, int]] = [(r, 0) for r in roots]
+            visited_depth: set[str] = set()
             while stack:
                 nid, depth = stack.pop()
                 if nid in visited_depth:
@@ -1259,9 +1259,9 @@ class ChatJobManager:
                 active_leaf = next(iter(valid_msgs.keys()))
 
         # Build active path [root, ..., active_leaf]
-        active_path: List[str] = []
-        seen_ap: Set[str] = set()
-        cur_ap: Optional[str] = active_leaf
+        active_path: list[str] = []
+        seen_ap: set[str] = set()
+        cur_ap: str | None = active_leaf
         while cur_ap and cur_ap not in seen_ap and cur_ap in valid_msgs:
             seen_ap.add(cur_ap)
             active_path.append(cur_ap)
@@ -1271,9 +1271,9 @@ class ChatJobManager:
 
         main_label = (title or "Imported Chat").strip()[:120] or "Imported Chat"
         main_branch = dag.spawn_branch(label=main_label, activate=True)
-        node_to_turn_id: Dict[str, str] = {}
+        node_to_turn_id: dict[str, str] = {}
 
-        prev_turn_id: Optional[str] = None
+        prev_turn_id: str | None = None
         for nid in active_path:
             role, text, extra = valid_msgs[nid]
             turn = dag.append_turn(
@@ -1292,8 +1292,8 @@ class ChatJobManager:
 
         def populate_alt_subtree(
             start_nid: str,
-            parent_dag_turn_id: Optional[str],
-            visited_nodes: Set[str],
+            parent_dag_turn_id: str | None,
+            visited_nodes: set[str],
         ) -> None:
             nonlocal branch_counter
             if start_nid in visited_nodes or start_nid not in valid_msgs:
@@ -1313,7 +1313,7 @@ class ChatJobManager:
             else:
                 alt_branch = dag.spawn_branch(label=alt_label, activate=False)
 
-            cur_id: Optional[str] = start_nid
+            cur_id: str | None = start_nid
             cur_parent_turn = parent_dag_turn_id
             while cur_id and cur_id not in visited_nodes and cur_id in valid_msgs:
                 visited_nodes.add(cur_id)
@@ -1339,7 +1339,7 @@ class ChatJobManager:
                     populate_alt_subtree(sibling_next, cur_parent_turn, visited_nodes)
                 cur_id = primary_next
 
-        visited_all: Set[str] = set(active_path_set)
+        visited_all: set[str] = set(active_path_set)
         for nid in active_path:
             p_turn_id = node_to_turn_id.get(nid)
             for child_nid in valid_children.get(nid, []):
@@ -1354,8 +1354,8 @@ class ChatJobManager:
         return dag, turn_records
 
     def build_dag_from_import_item(
-        self, session_id: str, item: Dict[str, Any]
-    ) -> Tuple[ConversationDAG, Dict[str, Dict[str, Any]], Dict[str, Any]]:
+        self, session_id: str, item: dict[str, Any]
+    ) -> tuple[ConversationDAG, dict[str, dict[str, Any]], dict[str, Any]]:
         """Converts an imported HUGUR, Open WebUI, or ChatGPT session payload into a ConversationDAG."""
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
         nested_chat = item.get("chat") if isinstance(item.get("chat"), dict) else {}
@@ -1378,7 +1378,7 @@ class ChatJobManager:
             created_at,
         )
         tags = self._extract_import_tags(item, nested_chat)
-        meta_overrides: Dict[str, Any] = {
+        meta_overrides: dict[str, Any] = {
             "title": title,
             "force_title": True,
             "createdAt": created_at,
@@ -1432,11 +1432,11 @@ class ChatJobManager:
             raw_messages = []
 
         dag = ConversationDAG(session_id)
-        turn_records: Dict[str, Dict[str, Any]] = {}
+        turn_records: dict[str, dict[str, Any]] = {}
         main_branch = dag.spawn_branch(
             label=title[:120] or "Imported Chat", activate=True
         )
-        prev_tid: Optional[str] = None
+        prev_tid: str | None = None
         for msg in raw_messages:
             if not isinstance(msg, dict):
                 continue
@@ -1462,7 +1462,7 @@ class ChatJobManager:
                 text,
                 parent_turn_id=prev_tid,
             )
-            extra_rec: Dict[str, Any] = {}
+            extra_rec: dict[str, Any] = {}
             for keep_key in ("timestamp", "thinking", "model", "sources"):
                 if msg.get(keep_key) is not None:
                     extra_rec[keep_key] = msg[keep_key]
@@ -1474,10 +1474,10 @@ class ChatJobManager:
 
     def import_sessions_batch(
         self,
-        sessions: List[Dict[str, Any]],
+        sessions: list[dict[str, Any]],
         *,
         conflict_mode: str = "skip",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Validates, converts, and persists imported sessions under `self.sessions_dir`."""
         mode = str(conflict_mode or "skip").strip().lower()
         if mode not in ("skip", "keep_both", "overwrite"):
@@ -1492,7 +1492,7 @@ class ChatJobManager:
             )
 
         # Pre-validate all session IDs fail-closed before writing anything to disk
-        validated_items: List[Tuple[str, Dict[str, Any]]] = []
+        validated_items: list[tuple[str, dict[str, Any]]] = []
         for idx, item in enumerate(sessions):
             if not isinstance(item, dict):
                 raise ValueError(f"Session entry at index {idx} must be an object.")
@@ -1504,9 +1504,9 @@ class ChatJobManager:
             clean_sid = self._validate_session_id(str(raw_id))
             validated_items.append((clean_sid, item))
 
-        imported_results: List[Dict[str, Any]] = []
-        skipped_results: List[Dict[str, Any]] = []
-        errors: List[Dict[str, Any]] = []
+        imported_results: list[dict[str, Any]] = []
+        skipped_results: list[dict[str, Any]] = []
+        errors: list[dict[str, Any]] = []
 
         for clean_sid, item in validated_items:
             exists = self._session_exists_on_disk(clean_sid)
@@ -1561,7 +1561,7 @@ class ChatJobManager:
     def compact_all_sessions(self) -> int:
         """Compacts all sessions with uncompacted WAL entries in `self.sessions_dir`."""
         base = self.sessions_dir.resolve()
-        sids: Set[str] = set()
+        sids: set[str] = set()
         with self._session_cache_guard:
             for (cached_base, clean_sid), entry in list(self._session_cache.items()):
                 if cached_base == base and entry.wal_entry_count > 0:
@@ -1596,7 +1596,7 @@ class ChatJobManager:
             _log.debug("ChatJobManager.shutdown compaction failed", exc_info=True)
         self.executor.shutdown(wait=False)
 
-    def load_flat_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+    def load_flat_session(self, session_id: str) -> dict[str, Any] | None:
         """Reads a flat session snapshot overlaid with any uncompacted WAL entries."""
         clean_sid = self._validate_session_id(session_id)
         with self.get_session_lock(clean_sid):
@@ -1606,7 +1606,7 @@ class ChatJobManager:
             if not flat_path.is_relative_to(base) or not wal_path.is_relative_to(base):
                 return None
 
-            existing_data: Optional[Dict[str, Any]] = None
+            existing_data: dict[str, Any] | None = None
             if flat_path.is_file():
                 try:
                     parsed = json.loads(flat_path.read_text(encoding="utf-8"))
@@ -1652,7 +1652,7 @@ class ChatJobManager:
     def cancel_session_jobs(self, session_id: str) -> int:
         """Cancels any active/queued generation jobs belonging to `session_id`."""
         clean_sid = self._validate_session_id(session_id)
-        matching_task_ids: List[str] = []
+        matching_task_ids: list[str] = []
         with self.lock:
             for tid, job in self.jobs.items():
                 if not isinstance(job, dict):
@@ -1676,7 +1676,7 @@ class ChatJobManager:
                 cancelled += 1
         return cancelled
 
-    def _list_session_ids_on_disk(self) -> List[str]:
+    def _list_session_ids_on_disk(self) -> list[str]:
         """Lists unique session IDs backed by flat JSON or WAL files in `sessions_dir`."""
         seen: set[str] = set()
         if not self.sessions_dir.is_dir():
@@ -1698,9 +1698,9 @@ class ChatJobManager:
         self,
         session_id: str,
         *,
-        archived: Optional[bool] = None,
-        now_iso: Optional[str] = None,
-    ) -> Optional[Tuple[Dict[str, Any], int]]:
+        archived: bool | None = None,
+        now_iso: str | None = None,
+    ) -> tuple[dict[str, Any], int] | None:
         """Sets or toggles archive metadata on a flat session JSON without deleting messages/attachments."""
         clean_sid = self._validate_session_id(session_id)
         ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1756,7 +1756,7 @@ class ChatJobManager:
             self.invalidate_session_cache(clean_sid)
             return updated, cancelled_jobs
 
-    def archive_all_sessions(self, *, now_iso: Optional[str] = None) -> Tuple[int, int]:
+    def archive_all_sessions(self, *, now_iso: str | None = None) -> tuple[int, int]:
         """Archives every non-archived session on disk, cancelling active jobs first."""
         ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
         archived_count = 0
@@ -1802,13 +1802,13 @@ class ChatJobManager:
     def save_compare_user_turn(
         self,
         session_id: str,
-        user_record: Dict[str, Any],
+        user_record: dict[str, Any],
         *,
         parent_turn_id: Any = _DAG_UNSET,
         topic_id: str = "",
         compare_group_id: str = "",
         workspace_attached: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Persists one shared user ChatTurnNode for a multi-model compare turn (fail-closed on secrets)."""
         clean_sid = self._validate_session_id(session_id)
         u_txt = str(user_record.get("text") or user_record.get("content") or "").strip()
@@ -1862,13 +1862,13 @@ class ChatJobManager:
         self,
         session_id: str,
         user_turn_id: str,
-        assistant_record: Dict[str, Any],
+        assistant_record: dict[str, Any],
         *,
         topic_id: str = "",
         compare_group_id: str = "",
-        compare_telemetry: Optional[Dict[str, Any]] = None,
+        compare_telemetry: dict[str, Any] | None = None,
         select_if_first: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Attaches an assistant sibling ChatTurnNode to the shared user turn in ConversationDAG."""
         clean_sid = self._validate_session_id(session_id)
         a_txt = str(
@@ -1929,22 +1929,22 @@ class ChatJobManager:
     def save_turn_to_session_disk(
         self,
         session_id: str,
-        user_record: Dict[str, Any],
-        assistant_record: Dict[str, Any],
+        user_record: dict[str, Any],
+        assistant_record: dict[str, Any],
         *,
         parent_turn_id: Any = _DAG_UNSET,
         topic_id: str = "",
         regenerate: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         if ephemeral_policy.is_ephemeral_active(session_id):
             return {}
-        dag_meta: Dict[str, Any] = {}
+        dag_meta: dict[str, Any] = {}
         try:
             clean_sid = self._validate_session_id(session_id)
             with self.get_session_lock(clean_sid):
                 self.sessions_dir.mkdir(parents=True, exist_ok=True)
                 # Load or lazily migrate DAG BEFORE mutating session files so first-turn writes are not duplicated
-                preloaded_dag: Optional[ConversationDAG] = None
+                preloaded_dag: ConversationDAG | None = None
                 try:
                     preloaded_dag = self.load_or_migrate_session_dag(session_id)
                 except Exception:
@@ -1997,7 +1997,7 @@ class ChatJobManager:
                         if tid in dag.branches:
                             dag.switch_active_branch(tid)
 
-                        turn_records: Dict[str, Dict[str, Any]] = {}
+                        turn_records: dict[str, dict[str, Any]] = {}
                         if (
                             regenerate
                             and parent_turn_id is not _DAG_UNSET
@@ -2102,7 +2102,7 @@ class ChatJobManager:
                     sess_file = (base / f"{clean_sid}.json").resolve()
                     if sess_file.is_relative_to(base):
                         now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-                        data: Dict[str, Any] = {
+                        data: dict[str, Any] = {
                             "id": session_id,
                             "title": "Conversation",
                             "createdAt": now_iso,
@@ -2148,12 +2148,12 @@ class ChatJobManager:
     def promote_ephemeral_session(
         self,
         session_id: str,
-        messages: List[Dict[str, Any]],
+        messages: list[dict[str, Any]],
         *,
         title: str = "",
         created_at: str = "",
         updated_at: str = "",
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Atomically promotes an in-memory temporary chat session to disk storage.
 
         Writes `{session_id}_dag.json`, `{session_id}_dag.wal.jsonl`, and
@@ -2189,8 +2189,8 @@ class ChatJobManager:
             )
             tid = branch.topic_id
 
-            turn_records: Dict[str, Dict[str, Any]] = {}
-            normalized_messages: List[Dict[str, Any]] = []
+            turn_records: dict[str, dict[str, Any]] = {}
+            normalized_messages: list[dict[str, Any]] = []
             parent_id: Any = None
 
             for raw_msg in messages:
@@ -2200,7 +2200,7 @@ class ChatJobManager:
                 if role not in ("user", "assistant"):
                     continue
                 text = str(raw_msg.get("text") or raw_msg.get("content") or "")
-                rec: Dict[str, Any] = dict(raw_msg)
+                rec: dict[str, Any] = dict(raw_msg)
                 rec["role"] = role
                 rec["text"] = text
                 if not rec.get("timestamp"):
@@ -2254,7 +2254,7 @@ class ChatJobManager:
             dag.save(self.sessions_dir, remove_wal=False)
 
             # 2. Atomically write `{sid}.json` preserving exact message order & metadata
-            flat_payload: Dict[str, Any] = {
+            flat_payload: dict[str, Any] = {
                 "id": clean_sid,
                 "title": resolved_title,
                 "createdAt": resolved_created,
@@ -2310,7 +2310,7 @@ class ChatJobManager:
                 "active_path": tree_snap.get("active_path", []),
             }
 
-    def close_ephemeral_session(self, session_id: str) -> Dict[str, Any]:
+    def close_ephemeral_session(self, session_id: str) -> dict[str, Any]:
         """Clear memory-only attachments and unregister an ephemeral session ID."""
         clean_sid = self._validate_session_id(session_id)
         removed_attachments = get_attachment_vault().clear_ephemeral_session(clean_sid)
@@ -2328,8 +2328,8 @@ class ChatJobManager:
         new_title: str,
         *,
         force: bool = False,
-        title_edited: Optional[bool] = None,
-    ) -> Dict[str, Any]:
+        title_edited: bool | None = None,
+    ) -> dict[str, Any]:
         """Atomically updates a persisted session's title across flat JSON, WAL, and cache.
 
         Respects ``titleEdited`` when ``force`` is False so user-entered titles are never
@@ -2353,7 +2353,7 @@ class ChatJobManager:
             ):
                 raise ValueError("Session path escapes sessions directory")
 
-            existing: Dict[str, Any] = {}
+            existing: dict[str, Any] = {}
             if flat_path.exists():
                 try:
                     loaded = json.loads(flat_path.read_text(encoding="utf-8"))
@@ -2429,7 +2429,7 @@ class ChatJobManager:
 
     def load_session_history(
         self, session_id: str, max_messages: int = 20
-    ) -> List[Dict[str, str]]:
+    ) -> list[dict[str, str]]:
         """Hydrates prior conversation turns from disk (including uncompacted WAL entries)."""
         if not session_id:
             return []
@@ -2438,7 +2438,7 @@ class ChatJobManager:
             if not isinstance(data, dict):
                 return []
             msgs = data.get("messages") or []
-            out: List[Dict[str, str]] = []
+            out: list[dict[str, str]] = []
             for item in msgs[-max_messages:]:
                 if isinstance(item, dict):
                     role = item.get("role") or (

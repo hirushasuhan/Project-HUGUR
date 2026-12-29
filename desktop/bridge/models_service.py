@@ -14,8 +14,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -29,16 +30,14 @@ def _invalidate_deep_hardware_snapshot_cache() -> None:
     _HARDWARE_CACHE_TS = 0.0
 
 
-def _is_truthy_query_flag(
-    query_params: Optional[Dict[str, List[str]]], key: str
-) -> bool:
+def _is_truthy_query_flag(query_params: dict[str, list[str]] | None, key: str) -> bool:
     if not query_params:
         return False
     raw = str((query_params.get(key) or [""])[0] or "").strip().lower()
     return raw in ("1", "true", "yes", "on")
 
 
-_ALLOWED_HW_RESOURCE_PROFILES: Tuple[str, ...] = (
+_ALLOWED_HW_RESOURCE_PROFILES: tuple[str, ...] = (
     "auto_balanced",
     "max_context",
     "max_speed",
@@ -68,7 +67,7 @@ def _get_saved_hw_resource_profile() -> str:
 
 
 def _resolve_hw_resource_profile(
-    query_params: Optional[Dict[str, List[str]]],
+    query_params: dict[str, list[str]] | None,
     *,
     fallback_to_saved: bool = True,
 ) -> str:
@@ -84,7 +83,7 @@ _ALLOWED_LOAD_CONFIG_KV_DTYPES = ("f16", "q8_0", "q4_0")
 _MAX_LOAD_CONFIG_IDLE_TTL_MINUTES = 10080
 
 
-def _resolve_gguf_model_metadata(model_name: str) -> Tuple[Optional[Path], float]:
+def _resolve_gguf_model_metadata(model_name: str) -> tuple[Path | None, float]:
     """Resolves a local GGUF model name to (gguf_path, size_gb) across installed and indexed libraries."""
     clean = str(model_name or "").strip()
     if not clean:
@@ -134,8 +133,8 @@ def _resolve_gguf_model_metadata(model_name: str) -> Tuple[Optional[Path], float
 
 
 def _lookup_saved_model_load_override(
-    cfg_d: Dict[str, Any], model_name: str
-) -> Tuple[str, Dict[str, Any]]:
+    cfg_d: dict[str, Any], model_name: str
+) -> tuple[str, dict[str, Any]]:
     """Returns (matched_key, override_dict) for model_name in cfg_d['model_load_configs']."""
     mlc = cfg_d.get("model_load_configs")
     if not isinstance(mlc, dict):
@@ -156,13 +155,13 @@ def _lookup_saved_model_load_override(
 
 def _build_effective_load_config_response(
     model_name: str,
-    cfg_d: Dict[str, Any],
-    saved_override: Dict[str, Any],
-    solved: Dict[str, Any],
+    cfg_d: dict[str, Any],
+    saved_override: dict[str, Any],
+    solved: dict[str, Any],
     prof: str,
     *,
-    preview_overrides: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    preview_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     defaults_ttl = cfg_d.get("default_idle_ttl_minutes")
     default_ttl_min = (
         int(defaults_ttl)
@@ -222,8 +221,8 @@ def _build_effective_load_config_response(
 
 
 def _handle_get_model_load_config(
-    query_params: Dict[str, List[str]],
-) -> Tuple[int, Dict[str, Any]]:
+    query_params: dict[str, list[str]],
+) -> tuple[int, dict[str, Any]]:
     """Handles GET /api/models/load_config with optional live VRAM fit preview params."""
     try:
         cfg_d = load_user_config(get_user_config_path())
@@ -266,9 +265,9 @@ def _handle_get_model_load_config(
         }
 
     _, saved_override = _lookup_saved_model_load_override(cfg_d, model_name)
-    preview_ovr: Dict[str, Any] = dict(saved_override)
+    preview_ovr: dict[str, Any] = dict(saved_override)
 
-    def _qp(key: str) -> Optional[str]:
+    def _qp(key: str) -> str | None:
         vals = query_params.get(key)
         if not vals:
             return None
@@ -336,8 +335,8 @@ def _handle_get_model_load_config(
 
 
 def _handle_post_model_load_config(
-    body: Dict[str, Any],
-) -> Tuple[int, Dict[str, Any]]:
+    body: dict[str, Any],
+) -> tuple[int, dict[str, Any]]:
     """Handles POST /api/models/load_config to validate, clamp, persist, and optionally reload."""
     if not isinstance(body, dict):
         return 400, {"success": False, "error": "Request body must be a JSON object"}
@@ -431,7 +430,7 @@ def _handle_post_model_load_config(
     if reset_flag:
         mlc.pop(matched_key, None)
         mlc.pop(model_name, None)
-        saved_override: Dict[str, Any] = {}
+        saved_override: dict[str, Any] = {}
     else:
         raw_cfg = body.get("config")
         if raw_cfg is None:
@@ -454,7 +453,7 @@ def _handle_post_model_load_config(
         if not isinstance(raw_cfg, dict):
             return 400, {"success": False, "error": "'config' must be a JSON object"}
 
-        cleaned: Dict[str, Any] = {}
+        cleaned: dict[str, Any] = {}
         allowed_keys = {
             "ctx_size",
             "n_gpu_layers",
@@ -553,7 +552,7 @@ def _handle_post_model_load_config(
         model_name, cfg_d, saved_override, solved, prof
     )
     reloading = False
-    reload_reason: Optional[str] = None
+    reload_reason: str | None = None
     if load_now:
         set_current_model(model_name)
         reloading = _start_async_model_preload(model_name, force_restart=True)
@@ -595,15 +594,15 @@ def set_current_model(m: str) -> None:
 
 _VIRTUAL_MODEL_PRESETS = {"auto", "auto:fast", "auto:smart", "fusion"}
 _MODEL_PRELOAD_LOCK = threading.Lock()
-_LOADING_MODEL_NAME: Optional[str] = None
-_LOADING_MODEL_RUNTIME: Optional[str] = None
+_LOADING_MODEL_NAME: str | None = None
+_LOADING_MODEL_RUNTIME: str | None = None
 _LOADING_MODEL_STARTED_AT: float = 0.0
 _LOADING_MODEL_TTL_SEC: float = 180.0
 _LOADING_MODEL_GENERATION: int = 0
 _PRELOAD_WORKER_ACTIVE: bool = False
-_PRELOAD_WORKER_THREAD: Optional[threading.Thread] = None
-_PENDING_PRELOAD_REQUEST: Optional[Tuple[int, str, str, Optional[Path]]] = None
-_PRELOAD_ERROR_STATE: Optional[Dict[str, Any]] = None
+_PRELOAD_WORKER_THREAD: threading.Thread | None = None
+_PENDING_PRELOAD_REQUEST: tuple[int, str, str, Path | None] | None = None
+_PRELOAD_ERROR_STATE: dict[str, Any] | None = None
 
 
 def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
@@ -658,7 +657,7 @@ def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
 
 def _record_preload_error(
     model_name: str, runtime: str, error_message: str
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Store structured preload failure state under _MODEL_PRELOAD_LOCK."""
     global _PRELOAD_ERROR_STATE
     entry = {
@@ -673,15 +672,15 @@ def _record_preload_error(
     return dict(entry)
 
 
-def _get_preload_error() -> Optional[Dict[str, Any]]:
+def _get_preload_error() -> dict[str, Any] | None:
     """Return the latest structured preload error, or None."""
     with _MODEL_PRELOAD_LOCK:
         return dict(_PRELOAD_ERROR_STATE) if _PRELOAD_ERROR_STATE is not None else None
 
 
 def _clear_preload_error(
-    expected_model: Optional[str] = None,
-    expected_runtime: Optional[str] = None,
+    expected_model: str | None = None,
+    expected_runtime: str | None = None,
 ) -> bool:
     """Clear stored preload error unconditionally or when model/runtime matches."""
     global _PRELOAD_ERROR_STATE
@@ -709,7 +708,7 @@ def _clear_preload_error(
 def _build_memory_status_payload_dict(
     include_apps: bool = False,
     use_broadcaster_cache: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Build unified memory status payload shared by HTTP and SSE endpoints."""
     if not include_apps and use_broadcaster_cache:
         cached_snap = _runtime_telemetry_broadcaster.get_fresh_snapshot()
@@ -726,7 +725,7 @@ def _build_memory_status_payload_dict(
     return {"success": True, **st_mem}
 
 
-def _compute_memory_event_key(memory_payload: Dict[str, Any]) -> Tuple[Any, ...]:
+def _compute_memory_event_key(memory_payload: dict[str, Any]) -> tuple[Any, ...]:
     """Compute bounded change-detection key for SSE memory updates."""
     vram_used = memory_payload.get("vram_used_mb")
     vram_used_bucket = round(float(vram_used) / 64.0) if vram_used is not None else None
@@ -767,7 +766,7 @@ def _model_names_match(a: str, b: str) -> bool:
     return False
 
 
-def _get_loading_model() -> Optional[str]:
+def _get_loading_model() -> str | None:
     """Returns the model name currently warming into VRAM/RAM, or None."""
     global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
     with _MODEL_PRELOAD_LOCK:
@@ -782,9 +781,9 @@ def _get_loading_model() -> Optional[str]:
 
 
 def _clear_loading_model(
-    expected_model: Optional[str] = None,
-    expected_generation: Optional[int] = None,
-    expected_runtime: Optional[str] = None,
+    expected_model: str | None = None,
+    expected_generation: int | None = None,
+    expected_runtime: str | None = None,
 ) -> bool:
     """Clears loading_model state unconditionally or only if generation/model/runtime matches."""
     global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
@@ -834,8 +833,8 @@ def _clear_loading_model(
 
 def _resolve_local_model_runtime(
     model_name: str,
-    sidecar_mgr: Optional[SidecarRuntimeManager] = None,
-) -> Tuple[str, Optional[Path]]:
+    sidecar_mgr: SidecarRuntimeManager | None = None,
+) -> tuple[str, Path | None]:
     """Classifies model_name as ('ollama', None), ('llama.cpp', Path), or ('non_local', None)."""
     clean = (model_name or "").strip()
     if not clean or clean.lower() in _VIRTUAL_MODEL_PRESETS or is_cloud_model(clean):
@@ -858,7 +857,7 @@ def _resolve_local_model_runtime(
 def _preload_local_model_worker(
     model_name: str,
     runtime: str,
-    gguf_path: Optional[Path],
+    gguf_path: Path | None,
     force_restart: bool = False,
 ) -> None:
     """Background worker that warms local model weights into VRAM/RAM."""
@@ -955,7 +954,7 @@ def _start_async_model_preload(model_name: str, force_restart: bool = False) -> 
     runtime, gguf_path = _resolve_local_model_runtime(model_name)
     if runtime == "non_local":
         return False
-    spawn_thread: Optional[threading.Thread] = None
+    spawn_thread: threading.Thread | None = None
     with _MODEL_PRELOAD_LOCK:
         _PRELOAD_ERROR_STATE = None
         if (
@@ -1003,11 +1002,11 @@ def _start_async_model_preload(model_name: str, force_restart: bool = False) -> 
     return True
 
 
-_CURRENT_ACTIVE_OLLAMA_PATH: Optional[str] = None
+_CURRENT_ACTIVE_OLLAMA_PATH: str | None = None
 _OLLAMA_BOOT_LOCK = threading.Lock()
-_OLLAMA_BOOT_THREAD: Optional[threading.Thread] = None
+_OLLAMA_BOOT_THREAD: threading.Thread | None = None
 _LAST_OLLAMA_STATUS_MESSAGE: str = ""
-_LAST_OLLAMA_SWITCH_RESULT: Optional[Dict[str, Any]] = None
+_LAST_OLLAMA_SWITCH_RESULT: dict[str, Any] | None = None
 
 
 def _get_ollama_service_manager():
@@ -1050,7 +1049,7 @@ def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
 
 
 _OLLAMA_PROBE_CACHE_LOCK = threading.Lock()
-_OLLAMA_PROBE_CACHE_VALUE: Optional[bool] = None
+_OLLAMA_PROBE_CACHE_VALUE: bool | None = None
 _OLLAMA_PROBE_CACHE_TS: float = 0.0
 _OLLAMA_PROBE_INFLIGHT: bool = False
 _OLLAMA_PROBE_GENERATION: int = 0
@@ -1125,7 +1124,7 @@ def _schedule_ollama_probe_refresh(timeout: float = 0.5) -> bool:
 
 def _get_ollama_health_state(
     *, allow_blocking: bool = True, timeout: float = 0.5
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Return ``(ollama_online, probe_state)`` with bounded freshness semantics.
 
     When ``allow_blocking=True`` (used by direct ``GET /api/status``), runs a live
@@ -1207,7 +1206,7 @@ def is_ollama_running(timeout: float = 0.8) -> bool:
 
 
 def ensure_ollama_server(
-    timeout: float = 8.0, custom_models_path: Optional[str] = None
+    timeout: float = 8.0, custom_models_path: str | None = None
 ) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
     global \
@@ -1292,7 +1291,7 @@ def get_projects_config_path() -> Path:
     return p
 
 
-def load_projects_data() -> Dict[str, Any]:
+def load_projects_data() -> dict[str, Any]:
     cfg = get_projects_config_path()
     if cfg.is_file():
         try:
@@ -1304,7 +1303,7 @@ def load_projects_data() -> Dict[str, Any]:
     return {"active_project": "", "projects": []}
 
 
-def save_projects_data(data: Dict[str, Any]) -> None:
+def save_projects_data(data: dict[str, Any]) -> None:
     cfg = get_projects_config_path()
     cfg.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -1407,7 +1406,7 @@ def _get_installed_image_models_path() -> Path:
     return INSTALLED_IMAGE_MODELS_PATH
 
 
-def get_installed_image_models() -> List[Dict[str, Any]]:
+def get_installed_image_models() -> list[dict[str, Any]]:
     p = _get_installed_image_models_path()
     if p.is_file():
         try:
@@ -1544,11 +1543,11 @@ _CLOUD_VISION_MODEL_PATTERNS = (
 )
 
 _OLLAMA_VISION_CACHE_LOCK = threading.Lock()
-_OLLAMA_VISION_CAP_CACHE: Dict[str, Tuple[Optional[bool], float, float]] = {}
+_OLLAMA_VISION_CAP_CACHE: dict[str, tuple[bool | None, float, float]] = {}
 _OLLAMA_VISION_CACHE = _OLLAMA_VISION_CAP_CACHE
 _OLLAMA_VISION_CACHE_TTL = 300.0
 _OLLAMA_VISION_NEGATIVE_TTL = 15.0
-_OLLAMA_VISION_INFLIGHT: Dict[str, threading.Event] = {}
+_OLLAMA_VISION_INFLIGHT: dict[str, threading.Event] = {}
 _OLLAMA_VISION_GENERATION: int = 0
 _OLLAMA_VISION_PROBE_MAX_WORKERS = 6
 
@@ -1562,10 +1561,10 @@ def _invalidate_ollama_vision_cache() -> None:
 
 
 def _is_ollama_owned_local_model(
-    model: Optional[Dict[str, Any]] = None,
+    model: dict[str, Any] | None = None,
     *,
-    runtime: Optional[str] = None,
-    model_type: Optional[str] = None,
+    runtime: str | None = None,
+    model_type: str | None = None,
 ) -> bool:
     """Return True if a local model entry is owned by Ollama (not llama.cpp or stable-diffusion.cpp)."""
     meta = model if isinstance(model, dict) else {}
@@ -1582,7 +1581,7 @@ def _is_ollama_owned_local_model(
 
 def _get_cached_ollama_vision_unlocked(
     cache_key: str, now: float
-) -> Tuple[bool, Optional[bool]]:
+) -> tuple[bool, bool | None]:
     """Read a non-expired entry from _OLLAMA_VISION_CAP_CACHE while holding _OLLAMA_VISION_CACHE_LOCK."""
     cached = _OLLAMA_VISION_CAP_CACHE.get(cache_key)
     if cached is None:
@@ -1604,7 +1603,7 @@ def _is_image_gen_model_name(model_name: str) -> bool:
     return any(tok in name for tok in _IMAGE_GEN_MODEL_TOKENS)
 
 
-def _parse_ollama_show_vision_capability(info: Any) -> Optional[bool]:
+def _parse_ollama_show_vision_capability(info: Any) -> bool | None:
     """Parse an Ollama /api/show JSON payload into True/False vision support, or None if invalid."""
     if not isinstance(info, dict):
         return None
@@ -1650,7 +1649,7 @@ def _parse_ollama_show_vision_capability(info: Any) -> Optional[bool]:
     return False
 
 
-def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optional[bool]:
+def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> bool | None:
     """Dynamically inspect an Ollama model via ``POST /api/show`` with thread-safe negative caching and single-flight coalescing."""
     clean = str(model_name or "").strip()
     if not clean:
@@ -1658,7 +1657,7 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
     cache_key = clean.lower()
 
     while True:
-        wait_event: Optional[threading.Event] = None
+        wait_event: threading.Event | None = None
         with _OLLAMA_VISION_CACHE_LOCK:
             hit, cached_val = _get_cached_ollama_vision_unlocked(
                 cache_key, time.monotonic()
@@ -1676,7 +1675,7 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
         if wait_event is not None:
             wait_event.wait()
 
-    result_val: Optional[bool] = None
+    result_val: bool | None = None
     cache_ttl: float = _OLLAMA_VISION_NEGATIVE_TTL
     should_cache = False
     try:
@@ -1730,7 +1729,7 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> Optiona
 
 
 def _prefetch_ollama_vision_capabilities(
-    models: Iterable[Dict[str, Any]],
+    models: Iterable[dict[str, Any]],
     *,
     allow_ollama_probe: bool = True,
     max_workers: int = _OLLAMA_VISION_PROBE_MAX_WORKERS,
@@ -1738,7 +1737,7 @@ def _prefetch_ollama_vision_capabilities(
     """Concurrently prefetch uncached Ollama-owned model vision capabilities using a bounded thread pool."""
     if not allow_ollama_probe:
         return
-    to_probe: List[str] = []
+    to_probe: list[str] = []
     seen: set[str] = set()
     now = time.monotonic()
     with _OLLAMA_VISION_CACHE_LOCK:
@@ -1795,10 +1794,10 @@ def is_model_vision_capable(
     model_name: str,
     *,
     allow_ollama_probe: bool = True,
-    runtime: Optional[str] = None,
-    model_type: Optional[str] = None,
-    mmproj_path: Optional[str] = None,
-    model_meta: Optional[Dict[str, Any]] = None,
+    runtime: str | None = None,
+    model_type: str | None = None,
+    mmproj_path: str | None = None,
+    model_meta: dict[str, Any] | None = None,
 ) -> bool:
     """Return True if ``model_name`` supports multimodal vision via local metadata, Ollama inspection, or pattern registry."""
     clean = str(model_name or "").strip()
@@ -1851,10 +1850,10 @@ def model_supports_vision(
     model_name: str,
     probe_ollama: bool = True,
     *,
-    runtime: Optional[str] = None,
-    model_type: Optional[str] = None,
-    mmproj_path: Optional[str] = None,
-    model_meta: Optional[Dict[str, Any]] = None,
+    runtime: str | None = None,
+    model_type: str | None = None,
+    mmproj_path: str | None = None,
+    model_meta: dict[str, Any] | None = None,
 ) -> bool:
     """Return True if a local or cloud model supports multimodal image inputs."""
     return is_model_vision_capable(
@@ -1948,7 +1947,7 @@ def get_rag_char_budget(override: Any = None) -> int:
     return default_budget
 
 
-def detect_local_embedding_model() -> Optional[str]:
+def detect_local_embedding_model() -> str | None:
     """Return an installed local Ollama or GGUF embedding model name, or None."""
     try:
         cfg_path = get_pai_config_path()
@@ -1978,7 +1977,7 @@ def detect_local_embedding_model() -> Optional[str]:
     return None
 
 
-def get_local_rag_embedding_status() -> Dict[str, Any]:
+def get_local_rag_embedding_status() -> dict[str, Any]:
     """Return local embedding availability for the Documents & Collections UI."""
     model = detect_local_embedding_model()
     return {
@@ -1990,8 +1989,8 @@ def get_local_rag_embedding_status() -> Dict[str, Any]:
 
 
 def _prepare_local_rag_batch_embed_fn(
-    model_name: Optional[str] = None,
-) -> Optional[Any]:
+    model_name: str | None = None,
+) -> Any | None:
     """Hoist embedding model discovery and Ollama preflight once per indexed document."""
     emb_model = (model_name or "").strip() or detect_local_embedding_model()
     if not emb_model:
@@ -2000,8 +1999,8 @@ def _prepare_local_rag_batch_embed_fn(
     if _is_gguf_sidecar_model(emb_model, active_sc):
 
         def _embed_gguf_batch(
-            batch_texts: List[str],
-        ) -> Tuple[Optional[List[List[float]]], str]:
+            batch_texts: list[str],
+        ) -> tuple[list[list[float]] | None, str]:
             if not batch_texts:
                 return None, ""
             ok, res = active_sc.query_llama_cpp_embeddings(
@@ -2020,8 +2019,8 @@ def _prepare_local_rag_batch_embed_fn(
         return None
 
     def _embed_ollama_batch(
-        batch_texts: List[str],
-    ) -> Tuple[Optional[List[List[float]]], str]:
+        batch_texts: list[str],
+    ) -> tuple[list[list[float]] | None, str]:
         if not batch_texts:
             return None, ""
         ok, res = _execute_local_ollama_embeddings(
@@ -2038,8 +2037,8 @@ def _prepare_local_rag_batch_embed_fn(
 
 
 def _compute_local_rag_embeddings(
-    texts: List[str], model_name: Optional[str] = None
-) -> Tuple[Optional[List[List[float]]], str]:
+    texts: list[str], model_name: str | None = None
+) -> tuple[list[list[float]] | None, str]:
     """Compute embeddings strictly locally via Ollama or llama-server sidecar."""
     if not texts:
         return None, ""
@@ -2056,11 +2055,11 @@ _compute_local_rag_embeddings.prepare_batch = _prepare_local_rag_batch_embed_fn 
 
 
 _LOCAL_MODELS_CACHE_LOCK = threading.Lock()
-_LOCAL_MODELS_CACHE: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+_LOCAL_MODELS_CACHE: tuple[list[dict[str, Any]], bool] | None = None
 _LOCAL_MODELS_CACHE_TS: float = 0.0
 _LOCAL_MODELS_CACHE_TTL: float = 10.0
 _LOCAL_MODELS_NEGATIVE_TTL: float = 3.0
-_LOCAL_MODELS_INFLIGHT: Optional[threading.Event] = None
+_LOCAL_MODELS_INFLIGHT: threading.Event | None = None
 _LOCAL_MODELS_GENERATION: int = 0
 
 
@@ -2074,15 +2073,15 @@ def invalidate_local_models_cache() -> None:
     _invalidate_ollama_vision_cache()
 
 
-def _materialize_local_models(models: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _materialize_local_models(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Return fresh shallow copies of cached model dicts with up-to-date is_active flags."""
     current = get_current_model()
     return [{**m, "is_active": m.get("name", "") == current} for m in models]
 
 
-def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
+def _scan_installed_local_models() -> tuple[list[dict[str, Any]], bool]:
     """Scan local models from Ollama /api/tags, disk manifests (~/.ollama/models/manifests), and local image models."""
-    models_dict: Dict[str, Dict[str, Any]] = {}
+    models_dict: dict[str, dict[str, Any]] = {}
     ollama_online = False
 
     # 1. Probe Ollama live endpoint
@@ -2112,7 +2111,7 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
     # 2. Disk manifest scanning across active configured directory + known persistent roots
     storage_path = get_model_storage_path()
-    scan_cfg: Dict[str, Any] = {}
+    scan_cfg: dict[str, Any] = {}
     cfg_path = get_pai_config_path()
     if cfg_path.is_file():
         try:
@@ -2242,7 +2241,7 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
         gname = gm.get("name", "")
         if gname and gname.lower() not in models_dict:
             is_ext = bool(gm.get("is_external", False) or gm.get("external", False))
-            entry: Dict[str, Any] = {
+            entry: dict[str, Any] = {
                 "name": gname,
                 "path": gm.get("path", ""),
                 "size_gb": gm.get("size_gb", 7.67),
@@ -2273,13 +2272,13 @@ def _scan_installed_local_models() -> Tuple[List[Dict[str, Any]], bool]:
 
 def get_all_installed_local_models(
     force_refresh: bool = False,
-) -> Tuple[List[Dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], bool]:
     """Return locally installed models and Ollama online status with TTL caching and single-flight coalescing."""
     global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_INFLIGHT
 
     while True:
-        wait_event: Optional[threading.Event] = None
-        cached_hit: Optional[Tuple[List[Dict[str, Any]], bool]] = None
+        wait_event: threading.Event | None = None
+        cached_hit: tuple[list[dict[str, Any]], bool] | None = None
         with _LOCAL_MODELS_CACHE_LOCK:
             if not force_refresh and _LOCAL_MODELS_CACHE is not None:
                 cached_models, cached_online = _LOCAL_MODELS_CACHE
@@ -2303,7 +2302,7 @@ def get_all_installed_local_models(
         if wait_event is not None:
             wait_event.wait()
 
-    model_list: List[Dict[str, Any]] = []
+    model_list: list[dict[str, Any]] = []
     ollama_online = False
     scan_ok = False
     try:
@@ -2368,7 +2367,7 @@ def _is_safe_delete_target(candidate: Path, root: Path) -> bool:
         return False
 
 
-def _validate_delete_model_name(model_name: Any) -> Tuple[Optional[str], Optional[str]]:
+def _validate_delete_model_name(model_name: Any) -> tuple[str | None, str | None]:
     """Validate a user-supplied model name for deletion; return (clean_name, error_message)."""
     if not isinstance(model_name, str) or not model_name.strip():
         return None, "Model name cannot be empty."
@@ -2413,7 +2412,7 @@ def _validate_delete_model_name(model_name: Any) -> Tuple[Optional[str], Optiona
     return m_name, None
 
 
-def delete_local_model(model_name: str) -> Tuple[bool, str]:
+def delete_local_model(model_name: str) -> tuple[bool, str]:
     """Uninstall and delete a local model via Ollama API and thoroughly purge disk manifests and layer blobs."""
     m_name, validation_err = _validate_delete_model_name(model_name)
     if validation_err or not m_name:
@@ -2465,7 +2464,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
         Path(get_model_storage_path()),
         Path.home() / ".ollama" / "models",
     ]
-    seen_roots: Set[Path] = set()
+    seen_roots: set[Path] = set()
 
     for root_dir in storage_roots:
         try:
@@ -2481,7 +2480,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                 continue
 
             # A. Find all manifest files matching this model tag or name
-            matching_manifest_files: List[Path] = []
+            matching_manifest_files: list[Path] = []
             for f in manifests_dir.rglob("*"):
                 if f.is_file():
                     try:
@@ -2507,7 +2506,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
                         )
 
             # B. Gather layer digests from matching manifests before deletion
-            digests_to_check: Set[str] = set()
+            digests_to_check: set[str] = set()
             for mf in matching_manifest_files:
                 if not _is_safe_delete_target(mf, manifests_dir):
                     continue
@@ -2539,7 +2538,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
 
             # C. Check if any remaining manifest still references these digests
             if digests_to_check and blobs_dir.is_dir():
-                active_digests: Set[str] = set()
+                active_digests: set[str] = set()
                 for remaining_f in manifests_dir.rglob("*"):
                     if remaining_f.is_file() and _is_safe_delete_target(
                         remaining_f, manifests_dir
@@ -2702,7 +2701,7 @@ def delete_local_model(model_name: str) -> Tuple[bool, str]:
     return True, f"Model '{m_name}' successfully uninstalled.{freed_str}"
 
 
-def _build_default_recommended_models() -> List[Dict[str, Any]]:
+def _build_default_recommended_models() -> list[dict[str, Any]]:
     return [
         {
             "name": "llama3.2:3b",
@@ -2815,7 +2814,7 @@ def _parse_size_gb(size_val: Any) -> float:
     return round(val, 2)
 
 
-def _infer_catalog_category(name: str, tags: List[str], desc: str) -> str:
+def _infer_catalog_category(name: str, tags: list[str], desc: str) -> str:
     """Normalize a remote model's category into Coding, Reasoning, Vision, or Chat."""
     hay = f"{name} {' '.join(tags)} {desc}".lower()
     if any(
@@ -2852,7 +2851,7 @@ def _infer_catalog_category(name: str, tags: List[str], desc: str) -> str:
     return "Chat & Fast Reasoning"
 
 
-def _validate_and_normalize_catalog_item(item: Any) -> Optional[Dict[str, Any]]:
+def _validate_and_normalize_catalog_item(item: Any) -> dict[str, Any] | None:
     """Validate and normalize a single remote catalog entry (curated manifest or HF GGUF API)."""
     if not isinstance(item, dict):
         return None
@@ -2876,7 +2875,7 @@ def _validate_and_normalize_catalog_item(item: Any) -> Optional[Dict[str, Any]]:
         cat = str(
             item.get("category") or _infer_catalog_category(name, [], desc)
         ).strip()[:80]
-        entry: Dict[str, Any] = {
+        entry: dict[str, Any] = {
             "name": name,
             "tag": tag,
             "size": size,
@@ -2918,9 +2917,9 @@ def _validate_and_normalize_catalog_item(item: Any) -> Optional[Dict[str, Any]]:
 
 
 def fetch_remote_recommended_catalog(
-    feed_url: Optional[str] = None,
+    feed_url: str | None = None,
     timeout: float = REMOTE_CATALOG_TIMEOUT_SECS,
-) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+) -> tuple[list[dict[str, Any]], str, str | None]:
     """Fetch and validate remote curated catalog obeying is_internet_enabled() and net_guard."""
     if not is_internet_enabled():
         return (
@@ -2984,7 +2983,7 @@ def fetch_remote_recommended_catalog(
             "Remote catalog returned invalid JSON schema; using cached defaults.",
         )
 
-    normalized: List[Dict[str, Any]] = []
+    normalized: list[dict[str, Any]] = []
     seen: set[str] = set()
     for raw_item in raw_items[:40]:
         norm = _validate_and_normalize_catalog_item(raw_item)
@@ -3008,8 +3007,8 @@ def get_recommended_catalog_path() -> Path:
 
 
 def load_recommended_catalog(
-    installed_names: Optional[set] = None,
-) -> List[Dict[str, Any]]:
+    installed_names: set | None = None,
+) -> list[dict[str, Any]]:
     """Load recommended models from disk cache (~/.pai/recommended_catalog.json) or built-in default."""
     cfg_file = get_recommended_catalog_path()
     catalog_list = []
@@ -3070,7 +3069,7 @@ def load_recommended_catalog(
         ):
             needs_hw_fit = True
             break
-    probed_hw: Optional[tuple] = None
+    probed_hw: tuple | None = None
     if needs_hw_fit:
         try:
             probed_hw = probe_hardware_fit_inputs()
@@ -3108,11 +3107,11 @@ def load_recommended_catalog(
 
 
 def refresh_recommended_catalog_with_status(
-    feed_url: Optional[str] = None,
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    feed_url: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Fetch remote catalog when online, merge with defaults, persist atomically, and return (models, sync_status)."""
     cfg_file = get_recommended_catalog_path()
-    existing: Dict[str, Dict[str, Any]] = {}
+    existing: dict[str, dict[str, Any]] = {}
     if cfg_file.is_file():
         try:
             raw = json.loads(cfg_file.read_text(encoding="utf-8"))
@@ -3173,7 +3172,7 @@ def refresh_recommended_catalog_with_status(
     return models, sync_meta
 
 
-def refresh_recommended_catalog() -> List[Dict[str, Any]]:
+def refresh_recommended_catalog() -> list[dict[str, Any]]:
     """Synchronize recommended catalog cache and return updated model list."""
     models, _ = refresh_recommended_catalog_with_status()
     return models
@@ -3188,7 +3187,7 @@ def _sanitize_ollama_model_tag(raw_name: str) -> str:
     return cleaned[:80]
 
 
-def _validate_gguf_path_safety(raw_path: str) -> Tuple[bool, Optional[Path], str]:
+def _validate_gguf_path_safety(raw_path: str) -> tuple[bool, Path | None, str]:
     """Fail-closed path validation rejecting control chars, UNC paths, ADS, reserved names, symlinks, and reparse points."""
     p_str = str(raw_path or "").strip()
     if not p_str:
@@ -3227,11 +3226,11 @@ def _inspect_and_enrich_gguf_file(
     f_path: Path,
     *,
     include_runtime_profile: bool = False,
-    hw_snapshot: Optional[Dict[str, Any]] = None,
+    hw_snapshot: dict[str, Any] | None = None,
     lowercase_name: bool = False,
     default_native_ctx: int = 0,
     default_error: str = "Invalid GGUF header.",
-) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, str]]]:
+) -> tuple[dict[str, Any] | None, dict[str, str] | None]:
     """Inspects a local GGUF file header and enriches it with hardware fit and optional runtime profile."""
     meta = inspect_gguf_metadata(f_path)
     if not meta.get("valid"):
@@ -3242,7 +3241,7 @@ def _inspect_and_enrich_gguf_file(
         }
 
     size_gb = float(meta.get("file_size_gb") or 0.0)
-    fit_dict: Dict[str, Any] = {}
+    fit_dict: dict[str, Any] = {}
     try:
         fit_dict = assess_model_hardware_fit(
             str(meta.get("name") or f_path.stem), max(0.1, size_gb)
@@ -3255,7 +3254,7 @@ def _inspect_and_enrich_gguf_file(
         )
         fit_dict = {}
 
-    fit_info: Dict[str, Any] = {}
+    fit_info: dict[str, Any] = {}
     if include_runtime_profile:
         try:
             prof = _model_resource_manager_mod.solve_optimal_runtime_profile(
@@ -3281,7 +3280,7 @@ def _inspect_and_enrich_gguf_file(
     model_name = (
         f_path.stem.lower() if lowercase_name else str(meta.get("name") or f_path.stem)
     )
-    record: Dict[str, Any] = {
+    record: dict[str, Any] = {
         "path": str(f_path.resolve()),
         "filename": f_path.name,
         "name": model_name,
@@ -3299,17 +3298,17 @@ def _inspect_and_enrich_gguf_file(
     return record, None
 
 
-def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
+def inspect_local_gguf_target(target_path: str) -> dict[str, Any]:
     """Inspect a local .gguf file or directory using inspect_gguf_metadata without mutating state."""
     ok, p, err = _validate_gguf_path_safety(target_path)
     if not ok or p is None:
         return {"success": False, "error": err, "models": [], "rejected": []}
 
-    candidates: List[Path] = []
-    rejected: List[Dict[str, str]] = []
+    candidates: list[Path] = []
+    rejected: list[dict[str, str]] = []
     is_dir = p.is_dir()
     if is_dir:
-        symlink_paths: List[Path] = []
+        symlink_paths: list[Path] = []
         candidates, _skipped_symlinks, _capped = _walk_safe_gguf_files(
             p,
             max_depth=2,
@@ -3356,7 +3355,7 @@ def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
             "rejected": [],
         }
 
-    valid_models: List[Dict[str, Any]] = []
+    valid_models: list[dict[str, Any]] = []
     for cand in candidates:
         if cand.is_symlink() or ingest._is_symlink_or_reparse(str(cand)):
             rejected.append(
@@ -3393,7 +3392,7 @@ def inspect_local_gguf_target(target_path: str) -> Dict[str, Any]:
 
 def register_gguf_in_ollama(
     gguf_path: Path, model_tag: str, timeout: float = 120.0
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Register a validated local GGUF file in Ollama via POST http://127.0.0.1:11434/api/create."""
     ok, safe_p, err = _validate_gguf_path_safety(str(gguf_path))
     if not ok or safe_p is None:
@@ -3447,7 +3446,7 @@ def import_local_gguf_models(
     target_path: str,
     runtime: str = "llamacpp",
     custom_name: str = "",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Inspect and register a local GGUF file or directory into Ollama or llama.cpp external_gguf_roots."""
     rt = (runtime or "llamacpp").strip().lower()
     if rt == "llama.cpp":
@@ -3471,8 +3470,8 @@ def import_local_gguf_models(
 
     models = inspected["models"]
     rejected = inspected.get("rejected") or []
-    registered: List[Dict[str, Any]] = []
-    errors: List[str] = []
+    registered: list[dict[str, Any]] = []
+    errors: list[str] = []
 
     if rt == "ollama":
         for m in models:
@@ -3570,7 +3569,7 @@ def get_mcp_config_path() -> Path:
 
 def load_plugins_list(
     project_path: str = "", include_external: bool = False
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     custom_plugins = _plugin_mgr.load_all_custom_plugins(
         project_path=project_path, include_external=include_external
     )
@@ -3599,7 +3598,7 @@ def get_pai_config_path() -> Path:
     return _pai_state_dir() / "desktop_config.json"
 
 
-def _load_desktop_config() -> Dict[str, Any]:
+def _load_desktop_config() -> dict[str, Any]:
     """Read desktop_config.json safely, returning an empty dict if missing or unreadable."""
     cfg_path = get_pai_config_path()
     if not cfg_path.is_file():
@@ -3612,7 +3611,7 @@ def _load_desktop_config() -> Dict[str, Any]:
         return {}
 
 
-def _save_desktop_config(updates: Dict[str, Any]) -> bool:
+def _save_desktop_config(updates: dict[str, Any]) -> bool:
     """Atomically merge and persist updates into desktop_config.json using os.replace."""
     cfg_path = get_pai_config_path()
     with _DESKTOP_CONFIG_LOCK:
@@ -3656,7 +3655,7 @@ def _persist_privacy_preferences(
     )
 
 
-def init_desktop_privacy_state() -> Tuple[bool, bool]:
+def init_desktop_privacy_state() -> tuple[bool, bool]:
     """Initialize fail-closed desktop privacy defaults on bridge startup.
 
     Precedence:
@@ -3702,9 +3701,9 @@ def _is_valid_storage_dir(path_str: str) -> bool:
         return False
 
 
-def get_known_storage_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+def get_known_storage_roots(cfg: dict[str, Any] | None = None) -> list[str]:
     """Returns persisted non-ephemeral model storage roots that currently exist on disk."""
-    roots: List[str] = []
+    roots: list[str] = []
     d = cfg
     if d is None:
         p = get_pai_config_path()
@@ -3778,7 +3777,7 @@ def get_model_storage_path() -> str:
     return str(default_dir)
 
 
-def get_disk_free_for_path(path_str: str) -> Dict[str, Any]:
+def get_disk_free_for_path(path_str: str) -> dict[str, Any]:
     """Calculate free, total and used storage for any target directory path."""
     try:
         p = Path(path_str).resolve()
@@ -3807,7 +3806,7 @@ def _is_allowed_existing_model_storage_root(candidate_path: str) -> bool:
             return False
         cand_key = os.path.normcase(os.path.normpath(str(cand_res)))
 
-        allowed_roots: List[str] = list(get_known_storage_roots())
+        allowed_roots: list[str] = list(get_known_storage_roots())
         active_root = get_model_storage_path()
         if active_root:
             allowed_roots.append(active_root)
@@ -3917,8 +3916,8 @@ _HF_MAX_API_BYTES = 2 * 1024 * 1024  # 2 MiB cap for HF JSON API responses
 
 def _has_symlink_or_reparse_component(path: Path) -> bool:
     """Return True if `path` or any of its ancestor directories is a symlink or reparse point."""
-    candidates: List[Path] = []
-    seen: Set[str] = set()
+    candidates: list[Path] = []
+    seen: set[str] = set()
 
     def _collect(p: Path) -> None:
         for item in (p, *p.parents):
@@ -3939,7 +3938,7 @@ def _has_symlink_or_reparse_component(path: Path) -> bool:
     return False
 
 
-def _validate_external_gguf_path(raw_path: str) -> Tuple[bool, str, Optional[Path]]:
+def _validate_external_gguf_path(raw_path: str) -> tuple[bool, str, Path | None]:
     """Validates an external GGUF file or directory path against symlinks/reparse ancestors, UNC, ADS, and control chars."""
     clean = (raw_path or "").strip()
     if not clean:
@@ -3965,13 +3964,13 @@ def _validate_external_gguf_path(raw_path: str) -> Tuple[bool, str, Optional[Pat
 
 
 def migrate_external_gguf_roots_to_indexer(
-    indexer: Optional[Any] = None,
-    cfg_path: Optional[Path] = None,
-) -> Dict[str, Any]:
+    indexer: Any | None = None,
+    cfg_path: Path | None = None,
+) -> dict[str, Any]:
     """Idempotently migrates legacy external_gguf_roots from ~/.pai/desktop_config.json into LocalGGUFIndexer."""
     target_indexer = indexer if indexer is not None else _gguf_indexer
     p_cfg = cfg_path if cfg_path is not None else get_pai_config_path()
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "migrated": [],
         "skipped_existing": [],
         "rejected": [],
@@ -3997,11 +3996,11 @@ def migrate_external_gguf_roots_to_indexer(
         if not isinstance(raw_roots, list):
             return result
 
-        existing_norm: Set[str] = {
+        existing_norm: set[str] = {
             os.path.normcase(str(wf.get("path") or ""))
             for wf in target_indexer.list_watch_folders()
         }
-        failed_roots: List[str] = []
+        failed_roots: list[str] = []
         for entry in raw_roots:
             r_s = str(entry or "").strip()
             if not r_s:
@@ -4056,10 +4055,10 @@ def migrate_external_gguf_roots_to_indexer(
     return result
 
 
-def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
+def get_external_gguf_roots(cfg: dict[str, Any] | None = None) -> list[str]:
     """Returns persisted external GGUF watch folder directories from LocalGGUFIndexer (~/.pai/gguf_index.json)."""
-    roots: List[str] = []
-    seen_norm: Set[str] = set()
+    roots: list[str] = []
+    seen_norm: set[str] = set()
     try:
         for wf in _gguf_indexer.list_watch_folders():
             r_s = str(wf.get("path") or "").strip()
@@ -4078,7 +4077,7 @@ def get_external_gguf_roots(cfg: Optional[Dict[str, Any]] = None) -> List[str]:
     return roots
 
 
-def save_external_gguf_roots(roots: List[str]) -> bool:
+def save_external_gguf_roots(roots: list[str]) -> bool:
     """Atomically persists external_gguf_roots list into ~/.pai/desktop_config.json (legacy helper)."""
     cfg_path = get_pai_config_path()
     with _DESKTOP_CONFIG_LOCK:
@@ -4098,9 +4097,9 @@ def save_external_gguf_roots(roots: List[str]) -> bool:
             return False
 
 
-def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
+def list_external_gguf_roots_info() -> list[dict[str, Any]]:
     """Lists all persisted watch folders from LocalGGUFIndexer with valid GGUF counts (backward-compatible schema)."""
-    info: List[Dict[str, Any]] = []
+    info: list[dict[str, Any]] = []
     try:
         watch_folders = _gguf_indexer.list_watch_folders()
     except Exception:
@@ -4136,8 +4135,8 @@ def list_external_gguf_roots_info() -> List[Dict[str, Any]]:
 
 
 def _persist_external_gguf_root(
-    target_root: Path, *, hw_snapshot: Optional[Dict[str, Any]] = None
-) -> Tuple[bool, str]:
+    target_root: Path, *, hw_snapshot: dict[str, Any] | None = None
+) -> tuple[bool, str]:
     """Persists target_root in LocalGGUFIndexer (~/.pai/gguf_index.json) and invalidates the local models cache."""
     try:
         wf_res = _gguf_indexer.add_watch_folder(
@@ -4172,7 +4171,7 @@ def _normalize_fit_badge(fit_mode: str) -> str:
 
 def import_external_gguf_path(
     raw_path: str, *, persist: bool = True
-) -> Tuple[int, Dict[str, Any]]:
+) -> tuple[int, dict[str, Any]]:
     """Validates and optionally registers an external local GGUF file or directory (zero-copy)."""
     ok, err, p_raw = _validate_external_gguf_path(raw_path)
     if not ok or p_raw is None:
@@ -4184,8 +4183,8 @@ def import_external_gguf_path(
     except Exception:
         snap = None
 
-    imported: List[Dict[str, Any]] = []
-    rejected: List[Dict[str, str]] = []
+    imported: list[dict[str, Any]] = []
+    rejected: list[dict[str, str]] = []
 
     if p_raw.is_file():
         if p_raw.suffix.lower() != ".gguf":
@@ -4285,14 +4284,14 @@ def import_external_gguf_path(
     }
 
 
-def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
+def unlink_external_gguf_root(raw_path: str) -> tuple[int, dict[str, Any]]:
     """Unlinks a watch folder from LocalGGUFIndexer (~/.pai/gguf_index.json) without deleting any files on disk."""
     clean = (raw_path or "").strip()
     if not clean:
         return 400, {"success": False, "error": "Folder path is required to unlink."}
 
     existing = [str(wf.get("path") or "") for wf in _gguf_indexer.list_watch_folders()]
-    target_variants: Set[str] = {
+    target_variants: set[str] = {
         os.path.normcase(os.path.abspath(os.path.expanduser(clean)))
     }
     try:
@@ -4304,9 +4303,9 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
             exc_info=True,
         )
 
-    matched_root: Optional[str] = None
+    matched_root: str | None = None
     for r in existing:
-        r_variants: Set[str] = {os.path.normcase(os.path.abspath(r))}
+        r_variants: set[str] = {os.path.normcase(os.path.abspath(r))}
         try:
             r_variants.add(os.path.normcase(str(Path(r).resolve())))
         except OSError:
@@ -4366,7 +4365,7 @@ def unlink_external_gguf_root(raw_path: str) -> Tuple[int, Dict[str, Any]]:
     }
 
 
-def _build_hf_headers() -> Dict[str, str]:
+def _build_hf_headers() -> dict[str, str]:
     """Builds Hugging Face API headers including optional configured bearer token."""
     headers = {"User-Agent": "HUGUR-Studio/1.5", "Accept": "application/json"}
     hf_tok = get_provider_key("huggingface")
@@ -4389,7 +4388,7 @@ def _hf_api_get_json(url: str, timeout: float = 15.0) -> Any:
 
 def search_huggingface_gguf_models(
     query: str, limit: int = 12
-) -> Tuple[int, Dict[str, Any]]:
+) -> tuple[int, dict[str, Any]]:
     """Queries Hugging Face Hub API for GGUF repositories."""
     q = (query or "").strip()
     if not is_internet_enabled():
@@ -4432,7 +4431,7 @@ def search_huggingface_gguf_models(
             "results": [],
         }
 
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for item in remote_items:
         repo_id = str(item.get("id") or "").strip()
         if not repo_id or not _HF_REPO_ID_RE.match(repo_id):
@@ -4460,7 +4459,7 @@ def search_huggingface_gguf_models(
     }
 
 
-def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
+def list_huggingface_gguf_files(repo_id: str) -> tuple[int, dict[str, Any]]:
     """Lists single-file .gguf quantizations in a Hugging Face repo with live hardware fit badges."""
     clean_repo = (repo_id or "").strip()
     if not clean_repo or ".." in clean_repo or not _HF_REPO_ID_RE.match(clean_repo):
@@ -4503,7 +4502,7 @@ def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
     except Exception:
         snap = None
 
-    files_out: List[Dict[str, Any]] = []
+    files_out: list[dict[str, Any]] = []
     if isinstance(entries, list):
         quants, _mmprojs = _model_hub_mod._group_hf_gguf_files(clean_repo, entries)
         for q in quants:
@@ -4560,7 +4559,7 @@ def list_huggingface_gguf_files(repo_id: str) -> Tuple[int, Dict[str, Any]]:
     }
 
 
-def _validate_safe_cli_dir(raw_dir: Path) -> Optional[Path]:
+def _validate_safe_cli_dir(raw_dir: Path) -> Path | None:
     """Validate candidate CLI directory (no control chars, UNC paths, ADS colons, or symlinks)."""
     return workspace_guard.validate_local_directory_path(
         raw_dir, require_existing_dir=True, expand_user=False
@@ -4642,7 +4641,7 @@ def _has_valid_cli_manifest(root_dir: Path) -> bool:
         return False
 
 
-def ensure_hugur_cli_on_path() -> Optional[str]:
+def ensure_hugur_cli_on_path() -> str | None:
     """Ensure `hugur` CLI launcher and User PATH entry are provisioned when HUGUR Desktop starts."""
     if sys.platform != "win32" or os.environ.get("PAI_DISABLE_WINREG") == "1":
         return None
@@ -4657,7 +4656,7 @@ def ensure_hugur_cli_on_path() -> Optional[str]:
         repo_or_install = Path(__file__).resolve().parent.parent.parent
         candidates.append(repo_or_install)
 
-        cli_dir: Optional[Path] = None
+        cli_dir: Path | None = None
         for root in candidates:
             bin_dir = root / "bin"
             has_research = (root / "research" / "hugur.py").is_file() or (
@@ -4753,6 +4752,6 @@ def create_physical_model_folder(
         )
 
 
-_HARDWARE_CACHE: Optional[Dict[str, Any]] = None
+_HARDWARE_CACHE: dict[str, Any] | None = None
 _HARDWARE_CACHE_TS: float = 0.0
 _HARDWARE_CACHE_TTL: float = 300.0

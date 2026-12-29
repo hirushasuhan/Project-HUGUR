@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -137,7 +137,7 @@ def _get_route_81(self: Any, ctx: RouteContext) -> None:
             status=400,
         )
         return
-    sess_mtimes: Dict[str, float] = {}
+    sess_mtimes: dict[str, float] = {}
     for f in _chat_job_manager.sessions_dir.glob("*.json"):
         if f.name.endswith("_dag.json") or f.name.startswith("."):
             continue
@@ -331,7 +331,7 @@ def _post_route_102(self: Any, ctx: RouteContext) -> None:
             source=source,
             ephemeral=is_ephemeral,
         )
-        resp_payload: Dict[str, Any] = {
+        resp_payload: dict[str, Any] = {
             "success": True,
             "attachment_id": meta["attachment_id"],
             "session_id": meta["session_id"],
@@ -541,7 +541,7 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
             context_window=active_ctx,
             source="url",
         )
-        resp_payload: Dict[str, Any] = {
+        resp_payload: dict[str, Any] = {
             "success": True,
             "attachment_id": meta["attachment_id"],
             "session_id": meta["session_id"],

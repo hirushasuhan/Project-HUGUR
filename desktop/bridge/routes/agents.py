@@ -8,7 +8,7 @@ import re
 import shutil
 import sys
 from pathlib import Path
-from typing import Any, Optional, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -251,7 +251,7 @@ def _post_route_176(self: Any, ctx: RouteContext) -> None:
     local_m_list, _ = get_all_installed_local_models()
     inst_names = [m["name"] for m in local_m_list]
 
-    def _opt_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+    def _opt_llm(sys_p: str, usr_p: str) -> tuple[bool, str]:
         comb = f"{sys_p}\n\n{usr_p}"
         if _can_route_model_via_cloud(active_m):
             ok_c, rep_c = query_cloud_ai(prompt=comb, model=active_m, temperature=0.2)
@@ -337,7 +337,7 @@ def _post_route_178(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     p_id = body.get("id", "").strip()
     proj_p = str(body.get("project_path") or "").strip()
-    resolved_ws: Optional[Path] = Path(proj_p) if proj_p else None
+    resolved_ws: Path | None = Path(proj_p) if proj_p else None
     cfg_p = get_plugins_config_path()
     curr = []
     if cfg_p.is_file():
@@ -411,7 +411,7 @@ def _post_route_179(self: Any, ctx: RouteContext) -> None:
         can_cloud = _can_route_model_via_cloud(active_m)
         if can_cloud or (inst_names and is_ollama_running()):
 
-            def _distill_llm(sys_p: str, usr_p: str) -> Tuple[bool, str]:
+            def _distill_llm(sys_p: str, usr_p: str) -> tuple[bool, str]:
                 comb = f"{sys_p}\n\n{usr_p}"
                 if can_cloud:
                     ok_c, rep_c = query_cloud_ai(

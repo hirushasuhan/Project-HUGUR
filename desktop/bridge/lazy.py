@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -42,7 +42,7 @@ def _safe_asdict(val: Any) -> Any:
 
 
 # Add app directory, research directory and repository root to sys.path
-_BRIDGE_SERVER_FILE: Optional[str] = None
+_BRIDGE_SERVER_FILE: str | None = None
 CURR_DIR = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = (
     CURR_DIR
@@ -74,9 +74,7 @@ if sys.stderr is None:
         pass
 
 
-def append_log(
-    msg: str, level: Optional[str] = None, source: Optional[str] = None
-) -> None:
+def append_log(msg: str, level: str | None = None, source: str | None = None) -> None:
     """Safe structured logger persisting to ring buffer, rotating file, and stderr."""
     resolved_level, resolved_source, clean_msg = _infer_log_level_and_source(
         msg, level=level, source=source
@@ -151,7 +149,7 @@ class _LazyModuleProxy:
         return mod
 
     @property
-    def __dict__(self) -> Dict[str, Any]:
+    def __dict__(self) -> dict[str, Any]:
         return self._lazy_resolve().__dict__
 
     def __getattr__(self, name: str) -> Any:
@@ -163,7 +161,7 @@ class _LazyModuleProxy:
     def __delattr__(self, name: str) -> None:
         delattr(self._lazy_resolve(), name)
 
-    def __dir__(self) -> List[str]:
+    def __dir__(self) -> list[str]:
         return dir(self._lazy_resolve())
 
     def __repr__(self) -> str:
@@ -197,7 +195,7 @@ class _LazySymbolProxy:
         return val
 
     @property
-    def __dict__(self) -> Dict[str, Any]:
+    def __dict__(self) -> dict[str, Any]:
         return self._lazy_resolve().__dict__
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -218,7 +216,7 @@ class _LazySymbolProxy:
     def __delattr__(self, name: str) -> None:
         delattr(self._lazy_resolve(), name)
 
-    def __dir__(self) -> List[str]:
+    def __dir__(self) -> list[str]:
         return dir(self._lazy_resolve())
 
     def __getitem__(self, key: Any) -> Any:
@@ -299,7 +297,7 @@ class _LazySingletonProxy:
         return obj
 
     @property
-    def __dict__(self) -> Dict[str, Any]:
+    def __dict__(self) -> dict[str, Any]:
         return self._lazy_resolve().__dict__
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -314,7 +312,7 @@ class _LazySingletonProxy:
     def __delattr__(self, name: str) -> None:
         delattr(self._lazy_resolve(), name)
 
-    def __dir__(self) -> List[str]:
+    def __dir__(self) -> list[str]:
         return dir(self._lazy_resolve())
 
     def __iter__(self) -> Any:
@@ -726,8 +724,8 @@ webapp_verifier = _LazyModuleProxy("webapp_verifier")
 # Desktop PC Control Governance & HITL Pending Actions
 _desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
-_pending_hitl_actions: Dict[str, Dict[str, Any]] = {}
-_resolved_hitl_actions: Dict[str, Dict[str, Any]] = {}
+_pending_hitl_actions: dict[str, dict[str, Any]] = {}
+_resolved_hitl_actions: dict[str, dict[str, Any]] = {}
 _MAX_RESOLVED_HITL_ACTIONS = 100
 _pending_hitl_lock = threading.Lock()
 _LOCAL_VISION_HINTS = (
@@ -818,9 +816,7 @@ def _redact_home_paths(text: str) -> str:
     return out
 
 
-def _redact_diagnostics_text(
-    text: str, extra_secrets: Optional[List[str]] = None
-) -> str:
+def _redact_diagnostics_text(text: str, extra_secrets: list[str] | None = None) -> str:
     out = _redact_bridge_tokens(str(text or ""))
     if extra_secrets:
         for secret_val in sorted(
@@ -845,7 +841,7 @@ def _redact_diagnostics_text(
 
 
 def _redact_diagnostics_obj(
-    obj: Any, depth: int = 0, extra_secrets: Optional[List[str]] = None
+    obj: Any, depth: int = 0, extra_secrets: list[str] | None = None
 ) -> Any:
     if depth > 12:
         return "[MAX_DEPTH]"
@@ -864,7 +860,7 @@ def _redact_diagnostics_obj(
             for item in obj
         ]
     if isinstance(obj, dict):
-        out: Dict[str, Any] = {}
+        out: dict[str, Any] = {}
         for k, v in obj.items():
             key_str = str(k)
             if key_str.strip().lower() in _DIAG_SENSITIVE_KEYS:
@@ -919,7 +915,7 @@ _local_rag_store = _LazySingletonProxy(lambda: LocalRAGStore())
 _PRESET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")
 
 
-def _parse_preset_id_from_path(path: str) -> Optional[str]:
+def _parse_preset_id_from_path(path: str) -> str | None:
     """Safely extract and validate `<id>` from `/api/presets/<id>`."""
     raw = (path or "").strip()
     if not raw.startswith("/api/presets/"):

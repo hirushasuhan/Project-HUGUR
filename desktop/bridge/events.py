@@ -16,7 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -92,7 +92,7 @@ class BridgeEventBus:
         self._closed: bool = False
 
     def publish(
-        self, ev_type: str, data: Dict[str, Any], background_eligible: bool = False
+        self, ev_type: str, data: dict[str, Any], background_eligible: bool = False
     ) -> int:
         if isinstance(data, dict):
             if data.get("ephemeral") is True:
@@ -131,7 +131,7 @@ class BridgeEventBus:
 
     def acquire_client(
         self, max_clients: int = _MAX_STATUS_SSE_CLIENTS
-    ) -> Tuple[bool, int]:
+    ) -> tuple[bool, int]:
         with self.lock:
             if self._active_clients >= max_clients:
                 return False, self._seq
@@ -151,9 +151,9 @@ class BridgeEventBus:
         after_seq: int,
         timeout: float = 15.0,
         background_only: bool = False,
-    ) -> Tuple[List[Tuple[int, str, Dict[str, Any]]], int, bool]:
+    ) -> tuple[list[tuple[int, str, dict[str, Any]]], int, bool]:
         with self.cond:
-            batch: List[Tuple[int, str, Dict[str, Any]]] = []
+            batch: list[tuple[int, str, dict[str, Any]]] = []
             next_seq = after_seq
             for seq, ev_type, payload, bg_ok in self._events:
                 if seq > after_seq:
@@ -182,7 +182,7 @@ class BridgeEventBus:
 _bridge_event_bus = BridgeEventBus()
 
 
-_GRAPH_BRIDGE_CACHE: Dict[str, WorkspaceGraphBridge] = {}
+_GRAPH_BRIDGE_CACHE: dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
 _runtime_lifecycle_mgr = _LazySingletonProxy(
     lambda: memory_optimizer.get_runtime_lifecycle_manager()
@@ -247,17 +247,17 @@ class RuntimeTelemetryBroadcaster:
         self._transition_interval_sec = float(transition_interval_sec)
         self._cache_max_age_sec = float(cache_max_age_sec)
         self._subscribers: int = 0
-        self._worker: Optional[threading.Thread] = None
+        self._worker: threading.Thread | None = None
         self._worker_gen: int = 0
         self._closed: bool = False
         self._seq: int = 0
         self._session_seq_floor: int = 0
-        self._frames: deque[Tuple[int, bytes]] = deque(maxlen=max_buffered_frames)
-        self._latest_snapshot: Optional[Dict[str, Any]] = None
+        self._frames: deque[tuple[int, bytes]] = deque(maxlen=max_buffered_frames)
+        self._latest_snapshot: dict[str, Any] | None = None
         self._latest_snapshot_mono: float = 0.0
-        self._latest_telemetry_frame: Optional[bytes] = None
+        self._latest_telemetry_frame: bytes | None = None
         self._latest_lifecycle_ver: int = 0
-        self._latest_sig: Optional[Tuple[Any, ...]] = None
+        self._latest_sig: tuple[Any, ...] | None = None
 
     def active_subscriber_count(self) -> int:
         with self._lock:
@@ -304,7 +304,7 @@ class RuntimeTelemetryBroadcaster:
 
     def wait_for_initial(
         self, timeout: float = 0.5
-    ) -> Tuple[Optional[int], Optional[bytes], bool]:
+    ) -> tuple[int | None, bytes | None, bool]:
         """Returns the current session's latest telemetry frame, waiting up to timeout."""
         with self._lock:
             if self._closed:
@@ -326,7 +326,7 @@ class RuntimeTelemetryBroadcaster:
 
     def wait_for_next(
         self, after_seq: int, timeout: float = 0.5
-    ) -> Tuple[List[bytes], int, bool]:
+    ) -> tuple[list[bytes], int, bool]:
         """Waits for published frames newer than after_seq without holding locks during I/O."""
         with self._lock:
             if self._closed:
@@ -347,8 +347,8 @@ class RuntimeTelemetryBroadcaster:
             return batch, self._seq, False
 
     def get_fresh_snapshot(
-        self, max_age_sec: Optional[float] = None
-    ) -> Optional[Dict[str, Any]]:
+        self, max_age_sec: float | None = None
+    ) -> dict[str, Any] | None:
         """Returns a shallow copy of the latest cached snapshot if active and fresh."""
         ttl = (
             self._cache_max_age_sec
@@ -404,7 +404,7 @@ class RuntimeTelemetryBroadcaster:
     def _producer_loop(self, gen: int) -> None:
         first_tick = True
         last_ver = 0
-        last_sig: Optional[Tuple[Any, ...]] = None
+        last_sig: tuple[Any, ...] | None = None
         try:
             while True:
                 with self._lock:
@@ -547,7 +547,7 @@ def _is_cloud_or_auto_model_name(model_name: str) -> bool:
     return False
 
 
-def _validate_model_name_param(model_name: str) -> Tuple[bool, str]:
+def _validate_model_name_param(model_name: str) -> tuple[bool, str]:
     """Rejects control characters or oversized model identifiers."""
     if len(model_name) > 200:
         return False, "Model name exceeds maximum length."
@@ -645,14 +645,14 @@ class _DeepHardwareSnapshotCoordinator:
     def __init__(self, ttl_sec: float = 1.5) -> None:
         self.ttl_sec = float(ttl_sec)
         self._lock = threading.Lock()
-        self._cached_snap: Optional[Dict[str, Any]] = None
+        self._cached_snap: dict[str, Any] | None = None
         self._cached_at: float = 0.0
-        self._in_flight: Optional[Dict[str, Any]] = None
+        self._in_flight: dict[str, Any] | None = None
         self._generation: int = 0
 
-    def get(self, *, cpu_sample_ms: int = 15, fresh: bool = False) -> Dict[str, Any]:
+    def get(self, *, cpu_sample_ms: int = 15, fresh: bool = False) -> dict[str, Any]:
         while True:
-            waiter: Optional[Dict[str, Any]] = None
+            waiter: dict[str, Any] | None = None
             is_leader = False
             start_gen = 0
             with self._lock:
@@ -733,5 +733,5 @@ _DEEP_HW_SNAPSHOT_COORDINATOR = _DeepHardwareSnapshotCoordinator(ttl_sec=1.5)
 
 def _get_shared_deep_hardware_snapshot(
     cpu_sample_ms: int = 15, fresh: bool = False
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     return _DEEP_HW_SNAPSHOT_COORDINATOR.get(cpu_sample_ms=cpu_sample_ms, fresh=fresh)

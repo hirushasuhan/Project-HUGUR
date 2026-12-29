@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -197,7 +197,7 @@ def _get_route_84(self: Any, ctx: RouteContext) -> None:
     except ValueError:
         limit = 200
     after_id_raw = (query_params.get("after_id", [""])[0] or "").strip()
-    after_id: Optional[int] = None
+    after_id: int | None = None
     if after_id_raw:
         try:
             parsed_after_id = int(after_id_raw)
@@ -326,7 +326,7 @@ def _post_route_108(self: Any, ctx: RouteContext) -> None:
             ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
             switch_info = _LAST_OLLAMA_SWITCH_RESULT
             st = get_disk_free_for_path(custom_p)
-            resp_payload: Dict[str, Any] = {
+            resp_payload: dict[str, Any] = {
                 "success": True,
                 "path": get_model_storage_path(),
                 "storage": st,

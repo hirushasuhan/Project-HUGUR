@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import sys
 import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -29,9 +30,9 @@ class RouteContext:
 
     method: str
     path: str
-    query_params: Dict[str, List[str]] = field(default_factory=dict)
-    body: Optional[Dict[str, Any]] = None
-    parsed_url: Optional[urllib.parse.ParseResult] = None
+    query_params: dict[str, list[str]] = field(default_factory=dict)
+    body: dict[str, Any] | None = None
+    parsed_url: urllib.parse.ParseResult | None = None
 
 
 @dataclass(frozen=True)
@@ -44,19 +45,19 @@ class RouteSpec:
     namespace: str
     matcher: RouteMatcher
     exact: bool = True
-    require_token: Optional[bool] = None
-    enforce_workspace: Optional[bool] = None
+    require_token: bool | None = None
+    enforce_workspace: bool | None = None
     parse_json_body: bool = False
-    max_body_bytes: Optional[int | Callable[[], int]] = None
+    max_body_bytes: int | Callable[[], int] | None = None
 
 
 class RouteRegistry:
     """Declarative route registry with centralized security pre-dispatch."""
 
     def __init__(self) -> None:
-        self._exact_routes: Dict[Tuple[str, str], RouteSpec] = {}
-        self._dynamic_routes: Dict[str, List[RouteSpec]] = {}
-        self._all_routes: List[RouteSpec] = []
+        self._exact_routes: dict[tuple[str, str], RouteSpec] = {}
+        self._dynamic_routes: dict[str, list[RouteSpec]] = {}
+        self._all_routes: list[RouteSpec] = []
 
     def register(
         self,
@@ -65,11 +66,11 @@ class RouteRegistry:
         handler: RouteHandler,
         *,
         namespace: str = "core",
-        matcher: Optional[RouteMatcher] = None,
-        require_token: Optional[bool] = None,
-        enforce_workspace: Optional[bool] = None,
-        parse_json_body: Optional[bool] = None,
-        max_body_bytes: Optional[int | Callable[[], int]] = None,
+        matcher: RouteMatcher | None = None,
+        require_token: bool | None = None,
+        enforce_workspace: bool | None = None,
+        parse_json_body: bool | None = None,
+        max_body_bytes: int | Callable[[], int] | None = None,
     ) -> RouteSpec:
         """Register an exact or custom-matched route."""
         norm_method = method.upper()
@@ -102,14 +103,14 @@ class RouteRegistry:
     def register_paths(
         self,
         method: str,
-        paths: Tuple[str, ...] | List[str],
+        paths: tuple[str, ...] | list[str],
         handler: RouteHandler,
         *,
         namespace: str = "core",
-        require_token: Optional[bool] = None,
-        enforce_workspace: Optional[bool] = None,
-        parse_json_body: Optional[bool] = None,
-        max_body_bytes: Optional[int | Callable[[], int]] = None,
+        require_token: bool | None = None,
+        enforce_workspace: bool | None = None,
+        parse_json_body: bool | None = None,
+        max_body_bytes: int | Callable[[], int] | None = None,
     ) -> None:
         """Register multiple exact paths pointing to the same handler."""
         for p in paths:
@@ -124,7 +125,7 @@ class RouteRegistry:
                 max_body_bytes=max_body_bytes,
             )
 
-    def match(self, method: str, path: str) -> Optional[RouteSpec]:
+    def match(self, method: str, path: str) -> RouteSpec | None:
         """Resolve a registered RouteSpec for ``(method, path)``."""
         norm_method = method.upper()
         exact = self._exact_routes.get((norm_method, path))
@@ -135,14 +136,14 @@ class RouteRegistry:
                 return spec
         return None
 
-    def list_routes(self, method: Optional[str] = None) -> List[RouteSpec]:
+    def list_routes(self, method: str | None = None) -> list[RouteSpec]:
         """Return registered routes, optionally filtered by HTTP method."""
         if method is None:
             return list(self._all_routes)
         norm = method.upper()
         return [r for r in self._all_routes if r.method == norm]
 
-    def namespaces(self) -> List[str]:
+    def namespaces(self) -> list[str]:
         """Return sorted unique domain namespaces registered in this router."""
         return sorted({r.namespace for r in self._all_routes})
 
@@ -172,7 +173,7 @@ class RouteRegistry:
                 return
 
         # 2. Centralized payload limit & JSON body parsing
-        body: Optional[Dict[str, Any]] = None
+        body: dict[str, Any] | None = None
         should_parse_body = (
             spec.parse_json_body
             if spec is not None

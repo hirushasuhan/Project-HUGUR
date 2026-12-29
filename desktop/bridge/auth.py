@@ -6,14 +6,14 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, NamedTuple, Optional, Tuple
+from typing import Any, NamedTuple
 
 sys.dont_write_bytecode = True
 
 from .lazy import _LazySingletonProxy, agent_trace_otel
 
 
-def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
+def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
     fresh = bool((_args or {}).get("fresh"))
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
     mgr = _get_active_sidecar_manager()
@@ -29,7 +29,7 @@ def _mcp_tool_refresh_hw(_args: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _mcp_tool_reclaim_mem(_args: Dict[str, Any]) -> Dict[str, Any]:
+def _mcp_tool_reclaim_mem(_args: dict[str, Any]) -> dict[str, Any]:
     try:
         return memory_optimizer.prepare_memory_for_engine(
             "manual", sidecar_mgr=_get_active_sidecar_manager()
@@ -66,7 +66,7 @@ def _resolve_registered_workspace(
     candidate_path: str,
     *,
     require_existing_dir: bool = True,
-) -> Tuple[Optional[Path], int, Optional[str]]:
+) -> tuple[Path | None, int, str | None]:
     """Resolve candidate_path via workspace_guard against registered projects and connected folders."""
     return workspace_guard.resolve_registered_workspace(
         candidate_path,
@@ -80,15 +80,15 @@ class WorkspaceRoutePolicy(NamedTuple):
     """Declarative workspace boundary policy for a bridge HTTP API route."""
 
     mode: str  # "workspace" | "registration" | "model_root" | "workspace_free"
-    param_names: Tuple[str, ...] = ()
+    param_names: tuple[str, ...] = ()
     require_existing_dir: bool = True
-    nested_param_paths: Tuple[Tuple[str, ...], ...] = ()
-    error_extra: Tuple[Tuple[str, Any], ...] = ()
+    nested_param_paths: tuple[tuple[str, ...], ...] = ()
+    error_extra: tuple[tuple[str, Any], ...] = ()
     require_absolute: bool = False
-    required_param_names: Tuple[str, ...] = ()
+    required_param_names: tuple[str, ...] = ()
 
 
-_DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
+_DEFAULT_WORKSPACE_PARAM_NAMES: tuple[str, ...] = (
     "project_dir",
     "workspace_dir",
     "folder",
@@ -98,7 +98,7 @@ _DEFAULT_WORKSPACE_PARAM_NAMES: Tuple[str, ...] = (
 _WORKSPACE_FREE_POLICY = WorkspaceRoutePolicy(mode="workspace_free")
 
 
-BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
+BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     # --- GET routes: workspace-validated ---
     ("GET", "/api/projects/files"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("path",), error_extra=(("files", ()),)
@@ -436,8 +436,8 @@ BRIDGE_API_WORKSPACE_POLICIES: Dict[Tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/presets/import"): _WORKSPACE_FREE_POLICY,
 }
 
-BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
-    Tuple[str, str, WorkspaceRoutePolicy], ...
+BRIDGE_API_WORKSPACE_PREFIX_POLICIES: tuple[
+    tuple[str, str, WorkspaceRoutePolicy], ...
 ] = (
     ("GET", "/api/sessions/", _WORKSPACE_FREE_POLICY),
     ("POST", "/api/sessions/", _WORKSPACE_FREE_POLICY),
@@ -451,7 +451,7 @@ BRIDGE_API_WORKSPACE_PREFIX_POLICIES: Tuple[
 
 def get_bridge_route_workspace_policy(
     method: str, path: str
-) -> Optional[WorkspaceRoutePolicy]:
+) -> WorkspaceRoutePolicy | None:
     """Return the declared WorkspaceRoutePolicy for (method, path), or None if unmapped."""
     method_upper = method.upper()
     direct = BRIDGE_API_WORKSPACE_POLICIES.get((method_upper, path))
@@ -463,7 +463,7 @@ def get_bridge_route_workspace_policy(
     return None
 
 
-def _get_workspace_graph_bridge(project_path: str) -> Optional[WorkspaceGraphBridge]:
+def _get_workspace_graph_bridge(project_path: str) -> WorkspaceGraphBridge | None:
     """Returns a cached WorkspaceGraphBridge for registered local workspace roots (T49)."""
     if os.environ.get("HUGUR_GRAPHIFY_ENABLE", "1").strip() == "0":
         return None

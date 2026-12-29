@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import re
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -362,7 +362,7 @@ def _post_route_159(self: Any, ctx: RouteContext) -> None:
         cred_ref = str(body.get("credential_ref") or "").strip()
         secret_val = str(body.get("secret_value") or "").strip()
         secret_env_var = str(body.get("secret_env_var") or "").strip()
-        secret_env_refs: Dict[str, str] = {}
+        secret_env_refs: dict[str, str] = {}
 
         if secret_val:
             cred_ref = cred_ref or f"mcp_{safe_slug}"
@@ -428,7 +428,7 @@ def _post_route_159(self: Any, ctx: RouteContext) -> None:
         existing.append(entry)
         ok_s = save_mcp_servers(existing)
 
-        live_info: Dict[str, Any] = {"connected": False}
+        live_info: dict[str, Any] = {"connected": False}
         if bool(body.get("connect_now", False)):
             try:
                 live_info = _mcp_hub.connect_server_config(
@@ -466,10 +466,10 @@ def _post_route_160(self: Any, ctx: RouteContext) -> None:
             "allowed_origins",
         )
     )
-    allowed_servers_arg: Optional[List[str]] = None
-    allowed_origins_arg: Optional[List[str]] = None
+    allowed_servers_arg: list[str] | None = None
+    allowed_origins_arg: list[str] | None = None
     if has_explicit_scope:
-        srv_list: List[str] = []
+        srv_list: list[str] = []
         for key in ("server", "server_name"):
             val = str(body.get(key) or "").strip()
             if val:
@@ -477,7 +477,7 @@ def _post_route_160(self: Any, ctx: RouteContext) -> None:
         raw_allowed_srvs = body.get("allowed_servers")
         if isinstance(raw_allowed_srvs, list):
             srv_list.extend(str(x).strip() for x in raw_allowed_srvs if str(x).strip())
-        orig_list: List[str] = []
+        orig_list: list[str] = []
         for key in ("url", "origin"):
             val = str(body.get(key) or "").strip()
             if val:
@@ -491,8 +491,8 @@ def _post_route_160(self: Any, ctx: RouteContext) -> None:
         allowed_origins_arg = orig_list
     else:
         # Derive scope from existing saved MCP servers if any already reference this key
-        derived_srvs: List[str] = []
-        derived_origs: List[str] = []
+        derived_srvs: list[str] = []
+        derived_origs: list[str] = []
         saved_existing = load_mcp_servers() if get_mcp_config_path().is_file() else []
         for srv in saved_existing:
             srv_refs = _mcp_hub_mod.extract_vault_refs_from_server_config(srv)
@@ -643,11 +643,11 @@ def _post_route_161(self: Any, ctx: RouteContext) -> None:
         if not new_by_name.get(mod_name, {}).get("enabled", True):
             _mcp_hub.disconnect_server(mod_name)
 
-    reconnect_results: Dict[str, Any] = {}
+    reconnect_results: dict[str, Any] = {}
     connect_changed = bool(body.get("connect_changed", True))
     if connect_changed:
         changed_names = list(diff["added"]) + list(diff["modified"])
-        changed_targets: List[Tuple[str, Dict[str, Any]]] = []
+        changed_targets: list[tuple[str, dict[str, Any]]] = []
         for srv_name in changed_names:
             srv_cfg = new_by_name.get(srv_name)
             if not srv_cfg or not srv_cfg.get("enabled", True):
@@ -716,8 +716,8 @@ def _post_route_162(self: Any, ctx: RouteContext) -> None:
                 status=400,
             )
             return
-        probe_targets: List[Tuple[Dict[str, Any], Dict[str, str]]] = []
-        results: List[Dict[str, Any]] = []
+        probe_targets: list[tuple[dict[str, Any], dict[str, str]]] = []
+        results: list[dict[str, Any]] = []
         for item in parsed:
             item_trans = str(item.get("transport") or "stdio").strip().lower()
             item_cmd = str(item.get("command") or "").strip()
@@ -770,7 +770,7 @@ def _post_route_162(self: Any, ctx: RouteContext) -> None:
                         status=400,
                     )
                     return
-            overrides: Dict[str, str] = {}
+            overrides: dict[str, str] = {}
             for sk, sv in (item.get("secret_env") or {}).items():
                 overrides[sk] = sv
             for hk, hv in (item.get("secret_headers") or {}).items():
@@ -887,7 +887,7 @@ def _post_route_162(self: Any, ctx: RouteContext) -> None:
                     status=403,
                 )
                 return
-        probe_results: List[Dict[str, Any]] = []
+        probe_results: list[dict[str, Any]] = []
         if target_servers:
             try:
                 probe_results = _mcp_hub.probe_server_configs(
@@ -1114,14 +1114,14 @@ def _post_route_163(self: Any, ctx: RouteContext) -> None:
 
     connect_now = bool(body.get("connect_now", True))
     servers = load_mcp_servers()
-    by_name: Dict[str, Dict[str, Any]] = {
+    by_name: dict[str, dict[str, Any]] = {
         str(s.get("name")): s for s in servers if s.get("name")
     }
-    import_results: List[Dict[str, Any]] = []
+    import_results: list[dict[str, Any]] = []
     imported_count = 0
     connected_count = 0
-    valid_entries: List[Tuple[int, str, Dict[str, Any]]] = []
-    final_idx_by_name: Dict[str, int] = {}
+    valid_entries: list[tuple[int, str, dict[str, Any]]] = []
+    final_idx_by_name: dict[str, int] = {}
 
     for item in parsed:
         name = str(item.get("name") or "").strip()
@@ -1140,8 +1140,8 @@ def _post_route_163(self: Any, ctx: RouteContext) -> None:
         safe_slug = re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_") or "server"
         item_origin = _mcp_hub_mod.get_server_origin_from_config(item)
         item_origin_scope = [item_origin] if item_origin else []
-        secret_env_refs: Dict[str, str] = {}
-        secret_header_refs: Dict[str, str] = {}
+        secret_env_refs: dict[str, str] = {}
+        secret_header_refs: dict[str, str] = {}
         primary_cred_ref = ""
         primary_secret_env_var = ""
 
@@ -1176,7 +1176,7 @@ def _post_route_163(self: Any, ctx: RouteContext) -> None:
             if not primary_cred_ref:
                 primary_cred_ref = ref_id
 
-        entry: Dict[str, Any] = {
+        entry: dict[str, Any] = {
             "name": name,
             "command": item["command"],
             "transport": item["transport"],

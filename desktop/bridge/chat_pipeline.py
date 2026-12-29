@@ -21,7 +21,7 @@ from http.server import (
     ThreadingHTTPServer,
 )
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -42,7 +42,7 @@ def _sanitize_temperature(raw: Any, *, default: float = 0.3) -> float:
     return round(max(0.0, min(2.0, t_val)), 4)
 
 
-def _sanitize_top_p(raw: Any, *, default: Optional[float] = 0.9) -> Optional[float]:
+def _sanitize_top_p(raw: Any, *, default: float | None = 0.9) -> float | None:
     """Return a finite top_p in (0.0, 1.0], or default on invalid/non-finite/non-positive."""
     if raw is None or raw == "" or isinstance(raw, bool):
         return default
@@ -74,7 +74,7 @@ def _json_nesting_depth(obj: Any, current: int = 0) -> int:
     return current
 
 
-def _sanitize_response_format(raw: Any) -> Optional[Dict[str, Any]]:
+def _sanitize_response_format(raw: Any) -> dict[str, Any] | None:
     """Validate and normalize OpenAI-compatible response_format (json_object or json_schema)."""
     if not isinstance(raw, dict):
         return None
@@ -121,9 +121,7 @@ def _sanitize_response_format(raw: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-def _sanitize_repeat_penalty(
-    raw: Any, *, default: Optional[float] = None
-) -> Optional[float]:
+def _sanitize_repeat_penalty(raw: Any, *, default: float | None = None) -> float | None:
     """Return a finite repeat_penalty clamped to [0.5, 2.0], or default on Auto/invalid."""
     if raw is None or isinstance(raw, bool):
         return default
@@ -141,7 +139,7 @@ def _sanitize_repeat_penalty(
     return round(max(0.5, min(2.0, rp_val)), 4)
 
 
-def _sanitize_min_p(raw: Any, *, default: Optional[float] = None) -> Optional[float]:
+def _sanitize_min_p(raw: Any, *, default: float | None = None) -> float | None:
     """Return a finite min_p clamped to [0.0, 1.0], or default on Auto/invalid."""
     if raw is None or isinstance(raw, bool):
         return default
@@ -159,12 +157,12 @@ def _sanitize_min_p(raw: Any, *, default: Optional[float] = None) -> Optional[fl
     return round(max(0.0, min(1.0, mp_val)), 4)
 
 
-def _sanitize_top_k(raw: Any, *, default: Optional[int] = None) -> Optional[int]:
+def _sanitize_top_k(raw: Any, *, default: int | None = None) -> int | None:
     """Return a positive finite top_k clamped to [1, 1000], or default on Auto/invalid."""
     return _sanitize_bounded_int(raw, cap=1000, default=default)
 
 
-def _sanitize_seed(raw: Any, *, default: Optional[int] = None) -> Optional[int]:
+def _sanitize_seed(raw: Any, *, default: int | None = None) -> int | None:
     """Return a signed 64-bit integer seed, or default on Random/Auto/invalid."""
     if raw is None or isinstance(raw, bool):
         return default
@@ -184,17 +182,17 @@ def _sanitize_seed(raw: Any, *, default: Optional[int] = None) -> Optional[int]:
     return val
 
 
-def _sanitize_stop_sequences(raw: Any) -> Optional[List[str]]:
+def _sanitize_stop_sequences(raw: Any) -> list[str] | None:
     """Return up to 8 non-empty stop sequences (max 64 chars each), or None if empty."""
     if raw is None or isinstance(raw, bool):
         return None
     if isinstance(raw, str):
-        candidates: List[Any] = re.split(r"[,\r\n]+", raw)
+        candidates: list[Any] = re.split(r"[,\r\n]+", raw)
     elif isinstance(raw, (list, tuple)):
         candidates = list(raw)
     else:
         return None
-    cleaned: List[str] = []
+    cleaned: list[str] = []
     for item in candidates:
         if not isinstance(item, str):
             continue
@@ -220,9 +218,9 @@ def _sanitize_reasoning_effort(val: Any, default: str = "auto") -> str:
 
 
 def _build_provider_reasoning_params(
-    reasoning_effort: Optional[str],
+    reasoning_effort: str | None,
     provider: str,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Map canonical reasoning_effort to provider-specific request fields.
 
     Returns an empty dict when reasoning_effort is 'auto' or invalid so non-reasoning
@@ -287,7 +285,7 @@ def _is_unsupported_reasoning_param_error(status_code: int, err_text: str) -> bo
     )
 
 
-def _parse_inference_params(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
     """Validate and normalize per-chat inference overrides from API request payload.
 
     Bounds:
@@ -343,22 +341,22 @@ def _execute_local_ollama_query(
     model_name: str,
     prompt: str,
     temperature: float = 0.3,
-    images: Optional[List[str]] = None,
-    num_ctx: Optional[int] = 4096,
+    images: list[str] | None = None,
+    num_ctx: int | None = 4096,
     timeout: float = 150.0,
-    on_token: Optional[Any] = None,
-    abort_fn: Optional[Any] = None,
-    metrics_out: Optional[Dict[str, Any]] = None,
-    top_p: Optional[float] = None,
-    max_tokens: Optional[int] = None,
-    response_format: Optional[Dict[str, Any]] = None,
-    repeat_penalty: Optional[float] = None,
-    min_p: Optional[float] = None,
-    top_k: Optional[int] = None,
-    seed: Optional[int] = None,
-    stop: Optional[List[str]] = None,
-    reasoning_effort: Optional[str] = None,
-) -> Tuple[bool, str]:
+    on_token: Any | None = None,
+    abort_fn: Any | None = None,
+    metrics_out: dict[str, Any] | None = None,
+    top_p: float | None = None,
+    max_tokens: int | None = None,
+    response_format: dict[str, Any] | None = None,
+    repeat_penalty: float | None = None,
+    min_p: float | None = None,
+    top_k: int | None = None,
+    seed: int | None = None,
+    stop: list[str] | None = None,
+    reasoning_effort: str | None = None,
+) -> tuple[bool, str]:
     """Execute inference against local Ollama server on 127.0.0.1:11434 or llama.cpp sidecar for GGUF models."""
     low_m = (model_name or "").strip().lower()
     active_sc = _get_active_sidecar_manager()
@@ -527,7 +525,7 @@ def _execute_local_ollama_query(
             )
     ollama_url = "http://127.0.0.1:11434/api/generate"
     use_stream = callable(on_token)
-    options: Dict[str, Any] = {
+    options: dict[str, Any] = {
         "temperature": safe_temp,
         "num_ctx": safe_num_ctx,
     }
@@ -545,7 +543,7 @@ def _execute_local_ollama_query(
         options["seed"] = safe_seed
     if safe_stop:
         options["stop"] = safe_stop
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model_name,
         "prompt": prompt,
         "stream": use_stream,
@@ -583,12 +581,12 @@ def _execute_local_ollama_query(
             method="POST",
         )
         t_start = time.monotonic()
-        first_token_ts: Optional[float] = None
+        first_token_ts: float | None = None
         try:
             with _open_ollama_loopback(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
-                    chunks: List[str] = []
-                    done_obj: Dict[str, Any] = {}
+                    chunks: list[str] = []
+                    done_obj: dict[str, Any] = {}
                     while True:
                         if callable(abort_fn) and abort_fn():
                             return False, "Generation cancelled by user"
@@ -756,11 +754,11 @@ def _is_gguf_sidecar_model(model_name: str, active_sc: Any) -> bool:
     }
 
 
-def _normalize_openai_tool_calls(raw_tool_calls: Any) -> List[Dict[str, Any]]:
+def _normalize_openai_tool_calls(raw_tool_calls: Any) -> list[dict[str, Any]]:
     """Translate Ollama or llama-server tool_calls into OpenAI tool_calls with stable call_<id> IDs."""
     if not isinstance(raw_tool_calls, list):
         return []
-    normalized: List[Dict[str, Any]] = []
+    normalized: list[dict[str, Any]] = []
     for tc in raw_tool_calls:
         if not isinstance(tc, dict):
             continue
@@ -823,14 +821,14 @@ def _extract_and_validate_base64_image(raw_url: str) -> str:
 
 
 def _prepare_openai_chat_messages(
-    messages: List[Any],
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    messages: list[Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Validate OpenAI chat messages and build both Ollama /api/chat and OpenAI passthrough lists.
 
     Raises ValueError on malformed messages or disallowed remote image_url values (SSRF guard).
     """
-    ollama_msgs: List[Dict[str, Any]] = []
-    passthrough_msgs: List[Dict[str, Any]] = []
+    ollama_msgs: list[dict[str, Any]] = []
+    passthrough_msgs: list[dict[str, Any]] = []
 
     for msg in messages:
         if not isinstance(msg, dict):
@@ -839,12 +837,12 @@ def _prepare_openai_chat_messages(
         ollama_role = "system" if raw_role == "developer" else raw_role
         raw_content = msg.get("content")
 
-        text_parts: List[str] = []
-        image_b64s: List[str] = []
+        text_parts: list[str] = []
+        image_b64s: list[str] = []
         passthrough_content: Any
 
         if isinstance(raw_content, list):
-            clean_parts: List[Dict[str, Any]] = []
+            clean_parts: list[dict[str, Any]] = []
             for part in raw_content:
                 if isinstance(part, str):
                     text_parts.append(part)
@@ -885,11 +883,11 @@ def _prepare_openai_chat_messages(
             ollama_content = str(raw_content)
             passthrough_content = ollama_content
 
-        o_msg: Dict[str, Any] = {
+        o_msg: dict[str, Any] = {
             "role": ollama_role,
             "content": ollama_content,
         }
-        p_msg: Dict[str, Any] = {
+        p_msg: dict[str, Any] = {
             "role": raw_role,
             "content": passthrough_content,
         }
@@ -898,8 +896,8 @@ def _prepare_openai_chat_messages(
             o_msg["images"] = image_b64s
 
         if raw_role == "assistant" and isinstance(msg.get("tool_calls"), list):
-            ollama_tcs: List[Dict[str, Any]] = []
-            passthrough_tcs: List[Dict[str, Any]] = []
+            ollama_tcs: list[dict[str, Any]] = []
+            passthrough_tcs: list[dict[str, Any]] = []
             for tc in msg["tool_calls"]:
                 if not isinstance(tc, dict):
                     continue
@@ -931,7 +929,7 @@ def _prepare_openai_chat_messages(
                 tc_id = (
                     str(tc.get("id") or "").strip() or f"call_{uuid.uuid4().hex[:16]}"
                 )
-                o_tc: Dict[str, Any] = {
+                o_tc: dict[str, Any] = {
                     "id": tc_id,
                     "type": "function",
                     "function": {
@@ -939,7 +937,7 @@ def _prepare_openai_chat_messages(
                         "arguments": parsed_args,
                     },
                 }
-                p_tc: Dict[str, Any] = {
+                p_tc: dict[str, Any] = {
                     "id": tc_id,
                     "type": "function",
                     "function": {
@@ -980,7 +978,7 @@ _FOLLOWUP_MAX_ASSISTANT_CHARS = 4000
 _FOLLOWUP_MAX_ITEM_CHARS = 140
 _FOLLOWUP_MIN_ITEM_CHARS = 4
 
-_FOLLOWUP_RESPONSE_FORMAT: Dict[str, Any] = {
+_FOLLOWUP_RESPONSE_FORMAT: dict[str, Any] = {
     "type": "json_schema",
     "json_schema": {
         "name": "followup_suggestions",
@@ -1031,7 +1029,7 @@ def _strip_followup_item(raw: Any) -> str:
 
 def _parse_followup_suggestions(
     raw_text: Any, max_suggestions: int = _FOLLOWUP_MAX_SUGGESTIONS
-) -> List[str]:
+) -> list[str]:
     """Parse and sanitize follow-up suggestions from structured JSON model output."""
     if not isinstance(raw_text, str):
         return []
@@ -1075,7 +1073,7 @@ def _parse_followup_suggestions(
             _FOLLOWUP_MAX_SUGGESTIONS, int(max_suggestions or _FOLLOWUP_MAX_SUGGESTIONS)
         ),
     )
-    out: List[str] = []
+    out: list[str] = []
     seen = set()
     for item in raw_items:
         norm = _strip_followup_item(item)
@@ -1091,7 +1089,7 @@ def _parse_followup_suggestions(
     return out
 
 
-def _resolve_followup_model(requested_model: str = "") -> Tuple[str, bool, str]:
+def _resolve_followup_model(requested_model: str = "") -> tuple[str, bool, str]:
     """Resolve follow-up model while respecting the active local-only privacy boundary.
 
     Returns ``(model_name, use_cloud, skipped_reason)``.
@@ -1145,7 +1143,7 @@ def _generate_chat_followups(
     model: str = "",
     max_suggestions: int = _FOLLOWUP_MAX_SUGGESTIONS,
     timeout: float = _FOLLOWUP_DEFAULT_TIMEOUT_SEC,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Generate 3-4 concise follow-up prompts asynchronously without leaking online."""
     u_text = str(user_prompt or "").strip()[:_FOLLOWUP_MAX_USER_CHARS]
     a_text = str(assistant_response or "").strip()[:_FOLLOWUP_MAX_ASSISTANT_CHARS]
@@ -1168,7 +1166,7 @@ def _generate_chat_followups(
 
     target_model, use_cloud, skipped_reason = _resolve_followup_model(model)
     if not target_model:
-        out: Dict[str, Any] = {"success": True, "follow_ups": [], "model": ""}
+        out: dict[str, Any] = {"success": True, "follow_ups": [], "model": ""}
         if skipped_reason:
             out["skipped"] = skipped_reason
         return out
@@ -1264,29 +1262,29 @@ def _map_openai_response_format_to_ollama(response_format: Any) -> Any:
 
 def _execute_local_ollama_chat(
     model_name: str,
-    ollama_messages: List[Dict[str, Any]],
-    passthrough_messages: List[Dict[str, Any]],
+    ollama_messages: list[dict[str, Any]],
+    passthrough_messages: list[dict[str, Any]],
     temperature: float = 0.7,
     num_ctx: int = 4096,
-    max_tokens: Optional[int] = None,
-    top_p: Optional[float] = None,
-    stop: Optional[List[str]] = None,
-    seed: Optional[int] = None,
-    presence_penalty: Optional[float] = None,
-    frequency_penalty: Optional[float] = None,
-    repeat_penalty: Optional[float] = None,
-    min_p: Optional[float] = None,
-    top_k: Optional[int] = None,
-    tools: Optional[List[Dict[str, Any]]] = None,
-    tool_choice: Optional[Any] = None,
-    response_format: Optional[Dict[str, Any]] = None,
-    reasoning_effort: Optional[str] = None,
+    max_tokens: int | None = None,
+    top_p: float | None = None,
+    stop: list[str] | None = None,
+    seed: int | None = None,
+    presence_penalty: float | None = None,
+    frequency_penalty: float | None = None,
+    repeat_penalty: float | None = None,
+    min_p: float | None = None,
+    top_k: int | None = None,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: Any | None = None,
+    response_format: dict[str, Any] | None = None,
+    reasoning_effort: str | None = None,
     stream: bool = False,
     include_usage: bool = False,
     timeout: float = 150.0,
-    on_delta: Optional[Any] = None,
-    abort_fn: Optional[Any] = None,
-) -> Tuple[bool, Dict[str, Any]]:
+    on_delta: Any | None = None,
+    abort_fn: Any | None = None,
+) -> tuple[bool, dict[str, Any]]:
     """Execute structured chat completion against Ollama /api/chat or llama-server /v1/chat/completions."""
     safe_reasoning_effort = _sanitize_reasoning_effort(reasoning_effort, default="auto")
     active_sc = _get_active_sidecar_manager()
@@ -1296,7 +1294,7 @@ def _execute_local_ollama_chat(
     safe_seed = _sanitize_seed(seed, default=None)
     safe_stop = _sanitize_stop_sequences(stop)
     if _is_gguf_sidecar_model(model_name, active_sc):
-        llama_payload: Dict[str, Any] = {
+        llama_payload: dict[str, Any] = {
             "model": model_name,
             "messages": passthrough_messages,
             "temperature": temperature,
@@ -1405,7 +1403,7 @@ def _execute_local_ollama_chat(
         ensure_ollama_server(timeout=8.0)
 
     ollama_url = "http://127.0.0.1:11434/api/chat"
-    options: Dict[str, Any] = {
+    options: dict[str, Any] = {
         "temperature": temperature,
         "num_ctx": num_ctx,
     }
@@ -1428,7 +1426,7 @@ def _execute_local_ollama_chat(
     if frequency_penalty is not None:
         options["frequency_penalty"] = float(frequency_penalty)
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model_name,
         "messages": ollama_messages,
         "stream": bool(stream),
@@ -1459,11 +1457,11 @@ def _execute_local_ollama_chat(
         try:
             with _open_ollama_loopback(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
-                    content_chunks: List[str] = []
-                    all_tool_calls: List[Dict[str, Any]] = []
-                    prompt_eval_count: Optional[int] = None
-                    eval_count: Optional[int] = None
-                    done_reason: Optional[str] = None
+                    content_chunks: list[str] = []
+                    all_tool_calls: list[dict[str, Any]] = []
+                    prompt_eval_count: int | None = None
+                    eval_count: int | None = None
+                    done_reason: str | None = None
                     while True:
                         if callable(abort_fn) and abort_fn():
                             return False, {
@@ -1533,7 +1531,7 @@ def _execute_local_ollama_chat(
                         if all_tool_calls
                         else ("length" if done_reason == "length" else "stop")
                     )
-                    usage: Optional[Dict[str, int]] = None
+                    usage: dict[str, int] | None = None
                     if prompt_eval_count is not None or eval_count is not None:
                         pt = prompt_eval_count or 0
                         ct = eval_count or 0
@@ -1684,7 +1682,7 @@ def _execute_local_ollama_chat(
 def _preflight_local_ollama_embeddings(
     model_name: str,
     active_sc: Any,
-) -> Tuple[bool, Dict[str, Any]]:
+) -> tuple[bool, dict[str, Any]]:
     """Run memory preparation (co-resident for embedding models), admission check, and daemon ensure."""
     ollama_online = False
     try:
@@ -1716,11 +1714,11 @@ def _preflight_local_ollama_embeddings(
 
 def _execute_local_ollama_embeddings(
     model_name: str,
-    inputs: List[str],
-    dimensions: Optional[int] = None,
+    inputs: list[str],
+    dimensions: int | None = None,
     timeout: float = 120.0,
     skip_preflight: bool = False,
-) -> Tuple[bool, Dict[str, Any]]:
+) -> tuple[bool, dict[str, Any]]:
     """Generate embeddings via Ollama /api/embed (with /api/embeddings 404 fallback) or llama-server."""
     if not skip_preflight:
         active_sc = _get_active_sidecar_manager()
@@ -1738,7 +1736,7 @@ def _execute_local_ollama_embeddings(
             return False, pre_err
 
     embed_url = "http://127.0.0.1:11434/api/embed"
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model_name,
         "input": inputs,
     }
@@ -1761,7 +1759,7 @@ def _execute_local_ollama_embeddings(
                 "error": "Ollama /api/embed returned malformed embeddings.",
                 "status": 502,
             }
-        embeddings: List[List[float]] = []
+        embeddings: list[list[float]] = []
         for vec in raw_embeddings:
             if not isinstance(vec, list):
                 return False, {
@@ -1836,7 +1834,7 @@ def _execute_local_ollama_embeddings(
 
     # Legacy Ollama fallback: POST /api/embeddings per input string
     legacy_url = "http://127.0.0.1:11434/api/embeddings"
-    fallback_embeddings: List[List[float]] = []
+    fallback_embeddings: list[list[float]] = []
     for text in inputs:
         legacy_req = urllib.request.Request(
             legacy_url,
@@ -1915,9 +1913,9 @@ def _is_headroom_or_sidecar_failure(msg: str) -> bool:
 
 def _rank_local_fallback_candidates(
     primary_model: str,
-    installed_names: List[str],
+    installed_names: list[str],
     has_images: bool = False,
-) -> List[str]:
+) -> list[str]:
     """Order remaining local models from balanced to fast, skipping vision-only models unless needed."""
     pri_low = (primary_model or "").strip().lower()
     vision_or_img = (
@@ -1929,7 +1927,7 @@ def _rank_local_fallback_candidates(
         "sdxl",
         "sd-",
     )
-    remaining: List[str] = []
+    remaining: list[str] = []
     seen = {pri_low} if pri_low else set()
     for name in installed_names or []:
         low = (name or "").strip().lower()
@@ -1940,7 +1938,7 @@ def _rank_local_fallback_candidates(
         seen.add(low)
         remaining.append(name)
 
-    ordered: List[str] = []
+    ordered: list[str] = []
     pool = list(remaining)
     while pool:
         pick = resolve_local_virtual_model("auto", pool)
@@ -1954,28 +1952,28 @@ def _rank_local_fallback_candidates(
 
 def _execute_local_with_failover(
     primary_model: str,
-    installed_names: List[str],
+    installed_names: list[str],
     prompt: str,
     *,
     temperature: float = 0.3,
-    top_p: Optional[float] = None,
-    max_tokens: Optional[int] = None,
-    images: Optional[List[str]] = None,
+    top_p: float | None = None,
+    max_tokens: int | None = None,
+    images: list[str] | None = None,
     num_ctx: int = 4096,
     timeout: float = 150.0,
-    on_token: Optional[Any] = None,
-    on_reset: Optional[Any] = None,
-    abort_fn: Optional[Any] = None,
+    on_token: Any | None = None,
+    on_reset: Any | None = None,
+    abort_fn: Any | None = None,
     virtual_route: bool = True,
-    metrics_out: Optional[Dict[str, Any]] = None,
-    response_format: Optional[Dict[str, Any]] = None,
-    repeat_penalty: Optional[float] = None,
-    min_p: Optional[float] = None,
-    top_k: Optional[int] = None,
-    seed: Optional[int] = None,
-    stop: Optional[List[str]] = None,
-    reasoning_effort: Optional[str] = None,
-) -> Tuple[bool, str, str]:
+    metrics_out: dict[str, Any] | None = None,
+    response_format: dict[str, Any] | None = None,
+    repeat_penalty: float | None = None,
+    min_p: float | None = None,
+    top_k: int | None = None,
+    seed: int | None = None,
+    stop: list[str] | None = None,
+    reasoning_effort: str | None = None,
+) -> tuple[bool, str, str]:
     """Run local inference and seamlessly fail over to fitting models on RAM/VRAM headroom blocks."""
     if isinstance(metrics_out, dict):
         metrics_out.clear()
@@ -2079,7 +2077,7 @@ def _execute_local_with_failover(
     return False, res, primary_model
 
 
-def _safe_pos_float(val: Any) -> Optional[float]:
+def _safe_pos_float(val: Any) -> float | None:
     if val is None or isinstance(val, bool):
         return None
     try:
@@ -2091,7 +2089,7 @@ def _safe_pos_float(val: Any) -> Optional[float]:
     return num
 
 
-def _safe_nonneg_int(val: Any) -> Optional[int]:
+def _safe_nonneg_int(val: Any) -> int | None:
     if val is None or isinstance(val, bool):
         return None
     try:
@@ -2102,23 +2100,23 @@ def _safe_nonneg_int(val: Any) -> Optional[int]:
 
 
 def _normalize_inference_telemetry(
-    raw_metrics: Optional[Dict[str, Any]],
+    raw_metrics: dict[str, Any] | None,
     *,
-    fallback_elapsed_ms: Optional[float] = None,
+    fallback_elapsed_ms: float | None = None,
     model: str = "",
     engine: str = "",
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Normalize raw Ollama/llama.cpp timing metrics into a consistent inference_telemetry payload."""
     raw = raw_metrics if isinstance(raw_metrics, dict) else {}
     resolved_engine = str(raw.get("engine") or engine or "").strip()
     resolved_model = str(raw.get("model") or model or "").strip()
 
-    tokens_per_sec: Optional[float] = None
-    ttft_ms: Optional[float] = None
-    prompt_tokens: Optional[int] = None
-    completion_tokens: Optional[int] = None
-    load_duration_ms: Optional[float] = None
-    total_duration_ms: Optional[float] = None
+    tokens_per_sec: float | None = None
+    ttft_ms: float | None = None
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    load_duration_ms: float | None = None
+    total_duration_ms: float | None = None
 
     wall_ms = _safe_pos_float(raw.get("wall_elapsed_ms"))
     fb_ms = _safe_pos_float(fallback_elapsed_ms)
@@ -2209,7 +2207,7 @@ def _normalize_inference_telemetry(
     ):
         return None
 
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "tokens_per_sec": tokens_per_sec,
         "ttft_ms": ttft_ms,
         "prompt_tokens": prompt_tokens,
@@ -2231,10 +2229,10 @@ def run_local_model_fusion(
     prompt: str,
     temperature: float = 0.3,
     num_ctx: int = 4096,
-    top_p: Optional[float] = None,
-    max_tokens: Optional[int] = None,
-    reasoning_effort: Optional[str] = None,
-) -> Tuple[bool, str]:
+    top_p: float | None = None,
+    max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
+) -> tuple[bool, str]:
     """
     Execute multi-model fusion using locally installed models:
     1. fast_model (e.g. llama3.2:1b) generates a rapid preliminary response draft.
@@ -2358,11 +2356,11 @@ def _defang_release_text(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def _resolve_install_root_for_releases() -> Optional[Path]:
+def _resolve_install_root_for_releases() -> Path | None:
     return _apu_get_pai_install_dir(fallback_to_repo_root=False)
 
 
-def _resolve_active_release_dir_from_pointer() -> Optional[Path]:
+def _resolve_active_release_dir_from_pointer() -> Path | None:
     env_rel = os.environ.get("PAI_ACTIVE_RELEASE_DIR", "").strip()
     if env_rel:
         p = Path(env_rel)
@@ -2419,10 +2417,10 @@ def _validate_strict_semver(version: Any) -> str:
     return version
 
 
-def _extract_compare_telemetry(res: Dict[str, Any], elapsed_ms: int) -> Dict[str, Any]:
+def _extract_compare_telemetry(res: dict[str, Any], elapsed_ms: int) -> dict[str, Any]:
     """Derives compact latency_ms and tokens_per_sec telemetry for a compare column."""
     inf_tel = res.get("inference_telemetry")
-    tps: Optional[float] = None
+    tps: float | None = None
     if isinstance(inf_tel, dict):
         for k in ("tokens_per_sec", "eval_tps", "decode_tps", "tok_per_sec"):
             val = inf_tel.get(k)
@@ -2446,7 +2444,7 @@ def _extract_compare_telemetry(res: Dict[str, Any], elapsed_ms: int) -> Dict[str
 
 
 def _estimate_local_model_vram_gb(
-    model_name: str, installed_sizes_gb: Optional[Dict[str, float]] = None
+    model_name: str, installed_sizes_gb: dict[str, float] | None = None
 ) -> float:
     """Estimates resident VRAM footprint (GB) for a local Ollama model."""
     if installed_sizes_gb:
@@ -2465,10 +2463,10 @@ def _estimate_local_model_vram_gb(
 
 
 def _should_queue_local_compare_models(
-    models: List[str],
+    models: list[str],
     *,
-    vram_free_gb: Optional[float] = None,
-    installed_sizes_gb: Optional[Dict[str, float]] = None,
+    vram_free_gb: float | None = None,
+    installed_sizes_gb: dict[str, float] | None = None,
 ) -> bool:
     """Returns True when local Ollama models should run sequentially to avoid GPU VRAM OOM.
 
@@ -2541,11 +2539,11 @@ def _is_ephemeral_request(body: Any) -> bool:
 
 def _persist_chat_turn_and_enrich(
     session_id: str,
-    body: Dict[str, Any],
-    res: Dict[str, Any],
-    user_rec: Dict[str, Any],
+    body: dict[str, Any],
+    res: dict[str, Any],
+    user_rec: dict[str, Any],
     fallback_model: str = "",
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Persist a completed chat turn to session disk and enrich ``res`` with DAG metadata."""
     _tr_meta = (
         res.get("topic_routing") if isinstance(res.get("topic_routing"), dict) else {}
@@ -2628,7 +2626,7 @@ def _start_parent_watchdog(
     server: ThreadingHTTPServer,
     parent_pid: int,
     poll_interval: float = 0.25,
-) -> Optional[threading.Thread]:
+) -> threading.Thread | None:
     """Start a POSIX daemon watchdog thread that shuts down the bridge when its parent exits."""
     if os.name == "nt" or parent_pid <= 1:
         return None
@@ -2704,9 +2702,9 @@ def _mask_local_openai_api_key(key: str) -> str:
     return f"{prefix}••••••••{key[-4:]}"
 
 
-def _redact_openai_request_headers(headers: Any) -> Dict[str, str]:
+def _redact_openai_request_headers(headers: Any) -> dict[str, str]:
     """Extract safe request headers for logging, always redacting Authorization."""
-    redacted: Dict[str, str] = {}
+    redacted: dict[str, str] = {}
     if not headers:
         return redacted
     for key in ("Host", "Origin", "User-Agent", "Content-Type", "Authorization"):
@@ -2737,8 +2735,8 @@ class _ChatPipelineHandlerMixin:
     """Chat execution pipeline and session streaming methods for PAIBridgeHandler."""
 
     def _compact_and_align_conversation_history(
-        self, history: List[Dict[str, Any]], current_prompt: str
-    ) -> Tuple[str, str]:
+        self, history: list[dict[str, Any]], current_prompt: str
+    ) -> tuple[str, str]:
         """
         Topic-Isolated Conversational Alignment, Coreference Resolution & History Compaction Engine.
         1. Routes current_prompt against ConversationDAG branches so unrelated mid-chat questions
@@ -2879,7 +2877,7 @@ class _ChatPipelineHandlerMixin:
 
     def _check_image_generation_availability(
         self,
-    ) -> Tuple[bool, Optional[str], Optional[str]]:
+    ) -> tuple[bool, str | None, str | None]:
         """Check if any image generator (local sd.cpp, cloud paid/free FLUX, or Gemini/DALL-E) is available."""
         # 1. Local stable-diffusion.cpp binary + image GGUF/safetensors
         local_sd_imgs = (
@@ -2919,8 +2917,8 @@ class _ChatPipelineHandlerMixin:
         return False, None, None
 
     def _execute_chat_pipeline_sync(
-        self, body: Dict[str, Any], task_id: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self, body: dict[str, Any], task_id: str | None = None
+    ) -> dict[str, Any]:
         """Execute chat completion with propagated ephemeral session policy."""
         req_sid = (
             str(body.get("session_id") or "").strip() if isinstance(body, dict) else ""
@@ -2932,8 +2930,8 @@ class _ChatPipelineHandlerMixin:
             )
 
     def _execute_chat_pipeline_sync_impl(
-        self, body: Dict[str, Any], task_id: Optional[str] = None
-    ) -> Dict[str, Any]:
+        self, body: dict[str, Any], task_id: str | None = None
+    ) -> dict[str, Any]:
         """Execute chat completion, optionally ground in project files & fact-check."""
         raw_prompt = body.get("prompt", "").strip()
         model = body.get("model") or get_current_model()
@@ -2966,9 +2964,9 @@ class _ChatPipelineHandlerMixin:
 
         # Resolve optional Custom Assistant Preset (Requirement 3)
         req_preset_id = str(body.get("preset_id") or "").strip()
-        active_preset: Optional[Dict[str, Any]] = None
-        preset_warnings: List[str] = []
-        preset_mcp_allowlist: Optional[Set[str]] = None
+        active_preset: dict[str, Any] | None = None
+        preset_warnings: list[str] = []
+        preset_mcp_allowlist: set[str] | None = None
         if req_preset_id:
             active_preset = _assistant_preset_store.get_preset(req_preset_id)
             if active_preset is None:
@@ -2980,7 +2978,7 @@ class _ChatPipelineHandlerMixin:
                     model = str(active_preset["base_model"]).strip() or model
                 preset_col_ids = active_preset.get("collection_ids") or []
                 if preset_col_ids:
-                    existing_col_ids: Optional[Set[str]] = None
+                    existing_col_ids: set[str] | None = None
                     try:
                         existing_col_ids = {
                             str(c.get("id") or "").strip()
@@ -3016,11 +3014,11 @@ class _ChatPipelineHandlerMixin:
 
         # Resolve attached images server-side from local vault (or legacy inline image_base64)
         # and stage document attachments for automatic local SQLite RAG or context-budget-aware injection.
-        images_for_ollama: List[str] = []
-        image_att_notes: List[str] = []
-        pending_doc_attachments: List[Dict[str, Any]] = []
-        document_citations: List[Dict[str, Any]] = []
-        rag_meta: Optional[Dict[str, Any]] = None
+        images_for_ollama: list[str] = []
+        image_att_notes: list[str] = []
+        pending_doc_attachments: list[dict[str, Any]] = []
+        document_citations: list[dict[str, Any]] = []
+        rag_meta: dict[str, Any] | None = None
         enveloped_ctx = ""
         rag_prefix = ""
         attachments = body.get("attachments", [])
@@ -3906,7 +3904,7 @@ class _ChatPipelineHandlerMixin:
                     session_id_val, max_messages=20
                 )
 
-        topic_routing: Optional[TopicRoutingDecision] = None
+        topic_routing: TopicRoutingDecision | None = None
         if session_dag is not None and (has_explicit_parent or explicit_topic_id):
             try:
                 topic_routing = SemanticTopicRouter().route_explicit(
@@ -4414,7 +4412,7 @@ class _ChatPipelineHandlerMixin:
         if should_use_rag and (
             (not is_ephemeral and pending_doc_attachments) or active_collection_ids
         ):
-            rag_doc_ids: List[str] = []
+            rag_doc_ids: list[str] = []
             session_id_for_rag = str(body.get("session_id") or "").strip()
             if not is_ephemeral:
                 for d_att in pending_doc_attachments:
@@ -4481,7 +4479,7 @@ class _ChatPipelineHandlerMixin:
                 pending_doc_attachments = []
 
         # Resolve document attachments against ctx_size (Inline vs Local Auto-Chunk Retrieval)
-        resolved_att_blocks: List[str] = list(image_att_notes)
+        resolved_att_blocks: list[str] = list(image_att_notes)
         if pending_doc_attachments:
             total_doc_tokens = 0
             for d_att in pending_doc_attachments:
@@ -4632,7 +4630,7 @@ class _ChatPipelineHandlerMixin:
         reply_text = ""
         think_text = ""
         error_msg = ""
-        tool_trace: List[Dict[str, Any]] = []
+        tool_trace: list[dict[str, Any]] = []
         pending_mcp_hitl = None
 
         _stream_state = {"in_think": False, "buf": ""}
@@ -4709,11 +4707,11 @@ class _ChatPipelineHandlerMixin:
         reset_cb = _reset_stream_state if task_id else None
         abort_cb = _is_job_aborted
         turn_t0 = time.monotonic()
-        local_metrics: Dict[str, Any] = {}
+        local_metrics: dict[str, Any] = {}
 
         def _invoke_active_llm(
             sys_p: str, usr_p: str, allow_stream: bool = False
-        ) -> Tuple[bool, str]:
+        ) -> tuple[bool, str]:
             if _is_job_aborted():
                 return False, "Generation cancelled by user"
             combined_p = f"{sys_p}\n\n{usr_p}"
@@ -5878,7 +5876,7 @@ class _ChatPipelineHandlerMixin:
             },
         }
 
-    def _handle_chat(self, body: Dict[str, Any]) -> None:
+    def _handle_chat(self, body: dict[str, Any]) -> None:
         """Execute chat completion synchronously."""
         res = self._execute_chat_pipeline_sync(body)
         session_id = str(body.get("session_id") or "").strip()
@@ -5920,8 +5918,8 @@ class _ChatPipelineHandlerMixin:
             return
 
         def _build_terminal_ev(
-            job_obj: Dict[str, Any], status_val: Optional[str]
-        ) -> Tuple[str, Dict[str, Any]]:
+            job_obj: dict[str, Any], status_val: str | None
+        ) -> tuple[str, dict[str, Any]]:
             if status_val == "completed":
                 return ("done", {"result": job_obj.get("result") or {}})
             if status_val == "aborted":
@@ -5951,9 +5949,9 @@ class _ChatPipelineHandlerMixin:
             while not getattr(self.server, "_BaseServer__shutdown_request", False):
                 if _is_socket_closed(getattr(self, "connection", None)):
                     break
-                batch: List[Tuple[int, Dict[str, Any]]] = []
+                batch: list[tuple[int, dict[str, Any]]] = []
                 terminal = False
-                terminal_ev: Optional[Tuple[str, Dict[str, Any]]] = None
+                terminal_ev: tuple[str, dict[str, Any]] | None = None
                 disconnected = False
                 with _chat_job_manager.cond:
                     job = _chat_job_manager.jobs.get(task_id)
@@ -6032,7 +6030,7 @@ class _ChatPipelineHandlerMixin:
             with _CHAT_SSE_LOCK:
                 _ACTIVE_CHAT_SSE_CLIENTS = max(0, _ACTIVE_CHAT_SSE_CLIENTS - 1)
 
-    def _handle_chat_submit(self, body: Dict[str, Any]) -> None:
+    def _handle_chat_submit(self, body: dict[str, Any]) -> None:
         """Submit a background chat job (single model, in-place continue, or 2-4 model compare) and return task_id(s) immediately."""
         raw_models = body.get("models")
         if raw_models is not None:
@@ -6052,9 +6050,9 @@ class _ChatPipelineHandlerMixin:
         continue_turn_id = str(body.get("continue_turn_id") or "").strip()
 
         existing_turn_text = ""
-        continue_parent_user_turn_id: Optional[str] = None
+        continue_parent_user_turn_id: str | None = None
         continue_topic_id = ""
-        pipeline_body: Dict[str, Any] = dict(body)
+        pipeline_body: dict[str, Any] = dict(body)
 
         if continue_turn_id:
             if (
@@ -6256,7 +6254,7 @@ class _ChatPipelineHandlerMixin:
         )
 
     def _handle_chat_compare_submit(
-        self, body: Dict[str, Any], raw_models: Any
+        self, body: dict[str, Any], raw_models: Any
     ) -> None:
         """Submit a 2-4 model inline compare turn backed by ConversationDAG sibling turns."""
         if not isinstance(raw_models, list):
@@ -6269,7 +6267,7 @@ class _ChatPipelineHandlerMixin:
             )
             return
 
-        cleaned_models: List[str] = []
+        cleaned_models: list[str] = []
         seen_models: set[str] = set()
         for item in raw_models:
             m_str = str(item or "").strip()
@@ -6352,7 +6350,7 @@ class _ChatPipelineHandlerMixin:
         queue_local_seq = _should_queue_local_compare_models(cleaned_models)
         local_vram_lock = threading.Lock() if queue_local_seq else None
 
-        tasks_out: List[Dict[str, Any]] = []
+        tasks_out: list[dict[str, Any]] = []
         handler_self = self
         local_seen = 0
 
@@ -6397,7 +6395,7 @@ class _ChatPipelineHandlerMixin:
             def _make_worker(
                 tid_w: str,
                 model_w: str,
-                body_w: Dict[str, Any],
+                body_w: dict[str, Any],
                 needs_lock: bool,
             ):
                 def _compare_worker():
@@ -6550,7 +6548,7 @@ class _ChatPipelineHandlerMixin:
             }
         )
 
-    def _handle_chat_compare_merge(self, body: Dict[str, Any]) -> None:
+    def _handle_chat_compare_merge(self, body: dict[str, Any]) -> None:
         """Synthesizes existing compare column outputs using ModelCouncilRunner without re-running base models."""
         session_id = str(body.get("session_id") or "").strip()
         compare_group_id = str(body.get("compare_group_id") or "").strip()
@@ -6559,7 +6557,7 @@ class _ChatPipelineHandlerMixin:
         raw_responses = body.get("responses")
         is_ephemeral = _is_ephemeral_request(body)
 
-        collected: Dict[str, str] = {}
+        collected: dict[str, str] = {}
         resolved_topic_id = ""
         resolved_user_turn_id = user_turn_id
 
@@ -6689,7 +6687,7 @@ class _ChatPipelineHandlerMixin:
             }
         )
 
-    def _handle_chat_followups(self, body: Dict[str, Any]) -> None:
+    def _handle_chat_followups(self, body: dict[str, Any]) -> None:
         """Generate 3-4 concise follow-up suggestions for a completed chat turn."""
         if not isinstance(body, dict):
             self._send_json(
@@ -6719,7 +6717,7 @@ class _ChatPipelineHandlerMixin:
         )
         self._send_json(result)
 
-    def _handle_promote_chat_session(self, body: Dict[str, Any]) -> None:
+    def _handle_promote_chat_session(self, body: dict[str, Any]) -> None:
         """Promote an in-memory temporary chat session to persistent disk storage."""
         if not isinstance(body, dict):
             self._send_json(
@@ -6763,7 +6761,7 @@ class _ChatPipelineHandlerMixin:
             return
         self._send_json(result, status=200)
 
-    def _handle_close_ephemeral_session(self, body: Dict[str, Any]) -> None:
+    def _handle_close_ephemeral_session(self, body: dict[str, Any]) -> None:
         """Clear memory-only attachments and unregister a discarded ephemeral chat session."""
         if not isinstance(body, dict):
             self._send_json(
@@ -6783,7 +6781,7 @@ class _ChatPipelineHandlerMixin:
             return
         self._send_json(result, status=200)
 
-    def _handle_chat_title(self, body: Dict[str, Any]) -> None:
+    def _handle_chat_title(self, body: dict[str, Any]) -> None:
         """Generates and optionally persists a concise AI title for a chat session."""
         if not isinstance(body, dict):
             self._send_json(
@@ -6804,10 +6802,10 @@ class _ChatPipelineHandlerMixin:
             )
             return
 
-        messages: List[Dict[str, Any]] = (
+        messages: list[dict[str, Any]] = (
             list(raw_messages[:20]) if isinstance(raw_messages, list) else []
         )
-        session_doc: Optional[Dict[str, Any]] = None
+        session_doc: dict[str, Any] | None = None
         if session_id:
             try:
                 _chat_job_manager._validate_session_id(session_id)

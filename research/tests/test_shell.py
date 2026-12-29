@@ -16,7 +16,6 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Optional
 from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
@@ -2099,7 +2098,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         _session_chat_turns.clear()
 
         executed_cmds: list[list[str]] = []
-        captured_history_envs: list[Optional[str]] = []
+        captured_history_envs: list[str | None] = []
         inputs = iter(["first question", "second follow-up", "/exit"])
         outputs: list[str] = []
 

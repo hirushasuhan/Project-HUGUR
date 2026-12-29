@@ -21,11 +21,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from http.server import (
     BaseHTTPRequestHandler,
 )
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -79,7 +80,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                     exc_info=True,
                 )
 
-    def _send_cors_headers(self, extra_vary: Tuple[str, ...] = ()) -> None:
+    def _send_cors_headers(self, extra_vary: tuple[str, ...] = ()) -> None:
         """FINDING-01: Echo validated Origin (never wildcard) with Vary: Origin."""
         origin = self.headers.get("Origin", "")
         bound_port = self.server.server_address[1]
@@ -105,7 +106,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         self,
         file_path: Path,
         content_type: str,
-        query_params: Dict[str, List[str]],
+        query_params: dict[str, list[str]],
         *,
         include_csp: bool = False,
         allow_immutable: bool = True,
@@ -258,9 +259,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
 
-    def _read_json_body(
-        self, max_bytes: Optional[int] = None
-    ) -> Optional[Dict[str, Any]]:
+    def _read_json_body(self, max_bytes: int | None = None) -> dict[str, Any] | None:
         """Read and parse JSON object body with FINDING-12 body size cap.
 
         Returns ``{}`` when ``Content-Length`` is missing or ``0``.
@@ -305,10 +304,10 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         self,
         status: int,
         message: str,
-        policy: Optional[WorkspaceRoutePolicy] = None,
+        policy: WorkspaceRoutePolicy | None = None,
     ) -> None:
         """Send a standardized workspace boundary rejection payload, including policy.error_extra."""
-        err_payload: Dict[str, Any] = {"success": False, "error": message}
+        err_payload: dict[str, Any] = {"success": False, "error": message}
         if policy is not None:
             for extra_k, extra_v in policy.error_extra:
                 err_payload[extra_k] = (
@@ -323,14 +322,14 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         require_existing_dir: bool = True,
         default_error: str = "Access denied: path is outside registered project workspaces and connected folders.",
         include_success: bool = True,
-        error_extra: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Path]:
+        error_extra: dict[str, Any] | None = None,
+    ) -> Path | None:
         """Resolve a fallback workspace path or send a standard JSON error response."""
         resolved, ws_status, ws_err = _resolve_registered_workspace(
             candidate_path, require_existing_dir=require_existing_dir
         )
         if resolved is None:
-            payload: Dict[str, Any] = {}
+            payload: dict[str, Any] = {}
             if include_success:
                 payload["success"] = False
             if error_extra:
@@ -346,7 +345,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         policy: WorkspaceRoutePolicy,
         *,
         required: bool = False,
-    ) -> Tuple[Optional[str], bool]:
+    ) -> tuple[str | None, bool]:
         """Validate a single parameter value against policy; returns (canonical_or_none, ok)."""
         if raw_val is None:
             if required:
@@ -404,8 +403,8 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         method: str,
         path: str,
         *,
-        query_params: Optional[Dict[str, List[str]]] = None,
-        body: Optional[Dict[str, Any]] = None,
+        query_params: dict[str, list[str]] | None = None,
+        body: dict[str, Any] | None = None,
     ) -> bool:
         """Centralized fail-closed workspace boundary gate invoked before route dispatch."""
         policy = get_bridge_route_workspace_policy(method, path)
@@ -432,7 +431,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                         )
                         return False
                     continue
-                normalized_vals: List[str] = []
+                normalized_vals: list[str] = []
                 for item in values:
                     canonical, ok = self._validate_workspace_value_for_policy(
                         item, policy, required=is_required
@@ -485,7 +484,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
     @staticmethod
     def _parse_session_dag_path(
         path: str,
-    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    ) -> tuple[str | None, str | None, str | None]:
         """Parses `/api/sessions/<id>/<action>[/<turn_id>]` safely with path-traversal rejection."""
         raw_parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
         if len(raw_parts) < 4 or raw_parts[0] != "api" or raw_parts[1] != "sessions":
@@ -529,7 +528,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             return session_id, "turns", turn_id
         return None, None, None
 
-    def _handle_session_import(self, body: Dict[str, Any]) -> None:
+    def _handle_session_import(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "Import payload must be a JSON object."},
@@ -567,7 +566,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 status=500,
             )
 
-    def _handle_session_archive(self, path: str, body: Dict[str, Any]) -> None:
+    def _handle_session_archive(self, path: str, body: dict[str, Any]) -> None:
         session_id, action, _ = self._parse_session_dag_path(path)
         if not session_id or action != "archive":
             self._send_json(
@@ -581,7 +580,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 status=400,
             )
             return
-        target_archived: Optional[bool] = None
+        target_archived: bool | None = None
         if isinstance(body, dict) and "archived" in body:
             if not isinstance(body["archived"], bool):
                 self._send_json(
@@ -657,7 +656,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
 
     def _handle_session_dag_get(
-        self, path: str, query_params: Optional[Dict[str, List[str]]] = None
+        self, path: str, query_params: dict[str, list[str]] | None = None
     ) -> None:
         session_id, action, _ = self._parse_session_dag_path(path)
         if not session_id or action != "dag":
@@ -691,7 +690,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
     def _execute_session_dag_mutation(
         self,
         session_id: str,
-        mutate_fn: Callable[[Any], Optional[Dict[str, Any]]],
+        mutate_fn: Callable[[Any], dict[str, Any] | None],
         error_prefix: str,
     ) -> None:
         try:
@@ -720,7 +719,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 status=500,
             )
 
-    def _handle_session_branch_switch(self, path: str, body: Dict[str, Any]) -> None:
+    def _handle_session_branch_switch(self, path: str, body: dict[str, Any]) -> None:
         session_id, action, _ = self._parse_session_dag_path(path)
         if not session_id or action != "branches/switch":
             self._send_json(
@@ -737,7 +736,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             return
         not_found = False
 
-        def _mutate(dag: Any) -> Optional[Dict[str, Any]]:
+        def _mutate(dag: Any) -> dict[str, Any] | None:
             nonlocal not_found
             if turn_id:
                 dag.switch_to_turn(turn_id, topic_id=topic_id or None)
@@ -757,7 +756,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 status=404,
             )
 
-    def _handle_session_branch_fork(self, path: str, body: Dict[str, Any]) -> None:
+    def _handle_session_branch_fork(self, path: str, body: dict[str, Any]) -> None:
         session_id, action, _ = self._parse_session_dag_path(path)
         if not session_id or action != "branches/fork":
             self._send_json(
@@ -773,7 +772,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
             return
 
-        def _mutate(dag: Any) -> Dict[str, Any]:
+        def _mutate(dag: Any) -> dict[str, Any]:
             new_branch = dag.fork_from_turn(turn_id, label=label or None, activate=True)
             return {"branch": new_branch.to_dict()}
 
@@ -781,7 +780,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             session_id, _mutate, error_prefix="Failed to fork branch"
         )
 
-    def _handle_session_branch_patch(self, path: str, body: Dict[str, Any]) -> None:
+    def _handle_session_branch_patch(self, path: str, body: dict[str, Any]) -> None:
         session_id, action, topic_id = self._parse_session_dag_path(path)
         if not session_id or action != "branches" or not topic_id:
             self._send_json(
@@ -849,7 +848,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 status=500,
             )
 
-    def _handle_session_turn_patch(self, path: str, body: Dict[str, Any]) -> None:
+    def _handle_session_turn_patch(self, path: str, body: dict[str, Any]) -> None:
         session_id, action, turn_id = self._parse_session_dag_path(path)
         if not session_id or action != "turns" or not turn_id:
             self._send_json(
@@ -868,7 +867,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
             return
 
-        def _mutate(dag: Any) -> Dict[str, Any]:
+        def _mutate(dag: Any) -> dict[str, Any]:
             updated_turn = dag.edit_turn_in_place(turn_id, new_content)
             return {"turn": updated_turn.to_dict()}
 
@@ -884,7 +883,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
             return
 
-        def _mutate(dag: Any) -> Dict[str, Any]:
+        def _mutate(dag: Any) -> dict[str, Any]:
             reparented_to = dag.delete_turn(turn_id)
             return {"deleted_turn_id": turn_id, "reparented_to": reparented_to}
 
@@ -893,7 +892,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         )
 
     @staticmethod
-    def _parse_protected_terms(raw_terms: Any) -> List[str]:
+    def _parse_protected_terms(raw_terms: Any) -> list[str]:
         if isinstance(raw_terms, str):
             parts = [p.strip() for p in re.split(r"[,;\n]+", raw_terms) if p.strip()]
             return parts[:50]
@@ -903,7 +902,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         return []
 
     @staticmethod
-    def _pick_humanizer_local_model() -> Tuple[Optional[str], bool]:
+    def _pick_humanizer_local_model() -> tuple[str | None, bool]:
         """Select the highest-fluency fast local Ollama model for prose humanization."""
         try:
             models_list, ollama_online = get_all_installed_local_models()
@@ -946,7 +945,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         sys_prompt: str,
         user_prompt: str,
         temperature: float = 0.78,
-    ) -> Tuple[bool, str]:
+    ) -> tuple[bool, str]:
         active_m = get_current_model()
         use_cloud = _can_route_model_via_cloud(active_m)
         if use_cloud:
@@ -1017,7 +1016,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_tools_detect(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_detect(self, body: dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json(
@@ -1042,7 +1041,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_humanize(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_humanize(self, body: dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json(
@@ -1104,7 +1103,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_grammar(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_grammar(self, body: dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json(
@@ -1140,7 +1139,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_plagiarism(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_plagiarism(self, body: dict[str, Any]) -> None:
         text = str(body.get("text", ""))
         if not text.strip():
             self._send_json(
@@ -1164,7 +1163,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             text, file_path="tools_plagiarism_input.txt"
         )
 
-        web_results: List[Dict[str, Any]] = []
+        web_results: list[dict[str, Any]] = []
         web_checked = False
         status_note = ""
         if sec_findings:
@@ -1199,7 +1198,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
-    def _handle_tools_extract_file(self, body: Dict[str, Any]) -> None:
+    def _handle_tools_extract_file(self, body: dict[str, Any]) -> None:
         import base64
 
         fname = (
@@ -1269,7 +1268,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
 
     def _build_status_payload(
         self, *, allow_blocking_ollama_probe: bool = True
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         p_data = load_projects_data()
         ollama_online, ollama_probe_state = _get_ollama_health_state(
             allow_blocking=allow_blocking_ollama_probe
@@ -1312,16 +1311,16 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
 
     def _build_memory_status_payload(
         self, include_apps: bool = False
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         return _build_memory_status_payload_dict(
             include_apps=include_apps, use_broadcaster_cache=True
         )
 
     def _build_team_status_payload(
         self, run_id: str = "", task_id: str = ""
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
-        snap: Optional[Dict[str, Any]] = None
+        snap: dict[str, Any] | None = None
         with _TEAM_RUNS_LOCK:
             if lookup_id and lookup_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[lookup_id]
@@ -1375,7 +1374,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
 
             is_background = mode == "background"
             last_health_json = ""
-            last_memory_key: Optional[Tuple[Any, ...]] = None
+            last_memory_key: tuple[Any, ...] | None = None
             last_periodic_refresh = time.monotonic()
 
             if not is_background:
@@ -1607,8 +1606,8 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         )
 
     def _collect_doctor_payload(
-        self, query_params: Optional[Dict[str, List[str]]] = None
-    ) -> Dict[str, Any]:
+        self, query_params: dict[str, list[str]] | None = None
+    ) -> dict[str, Any]:
         # Live Deep Hardware inspection (Physical RAM, Commit Charge, VRAM, CPU ISA)
         fresh = _is_truthy_query_flag(query_params, "fresh")
         include_fit = _is_truthy_query_flag(query_params, "include_fit_matrix")
@@ -1622,7 +1621,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             else hw.get("ram_avail_gb", hw["ram_total_gb"])
         )
         prof_val = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "platform": hw["os"],
             "platform_os": platform_ops.get_platform_os(),
             "python_version": sys.version.split()[0],
@@ -1650,14 +1649,12 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             payload["sidecar_telemetry"] = mgr.get_llama_runtime_telemetry(timeout=0.5)
         return payload
 
-    def _handle_doctor(
-        self, query_params: Optional[Dict[str, List[str]]] = None
-    ) -> None:
+    def _handle_doctor(self, query_params: dict[str, list[str]] | None = None) -> None:
         self._send_json(self._collect_doctor_payload(query_params=query_params))
 
     def _redact_log_entry(
-        self, entry: Dict[str, Any], extra_secrets: Optional[List[str]] = None
-    ) -> Dict[str, Any]:
+        self, entry: dict[str, Any], extra_secrets: list[str] | None = None
+    ) -> dict[str, Any]:
         safe_entry = dict(entry)
         safe_entry["message"] = redact_diagnostics_text(
             str(entry.get("message", "")), extra_secrets=extra_secrets
@@ -1667,7 +1664,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         )
         return safe_entry
 
-    def _handle_logs_query(self, query_params: Dict[str, List[str]]) -> None:
+    def _handle_logs_query(self, query_params: dict[str, list[str]]) -> None:
         level = (query_params.get("level", [""])[0] or "").strip()
         source = (query_params.get("source", [""])[0] or "").strip()
         q_text = (query_params.get("q", [""])[0] or "").strip()
@@ -1694,7 +1691,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         src_q = source.lower()
         text_q = q_text.lower()
         capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
-        safe_entries: List[Dict[str, Any]] = []
+        safe_entries: list[dict[str, Any]] = []
         for entry in entries:
             safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
             if src_q and src_q not in str(safe_entry.get("source", "")).lower():
@@ -1728,7 +1725,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except Exception:
             raw_spans = []
         # Strip any user prompt/output/chat content from exported traces
-        sanitized_traces: List[Dict[str, Any]] = []
+        sanitized_traces: list[dict[str, Any]] = []
         for sp in raw_spans:
             if not isinstance(sp, dict):
                 continue
@@ -1772,7 +1769,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         redacted = _redact_diagnostics_obj(export_payload, extra_secrets=extra_secrets)
         self._send_json(redacted)
 
-    def _handle_logs_stream(self, query_params: Dict[str, List[str]]) -> None:
+    def _handle_logs_stream(self, query_params: dict[str, list[str]]) -> None:
         sub_q = _bridge_log_store.subscribe()
         if sub_q is None:
             self._send_json(
@@ -1799,7 +1796,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except (ValueError, TypeError):
             tail = 100
 
-        def _matches(entry: Dict[str, Any]) -> bool:
+        def _matches(entry: dict[str, Any]) -> bool:
             if norm_lvl and entry.get("level") != norm_lvl:
                 return False
             if source_f and source_f not in str(entry.get("source", "")).lower():
@@ -1827,7 +1824,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                     limit=_LOG_RING_BUFFER_MAX,
                     after_id=after_id,
                 )
-                matched_initial: List[Dict[str, Any]] = []
+                matched_initial: list[dict[str, Any]] = []
                 for item in candidate_entries:
                     safe_item = self._redact_log_entry(
                         item, extra_secrets=extra_secrets
@@ -1891,7 +1888,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             _bridge_log_store.unsubscribe(sub_q)
 
     def _handle_diagnostics_bundle(
-        self, query_params: Optional[Dict[str, List[str]]] = None
+        self, query_params: dict[str, list[str]] | None = None
     ) -> None:
         extra_secrets = _collect_known_runtime_secrets()
         fmt = ((query_params or {}).get("format", [""])[0] or "").strip().lower()
@@ -2055,7 +2052,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         data["success"] = True
         self._send_json(data)
 
-    def _handle_project_save(self, body: Dict[str, Any]) -> None:
+    def _handle_project_save(self, body: dict[str, Any]) -> None:
         name = body.get("name", "").strip()
         path_str = body.get("path", "").strip()
         desc = body.get("description", "").strip()
@@ -2099,7 +2096,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             {"success": True, "project": item, "active_project": str(folder)}
         )
 
-    def _handle_project_set_active(self, body: Dict[str, Any]) -> None:
+    def _handle_project_set_active(self, body: dict[str, Any]) -> None:
         target = str(body.get("path") or body.get("name") or "").strip()
         data = load_projects_data()
         matched_path = ""
@@ -2147,7 +2144,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         save_projects_data(data)
         self._send_json({"success": True, "active_project": matched_path})
 
-    def _handle_project_delete(self, body: Dict[str, Any]) -> None:
+    def _handle_project_delete(self, body: dict[str, Any]) -> None:
         target = (body.get("path") or body.get("name") or "").strip()
         target_norm = os.path.normcase(os.path.normpath(target)) if target else ""
         data = load_projects_data()
@@ -2166,7 +2163,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         save_projects_data(data)
         self._send_json({"success": True, "deleted": target})
 
-    def _handle_project_files(self, query_params: Dict[str, List[str]]) -> None:
+    def _handle_project_files(self, query_params: dict[str, list[str]]) -> None:
         p_str = query_params.get("path", [""])[0].strip()
         if not p_str:
             data = load_projects_data()
@@ -2348,7 +2345,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             {"success": True, "path": str(base), "files": files, "count": len(files)}
         )
 
-    def _handle_project_file_content(self, query_params: Dict[str, List[str]]) -> None:
+    def _handle_project_file_content(self, query_params: dict[str, list[str]]) -> None:
         p_str = query_params.get("path", [""])[0].strip()
         f_str = query_params.get("file", [""])[0].strip()
         if not p_str or not f_str:
@@ -2410,7 +2407,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
             self._send_json({"error": "Failed to read file."}, status=500)
 
-    def _handle_project_file_save(self, body: Dict[str, Any]) -> None:
+    def _handle_project_file_save(self, body: dict[str, Any]) -> None:
         p_str = str(body.get("path") or "").strip()
         f_str = str(body.get("file") or "").strip()
         content = body.get("content", "")
@@ -2542,7 +2539,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_team_assign(self, body: Dict[str, Any]) -> None:
+    def _handle_team_assign(self, body: dict[str, Any]) -> None:
         role = body.get("role", "").strip()
         model = body.get("model", "").strip()
         if not role or not model:
@@ -2557,7 +2554,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         self._send_json({"success": ok, "message": msg, "role": role, "model": model})
 
     def _handle_team_status(
-        self, query_params: Optional[Dict[str, List[str]]] = None
+        self, query_params: dict[str, list[str]] | None = None
     ) -> None:
         qp = query_params or {}
         run_id = (qp.get("run_id", [""])[0] or "").strip()
@@ -2565,7 +2562,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         self._send_json(self._build_team_status_payload(run_id=run_id, task_id=task_id))
 
     def _handle_team_office_control(
-        self, query_params: Optional[Dict[str, List[str]]] = None
+        self, query_params: dict[str, list[str]] | None = None
     ) -> None:
         qp = query_params or {}
         proj_q = (qp.get("project_dir", [""])[0] or "").strip()
@@ -2605,7 +2602,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_team_ticket(self, body: Dict[str, Any]) -> None:
+    def _handle_team_ticket(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -2703,7 +2700,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             {"success": False, "error": f"Unknown ticket action: {action}"}, status=400
         )
 
-    def _handle_team_hire(self, body: Dict[str, Any]) -> None:
+    def _handle_team_hire(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -2770,7 +2767,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_team_budget(self, body: Dict[str, Any]) -> None:
+    def _handle_team_budget(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -2795,7 +2792,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 {"success": False, "error": f"Invalid budget values: {exc}"}, status=400
             )
 
-    def _handle_team_routine(self, body: Dict[str, Any]) -> None:
+    def _handle_team_routine(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -2837,7 +2834,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             return
         if action == "trigger_check":
             ws_str = str(body.get("project_dir") or "").strip()
-            ws: Optional[Path] = Path(ws_str) if ws_str else None
+            ws: Path | None = Path(ws_str) if ws_str else None
             res = _office_control.check_and_mark_routine_due(
                 rid, workspace_dir=ws, force=bool(body.get("force", False))
             )
@@ -2851,7 +2848,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             {"success": False, "error": f"Unknown routine action: {action}"}, status=400
         )
 
-    def _handle_team_para_memory(self, body: Dict[str, Any]) -> None:
+    def _handle_team_para_memory(self, body: dict[str, Any]) -> None:
         if not isinstance(body, dict):
             self._send_json(
                 {"success": False, "error": "JSON object required."}, status=400
@@ -2883,9 +2880,9 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             status=200 if ok_save else 400,
         )
 
-    def _handle_team_cancel(self, body: Dict[str, Any]) -> None:
+    def _handle_team_cancel(self, body: dict[str, Any]) -> None:
         run_id = str(body.get("run_id") or "").strip()
-        snap: Dict[str, Any] = {}
+        snap: dict[str, Any] = {}
         ev = None
         with _TEAM_RUNS_LOCK:
             target_id = run_id or _TEAM_LATEST_RUN_ID
@@ -2918,7 +2915,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             }
         )
 
-    def _handle_team_run(self, body: Dict[str, Any]) -> None:
+    def _handle_team_run(self, body: dict[str, Any]) -> None:
         task = body.get("task", "").strip()
         ticket_id = str(body.get("ticket_id") or "").strip().upper()
         if not task and ticket_id:
@@ -2988,13 +2985,13 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             _TEAM_CANCEL_EVENTS[run_id] = cancel_ev
         _store_team_run_snapshot(run_id, init_snap)
 
-        def _execute_sprint() -> Dict[str, Any]:
-            messages_log: List[str] = []
+        def _execute_sprint() -> dict[str, Any]:
+            messages_log: list[str] = []
 
             def _team_output(msg: str) -> None:
                 messages_log.append(str(msg))
 
-            def _on_office_event(snap: Dict[str, Any]) -> None:
+            def _on_office_event(snap: dict[str, Any]) -> None:
                 snap["task"] = task
                 snap["cowork_task_id"] = cowork_task_id
                 snap["raw_log"] = "\n".join(messages_log[-60:])
@@ -3111,7 +3108,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                         else []
                     )
                     if ok_sprint:
-                        deliverables: List[Dict[str, str]] = [
+                        deliverables: list[dict[str, str]] = [
                             {
                                 "name": os.path.basename(str(art).replace("\\", "/"))
                                 or str(art),
@@ -3192,8 +3189,8 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         run_id_prefix: str,
         task_label: str,
         thread_prefix: str,
-        workflow_fn: Callable[[Any, Optional[Path]], Dict[str, Any]],
-        result_fields_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
+        workflow_fn: Callable[[Any, Path | None], dict[str, Any]],
+        result_fields_fn: Callable[[dict[str, Any]], dict[str, Any]],
     ) -> None:
         ensure_ollama_server()
         p_dir = (
@@ -3229,9 +3226,9 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         _store_team_run_snapshot(run_id, init_snap)
 
         def _run_task() -> None:
-            logs: List[str] = []
+            logs: list[str] = []
 
-            def _on_evt(snap: Dict[str, Any]) -> None:
+            def _on_evt(snap: dict[str, Any]) -> None:
                 snap["task"] = task_label
                 deliv = snap.pop("deliverables", None)
                 if isinstance(deliv, dict):
@@ -3288,7 +3285,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         ).start()
         self._send_json({"success": True, "async": True, "run_id": run_id, **init_snap})
 
-    def _handle_team_explore(self, body: Dict[str, Any]) -> None:
+    def _handle_team_explore(self, body: dict[str, Any]) -> None:
         query = body.get("query", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         async_mode = bool(body.get("async_mode", False))
@@ -3311,7 +3308,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             },
         )
 
-    def _handle_team_plan(self, body: Dict[str, Any]) -> None:
+    def _handle_team_plan(self, body: dict[str, Any]) -> None:
         task = body.get("task", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         if not task:
@@ -3331,7 +3328,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         res = team.run_implementation_planning(task_prompt=task, project_dir=p_dir)
         self._send_json({"success": True, **res})
 
-    def _handle_team_debug(self, body: Dict[str, Any]) -> None:
+    def _handle_team_debug(self, body: dict[str, Any]) -> None:
         bug = body.get("bug", "").strip()
         project_dir_str = body.get("project_dir", "").strip()
         test_cmd = body.get("test_cmd", "").strip()
@@ -3358,7 +3355,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         )
 
     def _handle_skills_list(
-        self, query_params: Optional[Dict[str, List[str]]] = None
+        self, query_params: dict[str, list[str]] | None = None
     ) -> None:
         qp = query_params or {}
         proj_p = (qp.get("project_path", [""])[0] or "").strip()
@@ -3395,7 +3392,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             }
         )
 
-    def _run_pc_diagnostic_action(self, intent: Dict[str, Any]) -> Dict[str, Any]:
+    def _run_pc_diagnostic_action(self, intent: dict[str, Any]) -> dict[str, Any]:
         kind = str(intent.get("kind") or "wifi").lower()
         if kind == "wifi":
             return pc_diagnostics.get_wifi_full_report()
@@ -3431,7 +3428,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             return res
         return {"success": False, "error": f"Unknown diagnostic kind: {kind}"}
 
-    def _handle_skill_toggle(self, body: Dict[str, Any]) -> None:
+    def _handle_skill_toggle(self, body: dict[str, Any]) -> None:
         s_id = body.get("skill", "").strip()
         val = bool(body.get("enabled", True))
         if s_id == "internet":
@@ -3505,7 +3502,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
             return
 
-        sub_q: Optional[_queue.Queue] = None
+        sub_q: _queue.Queue | None = None
         try:
             sub_q = _hub_download_mgr.subscribe()
             if sub_q is None:
@@ -3552,7 +3549,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                     0, _ACTIVE_HUB_QUEUE_SSE_CLIENTS - 1
                 )
 
-    def _handle_pull_model(self, body: Dict[str, Any]) -> None:
+    def _handle_pull_model(self, body: dict[str, Any]) -> None:
         """Stream model download progress back to frontend via SSE."""
         model_name = body.get("model", "").strip()
         if not model_name:
@@ -3582,7 +3579,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             self.end_headers()
             self.close_connection = True
 
-        def _emit_sse(obj: Dict[str, Any]) -> None:
+        def _emit_sse(obj: dict[str, Any]) -> None:
             try:
                 self.wfile.write(f"data: {json.dumps(obj)}\n\n".encode())
                 self.wfile.flush()
@@ -4015,7 +4012,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         else:
             self._send_json({"success": False, "cancelled": True})
 
-    def _handle_image_save_as(self, body: Dict[str, Any]) -> None:
+    def _handle_image_save_as(self, body: dict[str, Any]) -> None:
         """Validate generated image bytes, open native folder picker (Desktop default), and save securely."""
         if not isinstance(body, dict):
             self._send_json(
@@ -4207,8 +4204,8 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             if not subscribed:
                 return
 
-            last_seq: Optional[int] = None
-            initial_frame: Optional[bytes] = None
+            last_seq: int | None = None
+            initial_frame: bytes | None = None
             while not getattr(self.server, "_BaseServer__shutdown_request", False):
                 if _client_disconnected():
                     return
@@ -4252,7 +4249,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             with _RUNTIME_SSE_LOCK:
                 _ACTIVE_RUNTIME_SSE_CLIENTS = max(0, _ACTIVE_RUNTIME_SSE_CLIENTS - 1)
 
-    def _handle_antigravity_run(self, body: Dict[str, Any]) -> None:
+    def _handle_antigravity_run(self, body: dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
         task_prompt = str(body.get("task") or "").strip()
         project_path = str(body.get("project_path") or "").strip()
@@ -4267,7 +4264,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
             return
 
-        p_dir: Optional[Path] = Path(project_path) if project_path else None
+        p_dir: Path | None = Path(project_path) if project_path else None
 
         ensure_ollama_server()
 

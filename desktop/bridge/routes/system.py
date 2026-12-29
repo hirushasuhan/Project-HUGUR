@@ -9,7 +9,7 @@ import time
 import uuid
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -98,7 +98,7 @@ def _get_route_45(self: Any, ctx: RouteContext) -> None:
     mgr = _get_active_sidecar_manager()
     sidecar_tel = mgr.get_llama_runtime_telemetry(timeout=0.5)
     prof_val = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "success": True,
         "deep_hardware": snap,
         "sidecar_telemetry": sidecar_tel,
@@ -120,7 +120,7 @@ def _get_route_46(self: Any, ctx: RouteContext) -> None:
     prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
     local_models, _ = get_all_installed_local_models()
-    saved_mlc: Dict[str, Dict[str, Any]] = {}
+    saved_mlc: dict[str, dict[str, Any]] = {}
     try:
         raw_mlc = load_user_config(get_user_config_path()).get("model_load_configs")
         if isinstance(raw_mlc, dict):
@@ -570,7 +570,7 @@ def _post_route_153(self: Any, ctx: RouteContext) -> None:
     open_browser = bool(body.get("open_browser", True))
     inspect_only = bool(body.get("inspect", True))
     target_url = ""
-    preview_info: Dict[str, Any] = {}
+    preview_info: dict[str, Any] = {}
     entry_file = ""
     if req_url:
         low_u = req_url.lower()
@@ -601,7 +601,7 @@ def _post_route_153(self: Any, ctx: RouteContext) -> None:
             self._send_json({"success": False, "error": str(exc)}, status=400)
             return
         srv_addr = getattr(getattr(self, "server", None), "server_address", None)
-        extra_blocked: Tuple[int, ...] = ()
+        extra_blocked: tuple[int, ...] = ()
         if isinstance(srv_addr, tuple) and len(srv_addr) >= 2:
             try:
                 _bound_p = int(srv_addr[1])
@@ -748,7 +748,7 @@ def _post_route_156(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     target_url = str(body.get("url") or "").strip()
     srv_addr = getattr(getattr(self, "server", None), "server_address", None)
-    extra_blocked_verify: Tuple[int, ...] = ()
+    extra_blocked_verify: tuple[int, ...] = ()
     if isinstance(srv_addr, tuple) and len(srv_addr) >= 2:
         try:
             _bound_p = int(srv_addr[1])
