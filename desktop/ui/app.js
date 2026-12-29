@@ -50956,43 +50956,14 @@ function _devCreateEmptyLogRow(filter) {
 function _devCreateLogRow(entry) {
   const tr = document.createElement("tr");
   const entryId = entry && entry.id !== undefined ? Number(entry.id) : null;
+  const hasEntryId = entryId !== null && Number.isFinite(entryId);
+  const isSelected = hasEntryId && _devServerState.selectedLogId === entryId;
   tr.className = "dev-log-row";
-  if (entryId !== null && Number.isFinite(entryId)) {
+  if (hasEntryId) {
     tr.dataset.logId = String(entryId);
-    tr.tabIndex = 0;
-    tr.setAttribute("role", "button");
-    tr.setAttribute(
-      "aria-label",
-      `Inspect ${entry.method || "GET"} ${entry.path || ""} (${entry.status_text || entry.status || ""})`
-    );
-    const isSelected = _devServerState.selectedLogId === entryId;
     if (isSelected) {
       tr.classList.add("dev-log-row-selected");
-      tr.setAttribute("aria-selected", "true");
-    } else {
-      tr.setAttribute("aria-selected", "false");
     }
-    tr.addEventListener("click", () => {
-      openDeveloperLogInspector(entryId, tr);
-    });
-    tr.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        openDeveloperLogInspector(entryId, tr);
-      } else if (ev.key === "ArrowDown") {
-        const next = tr.nextElementSibling;
-        if (next && next.classList.contains("dev-log-row")) {
-          ev.preventDefault();
-          next.focus();
-        }
-      } else if (ev.key === "ArrowUp") {
-        const prev = tr.previousElementSibling;
-        if (prev && prev.classList.contains("dev-log-row")) {
-          ev.preventDefault();
-          prev.focus();
-        }
-      }
-    });
   }
 
   const tdTime = document.createElement("td");
@@ -51008,7 +50979,54 @@ function _devCreateLogRow(entry) {
   tr.appendChild(tdMethod);
 
   const tdPath = document.createElement("td");
-  tdPath.textContent = entry.path || "";
+  if (hasEntryId) {
+    const inspectBtn = document.createElement("button");
+    inspectBtn.type = "button";
+    inspectBtn.className = "dev-log-inspect-btn";
+    inspectBtn.textContent = entry.path || "";
+    inspectBtn.setAttribute(
+      "aria-label",
+      `Inspect ${entry.method || "GET"} ${entry.path || ""} (${entry.status_text || entry.status || ""})`
+    );
+    inspectBtn.setAttribute("aria-controls", "dev-request-inspector");
+    inspectBtn.setAttribute("aria-expanded", isSelected ? "true" : "false");
+    inspectBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      openDeveloperLogInspector(entryId, inspectBtn);
+    });
+    inspectBtn.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        const next = tr.nextElementSibling;
+        const nextBtn =
+          next && next.classList.contains("dev-log-row")
+            ? next.querySelector(".dev-log-inspect-btn")
+            : null;
+        if (nextBtn) {
+          ev.preventDefault();
+          nextBtn.focus();
+        }
+      } else if (ev.key === "ArrowUp") {
+        const prev = tr.previousElementSibling;
+        const prevBtn =
+          prev && prev.classList.contains("dev-log-row")
+            ? prev.querySelector(".dev-log-inspect-btn")
+            : null;
+        if (prevBtn) {
+          ev.preventDefault();
+          prevBtn.focus();
+        }
+      }
+    });
+    tr.addEventListener("click", (ev) => {
+      if (ev.target && ev.target.closest && ev.target.closest(".dev-log-inspect-btn")) {
+        return;
+      }
+      openDeveloperLogInspector(entryId, inspectBtn);
+    });
+    tdPath.appendChild(inspectBtn);
+  } else {
+    tdPath.textContent = entry.path || "";
+  }
   if (entry.error) {
     const errSpan = document.createElement("span");
     errSpan.className = "dev-log-error-sub";
@@ -51056,7 +51074,10 @@ function _devSyncSelectedLogRowHighlight() {
   tbody.querySelectorAll("tr.dev-log-row").forEach((row) => {
     const isMatch = sel !== null && Number(row.dataset.logId) === sel;
     row.classList.toggle("dev-log-row-selected", isMatch);
-    row.setAttribute("aria-selected", isMatch ? "true" : "false");
+    const btn = row.querySelector(".dev-log-inspect-btn");
+    if (btn) {
+      btn.setAttribute("aria-expanded", isMatch ? "true" : "false");
+    }
   });
 }
 
@@ -51254,12 +51275,38 @@ async function openDeveloperLogInspector(logId, triggerEl = null) {
   if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
     RightDrawerCoordinator.beforeOpen("dev-request-inspector");
   }
-  _devServerState.selectedLogId = Number(logId);
-  if (triggerEl) _devServerState.inspectorTriggerEl = triggerEl;
+  const numericLogId = Number(logId);
+  let resolvedTrigger = triggerEl;
+  if (resolvedTrigger && resolvedTrigger.tagName === "TR" && typeof resolvedTrigger.querySelector === "function") {
+    resolvedTrigger = resolvedTrigger.querySelector(".dev-log-inspect-btn") || resolvedTrigger;
+  }
+  if (!resolvedTrigger && Number.isFinite(numericLogId)) {
+    const tbody = document.getElementById("dev-logs-tbody");
+    const row = tbody ? tbody.querySelector(`tr.dev-log-row[data-log-id="${numericLogId}"]`) : null;
+    resolvedTrigger = row ? row.querySelector(".dev-log-inspect-btn") : null;
+  }
+  _devServerState.selectedLogId = numericLogId;
+  if (resolvedTrigger) _devServerState.inspectorTriggerEl = resolvedTrigger;
   _devSyncSelectedLogRowHighlight();
 
-  drawer.classList.remove("hidden");
-  drawer.setAttribute("aria-hidden", "false");
+  const managedByDisclosure =
+    typeof DisclosureOverlayController !== "undefined" &&
+    DisclosureOverlayController.has("dev-request-inspector");
+  if (managedByDisclosure) {
+    DisclosureOverlayController.open("dev-request-inspector", {
+      trigger: resolvedTrigger,
+      focus: true,
+    });
+  } else {
+    drawer.classList.remove("hidden");
+    drawer.setAttribute("aria-hidden", "false");
+    try { drawer.inert = false; } catch (_) {}
+    drawer.removeAttribute("inert");
+    const closeBtn = document.getElementById("dev-inspector-close-btn");
+    if (closeBtn && typeof closeBtn.focus === "function") {
+      try { closeBtn.focus(); } catch (_) {}
+    }
+  }
   _devRenderInspectorDetail(null);
 
   const reqSeq = ++_devServerState.inspectorRequestSeq;
@@ -51286,16 +51333,37 @@ async function openDeveloperLogInspector(logId, triggerEl = null) {
 function closeDeveloperLogInspector(options = {}) {
   const drawer = document.getElementById("dev-request-inspector");
   if (!drawer) return;
+  const managedByDisclosure =
+    typeof DisclosureOverlayController !== "undefined" &&
+    DisclosureOverlayController.has("dev-request-inspector");
+  if (managedByDisclosure) {
+    DisclosureOverlayController.close("dev-request-inspector", {
+      restoreFocus: options.restoreFocus !== false,
+    });
+    return;
+  }
   _devServerState.inspectorRequestSeq += 1;
   _devServerState.selectedLogId = null;
   _devServerState.inspectorDetail = null;
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
+  try { drawer.inert = true; } catch (_) {}
+  drawer.setAttribute("inert", "");
   _devSyncSelectedLogRowHighlight();
-  if (options.restoreFocus !== false && _devServerState.inspectorTriggerEl && typeof _devServerState.inspectorTriggerEl.focus === "function") {
-    try {
-      _devServerState.inspectorTriggerEl.focus();
-    } catch (_) {}
+  if (options.restoreFocus !== false) {
+    const trig = _devServerState.inspectorTriggerEl;
+    if (trig && trig.isConnected && typeof trig.focus === "function") {
+      try {
+        trig.focus();
+      } catch (_) {}
+    } else {
+      const fallback = document.querySelector(".dev-logs-table-wrap");
+      if (fallback && typeof fallback.focus === "function") {
+        try {
+          fallback.focus();
+        } catch (_) {}
+      }
+    }
   }
   _devServerState.inspectorTriggerEl = null;
 }
@@ -51724,6 +51792,24 @@ function setupDeveloperLocalServer() {
     });
   }
 
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("dev-request-inspector", {
+      panel: "#dev-request-inspector",
+      hiddenClass: "hidden",
+      initialFocus: "#dev-inspector-close-btn",
+      restoreFocusFallback: ".dev-logs-table-wrap",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      onClose: () => {
+        _devServerState.inspectorRequestSeq += 1;
+        _devServerState.selectedLogId = null;
+        _devServerState.inspectorDetail = null;
+        _devServerState.inspectorTriggerEl = null;
+        _devSyncSelectedLogRowHighlight();
+      },
+    });
+  }
+
   const inspectorCloseBtn = document.getElementById("dev-inspector-close-btn");
   if (inspectorCloseBtn) {
     inspectorCloseBtn.addEventListener("click", () => {
@@ -51785,16 +51871,6 @@ function setupDeveloperLocalServer() {
       }
     });
   }
-
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key === "Escape") {
-      const drawer = document.getElementById("dev-request-inspector");
-      if (drawer && !drawer.classList.contains("hidden")) {
-        ev.preventDefault();
-        closeDeveloperLogInspector({ restoreFocus: true });
-      }
-    }
-  });
 
   _devRenderQuickConnectSnippet();
 }

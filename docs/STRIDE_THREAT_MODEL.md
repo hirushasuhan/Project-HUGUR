@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Developer Local Server log row ARIA overrides & Request Inspector focus/inert desynchronization (B1)
+- **Spoofing:** Removing `role="button"` and `aria-selected` from `<tr>` elements in `_devCreateLogRow` (`desktop/ui/app.js`) and rendering native `<button type="button" class="dev-log-inspect-btn">` controls inside the endpoint `<td>` prevents assistive technologies from misrepresenting table structure or interactive trigger state.
+- **Tampering:** Log endpoint text (`entry.path`) and error subtitles (`entry.error`) continue to be assigned via `textContent` (never `innerHTML`), and `openDeveloperLogInspector` sanitizes numeric `logId` lookups while delegating drawer state to `DisclosureOverlayController`.
+- **Repudiation:** Request inspector detail fetches remain scoped to authenticated `/api/local-server/logs/<id>` routes with monotonic `_devServerState.inspectorRequestSeq` cancellation on close (`onClose`), preventing stale responses from overwriting closed or switched inspector views.
+- **Information disclosure:** `#dev-request-inspector` starts with `inert` and `aria-hidden="true"` in `desktop/ui/index.html` and toggles `inert` via `DisclosureOverlayController`, ensuring hidden inspector controls (including Copy JSON and Copy cURL buttons) cannot be accidentally focused or activated while collapsed.
+- **Denial of service:** Moving `Escape` dismissal to `DisclosureOverlayController` removes the duplicate global keydown listener in `setupDeveloperLocalServer`, prevents double-open calls via `stopPropagation()` on `.dev-log-inspect-btn`, and restores focus safely to `.dev-logs-table-wrap` if live polling evicts the triggering row beyond the 200-row cap (avoiding focus loss to `document.body`).
+- **Elevation of privilege:** No new HTTP routes, Tauri commands, or bridge capabilities are introduced; existing `B1` loopback token authentication and `RightDrawerCoordinator` mutual exclusion remain unchanged.
+Residual: authenticated local processes holding `X-PAI-Token` retain direct loopback access to `/api/local-server/logs*` endpoints (`B1`), and non-modal drawer browsing (`aria-modal="false"`) intentionally allows background interaction while `#dev-request-inspector` is open. Verified by `tests/test_developer_log_inspector_a11y.py` and `research/tests/test_developer_a11y.py`.
 
 ## 4. Feature-Change Sync Protocol
 
