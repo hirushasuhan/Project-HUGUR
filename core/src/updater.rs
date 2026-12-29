@@ -171,19 +171,6 @@ pub fn parse_version(v: &str) -> Result<SemVer, UpdaterError> {
     })
 }
 
-fn hex_to_bytes(hex_str: &str) -> Result<Vec<u8>, UpdaterError> {
-    if !hex_str.len().is_multiple_of(2) {
-        return Err(UpdaterError::new("invalid hex length"));
-    }
-    let mut out = Vec::with_capacity(hex_str.len() / 2);
-    for i in 0..hex_str.len() / 2 {
-        let byte = u8::from_str_radix(&hex_str[i * 2..i * 2 + 2], 16)
-            .map_err(|_| UpdaterError::new("invalid hex digit"))?;
-        out.push(byte);
-    }
-    Ok(out)
-}
-
 pub fn sha256_from_file(file: fs::File, path: &Path) -> Result<String, UpdaterError> {
     use std::io::Read;
     let mut reader = std::io::BufReader::with_capacity(1024 * 1024, file);
@@ -234,18 +221,11 @@ pub fn parse_signature_bytes(raw_sig: &[u8]) -> Result<[u8; 64], UpdaterError> {
                     .strip_suffix("\r\n")
                     .or_else(|| s.strip_suffix('\n'))
                     .unwrap_or(s);
-                if trimmed.len() == 128 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-                    let decoded = hex_to_bytes(trimmed)?;
-                    if decoded.len() == 64 {
-                        Ok(decoded.try_into().unwrap())
-                    } else {
-                        Err(UpdaterError::new("invalid signature length"))
-                    }
-                } else {
-                    Err(UpdaterError::new(
+                crate::sha256::decode_hex_array::<64>(trimmed).ok_or_else(|| {
+                    UpdaterError::new(
                         "invalid signature format (must be 64 raw bytes or 128 hex digits)",
-                    ))
-                }
+                    )
+                })
             }
             Err(_) => Err(UpdaterError::new("invalid signature encoding")),
         }
@@ -263,22 +243,10 @@ pub fn validate_trust_config(trust: &TrustConfig) -> Result<(), UpdaterError> {
         return Err(UpdaterError::new("trust config contains no keys"));
     }
     for key in &trust.keys {
-        if key.public_hex.len() != 64 || !key.public_hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(UpdaterError::new(format!(
-                "invalid trust key hex for key {}",
-                key.id
-            )));
-        }
-        let pub_bytes_vec = hex_to_bytes(&key.public_hex)
-            .map_err(|_| UpdaterError::new(format!("invalid trust key hex for key {}", key.id)))?;
-        if pub_bytes_vec.len() != 32 {
-            return Err(UpdaterError::new(format!(
-                "invalid trust key length for key {}",
-                key.id
-            )));
-        }
-        let mut pub_bytes = [0u8; 32];
-        pub_bytes.copy_from_slice(&pub_bytes_vec);
+        let pub_bytes =
+            crate::sha256::decode_hex_array::<32>(&key.public_hex).ok_or_else(|| {
+                UpdaterError::new(format!("invalid trust key hex for key {}", key.id))
+            })?;
 
         if !ed25519::validate_trust_public_key(&pub_bytes) {
             return Err(UpdaterError::new(format!(
@@ -382,9 +350,10 @@ pub fn verify_signed_manifest(
         if key.revoked {
             continue;
         }
-        let mut pub_bytes = [0u8; 32];
-        let pub_bytes_vec = hex_to_bytes(&key.public_hex).unwrap();
-        pub_bytes.copy_from_slice(&pub_bytes_vec);
+        let pub_bytes =
+            crate::sha256::decode_hex_array::<32>(&key.public_hex).ok_or_else(|| {
+                UpdaterError::new(format!("invalid trust key hex for key {}", key.id))
+            })?;
 
         if ed25519::verify(&pub_bytes, &manifest_bytes, &sig_bytes) {
             verified_key_id = Some(key.id.clone());
