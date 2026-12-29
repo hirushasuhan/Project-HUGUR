@@ -3650,11 +3650,14 @@ function abortPendingFollowupRequest() {
 function syncComposerFollowupGhost() {
   const ghostEl = document.getElementById("chat-followup-ghost");
   const ghostTextEl = document.getElementById("chat-followup-ghost-text");
+  const ghostHintEl = document.getElementById("chat-followup-ghost-hint");
   if (!ghostEl || !ghostTextEl || !chatInput) return;
 
+  const GHOST_HINT_ID = "chat-followup-ghost-hint";
   const prefs = getFollowUpPrefs();
   const slashOpen = Boolean(slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden"));
   const mentionOpen = Boolean(mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden"));
+  const contextOpen = Boolean(contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden"));
   const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
   const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
   const canShow = Boolean(
@@ -3663,6 +3666,7 @@ function syncComposerFollowupGhost() {
     chatInput.value === "" &&
     !slashOpen &&
     !mentionOpen &&
+    !contextOpen &&
     !isRecording &&
     !isGenerating
   );
@@ -3671,10 +3675,31 @@ function syncComposerFollowupGhost() {
     ghostTextEl.textContent = activeFollowupGhostText;
     ghostEl.classList.remove("hidden");
     chatInput.classList.add("has-followup-ghost");
+    if (ghostHintEl) {
+      ghostHintEl.textContent = `Suggested follow-up: ${activeFollowupGhostText}. Press Right Arrow to insert or Escape to dismiss.`;
+      const describedByTokens = String(chatInput.getAttribute("aria-describedby") || "")
+        .split(/\s+/)
+        .filter(Boolean);
+      if (!describedByTokens.includes(GHOST_HINT_ID)) {
+        describedByTokens.push(GHOST_HINT_ID);
+        chatInput.setAttribute("aria-describedby", describedByTokens.join(" "));
+      }
+    }
   } else {
     ghostTextEl.textContent = "";
     ghostEl.classList.add("hidden");
     chatInput.classList.remove("has-followup-ghost");
+    if (ghostHintEl) {
+      ghostHintEl.textContent = "";
+    }
+    const remainingTokens = String(chatInput.getAttribute("aria-describedby") || "")
+      .split(/\s+/)
+      .filter((token) => token && token !== GHOST_HINT_ID);
+    if (remainingTokens.length > 0) {
+      chatInput.setAttribute("aria-describedby", remainingTokens.join(" "));
+    } else {
+      chatInput.removeAttribute("aria-describedby");
+    }
   }
 }
 
@@ -21143,25 +21168,39 @@ function setupChat() {
     const mentionOpen = mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden");
     const contextOpen = contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden");
     if (slashOpen || mentionOpen || contextOpen) return;
-    if (
-      e.key === "Tab" &&
+    const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
+    const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
+    const canActOnFollowupGhost = Boolean(
       !e.shiftKey &&
       !e.ctrlKey &&
       !e.metaKey &&
       !e.altKey &&
+      !e.isComposing &&
       chatInput.value === "" &&
       activeFollowupGhostText &&
       getFollowUpPrefs().autoGenerate &&
-      !(typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId))
-    ) {
+      !isRecording &&
+      !isGenerating
+    );
+    if (e.key === "ArrowRight" && canActOnFollowupGhost) {
       e.preventDefault();
-      chatInput.value = activeFollowupGhostText;
+      const acceptedGhostText = activeFollowupGhostText;
+      clearFollowupGhostText();
+      chatInput.value = acceptedGhostText;
       resizeChatInput();
       setChatDraft(activeSessionId, chatInput.value);
       chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
-      syncComposerFollowupGhost();
       if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
         window.HugurA11y.announceStatus("Follow-up suggestion inserted into composer.");
+      }
+      return;
+    }
+    if (e.key === "Escape" && canActOnFollowupGhost) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearFollowupGhostText();
+      if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+        window.HugurA11y.announceStatus("Follow-up suggestion dismissed.");
       }
       return;
     }
