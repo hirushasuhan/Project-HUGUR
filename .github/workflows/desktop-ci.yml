@@ -188,9 +188,10 @@ jobs:
             exit 1
           fi
 
-      - name: Validate Tauri Config and Capabilities Schema
+      - name: Validate Tauri Config, Capabilities Schema, and IPC Parity
         run: |
           python desktop/scripts/validate_tauri_config.py
+          python desktop/scripts/validate_tauri_ipc.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
       - name: Run Root JavaScript Test Suites (Zero Skips)

@@ -53,7 +53,14 @@ repos:
         name: Tauri config validation (desktop/scripts/validate_tauri_config.py)
         entry: python desktop/scripts/validate_tauri_config.py
         language: system
-        files: ^desktop/(src-tauri/(tauri\.conf\.json|Cargo\.toml|gen/schemas/capabilities\.json)|scripts/validate_tauri_config\.py)$
+        files: ^desktop/(src-tauri/(tauri\.conf\.json|Cargo\.toml|capabilities/.*|gen/schemas/capabilities\.json)|scripts/validate_tauri_config\.py)$
+        pass_filenames: false
+
+      - id: validate-tauri-ipc
+        name: Tauri IPC parity validation (desktop/scripts/validate_tauri_ipc.py)
+        entry: python desktop/scripts/validate_tauri_ipc.py
+        language: system
+        files: ^desktop/(src-tauri/src/main\.rs|ui/(app|splash)\.js|scripts/validate_tauri_ipc\.py)$
         pass_filenames: false
 
       - id: check-unsafe-isolation
