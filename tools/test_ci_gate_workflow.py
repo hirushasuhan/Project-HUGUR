@@ -1602,6 +1602,289 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         self.assertIn("desktop/rich_bundle", agents_text)
         self.assertIn("git diff --exit-code -- desktop/ui/assets/vendor", agents_text)
 
+    def test_desktop_frontend_builds_openui_bundle_and_checks_drift(self) -> None:
+        frontend_block = extract_job_block(
+            self.workflow_text, "desktop-frontend-and-config"
+        )
+        # Preserve bounded timeout and fail-closed enforcement (no continue-on-error).
+        self.assertIn("timeout-minutes: 15", frontend_block)
+        self.assertNotIn("continue-on-error: true", frontend_block)
+
+        # OpenUI install, build, and drift check must run before Playwright tests.
+        install_idx = frontend_block.find("Install OpenUI Bundle Dependencies")
+        build_idx = frontend_block.find("Build OpenUI Bundle")
+        drift_idx = frontend_block.find(
+            "Verify OpenUI Bundle Assets & Spec Are Up To Date"
+        )
+        playwright_idx = frontend_block.find(
+            "Run Desktop UI Playwright Browser Test Suite"
+        )
+        self.assertGreater(install_idx, -1)
+        self.assertGreater(build_idx, install_idx)
+        self.assertGreater(drift_idx, build_idx)
+        self.assertGreater(playwright_idx, drift_idx)
+
+        self.assertIn("working-directory: desktop/openui_bundle", frontend_block)
+        self.assertIn(
+            "git diff --exit-code -- desktop/ui/assets/openui research/openui_spec.json",
+            frontend_block,
+        )
+        self.assertIn(
+            "git ls-files --others --exclude-standard -- desktop/ui/assets/openui research/openui_spec.json",
+            frontend_block,
+        )
+
+        # Execute the exact extracted drift script against clean, modified, and untracked repos.
+        drift_script = self._extract_step_run_script(
+            frontend_block, "Verify OpenUI Bundle Assets & Spec Are Up To Date"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            openui_dir = repo / "desktop" / "ui" / "assets" / "openui"
+            openui_dir.mkdir(parents=True)
+            (openui_dir / "openui-bundle.min.js").write_text(
+                "window.OpenUI={};\n", encoding="utf-8"
+            )
+            (openui_dir / "openui-styles.css").write_text(
+                ".openui{}\n", encoding="utf-8"
+            )
+            research_dir = repo / "research"
+            research_dir.mkdir(parents=True)
+            (research_dir / "openui_spec.json").write_text(
+                '{"components":{}}\n', encoding="utf-8"
+            )
+
+            def _git(*git_args: str) -> None:
+                subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "initial openui assets and spec")
+
+            # Positive control: clean OpenUI assets and spec pass.
+            proc_clean = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_clean.returncode,
+                0,
+                f"Clean OpenUI assets should pass: stdout={proc_clean.stdout!r} stderr={proc_clean.stderr!r}",
+            )
+
+            # Negative control 1: modified tracked OpenUI bundle fails closed.
+            (openui_dir / "openui-bundle.min.js").write_text(
+                "window.OpenUI={stale:true};\n", encoding="utf-8"
+            )
+            proc_dirty_bundle = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_bundle.returncode,
+                0,
+                "Modified OpenUI bundle must fail the drift check",
+            )
+            _git("checkout", "--", "desktop/ui/assets/openui/openui-bundle.min.js")
+
+            # Negative control 2: modified tracked research/openui_spec.json fails closed.
+            (research_dir / "openui_spec.json").write_text(
+                '{"components":{"BarChart":{}}}\n', encoding="utf-8"
+            )
+            proc_dirty_spec = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_spec.returncode,
+                0,
+                "Modified research/openui_spec.json must fail the drift check",
+            )
+            _git("checkout", "--", "research/openui_spec.json")
+
+            # Negative control 3: untracked file under desktop/ui/assets/openui fails closed.
+            (openui_dir / "unexpected-openui.js").write_text(
+                "console.log('extra');\n", encoding="utf-8"
+            )
+            proc_untracked = subprocess.run(
+                [self.bash_bin, "-c", drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_untracked.returncode,
+                0,
+                "Untracked OpenUI file must fail the drift check",
+            )
+            self.assertIn("unexpected-openui.js", proc_untracked.stdout)
+
+    def test_release_and_agents_openui_drift_parity(self) -> None:
+        release_text = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8")
+        build_release_block = extract_job_block(release_text, "build-and-release")
+        self.assertNotIn("continue-on-error: true", build_release_block)
+
+        openui_build_idx = build_release_block.find("Build OpenUI Bundle & Spec")
+        rich_build_idx = build_release_block.find("Build Rich Bundle Vendor Assets")
+        drift_idx = build_release_block.find(
+            "Verify OpenUI & Rich Bundle Assets Are Up To Date"
+        )
+        pins_idx = build_release_block.find("Verify Release Core Freeze Pins")
+        pkg_idx = build_release_block.find("python tools/package_release.py")
+        self.assertGreater(openui_build_idx, -1)
+        self.assertGreater(rich_build_idx, openui_build_idx)
+        self.assertGreater(drift_idx, rich_build_idx)
+        self.assertGreater(pins_idx, drift_idx)
+        self.assertGreater(pkg_idx, pins_idx)
+
+        # Execute the exact extracted release drift script against clean, modified, and untracked repos.
+        release_drift_script = self._extract_step_run_script(
+            build_release_block, "Verify OpenUI & Rich Bundle Assets Are Up To Date"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            openui_dir = repo / "desktop" / "ui" / "assets" / "openui"
+            vendor_dir = repo / "desktop" / "ui" / "assets" / "vendor"
+            research_dir = repo / "research"
+            openui_dir.mkdir(parents=True)
+            vendor_dir.mkdir(parents=True)
+            research_dir.mkdir(parents=True)
+            (openui_dir / "openui-bundle.min.js").write_text(
+                "window.OpenUI={};\n", encoding="utf-8"
+            )
+            (vendor_dir / "hljs.min.js").write_text(
+                "window.hljs={};\n", encoding="utf-8"
+            )
+            (research_dir / "openui_spec.json").write_text(
+                '{"components":{}}\n', encoding="utf-8"
+            )
+
+            def _git(*git_args: str) -> None:
+                subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "initial release assets and spec")
+
+            # Positive control: clean repo passes.
+            proc_clean = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc_clean.returncode,
+                0,
+                f"Clean release assets should pass: stdout={proc_clean.stdout!r} stderr={proc_clean.stderr!r}",
+            )
+
+            # Negative control 1: modified OpenUI bundle fails closed.
+            (openui_dir / "openui-bundle.min.js").write_text(
+                "window.OpenUI={stale:true};\n", encoding="utf-8"
+            )
+            proc_dirty_openui = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_openui.returncode,
+                0,
+                "Modified OpenUI bundle must fail release drift check",
+            )
+            _git("checkout", "--", "desktop/ui/assets/openui/openui-bundle.min.js")
+
+            # Negative control 2: modified research/openui_spec.json fails closed.
+            (research_dir / "openui_spec.json").write_text(
+                '{"components":{"BarChart":{}}}\n', encoding="utf-8"
+            )
+            proc_dirty_spec = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_spec.returncode,
+                0,
+                "Modified research/openui_spec.json must fail release drift check",
+            )
+            _git("checkout", "--", "research/openui_spec.json")
+
+            # Negative control 3: modified vendor asset fails closed.
+            (vendor_dir / "hljs.min.js").write_text(
+                "window.hljs={stale:true};\n", encoding="utf-8"
+            )
+            proc_dirty_vendor = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_dirty_vendor.returncode,
+                0,
+                "Modified vendor asset must fail release drift check",
+            )
+            _git("checkout", "--", "desktop/ui/assets/vendor/hljs.min.js")
+
+            # Negative control 4: untracked file under desktop/ui/assets/openui fails closed.
+            (openui_dir / "unexpected-release.js").write_text(
+                "console.log('extra');\n", encoding="utf-8"
+            )
+            proc_untracked = subprocess.run(
+                [sys.executable, "-c", release_drift_script],
+                cwd=repo,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_untracked.returncode,
+                0,
+                "Untracked OpenUI file must fail release drift check",
+            )
+            self.assertIn("unexpected-release.js", proc_untracked.stderr)
+
+        agents_text = AGENTS_PATH.read_text(encoding="utf-8")
+        self.assertIn("desktop/openui_bundle", agents_text)
+        self.assertIn(
+            "git diff --exit-code -- desktop/ui/assets/vendor desktop/ui/assets/openui research/openui_spec.json",
+            agents_text,
+        )
+
 
 class TestDesktopCiPathFilter(unittest.TestCase):
     """Tests for tools/detect_desktop_ci_changes.py manifest & AST path filtering."""
