@@ -1574,48 +1574,6 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             def close(self):
                 return self._inner.close()
 
-    def test_concurrent_reads_do_not_block_or_acquire_lock_during_active_retrieve(self):
-        """Concurrent list_collections, get_collection, get_document, and retrieve never block on self._lock."""
-        col_a = self.store.create_collection("Alpha Docs", "Primary collection")
-        col_b = self.store.create_collection("Beta Docs", "Secondary collection")
-
-        def mock_embed(texts: list[str]):
-            return [[0.9, 0.1, 0.0, 0.0] for _ in texts], "concurrent-embed"
-
-        doc_a = self.store.index_document(
-            filename="alpha.md",
-            text="# Alpha\nSQLite WAL allows concurrent readers without blocking on a write lock.",
-            collection_id=col_a["id"],
-            embed_fn=mock_embed,
-        )
-        self.store.index_document(
-            filename="beta.md",
-            text="# Beta\nIndependent collection document for metadata read verification.",
-            collection_id=col_b["id"],
-            embed_fn=mock_embed,
-        )
-
-        in_scan = threading.Event()
-        release_scan = threading.Event()
-        orig_connect = self.store._connect
-        pause_armed = threading.Event()
-        pause_armed.set()
-
-        class _PausingCursor:
-            def __init__(self, inner: sqlite3.Cursor) -> None:
-                self._inner = inner
-                self._paused = False
-
-            def fetchmany(self, size: int = 1):
-                if not self._paused:
-                    self._paused = True
-                    in_scan.set()
-                    if not release_scan.wait(timeout=5.0):
-                        raise TimeoutError(
-                            "Timed out waiting to release mid-scan barrier"
-                        )
-                return self._inner.fetchmany(size)
-
             def __getattr__(self, name: str):
                 return getattr(self._inner, name)
 
@@ -1725,6 +1683,53 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         )
         self.assertEqual(len(new_heading_res["passages"]), 1)
         self.assertEqual(new_heading_res["passages"][0]["heading"], "QuasarHeading")
+
+
+
+    def test_concurrent_reads_do_not_block_or_acquire_lock_during_active_retrieve(self):
+        """Concurrent list_collections, get_collection, get_document, and retrieve never block on self._lock."""
+        col_a = self.store.create_collection("Alpha Docs", "Primary collection")
+        col_b = self.store.create_collection("Beta Docs", "Secondary collection")
+
+        def mock_embed(texts: list[str]):
+            return [[0.9, 0.1, 0.0, 0.0] for _ in texts], "concurrent-embed"
+
+        doc_a = self.store.index_document(
+            filename="alpha.md",
+            text="# Alpha\nSQLite WAL allows concurrent readers without blocking on a write lock.",
+            collection_id=col_a["id"],
+            embed_fn=mock_embed,
+        )
+        self.store.index_document(
+            filename="beta.md",
+            text="# Beta\nIndependent collection document for metadata read verification.",
+            collection_id=col_b["id"],
+            embed_fn=mock_embed,
+        )
+
+        in_scan = threading.Event()
+        release_scan = threading.Event()
+        orig_connect = self.store._connect
+        pause_armed = threading.Event()
+        pause_armed.set()
+
+        class _PausingCursor:
+            def __init__(self, inner: sqlite3.Cursor) -> None:
+                self._inner = inner
+                self._paused = False
+
+            def fetchmany(self, size: int = 1):
+                if not self._paused:
+                    self._paused = True
+                    in_scan.set()
+                    if not release_scan.wait(timeout=5.0):
+                        raise TimeoutError(
+                            "Timed out waiting to release mid-scan barrier"
+                        )
+                return self._inner.fetchmany(size)
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
 
             def __setattr__(self, name: str, value):
                 if name in ("_inner", "_paused"):
@@ -1935,7 +1940,6 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
                 any("journal_mode" in sql.lower() for sql in traced_sql),
                 f"_connect() must not execute PRAGMA journal_mode in {op_name}(), saw: {traced_sql}",
             )
-
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
     @classmethod
