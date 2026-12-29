@@ -19689,12 +19689,20 @@ function renderChatHistorySidebar(options = {}) {
 }
 
 const AUDIO_SETTINGS_STORAGE_KEY = "pai_audio_settings";
+const VALID_TTS_SPEEDS = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
 const DEFAULT_AUDIO_SETTINGS = Object.freeze({
   sttModel: "base",
   ttsVoice: "system:default",
   ttsSpeed: 1.0,
   autoRead: false,
 });
+
+function _normalizeReadAloudSpeed(rawSpeed) {
+  const parsedSpeed = Number(rawSpeed);
+  return Number.isFinite(parsedSpeed) && VALID_TTS_SPEEDS.includes(parsedSpeed)
+    ? parsedSpeed
+    : DEFAULT_AUDIO_SETTINGS.ttsSpeed;
+}
 
 let _audioCapabilitiesCache = null;
 let _activeReadAloud = null; // { msgEl, btnEl, speedSelectEl, audio, objectUrl, abortController, text }
@@ -19707,13 +19715,11 @@ function getAudioSettings() {
     if (!raw) return { ...DEFAULT_AUDIO_SETTINGS };
     const parsed = JSON.parse(raw);
     const validModels = ["tiny", "base", "small", "medium"];
-    const validSpeeds = [0.75, 1, 1.25, 1.5, 2];
     const sttModel = validModels.includes(parsed.sttModel) ? parsed.sttModel : DEFAULT_AUDIO_SETTINGS.sttModel;
     const ttsVoice = typeof parsed.ttsVoice === "string" && parsed.ttsVoice.trim()
       ? parsed.ttsVoice.trim()
       : DEFAULT_AUDIO_SETTINGS.ttsVoice;
-    const parsedSpeed = Number(parsed.ttsSpeed);
-    const ttsSpeed = validSpeeds.includes(parsedSpeed) ? parsedSpeed : DEFAULT_AUDIO_SETTINGS.ttsSpeed;
+    const ttsSpeed = _normalizeReadAloudSpeed(parsed.ttsSpeed);
     const autoRead = Boolean(parsed.autoRead);
     return { sttModel, ttsVoice, ttsSpeed, autoRead };
   } catch (_) {
@@ -19972,7 +19978,7 @@ async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
   }
 
   const settings = getAudioSettings();
-  const activeSpeed = speedSelectEl ? Number(speedSelectEl.value || settings.ttsSpeed || 1) : settings.ttsSpeed;
+  const initialSettingsSpeed = settings.ttsSpeed;
   const abortController = new AbortController();
   const state = {
     msgEl,
@@ -19999,7 +20005,7 @@ async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
       body: JSON.stringify({
         text: spokenText,
         voice: settings.ttsVoice,
-        speed: activeSpeed,
+        speed: 1.0,
       }),
     });
 
@@ -20028,9 +20034,23 @@ async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
     const wavBlob = await res.blob();
     if (_activeReadAloud !== state) return;
 
+    const latestSettings = getAudioSettings();
+    const rawPlaybackSpeed =
+      latestSettings.ttsSpeed !== initialSettingsSpeed
+        ? latestSettings.ttsSpeed
+        : (speedSelectEl && speedSelectEl.value !== "" ? speedSelectEl.value : latestSettings.ttsSpeed);
+    const playbackSpeed = _normalizeReadAloudSpeed(rawPlaybackSpeed);
+
     const objectUrl = URL.createObjectURL(wavBlob);
     const audio = new Audio(objectUrl);
-    audio.playbackRate = Number.isFinite(activeSpeed) ? activeSpeed : 1.0;
+    if ("preservesPitch" in audio) {
+      audio.preservesPitch = true;
+    } else if ("webkitPreservesPitch" in audio) {
+      audio.webkitPreservesPitch = true;
+    } else if ("mozPreservesPitch" in audio) {
+      audio.mozPreservesPitch = true;
+    }
+    audio.playbackRate = playbackSpeed;
     state.audio = audio;
     state.objectUrl = objectUrl;
 
