@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Header popover upward-shift UI occlusion & bottom-action clipping in `#chat-options-popover` (B1)
+- **Spoofing:** Prevents floating header popovers from shifting upward over `#btn-chat-options` or `#btn-vram-inspector-toggle` so users retain unambiguous visual state and dismissal access for security-sensitive per-turn controls (`Internet`, `Fact-Check`, `PC Control`).
+- **Tampering:** No new bridge routes, DOM HTML sinks, or storage keys are introduced; relocated Follow-Ups preferences in `#settings-followup-suggestions-card` preserve existing `FOLLOWUP_PREF_KEYS` `localStorage` keys and existing fail-closed Local-Only defaults on `#toggle-internet` and `#toggle-factcheck`.
+- **Repudiation:** Active per-turn mode chips (`#chat-active-mode-chips`) and the `#chat-options-badge` counter remain synchronized via `syncChatOptionsUI()` and `CHAT_OPTION_MODE_CHIPS`, preserving visible indication of active modes.
+- **Information disclosure:** Removing duplicate controls and moving global Follow-Ups preferences to Settings introduces no outbound network calls or telemetry; local-only air-gap and ephemeral chat isolation remain unchanged (`T165`, `T180`).
+- **Denial of service:** Trimming `#chat-options-popover` from 16 to 9 controls plus `More in Settings...` and clamping `positionHeaderFloatingPopover` to `top = triggerRect.bottom + 6` with `maxHeight = Math.max(120, Math.floor(vh - top - margin))` keeps `Distill Skill` and all retained controls unobstructed without internal scrolling at 1024x768 and 1280x800, while keeping `#chat-tools-menu` and `DisclosureOverlayController` Escape/outside-click dismissal intact.
+- **Elevation of privilege:** No new Tauri commands, bridge permissions, or capability grants are added; `#btn-chat-options-more-settings` only closes `#chat-options-popover` and calls `switchTab("settings")`.
+Residual: on unusually short viewports (< 520px height), the clamped popover falls back to internal vertical scrolling within `vh - top - margin` (`B1`). Verified by `tests/test_chat_options_popover_layout.py`, `tests/test_focused_chat_header_tools_menu.py`, `tests/test_desktop_disclosure_overlay_a11y.py`, `tests/test_desktop_label_in_name_a11y.py`, `tests/test_chat_auto_titling.py`, `research/tests/test_chat_followups.py`, and `research/tests/test_desktop_accessibility.py`.
 
 ## 4. Feature-Change Sync Protocol
 

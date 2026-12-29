@@ -2804,6 +2804,37 @@
     outline-offset: 2px;
   }
 
+  .chat-options-footer {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 8px;
+    margin-top: 2px;
+  }
+  .chat-options-footer-link {
+    width: 100%;
+    min-height: 28px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 2px;
+    background: transparent;
+    border: none;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    text-align: left;
+    transition: color 0.14s ease;
+  }
+  .chat-options-footer-link:hover {
+    color: var(--text-main);
+  }
+  .chat-options-footer-link:focus-visible {
+    outline: 2px solid var(--border-glow);
+    outline-offset: 2px;
+  }
+
   .btn-toggle-temp-chat {
     display: inline-flex;
     align-items: center;
