@@ -1382,6 +1382,308 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             self.assertTrue(res["passages"])
             self.assertEqual(res["passages"][0]["filename"], "alpha.txt")
 
+    def test_new_db_scopes_chunks_au_trigger_to_text_and_heading(self):
+        """Fresh LocalRAGStore defines chunks_au scoped to text and heading columns."""
+        fresh_path = Path(self._tmpdir.name) / "fresh_trigger" / "rag.db"
+        LocalRAGStore(db_path=fresh_path)
+        conn = sqlite3.connect(str(fresh_path))
+        try:
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_au'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        normalized = " ".join(str(row[0] or "").split()).lower()
+        self.assertIn("after update of text, heading on chunks", normalized)
+
+    def test_legacy_chunks_au_trigger_migrates_idempotently_and_preserves_search(self):
+        """Legacy DB with unscoped chunks_au migrates idempotently without bumping schema_version on reopen."""
+        legacy_path = Path(self._tmpdir.name) / "legacy_au" / "rag.db"
+        legacy_path.parent.mkdir(parents=True, exist_ok=True)
+
+        conn = sqlite3.connect(str(legacy_path))
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE collections (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE documents (
+                    id TEXT PRIMARY KEY,
+                    collection_id TEXT REFERENCES collections(id) ON DELETE CASCADE,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    filename TEXT NOT NULL,
+                    file_type TEXT NOT NULL DEFAULT 'txt',
+                    content_hash TEXT NOT NULL,
+                    char_count INTEGER NOT NULL DEFAULT 0,
+                    chunk_count INTEGER NOT NULL DEFAULT 0,
+                    embedding_model TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE TABLE chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    chunk_index INTEGER NOT NULL,
+                    heading TEXT NOT NULL DEFAULT '',
+                    text TEXT NOT NULL,
+                    char_start INTEGER NOT NULL DEFAULT 0,
+                    char_end INTEGER NOT NULL DEFAULT 0,
+                    token_est INTEGER NOT NULL DEFAULT 1,
+                    embedding BLOB,
+                    embedding_dim INTEGER NOT NULL DEFAULT 0,
+                    embedding_norm REAL NOT NULL DEFAULT 0.0,
+                    embedding_model TEXT NOT NULL DEFAULT ''
+                );
+                CREATE VIRTUAL TABLE chunks_fts USING fts5(
+                    text, heading, content='chunks', content_rowid='id', tokenize='porter unicode61'
+                );
+                CREATE TRIGGER chunks_ai AFTER INSERT ON chunks BEGIN
+                    INSERT INTO chunks_fts(rowid, text, heading) VALUES (new.id, new.text, new.heading);
+                END;
+                CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, text, heading)
+                    VALUES ('delete', old.id, old.text, old.heading);
+                END;
+                CREATE TRIGGER chunks_au AFTER UPDATE ON chunks BEGIN
+                    INSERT INTO chunks_fts(chunks_fts, rowid, text, heading)
+                    VALUES ('delete', old.id, old.text, old.heading);
+                    INSERT INTO chunks_fts(rowid, text, heading)
+                    VALUES (new.id, new.text, new.heading);
+                END;
+                """
+            )
+            conn.execute(
+                "INSERT INTO collections(id, name, description, created_at, updated_at) "
+                "VALUES ('col_au', 'LegacyAU', '', 1.0, 1.0)"
+            )
+            conn.execute(
+                """
+                INSERT INTO documents(
+                    id, collection_id, session_id, filename, file_type, content_hash,
+                    char_count, chunk_count, embedding_model, created_at, updated_at
+                ) VALUES ('doc_au', 'col_au', '', 'runbook.md', 'md', 'hash_au', 120, 1, '', 1.0, 1.0)
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO chunks(
+                    doc_id, chunk_index, heading, text, char_start, char_end, token_est
+                ) VALUES ('doc_au', 0, 'Failover', 'Quorum heartbeat timeout triggers leader election.', 0, 48, 8)
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # First open migrates the legacy unscoped trigger
+        store_first = LocalRAGStore(db_path=legacy_path)
+        conn = sqlite3.connect(str(legacy_path))
+        try:
+            sql_first = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_au'"
+            ).fetchone()[0]
+            schema_ver_first = conn.execute("PRAGMA schema_version").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn(
+            "after update of text, heading on chunks",
+            " ".join(str(sql_first or "").split()).lower(),
+        )
+        res_first = store_first.retrieve(
+            query="quorum heartbeat",
+            collection_ids=["col_au"],
+            top_k=2,
+            embed_fn=None,
+        )
+        self.assertEqual(len(res_first["passages"]), 1)
+        self.assertEqual(res_first["passages"][0]["filename"], "runbook.md")
+
+        # Second open is a no-op: trigger remains scoped and schema_version does not increment
+        store_second = LocalRAGStore(db_path=legacy_path)
+        conn = sqlite3.connect(str(legacy_path))
+        try:
+            sql_second = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_au'"
+            ).fetchone()[0]
+            schema_ver_second = conn.execute("PRAGMA schema_version").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertIn(
+            "after update of text, heading on chunks",
+            " ".join(str(sql_second or "").split()).lower(),
+        )
+        self.assertEqual(schema_ver_second, schema_ver_first)
+
+        res_second = store_second.retrieve(
+            query="quorum heartbeat",
+            collection_ids=["col_au"],
+            top_k=2,
+            embed_fn=None,
+        )
+        self.assertEqual(len(res_second["passages"]), 1)
+        self.assertEqual(res_second["passages"][0]["filename"], "runbook.md")
+
+    def test_embedding_backfill_skips_chunks_fts_rewrite(self):
+        """Embedding backfill updates only documents, chunks, and collections without firing chunks_au."""
+        col = self.store.create_collection("BackfillNoFtsRewrite")
+        sections = [
+            f"# Section {i}\nDetailed telemetry note {i} covering local storage and latency budgets.\n"
+            for i in range(12)
+        ]
+        text = "\n".join(sections)
+        first = self.store.index_document(
+            filename="telemetry.md",
+            text=text,
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+            chunk_size=140,
+            chunk_overlap=20,
+        )
+        chunk_count = first["chunk_count"]
+        self.assertGreaterEqual(chunk_count, 4)
+
+        orig_connect = self.store._connect
+        backfill_total_changes: list[int] = []
+
+        class _ChangeTrackingConn:
+            def __init__(self, inner: sqlite3.Connection) -> None:
+                self._inner = inner
+                self._is_backfill_write = False
+
+            def execute(self, sql: str, *args, **kwargs):
+                if sql.lstrip().upper().startswith("UPDATE DOCUMENTS"):
+                    self._is_backfill_write = True
+                return self._inner.execute(sql, *args, **kwargs)
+
+            def executemany(self, *args, **kwargs):
+                return self._inner.executemany(*args, **kwargs)
+
+            def commit(self):
+                res = self._inner.commit()
+                if self._is_backfill_write:
+                    backfill_total_changes.append(self._inner.total_changes)
+                return res
+
+            def close(self):
+                return self._inner.close()
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+        with mock.patch.object(
+            self.store,
+            "_connect",
+            side_effect=lambda: _ChangeTrackingConn(orig_connect()),
+        ):
+            second = self.store.index_document(
+                filename="telemetry.md",
+                text=text,
+                file_type="md",
+                collection_id=col["id"],
+                embed_fn=lambda texts: (
+                    [[0.8, 0.2, 0.0, 0.0] for _ in texts],
+                    "nomic-embed-text",
+                ),
+                chunk_size=140,
+                chunk_overlap=20,
+            )
+
+        self.assertTrue(second.get("backfilled"))
+        self.assertEqual(len(backfill_total_changes), 1)
+        # Expect exactly 1 documents row + chunk_count chunks rows + 1 collections row (no FTS5 shadow mutations)
+        expected_changes = 1 + chunk_count + 1
+        self.assertEqual(backfill_total_changes[0], expected_changes)
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+        finally:
+            conn.close()
+
+    def test_chunks_au_updates_fts_on_text_and_heading_edits(self):
+        """Updating chunks.text or chunks.heading still updates chunks_fts and passes integrity-check."""
+        col = self.store.create_collection("TriggerSyncEdits")
+        doc = self.store.index_document(
+            filename="guide.md",
+            text="# InitialHeading\nOriginal alpha content about legacy storage.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            chunk_id = conn.execute(
+                "SELECT id FROM chunks WHERE doc_id = ?", (doc["id"],)
+            ).fetchone()[0]
+
+            # Update text column and verify FTS5 tracks the edit
+            conn.execute(
+                "UPDATE chunks SET text = ? WHERE id = ?",
+                ("Updated zephryx content about modern indexing.", chunk_id),
+            )
+            conn.commit()
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+            old_text_fts = conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"Original" "alpha"',),
+            ).fetchall()
+            new_text_fts = conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"zephryx" "indexing"',),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual(old_text_fts, [])
+        self.assertEqual([row[0] for row in new_text_fts], [chunk_id])
+        new_text_res = self.store.retrieve(
+            query="zephryx modern indexing",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=None,
+        )
+        self.assertEqual(len(new_text_res["passages"]), 1)
+        self.assertIn("zephryx", new_text_res["passages"][0]["text"])
+
+        # Update heading column and verify FTS5 tracks the edit
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "UPDATE chunks SET heading = ? WHERE id = ?",
+                ("QuasarHeading", chunk_id),
+            )
+            conn.commit()
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')")
+            old_heading_fts = conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"InitialHeading"',),
+            ).fetchall()
+            new_heading_fts = conn.execute(
+                "SELECT rowid FROM chunks_fts WHERE chunks_fts MATCH ?",
+                ('"QuasarHeading"',),
+            ).fetchall()
+        finally:
+            conn.close()
+
+        self.assertEqual(old_heading_fts, [])
+        self.assertEqual([row[0] for row in new_heading_fts], [chunk_id])
+        new_heading_res = self.store.retrieve(
+            query="QuasarHeading",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=None,
+        )
+        self.assertEqual(len(new_heading_res["passages"]), 1)
+        self.assertEqual(new_heading_res["passages"][0]["heading"], "QuasarHeading")
+
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
     @classmethod
