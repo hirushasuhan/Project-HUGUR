@@ -111,9 +111,12 @@ cd ../rich_bundle
 npm ci
 npm run build
 
-# Tauri Config, Vendor Freshness & Capabilities Validation (run from repo root)
+# Tauri Config, Bundle/Spec Freshness & Capabilities Validation (run from repo root)
 cd ../..
-git diff --exit-code -- desktop/ui/assets/vendor
+git diff --exit-code -- desktop/ui/assets/vendor desktop/ui/assets/openui research/openui_spec.json
+# If research/openui_spec.json changed, refresh the research/ tree pin across
+# packaging/release_pins.json, tools/check_n_plus_1.py, and docs/FREEZE_CHECKLIST.md,
+# then verify with `python tools/check_pins.py --ref HEAD`.
 python desktop/scripts/validate_tauri_config.py
 python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
