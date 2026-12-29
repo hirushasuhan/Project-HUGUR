@@ -836,6 +836,7 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
             )
             gb = graph_bridge.WorkspaceGraphBridge(ws)
             gb.ensure_index(incremental=False)
+            gb.flush_compaction(timeout=5.0)
 
             sessions_dir = Path(td) / "sessions"
             sessions_dir.mkdir()

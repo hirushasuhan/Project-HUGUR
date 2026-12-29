@@ -538,7 +538,7 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         query_vec = [0.85, 0.25, 0.0, 0.0]
 
         def q_embed(texts: list[str]):
-            return [query_vec], ""
+            return [query_vec], "nomic-embed-text"
 
         res_legacy = legacy_store.retrieve(
             query="SPIFFE certificate",
@@ -1167,6 +1167,221 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         ).fetchone()
         conn.close()
         self.assertEqual(row, (4, "model-v1"))
+
+    def test_same_dimension_model_switch_falls_back_to_fts5_and_reverts_cleanly(self):
+        """Switching between same-dimension models falls back to fts5_bm25 and resumes vector on revert."""
+        col = self.store.create_collection("SameDimSwitch")
+
+        def embed_nomic(texts: list[str]):
+            vecs = []
+            for t in texts:
+                low = t.lower()
+                if "alpha" in low or "quorum" in low:
+                    vecs.append([1.0, 0.0, 0.0, 0.0])
+                else:
+                    # beta.txt occupies axis [0, 1, 0, 0] in nomic space
+                    vecs.append([0.0, 1.0, 0.0, 0.0])
+            return vecs, "nomic-embed-text:latest"
+
+        def embed_bge(texts: list[str]):
+            # In bge coordinate space, the query maps to [0, 1, 0, 0], which would
+            # falsely score cosine=1.0 against beta.txt if cross-model scoring occurred.
+            return [[0.0, 1.0, 0.0, 0.0] for _ in texts], "bge-base-en-v1.5:latest"
+
+        self.store.index_document(
+            filename="alpha.txt",
+            text="# Alpha\nAlpha quorum failover threshold is 5 nodes.",
+            collection_id=col["id"],
+            embed_fn=embed_nomic,
+        )
+        self.store.index_document(
+            filename="beta.txt",
+            text="# Beta\nUnrelated gardening schedule for spring tulips.",
+            collection_id=col["id"],
+            embed_fn=embed_nomic,
+        )
+
+        # Querying nomic-indexed chunks with same-dim bge must fall back to fts5_bm25
+        with mock.patch.object(
+            local_rag, "_score_vector_blob", wraps=local_rag._score_vector_blob
+        ) as score_spy:
+            res_switch = self.store.retrieve(
+                query="Alpha quorum failover threshold",
+                collection_ids=[col["id"]],
+                top_k=2,
+                embed_fn=embed_bge,
+            )
+        self.assertEqual(res_switch["retrieval_mode"], "fts5_bm25")
+        self.assertEqual(res_switch["embedding_model"], "")
+        self.assertEqual(score_spy.call_count, 0)
+        self.assertTrue(res_switch["passages"])
+        self.assertEqual(res_switch["passages"][0]["filename"], "alpha.txt")
+
+        # Switching back to nomic-embed-text:latest immediately resumes vector mode
+        res_revert = self.store.retrieve(
+            query="Alpha quorum failover threshold",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=embed_nomic,
+        )
+        self.assertEqual(res_revert["retrieval_mode"], "vector")
+        self.assertEqual(res_revert["embedding_model"], "nomic-embed-text:latest")
+        self.assertEqual(res_revert["passages"][0]["filename"], "alpha.txt")
+
+        # Whitespace-padded model name from embed_fn normalizes and still matches
+        def embed_nomic_padded(texts: list[str]):
+            vecs, _ = embed_nomic(texts)
+            return vecs, "  nomic-embed-text:latest  "
+
+        res_padded = self.store.retrieve(
+            query="Alpha quorum failover threshold",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=embed_nomic_padded,
+        )
+        self.assertEqual(res_padded["retrieval_mode"], "vector")
+        self.assertEqual(res_padded["embedding_model"], "nomic-embed-text:latest")
+        self.assertEqual(res_padded["passages"][0]["filename"], "alpha.txt")
+
+    def test_same_dimension_active_model_fast_path_skips_embed_fn_on_mismatch(self):
+        """When embed_fn exposes an active model name, mismatched scopes skip query embedding calls."""
+        col = self.store.create_collection("ActiveModelSkip")
+        self.store.index_document(
+            filename="alpha.txt",
+            text="# Alpha\nDeterministic consensus checkpointing for local SQLite.",
+            collection_id=col["id"],
+            embed_fn=lambda texts: (
+                [[1.0, 0.0, 0.0, 0.0] for _ in texts],
+                "nomic-embed-text:latest",
+            ),
+        )
+
+        embed_spy = mock.Mock(
+            side_effect=lambda texts: (
+                [[1.0, 0.0, 0.0, 0.0] for _ in texts],
+                "bge-base-en-v1.5:latest",
+            )
+        )
+        embed_spy.embedding_model = "bge-base-en-v1.5:latest"
+
+        connect_count = 0
+        orig_connect = self.store._connect
+
+        def counting_connect():
+            nonlocal connect_count
+            connect_count += 1
+            return orig_connect()
+
+        with mock.patch.object(self.store, "_connect", side_effect=counting_connect):
+            res = self.store.retrieve(
+                query="consensus checkpointing",
+                collection_ids=[col["id"]],
+                top_k=2,
+                embed_fn=embed_spy,
+            )
+
+        self.assertEqual(res["retrieval_mode"], "fts5_bm25")
+        self.assertEqual(res["embedding_model"], "")
+        self.assertEqual(connect_count, 1)
+        embed_spy.assert_not_called()
+        self.assertEqual(res["passages"][0]["filename"], "alpha.txt")
+
+    def test_mixed_same_dimension_models_use_hybrid_rrf_and_broad_fallback(self):
+        """Mixed same-dimension models route through hybrid_rrf and cover mismatched chunks on broad queries."""
+        col = self.store.create_collection("MixedSameDim")
+
+        def embed_nomic(texts: list[str]):
+            return [[0.0, 1.0, 0.0, 0.0] for _ in texts], "nomic-embed-text:latest"
+
+        def embed_bge(texts: list[str]):
+            vecs = []
+            for t in texts:
+                low = t.lower()
+                if "spiffe" in low or "mtls" in low or "certificate" in low:
+                    vecs.append([0.98, 0.02, 0.0, 0.0])
+                else:
+                    vecs.append([0.0, 0.0, 0.98, 0.02])
+            return vecs, "bge-base-en-v1.5:latest"
+
+        self.store.index_document(
+            filename="legacy_nomic.txt",
+            text="# Ledger\nQuarterly withholding ledger reconciliation closes on day 3.",
+            collection_id=col["id"],
+            embed_fn=embed_nomic,
+        )
+        self.store.index_document(
+            filename="modern_bge.txt",
+            text="# Auth\nEast-west RPC uses SPIFFE X.509 certificates rotated every 6 hours.",
+            collection_id=col["id"],
+            embed_fn=embed_bge,
+        )
+
+        # 1. Mixed-model query targeting both models via hybrid_rrf
+        with mock.patch.object(
+            local_rag, "_score_vector_blob", wraps=local_rag._score_vector_blob
+        ) as score_spy:
+            res_mixed = self.store.retrieve(
+                query="withholding ledger reconciliation",
+                collection_ids=[col["id"]],
+                top_k=4,
+                embed_fn=embed_bge,
+            )
+        self.assertEqual(res_mixed["retrieval_mode"], "hybrid_rrf")
+        self.assertEqual(res_mixed["embedding_model"], "bge-base-en-v1.5:latest")
+        # Only the 1 chunk belonging to bge-base-en-v1.5:latest may be vector-scored
+        self.assertEqual(score_spy.call_count, 1)
+        filenames = {p["filename"] for p in res_mixed["passages"]}
+        self.assertEqual(filenames, {"legacy_nomic.txt", "modern_bge.txt"})
+
+        # 2. Broad query with zero FTS5 hits still includes mismatched-model chunks via token-overlap fallback
+        res_broad = self.store.retrieve(
+            query="summarize everything",
+            collection_ids=[col["id"]],
+            top_k=4,
+            embed_fn=embed_bge,
+        )
+        self.assertEqual(res_broad["retrieval_mode"], "hybrid_rrf")
+        self.assertEqual(res_broad["embedding_model"], "bge-base-en-v1.5:latest")
+        broad_filenames = {p["filename"] for p in res_broad["passages"]}
+        self.assertEqual(broad_filenames, {"legacy_nomic.txt", "modern_bge.txt"})
+
+    def test_empty_query_embed_model_falls_back_safely_to_fts5(self):
+        """Negative control: empty or whitespace model_used falls back to fts5_bm25 without vector scoring."""
+        col = self.store.create_collection("EmptyModelFallback")
+        self.store.index_document(
+            filename="alpha.txt",
+            text="# Alpha\nExact match for quantum ledger audit.",
+            collection_id=col["id"],
+            embed_fn=lambda texts: (
+                [[1.0, 0.0, 0.0, 0.0] for _ in texts],
+                "nomic-embed-text:latest",
+            ),
+        )
+        self.store.index_document(
+            filename="beta.txt",
+            text="# Beta\nUnrelated gardening notes.",
+            collection_id=col["id"],
+            embed_fn=lambda texts: (
+                [[0.0, 1.0, 0.0, 0.0] for _ in texts],
+                "nomic-embed-text:latest",
+            ),
+        )
+
+        for blank_model in ("", "   "):
+            with mock.patch.object(
+                local_rag, "_score_vector_blob", wraps=local_rag._score_vector_blob
+            ) as score_spy:
+                res = self.store.retrieve(
+                    query="quantum ledger audit",
+                    collection_ids=[col["id"]],
+                    top_k=2,
+                    embed_fn=lambda texts, m=blank_model: ([[0.0, 1.0, 0.0, 0.0]], m),
+                )
+            self.assertEqual(res["retrieval_mode"], "fts5_bm25")
+            self.assertEqual(res["embedding_model"], "")
+            self.assertEqual(score_spy.call_count, 0)
+            self.assertTrue(res["passages"])
+            self.assertEqual(res["passages"][0]["filename"], "alpha.txt")
 
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):

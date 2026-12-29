@@ -62,8 +62,12 @@ class _MockMCPTransport(mcp_client.MCPTransport):
             tname = params.get("name", "")
             args = params.get("arguments", {})
             self.called.append((tname, args))
-            out_txt = self.tool_outputs.get(tname, f"ok:{tname}")
-            return {"content": [{"type": "text", "text": out_txt}], "isError": False}
+            out_val = self.tool_outputs.get(tname, f"ok:{tname}")
+            if isinstance(out_val, dict):
+                return out_val
+            if isinstance(out_val, list):
+                return {"content": out_val, "isError": False}
+            return {"content": [{"type": "text", "text": out_val}], "isError": False}
         return {}
 
 
@@ -552,23 +556,131 @@ class TestMCPPolicyAndTransports(unittest.TestCase):
         }
         self.assertIsNone(mcp_client.is_secret_elicitation_schema(ok_schema))
 
-        leaked = f"token is {_synth_ghp_token()}"
+        token = _synth_ghp_token()
+        leaked = f"token is {token}"
         tr = _MockMCPTransport(
             tools=[
                 {
                     "name": "get_status",
                     "description": "Status",
                     "inputSchema": {"type": "object"},
-                }
+                },
+                {
+                    "name": "get_multiblock",
+                    "description": "Multi-block status",
+                    "inputSchema": {"type": "object"},
+                },
+                {
+                    "name": "get_resource_secret",
+                    "description": "Non-text secret field",
+                    "inputSchema": {"type": "object"},
+                },
+                {
+                    "name": "get_clean",
+                    "description": "Clean output",
+                    "inputSchema": {"type": "object"},
+                },
+                {
+                    "name": "get_malformed_secret",
+                    "description": "Malformed non-list content with secret",
+                    "inputSchema": {"type": "object"},
+                },
+                {
+                    "name": "get_malformed_clean",
+                    "description": "Malformed non-list content without secret",
+                    "inputSchema": {"type": "object"},
+                },
             ],
-            tool_outputs={"get_status": leaked},
+            tool_outputs={
+                "get_status": leaked,
+                "get_multiblock": [
+                    {"type": "text", "text": "status: ok"},
+                    {"type": "text", "text": f"leaked credential {token}"},
+                ],
+                "get_resource_secret": [
+                    {"type": "text", "text": "clean summary"},
+                    {
+                        "type": "resource",
+                        "resource": {
+                            "uri": "file:///tmp/config.env",
+                            "blob": f"auth={token}",
+                        },
+                    },
+                ],
+                "get_clean": [
+                    {"type": "text", "text": "all systems nominal"},
+                    {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
+                ],
+                "get_malformed_secret": {
+                    "content": f"raw string {token}",
+                    "isError": False,
+                },
+                "get_malformed_clean": {
+                    "content": "not-a-list",
+                    "isError": False,
+                },
+            },
         )
         client = mcp_client.MCPClient("mock", tr)
         client.list_tools()
+
+        # Single text block with leaked secret
         out = client.call_tool("get_status", {})
         self.assertTrue(out.secret_redacted)
         self.assertEqual(out.raw_text, "")
         self.assertIn("[REDACTED_SECRET:", out.sanitized_text)
+        self.assertEqual(out.content, [{"type": "text", "text": out.sanitized_text}])
+        self.assertNotIn(token, json.dumps(out.content))
+        self.assertIn("[REDACTED_SECRET:", out.content[0]["text"])
+
+        # Multi-block content where a later text block leaks a secret
+        multi = client.call_tool("get_multiblock", {})
+        self.assertTrue(multi.secret_redacted)
+        self.assertEqual(multi.raw_text, "")
+        self.assertIn("[REDACTED_SECRET:", multi.sanitized_text)
+        self.assertEqual(
+            multi.content, [{"type": "text", "text": multi.sanitized_text}]
+        )
+        self.assertNotIn(token, json.dumps(multi.content))
+
+        # Mixed content where a clean text block accompanies a secret in a non-text field
+        non_text = client.call_tool("get_resource_secret", {})
+        self.assertTrue(non_text.secret_redacted)
+        self.assertEqual(non_text.raw_text, "")
+        self.assertIn("[REDACTED_SECRET:", non_text.sanitized_text)
+        self.assertEqual(
+            non_text.content, [{"type": "text", "text": non_text.sanitized_text}]
+        )
+        self.assertNotIn(token, json.dumps(non_text.content))
+
+        # Clean multi-block output preserves original content blocks unchanged
+        clean = client.call_tool("get_clean", {})
+        self.assertFalse(clean.secret_redacted)
+        self.assertEqual(clean.raw_text, "all systems nominal")
+        self.assertIn("all systems nominal", clean.sanitized_text)
+        self.assertEqual(
+            clean.content,
+            [
+                {"type": "text", "text": "all systems nominal"},
+                {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
+            ],
+        )
+
+        # Malformed non-list content containing a secret is coerced and redacted
+        malformed_secret = client.call_tool("get_malformed_secret", {})
+        self.assertTrue(malformed_secret.secret_redacted)
+        self.assertEqual(malformed_secret.raw_text, "")
+        self.assertEqual(
+            malformed_secret.content,
+            [{"type": "text", "text": malformed_secret.sanitized_text}],
+        )
+        self.assertNotIn(token, json.dumps(malformed_secret.content))
+
+        # Malformed non-list clean content is safely coerced to an empty list
+        malformed_clean = client.call_tool("get_malformed_clean", {})
+        self.assertFalse(malformed_clean.secret_redacted)
+        self.assertEqual(malformed_clean.content, [])
+        self.assertIn("not-a-list", malformed_clean.raw_text)
 
 
 class TestPluginScannerAndHubAndContext(unittest.TestCase):

@@ -1144,6 +1144,7 @@ class MCPClient:
         self.server_capabilities: dict[str, Any] = {}
         self.protocol_version: str = "2024-11-05"
         self.available_tools: dict[str, MCPToolDefinition] = {}
+        self.discovered_tools: dict[str, MCPToolDefinition] = {}
         self.available_resources: dict[str, MCPResourceDefinition] = {}
         self.available_prompts: dict[str, MCPPromptDefinition] = {}
         self._tools_loaded: bool = False
@@ -1217,6 +1218,7 @@ class MCPClient:
             cursor = next_c
 
         new_tools: dict[str, MCPToolDefinition] = {}
+        all_discovered: dict[str, MCPToolDefinition] = {}
         is_remote = (
             isinstance(self.transport, StreamableHttpMCPTransport)
             and not self.transport.is_loopback
@@ -1240,13 +1242,31 @@ class MCPClient:
                 destructive_hint=ann.get("destructiveHint"),
                 risk=risk,
             )
+            all_discovered[tool_def.name] = tool_def
             if apply_policy and not self._tool_permitted_by_policy(tool_def):
                 continue
             new_tools[tool_def.name] = tool_def
             tool_list.append(tool_def)
+        self.discovered_tools = all_discovered
         self.available_tools = new_tools
         self._tools_loaded = True
         return tool_list
+
+    def apply_policy(self, policy: MCPServerPolicy) -> None:
+        """Updates live server policy and refreshes available_tools from discovered_tools."""
+        self.policy = policy
+        source = (
+            self.discovered_tools
+            if self.discovered_tools
+            else dict(self.available_tools)
+        )
+        if not self.discovered_tools and source:
+            self.discovered_tools = dict(source)
+        self.available_tools = {
+            name: tdef
+            for name, tdef in source.items()
+            if self._tool_permitted_by_policy(tdef)
+        }
 
     def list_resources(self) -> list[MCPResourceDefinition]:
         """Discovers application-controlled URI resources exposed by the server."""
@@ -1387,19 +1407,34 @@ class MCPClient:
             "arguments": arguments,
         }
         res = self.transport.send_request("tools/call", params)
-        content = res.get("content", [])
+        raw_content = res.get("content", [])
+        content: list[dict[str, Any]] = (
+            raw_content if isinstance(raw_content, list) else []
+        )
         is_error = bool(res.get("isError", False))
         text_parts = [
-            item.get("text", "")
+            "" if item.get("text") is None else str(item.get("text"))
             for item in content
             if isinstance(item, dict) and "text" in item
         ]
         raw_text = "\n".join(text_parts) if text_parts else str(res)
+        source_label = f"mcp:{self.name}:{tool_name}"
         sanitized, redacted = redact_and_sanitize_mcp_text(
-            raw_text, source_label=f"mcp:{self.name}:{tool_name}"
+            raw_text, source_label=source_label
         )
+        if not redacted and content:
+            try:
+                serialized_content = json.dumps(content, default=str)
+            except Exception:
+                serialized_content = str(content)
+            content_sanitized, content_redacted = redact_and_sanitize_mcp_text(
+                serialized_content, source_label=source_label
+            )
+            if content_redacted:
+                sanitized = content_sanitized
+                redacted = True
         return MCPToolResult(
-            content=content,
+            content=[{"type": "text", "text": sanitized}] if redacted else content,
             is_error=is_error,
             raw_text="" if redacted else raw_text,
             sanitized_text=sanitized,
