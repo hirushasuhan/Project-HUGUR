@@ -92,6 +92,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertIn("DEAD END", pack.text)
             self.assertIn("Preferred", pack.text)
             self.assertTrue(gb.reflector.lessons_path.is_file())
+            gb.flush_compaction(timeout=5.0)
 
     def test_decay_math_stale_pruning_and_para_sync(self) -> None:
         self.assertAlmostEqual(
@@ -176,6 +177,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 if final_node in g.nodes
                 else ["test_auth.py"],
             )
+            gb.flush_compaction(timeout=5.0)
 
     def test_negative_control_t49_rejects_secrets_overrides_and_oversized_graph(
         self,
@@ -259,6 +261,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             for scope in ("nested.py::Service", "nested.py::run", "nested.py::inner"):
                 self.assertIn((scope, "helpers.py::leaf_helper"), resolved_calls)
                 self.assertIn((scope, "helpers.py::arg_helper"), resolved_calls)
+            gb.flush_compaction(timeout=5.0)
 
     def test_zero_change_incremental_fast_path_skips_writes_and_secret_scans(
         self,
@@ -279,6 +282,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             gb = graph_bridge.WorkspaceGraphBridge(ws)
             rep1 = gb.ensure_index(incremental=False)
             self.assertEqual(rep1.parsed_files, 2)
+            gb.flush_compaction(timeout=5.0)
 
             with (
                 mock.patch.object(
@@ -334,6 +338,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertNotIn("config_loader.py::load_cfg", gb.nodes)
             self.assertNotIn("file::config_loader.py", gb.nodes)
             self.assertNotIn("config_loader.py", gb._file_cache)
+            gb.flush_compaction(timeout=5.0)
 
     def test_negative_control_t49_rejects_symlinks_and_secret_files_during_walk(
         self,
@@ -379,6 +384,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertNotIn("file::credentials.json", gb.nodes)
             if link_created:
                 self.assertNotIn("file::escape_link.py", gb.nodes)
+            gb.flush_compaction(timeout=5.0)
 
     def test_pruned_and_multiprocess_extraction_parity_against_reference_visitor(
         self,
@@ -559,15 +565,18 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 ),
             ):
                 gb_ref.ensure_index(incremental=False)
+            gb_ref.flush_compaction(timeout=5.0)
 
             # 2. Single-process pruned iterative AST walk
             gb_seq = graph_bridge.WorkspaceGraphBridge(Path(td_seq))
             with mock.patch.object(graph_bridge, "_PARALLEL_PYTHON_THRESHOLD", 10_000):
                 gb_seq.ensure_index(incremental=False)
+            gb_seq.flush_compaction(timeout=5.0)
 
             # 3. Multiprocess cold extraction
             gb_par = graph_bridge.WorkspaceGraphBridge(Path(td_par))
             gb_par.ensure_index(incremental=False)
+            gb_par.flush_compaction(timeout=5.0)
 
             self.assertEqual(gb_seq.nodes, gb_ref.nodes)
             self.assertEqual(gb_seq.edges, gb_ref.edges)
@@ -611,6 +620,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertEqual(rep.skipped_files, 3)
             self.assertEqual(called_suffixes, [".py"])
             self.assertIn("app.py::run_app", gb.nodes)
+            gb.flush_compaction(timeout=5.0)
 
     def test_multiprocess_fallback_on_executor_oserror_and_permission_error(
         self,
@@ -631,6 +641,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             gb_base = graph_bridge.WorkspaceGraphBridge(Path(td_base))
             with mock.patch.object(graph_bridge, "_PARALLEL_PYTHON_THRESHOLD", 10_000):
                 gb_base.ensure_index(incremental=False)
+            gb_base.flush_compaction(timeout=5.0)
 
             gb_oserr = graph_bridge.WorkspaceGraphBridge(Path(td_oserr))
             with mock.patch.object(
@@ -639,6 +650,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 side_effect=OSError("pool disabled"),
             ):
                 rep_oserr = gb_oserr.ensure_index(incremental=False)
+            gb_oserr.flush_compaction(timeout=5.0)
             self.assertEqual(rep_oserr.parsed_files, 26)
             self.assertEqual(gb_oserr.nodes, gb_base.nodes)
             self.assertEqual(gb_oserr.edges, gb_base.edges)
@@ -651,6 +663,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 side_effect=PermissionError("spawn blocked"),
             ):
                 rep_perm = gb_perm.ensure_index(incremental=False)
+            gb_perm.flush_compaction(timeout=5.0)
             self.assertEqual(rep_perm.parsed_files, 26)
             self.assertEqual(gb_perm.nodes, gb_base.nodes)
             self.assertEqual(gb_perm.edges, gb_base.edges)
@@ -677,6 +690,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                         side_effect=exc,
                     ):
                         rep_exc = gb_exc.ensure_index(incremental=False)
+                    gb_exc.flush_compaction(timeout=5.0)
                     self.assertEqual(rep_exc.parsed_files, 26)
                     self.assertEqual(gb_exc.nodes, gb_base.nodes)
                     self.assertEqual(gb_exc.edges, gb_base.edges)
@@ -704,6 +718,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                     ),
                 ):
                     rep_d = gb_d.ensure_index(incremental=False)
+                gb_d.flush_compaction(timeout=5.0)
                 self.assertEqual(rep_d.parsed_files, 26)
                 self.assertEqual(gb_d.nodes, gb_base.nodes)
                 self.assertEqual(gb_d.edges, gb_base.edges)
@@ -863,6 +878,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 )
                 self.assertEqual(got.files_touched, exp.files_touched, msg=f"query={q}")
                 self.assertEqual(got.cluster_ids, exp.cluster_ids, msg=f"query={q}")
+            gb.flush_compaction(timeout=5.0)
 
     def test_incremental_delta_parity_add_modify_rename_delete_and_symbol_collision(
         self,
@@ -873,6 +889,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
             # Clear cached state on a separate cold bridge without touching delta.jsonl
             gb_cold.ensure_index(incremental=False)
+            gb_cold.flush_compaction(timeout=5.0)
             self.assertEqual(
                 gb_inc.nodes, gb_cold.nodes, msg=f"nodes mismatch at {step}"
             )
@@ -991,6 +1008,8 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             pack_inc = gb.query_context("renamed_entry shared_fn", token_budget=1500)
             gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
             gb_cold.ensure_index(incremental=False)
+            gb_cold.flush_compaction(timeout=5.0)
+            gb.flush_compaction(timeout=5.0)
             pack_cold = gb_cold.query_context(
                 "renamed_entry shared_fn", token_budget=1500
             )
@@ -1003,6 +1022,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
         ) -> None:
             gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
             gb_cold.ensure_index(incremental=False)
+            gb_cold.flush_compaction(timeout=5.0)
             self.assertEqual(
                 gb_inc._ordered_files,
                 gb_cold._ordered_files,
@@ -1110,6 +1130,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             )
             gb.ensure_index(incremental=True)
             _assert_span_parity(ws, gb, "missing_predecessor_span_fallback")
+            gb.flush_compaction(timeout=5.0)
 
     def test_delta_journal_replay_crash_recovery_and_symlink_negative_control(
         self,
@@ -1123,6 +1144,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             )
             gb = graph_bridge.WorkspaceGraphBridge(ws)
             gb.ensure_index(incremental=False)
+            gb.flush_compaction(timeout=5.0)
             self.assertFalse(gb.delta_path.exists())
 
             # Incremental edit appends to delta.jsonl instead of rewriting graph.json
@@ -1201,6 +1223,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertEqual(rep.parsed_files, 2)
             self.assertIn("mod1.py::f1_new", gb.nodes)
             self.assertIn("mod3.py::f3", gb.nodes)
+            gb.flush_compaction(timeout=5.0)
 
     def test_reflection_store_build_node_overlay_skips_unrelated_records(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1341,6 +1364,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                     t.join(timeout=5.0)
                 self.assertFalse(t.is_alive(), msg=f"{name} reader thread hung")
                 self.assertEqual(errors, [], msg=f"{name} raised {errors!r}")
+            gb.flush_compaction(timeout=5.0)
 
     def test_concurrent_graph_reads_and_incremental_updates_raise_no_errors(
         self,
@@ -1640,6 +1664,231 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertNotEqual(len(gb._node_search_meta), len(gb.nodes))
             self.assertFalse(gb.has_any_symbol(["directmutatedsymbol"]))
             self.assertEqual(len(gb._node_search_meta), len(gb.nodes))
+            gb.flush_compaction(timeout=5.0)
+
+    def test_ensure_index_returns_before_background_snapshot_write_completes(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+            (ws / "b.py").write_text(
+                "from a import alpha\n\ndef beta():\n    return alpha()\n",
+                encoding="utf-8",
+            )
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+
+            write_entered = threading.Event()
+            release_write = threading.Event()
+            orig_write = graph_bridge._atomic_write_json
+
+            def _blocking_write(path: Path, payload: object) -> None:
+                write_entered.set()
+                release_write.wait(timeout=5.0)
+                orig_write(path, payload)
+
+            try:
+                with mock.patch.object(
+                    graph_bridge, "_atomic_write_json", side_effect=_blocking_write
+                ):
+                    rep = gb.ensure_index(incremental=False)
+                    self.assertIsInstance(rep, graph_bridge.GraphBuildReport)
+                    self.assertEqual(rep.parsed_files, 2)
+                    self.assertIn("a.py::alpha", gb.nodes)
+                    self.assertIn("b.py::beta", gb.nodes)
+                    self.assertTrue(
+                        write_entered.wait(timeout=3.0),
+                        "Background snapshot worker did not enter _atomic_write_json",
+                    )
+                    self.assertFalse(release_write.is_set())
+                    release_write.set()
+                    gb.flush_compaction(timeout=5.0)
+            finally:
+                release_write.set()
+                gb.flush_compaction(timeout=5.0)
+
+            self.assertTrue(gb.graph_path.is_file())
+            self.assertTrue(gb.cache_path.is_file())
+            gb_reloaded = graph_bridge.WorkspaceGraphBridge(ws)
+            reloaded_nodes = {
+                nid: {k: v for k, v in nd.items() if k != "community"}
+                for nid, nd in gb_reloaded.nodes.items()
+            }
+            self.assertEqual(reloaded_nodes, gb.nodes)
+            self.assertEqual(gb_reloaded.edges, gb.edges)
+            self.assertEqual(gb_reloaded.communities, gb.communities)
+
+    def test_background_snapshot_coalesces_back_to_back_rebuilds_with_reload_parity(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "mod.py").write_text("def v1():\n    return 1\n", encoding="utf-8")
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+
+            first_write_started = threading.Event()
+            release_first_write = threading.Event()
+            written_gens: list[int] = []
+            orig_write_full = gb._write_full_snapshots
+
+            def _wrapped_write_full(
+                gen: int,
+                file_cache: dict,
+                nodes: dict,
+                edges: list,
+                communities: dict,
+                partition_to_write=None,
+            ) -> None:
+                written_gens.append(gen)
+                if len(written_gens) == 1:
+                    first_write_started.set()
+                    release_first_write.wait(timeout=5.0)
+                orig_write_full(
+                    gen,
+                    file_cache,
+                    nodes,
+                    edges,
+                    communities,
+                    partition_to_write,
+                )
+
+            try:
+                with mock.patch.object(
+                    gb, "_write_full_snapshots", side_effect=_wrapped_write_full
+                ):
+                    gb.ensure_index(incremental=False)
+                    self.assertTrue(
+                        first_write_started.wait(timeout=3.0),
+                        "First background snapshot write did not start",
+                    )
+
+                    # Trigger two consecutive rebuilds while gen 1 is blocked
+                    (ws / "mod.py").write_text(
+                        "def v2():\n    return 2\n", encoding="utf-8"
+                    )
+                    gb.ensure_index(incremental=False)
+
+                    (ws / "mod.py").write_text(
+                        "def v3():\n    return 3\n", encoding="utf-8"
+                    )
+                    (ws / "extra.py").write_text(
+                        "from mod import v3\n\ndef use_v3():\n    return v3()\n",
+                        encoding="utf-8",
+                    )
+                    gb.ensure_index(incremental=False)
+                    latest_gen = gb._persist_gen
+
+                    release_first_write.set()
+                    gb.flush_compaction(timeout=5.0)
+            finally:
+                release_first_write.set()
+                gb.flush_compaction(timeout=5.0)
+
+            # Intermediate gen 2 must be coalesced away; latest_gen must be persisted
+            self.assertEqual(written_gens[0], 1)
+            self.assertEqual(written_gens[-1], latest_gen)
+            self.assertLess(len(written_gens), 3)
+
+            gb_reloaded = graph_bridge.WorkspaceGraphBridge(ws)
+            self.assertIn("mod.py::v3", gb_reloaded.nodes)
+            self.assertIn("extra.py::use_v3", gb_reloaded.nodes)
+            self.assertNotIn("mod.py::v2", gb_reloaded.nodes)
+            reloaded_nodes = {
+                nid: {k: v for k, v in nd.items() if k != "community"}
+                for nid, nd in gb_reloaded.nodes.items()
+            }
+            self.assertEqual(reloaded_nodes, gb.nodes)
+            self.assertEqual(gb_reloaded.edges, gb.edges)
+            self.assertEqual(gb_reloaded.communities, gb.communities)
+
+    def test_incremental_edit_during_pending_snapshot_coalesces_without_orphaned_delta(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+
+            write_started = threading.Event()
+            release_write = threading.Event()
+            orig_write = graph_bridge._atomic_write_json
+            blocked_once = False
+
+            def _block_first_write(path: Path, payload: object) -> None:
+                nonlocal blocked_once
+                if not blocked_once:
+                    blocked_once = True
+                    write_started.set()
+                    release_write.wait(timeout=5.0)
+                orig_write(path, payload)
+
+            try:
+                with mock.patch.object(
+                    graph_bridge, "_atomic_write_json", side_effect=_block_first_write
+                ):
+                    gb.ensure_index(incremental=False)
+                    self.assertTrue(
+                        write_started.wait(timeout=3.0),
+                        "Initial background snapshot write did not start",
+                    )
+
+                    # Perform an incremental edit while initial snapshot is still blocked
+                    (ws / "a.py").write_text(
+                        "def alpha():\n    return 1\n\ndef beta():\n    return 2\n",
+                        encoding="utf-8",
+                    )
+                    (ws / "b.py").write_text(
+                        "from a import beta\n\ndef gamma():\n    return beta()\n",
+                        encoding="utf-8",
+                    )
+                    rep_inc = gb.ensure_index(incremental=True)
+                    self.assertGreaterEqual(rep_inc.parsed_files, 1)
+                    self.assertFalse(gb.delta_path.exists())
+
+                    release_write.set()
+                    gb.flush_compaction(timeout=5.0)
+            finally:
+                release_write.set()
+                gb.flush_compaction(timeout=5.0)
+
+            self.assertFalse(gb.delta_path.exists())
+            self.assertTrue(gb.graph_path.is_file())
+            self.assertTrue(gb.cache_path.is_file())
+
+            gb_reloaded = graph_bridge.WorkspaceGraphBridge(ws)
+            self.assertIn("a.py::beta", gb_reloaded.nodes)
+            self.assertIn("b.py::gamma", gb_reloaded.nodes)
+            reloaded_nodes = {
+                nid: {k: v for k, v in nd.items() if k != "community"}
+                for nid, nd in gb_reloaded.nodes.items()
+            }
+            self.assertEqual(reloaded_nodes, gb.nodes)
+            self.assertEqual(gb_reloaded.edges, gb.edges)
+            self.assertEqual(gb_reloaded.communities, gb.communities)
+
+    def test_bridge_server_flush_graph_bridge_cache_flushes_cached_bridges(
+        self,
+    ) -> None:
+        from desktop import bridge_server
+
+        good_bridge = mock.Mock()
+        bad_bridge = mock.Mock()
+        bad_bridge.flush_compaction.side_effect = RuntimeError("flush failed")
+
+        with bridge_server._GRAPH_BRIDGE_LOCK:
+            saved_cache = dict(bridge_server._GRAPH_BRIDGE_CACHE)
+            bridge_server._GRAPH_BRIDGE_CACHE.clear()
+            bridge_server._GRAPH_BRIDGE_CACHE["bad"] = bad_bridge
+            bridge_server._GRAPH_BRIDGE_CACHE["good"] = good_bridge
+        try:
+            bridge_server._flush_graph_bridge_cache(timeout=2.5)
+        finally:
+            with bridge_server._GRAPH_BRIDGE_LOCK:
+                bridge_server._GRAPH_BRIDGE_CACHE.clear()
+                bridge_server._GRAPH_BRIDGE_CACHE.update(saved_cache)
+
+        bad_bridge.flush_compaction.assert_called_once_with(timeout=2.5)
+        good_bridge.flush_compaction.assert_called_once_with(timeout=2.5)
 
 
 if __name__ == "__main__":

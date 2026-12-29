@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Foreground graph snapshot persistence stalls, concurrent rebuild races & un-flushed bridge cache shutdown (B1/B7)
+- **Spoofing:** No new HTTP routes, auth headers, or storage paths are introduced; `/api/graph/overview`, `/api/graph/query`, `/api/graph/affected`, and `_execute_chat_pipeline_sync` retain existing `B1` loopback `Host`/`Origin`, `X-PAI-Token`, and workspace registration checks.
+- **Tampering:** All background writes to `partition_cache.json`, `file_cache.json`, and `graph.json` continue to flow through `_atomic_write_json` (`atomic_write_bytes` temp-file + `fsync` + `os.replace`) with T49 symlink/reparse and `_max_graph_bytes_limit()` checks preserved before every disk write; incremental edits during an in-flight snapshot coalesce into the pending full snapshot instead of writing an orphaned `delta.jsonl`, and `_write_full_snapshots` aborts if `self.root` no longer exists.
+- **Repudiation:** `_flush_graph_bridge_cache` (`desktop/bridge_server.py`) logs any per-bridge flush failures via `_log.debug(..., exc_info=True)` while continuing to flush remaining cached bridges on clean exit.
+- **Information disclosure:** On-disk file schemas and paths remain unchanged under `.hugur/graphify/`; secret-file filtering (`ingest.is_secret_file`) and `ReflectionStore` guards remain unchanged before in-memory indexing and persistence.
+- **Denial of service:** Moving `_write_full_snapshots()` off the foreground thread eliminates ~500 ms JSON serialization and `fsync` stalls on interactive graph endpoints and first chat turns; `_schedule_background_compaction` and `_compact_snapshots_safe` coalesce overlapping rebuilds to the latest `_persist_gen` using a single daemon worker thread (preventing unbounded thread spawning), never hold `self._lock` during disk I/O under `self._io_lock`, and catch worker exceptions without crashing the daemon thread or deadlocking `flush_compaction(timeout)`.
+- **Elevation of privilege:** No new file permissions, workspace escapes, or capabilities are added; `atexit.register(_flush_graph_bridge_cache)` snapshots `_GRAPH_BRIDGE_CACHE.values()` under `_GRAPH_BRIDGE_LOCK` and flushes each bridge after releasing the lock.
+Residual: An abrupt process termination (`SIGKILL` or power loss) before `flush_compaction()` finishes leaves any prior on-disk snapshots intact via `atomic_write_bytes` while dropping only the unpersisted in-memory build, which rebuilds on the next `ensure_index()` call. Verified by `research/tests/test_graph_bridge.py` and `research/tests/test_topic_isolation.py`.
 
 ## 4. Feature-Change Sync Protocol
 

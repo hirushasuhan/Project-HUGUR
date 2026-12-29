@@ -6604,6 +6604,32 @@ def _shutdown_runtime_telemetry_resources() -> None:
 atexit.register(_shutdown_runtime_telemetry_resources)
 
 
+def _flush_graph_bridge_cache(timeout: float = 5.0) -> None:
+    """Flushes any pending background graph snapshots across cached workspace bridges."""
+    try:
+        with _GRAPH_BRIDGE_LOCK:
+            bridges = list(_GRAPH_BRIDGE_CACHE.values())
+    except Exception:
+        _log.debug(
+            "_flush_graph_bridge_cache: failed to snapshot bridge cache",
+            exc_info=True,
+        )
+        return
+    for bridge in bridges:
+        flush_fn = getattr(bridge, "flush_compaction", None)
+        if callable(flush_fn):
+            try:
+                flush_fn(timeout=timeout)
+            except Exception:
+                _log.debug(
+                    "_flush_graph_bridge_cache: failed to flush bridge snapshot",
+                    exc_info=True,
+                )
+
+
+atexit.register(_flush_graph_bridge_cache)
+
+
 def _is_cloud_or_auto_model_name(model_name: str) -> bool:
     low = (model_name or "").strip().lower()
     if not low or low == "auto" or low.startswith("cloud:"):

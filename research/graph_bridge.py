@@ -1011,9 +1011,13 @@ class WorkspaceGraphBridge:
 
         # Non-blocking delta persistence & compaction state
         self._persist_gen: int = 0
+        self._pending_persist_gen: int = 0
+        self._persisted_gen: int = 0
+        self._pending_partition: Optional[Tuple[str, Dict[str, int]]] = None
         self._delta_entries: int = 0
         self._delta_bytes: int = 0
         self._compact_thread: Optional[threading.Thread] = None
+        self._compact_cond = threading.Condition(self._lock)
 
         self._load_existing()
 
@@ -2125,22 +2129,13 @@ class WorkspaceGraphBridge:
                     self.reflector.prune_stale_nodes(self.nodes.keys())
                     self._persist_gen += 1
                     gen = self._persist_gen
-                    cache_snap = dict(self._file_cache)
-                    nodes_snap = dict(self.nodes)
-                    edges_snap = list(self.edges)
-                    comms_snap = dict(self.communities)
                     total_nodes = len(self.nodes)
                     total_edges = len(self.edges)
                     total_communities = len(set(self.communities.values()))
+                    self._schedule_background_compaction(
+                        target_gen=gen, partition_to_write=partition_to_write
+                    )
 
-                self._write_full_snapshots(
-                    gen,
-                    cache_snap,
-                    nodes_snap,
-                    edges_snap,
-                    comms_snap,
-                    partition_to_write,
-                )
                 dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 return GraphBuildReport(
                     workspace=str(self.root),
@@ -2173,23 +2168,20 @@ class WorkspaceGraphBridge:
             total_nodes = len(self.nodes)
             total_edges = len(self.edges)
             total_communities = len(set(self.communities.values()))
-            if not self.graph_path.is_file() or not self.cache_path.is_file():
-                need_full_snapshot = True
-                cache_snap = dict(self._file_cache)
-                nodes_snap = dict(self.nodes)
-                edges_snap = list(self.edges)
-                comms_snap = dict(self.communities)
-
-        if need_full_snapshot:
-            self._write_full_snapshots(
-                gen,
-                cache_snap,
-                nodes_snap,
-                edges_snap,
-                comms_snap,
-                partition_to_write,
+            has_pending_snapshot = self._pending_persist_gen > self._persisted_gen or (
+                self._compact_thread is not None and self._compact_thread.is_alive()
             )
-        else:
+            if (
+                has_pending_snapshot
+                or not self.graph_path.is_file()
+                or not self.cache_path.is_file()
+            ):
+                need_full_snapshot = True
+                self._schedule_background_compaction(
+                    target_gen=gen, partition_to_write=partition_to_write
+                )
+
+        if not need_full_snapshot:
             self._append_delta_journal(upserts, deletes, partition_to_write)
 
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -2298,6 +2290,8 @@ class WorkspaceGraphBridge:
         partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None,
     ) -> None:
         with self._io_lock:
+            if not self.root.is_dir():
+                return
             if partition_to_write is not None:
                 try:
                     _atomic_write_json(
@@ -2396,8 +2390,18 @@ class WorkspaceGraphBridge:
         if should_compact:
             self._schedule_background_compaction()
 
-    def _schedule_background_compaction(self) -> None:
+    def _schedule_background_compaction(
+        self,
+        *,
+        target_gen: Optional[int] = None,
+        partition_to_write: Optional[Tuple[str, Dict[str, int]]] = None,
+    ) -> None:
         with self._lock:
+            gen = self._persist_gen if target_gen is None else target_gen
+            if gen > self._pending_persist_gen:
+                self._pending_persist_gen = gen
+            if partition_to_write is not None:
+                self._pending_partition = partition_to_write
             if self._compact_thread is not None and self._compact_thread.is_alive():
                 return
             t = threading.Thread(
@@ -2410,23 +2414,53 @@ class WorkspaceGraphBridge:
 
     def _compact_snapshots_safe(self) -> None:
         try:
+            while True:
+                with self._lock:
+                    if self._pending_persist_gen <= self._persisted_gen:
+                        if self._compact_thread is threading.current_thread():
+                            self._compact_thread = None
+                        self._compact_cond.notify_all()
+                        return
+                    gen = self._persist_gen
+                    target_gen = max(gen, self._pending_persist_gen)
+                    cache_snap = dict(self._file_cache)
+                    nodes_snap = dict(self.nodes)
+                    edges_snap = list(self.edges)
+                    comms_snap = dict(self.communities)
+                    part_snap = self._pending_partition
+                    self._pending_partition = None
+                try:
+                    self._write_full_snapshots(
+                        gen,
+                        cache_snap,
+                        nodes_snap,
+                        edges_snap,
+                        comms_snap,
+                        part_snap,
+                    )
+                except Exception:
+                    pass
+                with self._lock:
+                    if target_gen > self._persisted_gen:
+                        self._persisted_gen = target_gen
+                    self._compact_cond.notify_all()
+        finally:
             with self._lock:
-                gen = self._persist_gen
-                cache_snap = dict(self._file_cache)
-                nodes_snap = dict(self.nodes)
-                edges_snap = list(self.edges)
-                comms_snap = dict(self.communities)
-            self._write_full_snapshots(
-                gen, cache_snap, nodes_snap, edges_snap, comms_snap
-            )
-        except Exception:
-            pass
+                if self._compact_thread is threading.current_thread():
+                    self._compact_thread = None
+                self._compact_cond.notify_all()
 
     def flush_compaction(self, timeout: float = 5.0) -> None:
-        """Waits for any in-flight background snapshot compaction to finish."""
-        t = self._compact_thread
-        if t is not None and t.is_alive():
-            t.join(timeout=timeout)
+        """Waits for all queued background snapshot writes and compactions to finish."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._compact_cond:
+            while self._persisted_gen < self._pending_persist_gen or (
+                self._compact_thread is not None and self._compact_thread.is_alive()
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._compact_cond.wait(timeout=remaining)
 
     def _replay_delta_journal(self) -> bool:
         """Replays any uncompacted delta.jsonl entries on top of file_cache.json."""
