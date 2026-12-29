@@ -70,7 +70,7 @@ pub trait CliRunner {
     fn verify_release(&mut self, dir: &Path, product: &str) -> Result<VerifiedRelease, String>;
     fn get_system_snapshot(&mut self, cpu_sample_ms: u64) -> SystemSnapshot;
     fn run_differential(&mut self, file: &Path) -> Result<(usize, usize, usize, usize), String>;
-    fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize), String>;
+    fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize, usize), String>;
 }
 
 pub struct DefaultCliRunner;
@@ -100,7 +100,7 @@ impl CliRunner for DefaultCliRunner {
         run_differential_validation(file)
     }
 
-    fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize), String> {
+    fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize, usize), String> {
         run_all_conformance(dir)
     }
 }
@@ -441,11 +441,11 @@ pub fn execute_cli<WOut: Write, WErr: Write, R: CliRunner>(
         }
 
         match runner.run_conformance(Path::new(dir)) {
-            Ok((tier_count, url_count, ingest_count, verify_loop_count)) => {
+            Ok((tier_count, url_count, ingest_count, verify_loop_count, ed25519_count)) => {
                 let _ = writeln!(
                     stdout,
-                    "Conformance SUCCESS: {} tier vectors, {} URL vectors, {} ingest vectors, {} verify_loop vectors passed (0 failures).",
-                    tier_count, url_count, ingest_count, verify_loop_count
+                    "Conformance SUCCESS: {} tier vectors, {} URL vectors, {} ingest vectors, {} verify_loop vectors, {} ed25519 vectors passed (0 failures).",
+                    tier_count, url_count, ingest_count, verify_loop_count, ed25519_count
                 );
             }
             Err(err) => {
@@ -490,7 +490,7 @@ mod tests {
         bridge_result: Result<(), String>,
         verify_result: Result<VerifiedRelease, String>,
         differential_result: Result<(usize, usize, usize, usize), String>,
-        conformance_result: Result<(usize, usize, usize, usize), String>,
+        conformance_result: Result<(usize, usize, usize, usize, usize), String>,
     }
 
     impl MockCliRunner {
@@ -506,7 +506,7 @@ mod tests {
                     manifest: serde_json::json!({"product": "pai-core", "version": "1.2.3"}),
                 }),
                 differential_result: Ok((10, 20, 30, 40)),
-                conformance_result: Ok((5, 6, 7, 8)),
+                conformance_result: Ok((5, 6, 7, 8, 9)),
             }
         }
     }
@@ -560,7 +560,7 @@ mod tests {
             self.differential_result.clone()
         }
 
-        fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize), String> {
+        fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize, usize), String> {
             self.calls.push(format!("conformance:{}", dir.display()));
             self.conformance_result.clone()
         }
