@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Sidebar bulk-selection focus loss, selector injection on special session IDs, and low-contrast bulk link controls (B1)
+- **Spoofing:** No new identity, route, or authentication surface is introduced; sidebar bulk operations continue to use existing `B1` loopback `X-PAI-Token` and `confirm: true` bridge checks (`T175`).
+- **Tampering:** Focus restoration selectors built from `session.id` in `.chat-history-select-checkbox` and `.chat-history-item-content` click handlers (`desktop/ui/app.js`) escape session identifiers with `CSS.escape(session.id)` before calling `chatHistoryList.querySelector(restoreFocusSelector)?.focus()`, preventing crafted or special-character session IDs from breaking CSS selector syntax or throwing uncaught DOM exceptions.
+- **Repudiation:** Existing `announceSelectionCount()` and `HugurA11y.announceStatus` live-region announcements remain intact across `enterChatSelectionMode()`, `toggleSessionSelected()`, and `selectSessionRange()`.
+- **Information disclosure:** No new network requests, storage keys, or log sinks are introduced; `.chat-bulk-link-btn` (`desktop/ui/styles/views.css`) reuses the existing `--border-control` design token (`desktop/ui/styles/tokens.css`).
+- **Denial of service:** Preserving focus via `restoreFocusSelector` in `enterChatSelectionMode()`, `toggleSessionSelected()`, and `selectSessionRange()` stops `renderChatHistorySidebar()` DOM rebuilds from dropping keyboard focus to `BODY` on Space/Enter/Shift-click toggles (`WCAG 2.2 SC 2.4.3`), optional chaining prevents crashes when a concurrent filter removes the row, and raising `.chat-bulk-link-btn` border contrast to `3.72:1` (dark) / `4.54:1` (light) restores control boundary visibility (`WCAG 2.2 SC 1.4.11`).
+- **Elevation of privilege:** No new DOM sinks, `innerHTML` paths, or Tauri/bridge capabilities are added; `:focus-visible` outlines and single-click session switching outside selection mode remain unchanged.
+Residual: focus restoration targets visible rows currently rendered in `#chat-history-list`, so if an active search filter or concurrent deletion removes the toggled row before re-render, optional chaining suppresses errors while focus falls back to the document; `confirm: true` bulk vault deletion bounds remain tracked under `T175`. Verified by `tests/test_sidebar_bulk_selection.py`.
 
 ## 4. Feature-Change Sync Protocol
 

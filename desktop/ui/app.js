@@ -14218,7 +14218,7 @@ function announceSelectionCount() {
 }
 
 function enterChatSelectionMode(options = {}) {
-  const { initialSessionId = null, announce = true } = options;
+  const { initialSessionId = null, announce = true, restoreFocusSelector = null } = options;
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus();
   }
@@ -14238,6 +14238,9 @@ function enterChatSelectionMode(options = {}) {
     } else if (!wasActive) {
       announceChatHistorySearchStatus("Selection mode enabled. 0 conversations selected");
     }
+  }
+  if (restoreFocusSelector && chatHistoryList) {
+    chatHistoryList.querySelector(restoreFocusSelector)?.focus();
   }
 }
 
@@ -19014,31 +19017,33 @@ function createChatHistoryItemElement(session, searchQuery = "", precomputedSnip
   btnCheckbox?.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
+    const restoreFocusSelector = `[data-session-id="${CSS.escape(session.id)}"] .chat-history-select-checkbox`;
     if (e.shiftKey && selectionAnchorId) {
-      selectSessionRange(session.id);
+      selectSessionRange(session.id, { restoreFocusSelector });
     } else {
-      toggleSessionSelected(session.id);
+      toggleSessionSelected(session.id, { restoreFocusSelector });
     }
   });
 
   const btnSelect = item.querySelector(".chat-history-item-content") || item.querySelector(".chat-history-select-btn");
   btnSelect?.addEventListener("click", (e) => {
+    const restoreFocusSelector = `[data-tree-type="chat"][data-tree-id="${CSS.escape(session.id)}"]`;
     if (e && e.shiftKey) {
       e.preventDefault();
       e.stopPropagation();
       if (!chatSelectionMode) {
-        enterChatSelectionMode({ initialSessionId: session.id });
+        enterChatSelectionMode({ initialSessionId: session.id, restoreFocusSelector });
       } else if (selectionAnchorId) {
-        selectSessionRange(session.id);
+        selectSessionRange(session.id, { restoreFocusSelector });
       } else {
-        toggleSessionSelected(session.id);
+        toggleSessionSelected(session.id, { restoreFocusSelector });
       }
       return;
     }
     if (chatSelectionMode) {
       e?.preventDefault();
       e?.stopPropagation();
-      toggleSessionSelected(session.id);
+      toggleSessionSelected(session.id, { restoreFocusSelector });
       return;
     }
     const now = Date.now();
