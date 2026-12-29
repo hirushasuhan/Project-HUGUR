@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Sidebar UI main-thread DoS, CSS selector injection, or stale tag-cache desynchronization in targeted DOM patching (B1)
+- **Spoofing:** No new origin, authentication boundary, or bridge route is introduced; all row patching operates exclusively on existing same-origin `.chat-history-item` DOM nodes rendered inside `#chat-history-list`.
+- **Tampering:** `findSidebarRowBySessionId` escapes session IDs via `CSS.escape` (with an attribute-quote fallback) before `querySelector`, preventing selector injection from crafted session IDs; `patchSidebarSelectionState` sets `aria-label` via `setAttribute` (no HTML interpolation of session titles) and writes only a fixed static checkmark SVG; `patchSidebarGeneratingState` creates the spinner via `document.createElement("span")` and `setAttribute`.
+- **Repudiation:** Accessibility announcements (`announceSelectionCount`, `announceChatHistorySearchStatus`) and `syncBulkSelectionUi` state updates remain intact across every patched interaction, and missing rows or selection-mode transitions automatically fall back to `renderChatHistorySidebar`.
+- **Information disclosure:** Ephemeral temporary sessions remain excluded from `#chat-history-list` and `getAllSavedChatTags`, and tag caching keeps all data strictly in local browser memory with zero network traffic.
+- **Denial of service:** Eliminates O(N) full-list `chatHistoryList.innerHTML` rebuilds and O(N) `getAllSavedChatTags` / `renderChatTagFilterBar` chip recreations on chat switches, bulk checkbox/range selections, and background generation spinner updates, preventing UI freeze with hundreds of saved conversations.
+- **Elevation of privilege:** No new Tauri commands, bridge endpoints, or privilege boundaries are introduced; structural operations (search, folder toggle, rename, pin, move, create, delete, selection mode entry/exit) continue using `renderChatHistorySidebar`.
+Residual: direct out-of-band mutations to `session.tags` in memory that bypass `addTagToChatSession`/`removeTagFromChatSession` without calling `invalidateSavedChatTagsCache()` could serve stale tag chips until the next cache invalidation (`B1`). Verified by `tests/test_sidebar_row_patching_and_tag_bar.py`, `tests/test_sidebar_bulk_selection.py`, `tests/test_chat_history_rename_search_a11y.py`, and `research/tests/test_chat_history_ui.py`.
 
 ## 4. Feature-Change Sync Protocol
 
