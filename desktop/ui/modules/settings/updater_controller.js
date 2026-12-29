@@ -1538,7 +1538,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
   const historyCutoff = userIdx >= 0 ? userIdx : (targetIdx >= 0 ? targetIdx : messages.length);
   const effectiveHistory = buildCleanHistoryFromMessages(messages, historyCutoff);
   const attachments = (userRecord && Array.isArray(userRecord.attachments)) ? userRecord.attachments : [];
-  const isTeam = typeof opts.isTeam === "boolean" ? opts.isTeam : !!(targetRecord && targetRecord.is_team) || !!(toggleTeamMode && toggleTeamMode.checked);
+  const isTeam = typeof opts.isTeam === "boolean" ? opts.isTeam : !!(targetRecord && targetRecord.is_team) || !!(typeof toggleAgTeamMode !== "undefined" && toggleAgTeamMode && toggleAgTeamMode.checked);
 
   // Locate or reuse existing assistant bubble DOM element
   let botMsgId = opts.botMsgId || "";

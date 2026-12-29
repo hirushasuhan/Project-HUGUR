@@ -32,7 +32,7 @@ export function _findActiveLocalGgufModel() {
   const indexed = (typeof _hubState !== "undefined" && Array.isArray(_hubState.indexedModels))
     ? _hubState.indexedModels
     : [];
-  const curName = (typeof currentModel === "string" && currentModel) ? currentModel.toLowerCase() : "";
+  const curName = (typeof activeModel === "string" && activeModel) ? activeModel.toLowerCase() : "";
   if (curName) {
     const matchInst = models.find((m) => _isLocalGgufModelEntry(m) && String(m.name || "").toLowerCase() === curName);
     if (matchInst) return matchInst.name;

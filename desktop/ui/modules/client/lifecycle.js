@@ -1622,12 +1622,12 @@ export function switchTab(tab) {
   if (tab === "team" || tab === "cowork") {
     loadCoworkData();
     loadTeamRoster();
-    if (typeof populateCoworkRunComposerSelectors === "function") {
-      populateCoworkRunComposerSelectors();
+    if (typeof window.populateCoworkRunComposerSelectors === "function") {
+      window.populateCoworkRunComposerSelectors();
     }
-    if (requestedSupervisorMode && typeof setCoworkRunMode === "function") {
+    if (requestedSupervisorMode && typeof window.setCoworkRunMode === "function") {
       window.switchCoworkSubnav?.("sessions");
-      setCoworkRunMode("supervisor");
+      window.setCoworkRunMode("supervisor");
     }
     if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
       flushVirtualOfficeRender({ forceWires: true });

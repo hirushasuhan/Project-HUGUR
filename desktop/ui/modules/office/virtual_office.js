@@ -5142,7 +5142,8 @@ export function setupModels() {
       btnChangePath.disabled = true;
       btnChangePath.textContent = "Browsing...";
       try {
-        const initPath = currentInstallTargetPath || (modelStoragePathValue ? modelStoragePathValue.textContent.trim() : "");
+        const modelStoragePathEl = document.getElementById("model-storage-path-display");
+        const initPath = currentInstallTargetPath || (modelStoragePathEl ? modelStoragePathEl.textContent.trim() : "");
         const picked = await openNativeFolderDialog("Select Custom Model Storage Directory", initPath);
         if (picked && picked.path) {
           try {

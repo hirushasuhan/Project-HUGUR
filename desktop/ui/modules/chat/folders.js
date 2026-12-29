@@ -3023,6 +3023,7 @@ export function _resetDictationUi() {
   const meterEl = document.getElementById("recording-level-meter");
 
   if (form) form.classList.remove("is-recording");
+  syncComposerFollowupGhost();
   if (recBar) recBar.classList.add("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "false");
   if (btnConfirm) {
@@ -3468,6 +3469,7 @@ export async function startLocalDictation() {
   const btnConfirm = document.getElementById("btn-recording-confirm");
   const btnCancel = document.getElementById("btn-recording-cancel");
   if (form) form.classList.add("is-recording");
+  syncComposerFollowupGhost();
   if (recBar) recBar.classList.remove("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
   if (btnSendEl) btnSendEl.disabled = true;
@@ -3847,7 +3849,7 @@ export function setupChat() {
       chatInput.value = "";
       switchTab("cowork");
       window.switchCoworkSubnav?.("sessions");
-      if (typeof setCoworkRunMode === "function") setCoworkRunMode("team");
+      if (typeof window.setCoworkRunMode === "function") window.setCoworkRunMode("team");
       setTimeout(() => teamTaskInput?.focus(), 60);
       return;
     }
@@ -4081,30 +4083,54 @@ export function setupChat() {
     await dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam);
   });
 
+  chatInput.addEventListener("compositionstart", () => {
+    isChatInputComposing = true;
+    syncComposerFollowupGhost();
+  });
+  chatInput.addEventListener("compositionend", () => {
+    isChatInputComposing = false;
+    syncComposerFollowupGhost();
+  });
+
   chatInput.addEventListener("keydown", (e) => {
     const slashOpen = slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden");
     const mentionOpen = mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden");
     const contextOpen = contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden");
     if (slashOpen || mentionOpen || contextOpen) return;
-    if (
-      e.key === "Tab" &&
+    const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
+    const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
+    const canActOnFollowupGhost = Boolean(
       !e.shiftKey &&
       !e.ctrlKey &&
       !e.metaKey &&
       !e.altKey &&
+      !e.isComposing &&
+      !isChatInputComposing &&
       chatInput.value === "" &&
       activeFollowupGhostText &&
       getFollowUpPrefs().autoGenerate &&
-      !(typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId))
-    ) {
+      !isRecording &&
+      !isGenerating
+    );
+    if (e.key === "ArrowRight" && canActOnFollowupGhost) {
       e.preventDefault();
-      chatInput.value = activeFollowupGhostText;
+      const acceptedGhostText = activeFollowupGhostText;
+      clearFollowupGhostText();
+      chatInput.value = acceptedGhostText;
       resizeChatInput();
       setChatDraft(activeSessionId, chatInput.value);
       chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
-      syncComposerFollowupGhost();
       if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
         window.HugurA11y.announceStatus("Follow-up suggestion inserted into composer.");
+      }
+      return;
+    }
+    if (e.key === "Escape" && canActOnFollowupGhost) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearFollowupGhostText();
+      if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+        window.HugurA11y.announceStatus("Follow-up suggestion dismissed.");
       }
       return;
     }

@@ -1976,7 +1976,7 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof currentOpenFile !== "undefined" ? currentOpenFile : "")) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""))) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }

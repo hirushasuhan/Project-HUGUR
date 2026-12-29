@@ -1225,8 +1225,16 @@ export async function executeMemoryOptimization({ stopAllEngines = true } = {}) 
   if (!res.ok || !data || !data.success) {
     throw new Error((data && data.error) || "Memory optimization failed");
   }
-  hwFitCache.memoryStatus = data;
-  renderMemoryOptimizerModalState(data);
+  _latestMemoryStatus = data;
+  if (typeof hwFitCache !== "undefined") {
+    hwFitCache.memoryStatus = data;
+  }
+  if (typeof updateUnifiedHeaderTrigger === "function") {
+    updateUnifiedHeaderTrigger();
+  }
+  if (typeof renderUnifiedMemoryPane === "function") {
+    renderUnifiedMemoryPane(data);
+  }
   await refreshMemoryOptimizerPill(false);
   await refreshHardwareFitCache({ force: true });
   showToast(
@@ -1237,6 +1245,32 @@ export async function executeMemoryOptimization({ stopAllEngines = true } = {}) 
     "Memory Optimized"
   );
   return data;
+}
+
+export function openMemoryOptimizerModal(options = {}) {
+  const triggerBtn = options && options.triggerBtn ? options.triggerBtn : null;
+  const idleLabel = (options && options.idleLabel) || (triggerBtn ? triggerBtn.textContent.trim() : "Optimize RAM / VRAM");
+  const refreshSettings = Boolean(options && options.refreshSettings);
+  return runSharedMemoryOptimization({
+    triggerBtn,
+    idleLabel,
+    busyLabel: "Optimizing RAM & VRAM...",
+    refreshSettings,
+  });
+}
+
+export function closeMemoryOptimizerModal() {
+  const legacyModal = document.getElementById("memory-optimizer-modal");
+  if (legacyModal) {
+    legacyModal.classList.add("hidden");
+    legacyModal.setAttribute("aria-hidden", "true");
+  }
+  if (typeof closeCustomModelMenu === "function") {
+    const menu = document.getElementById("custom-model-menu");
+    if (menu && !menu.classList.contains("hidden")) {
+      closeCustomModelMenu({ restoreFocus: false });
+    }
+  }
 }
 
 export function setupMemoryOptimizer() {
@@ -1261,31 +1295,38 @@ export function setupMemoryOptimizer() {
   if (pill && !pill._boundMemOpt) {
     pill._boundMemOpt = true;
     pill.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({ triggerBtn: pill });
     });
   }
   if (btnModelsOpt && !btnModelsOpt._boundMemOpt) {
     btnModelsOpt._boundMemOpt = true;
     btnModelsOpt.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({
+        triggerBtn: btnModelsOpt,
+        idleLabel: btnModelsOpt.textContent.trim() || "Optimize RAM / VRAM",
+      });
     });
   }
   if (btnSettingsOpt && !btnSettingsOpt._boundMemOpt) {
     btnSettingsOpt._boundMemOpt = true;
     btnSettingsOpt.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({
+        triggerBtn: btnSettingsOpt,
+        idleLabel: "Optimize RAM / VRAM",
+        refreshSettings: true,
+      });
     });
   }
   if (btnClose && !btnClose._boundMemOpt) {
     btnClose._boundMemOpt = true;
     btnClose.addEventListener("click", () => {
-      if (typeof closeMemoryOptimizerModal === "function") closeMemoryOptimizerModal();
+      closeMemoryOptimizerModal();
     });
   }
   if (btnCancel && !btnCancel._boundMemOpt) {
     btnCancel._boundMemOpt = true;
     btnCancel.addEventListener("click", () => {
-      if (typeof closeMemoryOptimizerModal === "function") closeMemoryOptimizerModal();
+      closeMemoryOptimizerModal();
     });
   }
   if (btnRun && !btnRun._boundMemOpt) {
@@ -1433,7 +1474,7 @@ export function setupMemoryOptimizer() {
 }
 
 
-registerCompatGlobals({ _formatMemGb, modelNamesMatch, isLocalModelName, getNormalizedLoadedModels, getResidentModelEntry, hasAnyResidentLocalModel, getResidencySignature, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, scheduleNextMemoryPoll, triggerActiveMemoryPolling, renderUnifiedMemoryUnavailable, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, ejectResidentModel, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, setupMemoryOptimizer, MEM_POLL_ACTIVE_MS, applyPreloadRecoveryAction, _ALLOWED_LOAD_CONFIG_OVERRIDE_KEYS }, "models/header_memory.js");
+registerCompatGlobals({ _formatMemGb, modelNamesMatch, isLocalModelName, getNormalizedLoadedModels, getResidentModelEntry, hasAnyResidentLocalModel, getResidencySignature, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, scheduleNextMemoryPoll, triggerActiveMemoryPolling, renderUnifiedMemoryUnavailable, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, ejectResidentModel, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, openMemoryOptimizerModal, closeMemoryOptimizerModal, setupMemoryOptimizer, MEM_POLL_ACTIVE_MS, applyPreloadRecoveryAction, _ALLOWED_LOAD_CONFIG_OVERRIDE_KEYS }, "models/header_memory.js");
 defineGlobalState("_latestMemoryStatus", () => _latestMemoryStatus, (__v) => { _latestMemoryStatus = __v; });
 defineGlobalState("_latestFitMatrixList", () => _latestFitMatrixList, (__v) => { _latestFitMatrixList = __v; });
 defineGlobalState("_latestFitMatrixByModel", () => _latestFitMatrixByModel, (__v) => { _latestFitMatrixByModel = __v; });

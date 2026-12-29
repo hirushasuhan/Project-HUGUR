@@ -1474,6 +1474,35 @@ export function handleSidebarSearchBackfillUpdate() {
   }
 }
 
+export function setChatHistoryCollapsed(collapsed, options = {}) {
+  if (!chatHistorySidebar) return;
+  const { persist = false, restoreFocus = true } = options;
+  const shouldCollapse = Boolean(collapsed);
+  const focusWasInsideSidebar =
+    shouldCollapse && chatHistorySidebar.contains(document.activeElement);
+
+  chatHistorySidebar.classList.toggle("collapsed", shouldCollapse);
+  chatHistorySidebar.inert = shouldCollapse;
+  chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
+
+  if (btnToggleChatHistory) {
+    btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
+  }
+
+  if (persist) {
+    localStorage.setItem("pai_history_collapsed", String(shouldCollapse));
+  }
+
+  if (
+    focusWasInsideSidebar &&
+    restoreFocus &&
+    btnToggleChatHistory &&
+    typeof btnToggleChatHistory.focus === "function"
+  ) {
+    btnToggleChatHistory.focus();
+  }
+}
+
 export function initChatHistory() {
   if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
 
@@ -1499,35 +1528,6 @@ export function initChatHistory() {
         }
       }
     });
-  }
-
-  function setChatHistoryCollapsed(collapsed, options = {}) {
-    if (!chatHistorySidebar) return;
-    const { persist = false, restoreFocus = true } = options;
-    const shouldCollapse = Boolean(collapsed);
-    const focusWasInsideSidebar =
-      shouldCollapse && chatHistorySidebar.contains(document.activeElement);
-
-    chatHistorySidebar.classList.toggle("collapsed", shouldCollapse);
-    chatHistorySidebar.inert = shouldCollapse;
-    chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
-
-    if (btnToggleChatHistory) {
-      btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
-    }
-
-    if (persist) {
-      localStorage.setItem("pai_history_collapsed", String(shouldCollapse));
-    }
-
-    if (
-      focusWasInsideSidebar &&
-      restoreFocus &&
-      btnToggleChatHistory &&
-      typeof btnToggleChatHistory.focus === "function"
-    ) {
-      btnToggleChatHistory.focus();
-    }
   }
 
   if (typeof window !== "undefined") {
@@ -2007,7 +2007,7 @@ export function initChatHistory() {
 }
 
 
-registerCompatGlobals({ buildSessionSearchText, invalidateSessionSearchCache, getSessionSearchCache, primeSessionSearchCache, ensureChatHistoryReady, ensureSessionMessagesLoaded, cancelPendingChatHistorySearch, handleSidebarSearchBackfillUpdate, initChatHistory, CHAT_DB_NAME, CHAT_DB_VERSION, CHAT_STORE_META, CHAT_STORE_MESSAGES, CHAT_STORE_FOLDERS, MAX_FOLDER_DEPTH, LEGACY_CHAT_SESSIONS_KEY, LEGACY_TOMBSTONES_KEY, ACTIVE_CHAT_SESSION_KEY, FALLBACK_ACTIVE_SESSION_KEY, CHAT_SAVE_DEBOUNCE_MS, CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_DIGEST_MAX_CHARS, CHAT_SEARCH_BACKFILL_BATCH_SIZE, CHAT_SEARCH_BACKFILL_NOTIFY_MS, chatHistoryStore }, "chat/history_db.js");
+registerCompatGlobals({ buildSessionSearchText, invalidateSessionSearchCache, getSessionSearchCache, primeSessionSearchCache, ensureChatHistoryReady, ensureSessionMessagesLoaded, cancelPendingChatHistorySearch, handleSidebarSearchBackfillUpdate, setChatHistoryCollapsed, initChatHistory, CHAT_DB_NAME, CHAT_DB_VERSION, CHAT_STORE_META, CHAT_STORE_MESSAGES, CHAT_STORE_FOLDERS, MAX_FOLDER_DEPTH, LEGACY_CHAT_SESSIONS_KEY, LEGACY_TOMBSTONES_KEY, ACTIVE_CHAT_SESSION_KEY, FALLBACK_ACTIVE_SESSION_KEY, CHAT_SAVE_DEBOUNCE_MS, CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_DIGEST_MAX_CHARS, CHAT_SEARCH_BACKFILL_BATCH_SIZE, CHAT_SEARCH_BACKFILL_NOTIFY_MS, chatHistoryStore }, "chat/history_db.js");
 defineGlobalState("chatFolders", () => chatFolders, (__v) => { chatFolders = __v; });
 defineGlobalState("editingFolderId", () => editingFolderId, (__v) => { editingFolderId = __v; });
 defineGlobalState("activeFolderSettingsId", () => activeFolderSettingsId, (__v) => { activeFolderSettingsId = __v; });

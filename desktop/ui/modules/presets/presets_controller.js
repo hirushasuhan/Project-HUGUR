@@ -903,7 +903,7 @@ export async function renderPresetAgencyPickerList(query = "") {
   const listEl = document.getElementById("preset-agency-picker-list");
   if (!listEl) return;
   let items = [];
-  if (typeof getFilteredAgencyAgents === "function" && typeof agencyCatalogCache !== "undefined" && Array.isArray(agencyCatalogCache) && agencyCatalogCache.length > 0) {
+  if (typeof getFilteredAgencyAgents === "function" && Array.isArray(agencyCatalog) && agencyCatalog.length > 0) {
     items = getFilteredAgencyAgents(query, "all", 25);
   } else {
     try {

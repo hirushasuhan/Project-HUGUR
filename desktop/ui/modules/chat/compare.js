@@ -568,8 +568,8 @@ export function _renderCompareMarkdownInto(el, rawText) {
   const txt = String(rawText || "");
   if (typeof formatMarkdown === "function") {
     el.innerHTML = formatMarkdown(txt);
-  } else if (typeof renderMarkdown === "function") {
-    el.innerHTML = renderMarkdown(txt);
+  } else if (typeof globalThis.renderMarkdown === "function") {
+    el.innerHTML = globalThis.renderMarkdown(txt);
   } else {
     el.textContent = txt;
   }

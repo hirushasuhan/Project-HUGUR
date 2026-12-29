@@ -1175,8 +1175,8 @@ export function updateActiveProjectUI() {
       teamTargetProjNote.textContent = "Target: Active project directory";
     }
   }
-  if (typeof populateCoworkRunComposerSelectors === "function") {
-    populateCoworkRunComposerSelectors();
+  if (typeof window.populateCoworkRunComposerSelectors === "function") {
+    window.populateCoworkRunComposerSelectors();
   }
 }
 
@@ -1481,7 +1481,7 @@ export function renderFileTree(files, basePath) {
   fileTreeContainer.innerHTML = "";
   const fragment = document.createDocumentFragment();
   const isDirtyOpen = typeof hasUnsavedProjectEditorChanges === "function" ? hasUnsavedProjectEditorChanges() : false;
-  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof currentOpenFile !== "undefined" ? currentOpenFile : "");
+  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""));
   const openEditorProj = typeof projectEditorState !== "undefined" ? projectEditorState.projectPath : "";
 
   files.forEach((f) => {
@@ -1547,8 +1547,10 @@ export async function openProjectFile(basePath, filename, itemElem, options = {}
     editorState.isLoading = true;
     editorState.isSaving = false;
     editorState.loadError = "";
-  } else if (typeof currentOpenFile !== "undefined") {
-    currentOpenFile = relFile;
+  } else if (typeof globalThis.currentOpenFile !== "undefined") {
+    globalThis.currentOpenFile = relFile;
+  } else if (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined") {
+    window.currentOpenFile = relFile;
   }
 
   if (codeEditorTextarea) {
@@ -1792,8 +1794,8 @@ export function setupTeam() {
       const willOpen = advancedPanel.classList.contains("hidden");
       advancedPanel.classList.toggle("hidden", !willOpen);
       advancedToggle.setAttribute("aria-expanded", String(willOpen));
-      if (willOpen && typeof populateCoworkRunComposerSelectors === "function") {
-        populateCoworkRunComposerSelectors();
+      if (willOpen && typeof window.populateCoworkRunComposerSelectors === "function") {
+        window.populateCoworkRunComposerSelectors();
       }
     });
   }
