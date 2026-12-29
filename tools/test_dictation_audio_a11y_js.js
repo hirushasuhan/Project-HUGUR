@@ -388,6 +388,7 @@ function createMockAudioEnv(options = {}) {
     getAudioSettings: () => ({ ttsVoice: "piper:default", ttsSpeed: 1.0, sttModel: "base", autoRead: false }),
     formatAudioSpeedLabel: (rate) => `${rate}x`,
     showToast: (msg, level, title) => toasts.push({ msg, level, title }),
+    syncComposerFollowupGhost: () => {},
     fetch: (...args) => fetchImpl(...args),
   });
 

@@ -59432,7 +59432,6 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
       signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined,
       flushTailOnEof: true,
       shouldContinue: () => !scheduler.isFinished(),
-      flushTailOnEof: true,
       onEvent: (evName, data) => {
         handleEvent(evName, data);
         if (scheduler.isFinished()) return false;
