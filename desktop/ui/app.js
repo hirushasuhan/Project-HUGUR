@@ -13430,6 +13430,38 @@ function loadSessionMessages(session) {
   }
 }
 
+async function switchChatSession(id) {
+  const options = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
+  await ensureChatHistoryReady();
+  if (id === activeSessionId) return;
+  const session = chatSessions.find(s => s.id === id);
+  if (!session) return;
+  if (!options.skipTempConfirm) {
+    if (typeof confirmLeaveTemporaryChatIfNeeded === "function" && !(await confirmLeaveTemporaryChatIfNeeded())) return;
+    const prevTemp = chatSessions.find(s => s.id === activeSessionId && s.ephemeral);
+    if (prevTemp && prevTemp.id !== id && typeof discardTemporarySession === "function") {
+      discardTemporarySession(prevTemp.id);
+    }
+  }
+  if (typeof _invalidateStreamingMarkdownAll === "function") {
+    _invalidateStreamingMarkdownAll();
+  }
+  const activeIsTemp = typeof isTemporarySession === "function" && isTemporarySession(activeSessionId);
+  if (activeSessionId && chatInput && !activeIsTemp) {
+    setChatDraft(activeSessionId, chatInput.value);
+  }
+  if (typeof flushChatDrafts === "function") flushChatDrafts();
+  if (typeof activateChatSession === "function") {
+    activateChatSession(session);
+  } else {
+    activeSessionId = id;
+  }
+  renderChatHistorySidebar();
+  await ensureSessionMessagesLoaded(session);
+  if (activeSessionId !== id) return;
+  loadSessionMessages(session);
+}
+
 function activateChatSession(session) {
   if (!session || !session.id) return false;
   activeSessionId = session.id;
@@ -13477,38 +13509,6 @@ async function activateFallbackChatSession() {
   return Array.isArray(chatSessions)
     ? chatSessions.find((s) => s && s.id === activeSessionId) || null
     : null;
-}
-
-async function switchChatSession(id) {
-  const options = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
-  await ensureChatHistoryReady();
-  if (id === activeSessionId) return;
-  const session = chatSessions.find(s => s.id === id);
-  if (!session) return;
-  if (!options.skipTempConfirm) {
-    if (typeof confirmLeaveTemporaryChatIfNeeded === "function" && !(await confirmLeaveTemporaryChatIfNeeded())) return;
-    const prevTemp = chatSessions.find(s => s.id === activeSessionId && s.ephemeral);
-    if (prevTemp && prevTemp.id !== id && typeof discardTemporarySession === "function") {
-      discardTemporarySession(prevTemp.id);
-    }
-  }
-  if (typeof _invalidateStreamingMarkdownAll === "function") {
-    _invalidateStreamingMarkdownAll();
-  }
-  const activeIsTemp = typeof isTemporarySession === "function" && isTemporarySession(activeSessionId);
-  if (activeSessionId && chatInput && !activeIsTemp) {
-    setChatDraft(activeSessionId, chatInput.value);
-  }
-  if (typeof flushChatDrafts === "function") flushChatDrafts();
-  if (typeof activateChatSession === "function") {
-    activateChatSession(session);
-  } else {
-    activeSessionId = id;
-  }
-  renderChatHistorySidebar();
-  await ensureSessionMessagesLoaded(session);
-  if (activeSessionId !== id) return;
-  loadSessionMessages(session);
 }
 
 async function deleteChatSession(id, e) {
