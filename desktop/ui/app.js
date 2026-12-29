@@ -48233,6 +48233,10 @@ const _hubState = {
   queueJobs: [],
   searchTimer: null,
   queuePoller: null,
+  searchRequestSeq: 0,
+  searchAbortController: null,
+  detailRequestSeq: 0,
+  detailAbortController: null,
 };
 
 function _formatDownloads(n) {
@@ -48488,15 +48492,27 @@ async function _parseJsonResponseSafe(res) {
   }
 }
 
-function renderHubDiscoverOfflineState(
-  listEl,
+function renderHubInlineErrorState(
+  containerEl,
   {
-    title = "Local bridge is unreachable",
-    message = "Start or reconnect the local HUGUR bridge to search Hugging Face and Ollama catalogs.",
+    title = "Something went wrong",
+    message = "The local HUGUR bridge could not complete this request.",
+    retryButtonId = "",
+    retryLabel = "Retry",
+    onRetry = null,
+    secondaryButtonId = "",
+    secondaryLabel = "",
+    onSecondary = null,
   } = {},
 ) {
-  if (!listEl) return;
-  listEl.innerHTML = `
+  if (!containerEl) return;
+  const retryIdAttr = retryButtonId ? ` id="${escapeHtml(retryButtonId)}"` : "";
+  const secondaryIdAttr = secondaryButtonId ? ` id="${escapeHtml(secondaryButtonId)}"` : "";
+  const secondaryBtnHtml = secondaryLabel
+    ? `<button type="button" class="btn btn-secondary btn-sm"${secondaryIdAttr}>${escapeHtml(secondaryLabel)}</button>`
+    : "";
+
+  containerEl.innerHTML = `
     <div class="hub-empty-state hub-offline-recovery" role="status" aria-live="polite">
       <div class="hub-offline-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -48506,42 +48522,76 @@ function renderHubDiscoverOfflineState(
       <h3 class="hub-offline-title">${escapeHtml(title)}</h3>
       <p class="hub-offline-copy">${escapeHtml(message)}</p>
       <div class="hub-offline-actions">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-hub-discover-retry">Retry</button>
-        <button type="button" class="btn btn-secondary btn-sm" id="btn-hub-open-local">Open Local Libraries</button>
+        <button type="button" class="btn btn-primary btn-sm hub-inline-retry-btn"${retryIdAttr}>${escapeHtml(retryLabel)}</button>
+        ${secondaryBtnHtml}
       </div>
     </div>
   `;
 
-  const retryBtn = listEl.querySelector("#btn-hub-discover-retry");
-  if (retryBtn) {
+  const retryBtn = retryButtonId
+    ? containerEl.querySelector(`#${retryButtonId}`)
+    : containerEl.querySelector(".hub-inline-retry-btn");
+  if (retryBtn && typeof onRetry === "function") {
     retryBtn.addEventListener("click", async () => {
       retryBtn.disabled = true;
       retryBtn.textContent = "Retrying...";
       try {
-        await loadHubSearch({ forceRefresh: true });
+        await onRetry();
       } finally {
         if (retryBtn.isConnected) {
           retryBtn.disabled = false;
-          retryBtn.textContent = "Retry";
+          retryBtn.textContent = retryLabel;
         }
       }
     });
   }
 
-  const openLocalBtn = listEl.querySelector("#btn-hub-open-local");
-  if (openLocalBtn) {
-    openLocalBtn.addEventListener("click", () => {
+  if (secondaryLabel && typeof onSecondary === "function") {
+    const secondaryBtn = secondaryButtonId
+      ? containerEl.querySelector(`#${secondaryButtonId}`)
+      : containerEl.querySelector(".hub-offline-actions .btn-secondary");
+    if (secondaryBtn) {
+      secondaryBtn.addEventListener("click", () => onSecondary());
+    }
+  }
+}
+
+function renderHubDiscoverOfflineState(
+  listEl,
+  {
+    title = "Local bridge is unreachable",
+    message = "Start or reconnect the local HUGUR bridge to search Hugging Face and Ollama catalogs.",
+  } = {},
+) {
+  renderHubInlineErrorState(listEl, {
+    title,
+    message,
+    retryButtonId: "btn-hub-discover-retry",
+    retryLabel: "Retry",
+    onRetry: () => loadHubSearch({ forceRefresh: true }),
+    secondaryButtonId: "btn-hub-open-local",
+    secondaryLabel: "Open Local Libraries",
+    onSecondary: () => {
       if (typeof switchHubTab === "function") {
         switchHubTab("local");
       }
-    });
-  }
+    },
+  });
 }
 
 async function loadHubSearch({ forceRefresh = false } = {}) {
   const listEl = document.getElementById("hub-model-list");
   const offlineBanner = document.getElementById("hub-offline-banner");
   if (!listEl) return null;
+
+  const reqSeq = ++_hubState.searchRequestSeq;
+  if (_hubState.searchAbortController) {
+    try {
+      _hubState.searchAbortController.abort();
+    } catch (_abortErr) {}
+  }
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  _hubState.searchAbortController = controller;
 
   const qs = new URLSearchParams({
     q: _hubState.query,
@@ -48555,12 +48605,17 @@ async function loadHubSearch({ forceRefresh = false } = {}) {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/api/hub/search?${qs.toString()}`);
+    const fetchOpts = controller ? { signal: controller.signal } : undefined;
+    const res = await fetch(`${API_BASE}/api/hub/search?${qs.toString()}`, fetchOpts);
+    if (reqSeq !== _hubState.searchRequestSeq) return null;
+
     if (!res.ok) {
       renderHubDiscoverOfflineState(listEl);
       return null;
     }
     const { isJson, data } = await _parseJsonResponseSafe(res);
+    if (reqSeq !== _hubState.searchRequestSeq) return null;
+
     if (!isJson || !data) {
       renderHubDiscoverOfflineState(listEl);
       return null;
@@ -48585,15 +48640,29 @@ async function loadHubSearch({ forceRefresh = false } = {}) {
       const target = stillPresent || _hubState.models[0];
       selectHubModel(target);
     } else {
+      _hubState.detailRequestSeq += 1;
+      if (_hubState.detailAbortController) {
+        try {
+          _hubState.detailAbortController.abort();
+        } catch (_abortErr) {}
+        _hubState.detailAbortController = null;
+      }
       const insp = document.getElementById("hub-model-inspector");
       if (insp) {
         insp.innerHTML = `<div class="hub-inspector-empty">No models matched your current search &amp; hardware filters.</div>`;
       }
     }
     return data;
-  } catch (_err) {
+  } catch (err) {
+    if ((err && err.name === "AbortError") || reqSeq !== _hubState.searchRequestSeq) {
+      return null;
+    }
     renderHubDiscoverOfflineState(listEl);
     return null;
+  } finally {
+    if (_hubState.searchAbortController === controller) {
+      _hubState.searchAbortController = null;
+    }
   }
 }
 
@@ -48638,6 +48707,15 @@ function renderHubModelList(models) {
 }
 
 async function selectHubModel(modelSummary) {
+  const reqSeq = ++_hubState.detailRequestSeq;
+  if (_hubState.detailAbortController) {
+    try {
+      _hubState.detailAbortController.abort();
+    } catch (_abortErr) {}
+  }
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  _hubState.detailAbortController = controller;
+
   _hubState.selectedModelId = modelSummary.id;
   _hubState.selectedRegistry = modelSummary.registry;
   _hubState.selectedQuantIdx = 0;
@@ -48657,9 +48735,14 @@ async function selectHubModel(modelSummary) {
 
   try {
     const qs = new URLSearchParams({ id: modelSummary.id, registry: modelSummary.registry });
-    const res = await fetch(`${API_BASE}/api/hub/model_detail?${qs.toString()}`);
-    const data = await res.json();
-    if (data.success && data.model) {
+    const fetchOpts = controller ? { signal: controller.signal } : undefined;
+    const res = await fetch(`${API_BASE}/api/hub/model_detail?${qs.toString()}`, fetchOpts);
+    if (reqSeq !== _hubState.detailRequestSeq) return;
+
+    const { isJson, data } = await _parseJsonResponseSafe(res);
+    if (reqSeq !== _hubState.detailRequestSeq) return;
+
+    if (res.ok && isJson && data && data.success && data.model) {
       _hubState.selectedDetail = data.model;
       renderHubInspector(data.model);
     } else {
@@ -48667,8 +48750,15 @@ async function selectHubModel(modelSummary) {
       renderHubInspector(modelSummary);
     }
   } catch (err) {
+    if ((err && err.name === "AbortError") || reqSeq !== _hubState.detailRequestSeq) {
+      return;
+    }
     _hubState.selectedDetail = modelSummary;
     renderHubInspector(modelSummary);
+  } finally {
+    if (_hubState.detailAbortController === controller) {
+      _hubState.detailAbortController = null;
+    }
   }
 }
 
@@ -48747,7 +48837,40 @@ function renderHubInspector(detail) {
          <span>Include mmproj vision projector (none in repo)</span>
        </label>`;
 
-  const ctaLabel = detail.registry === "ollama" ? "Pull with Ollama" : "Queue Download";
+  const isOllamaRegistry = detail.registry === "ollama";
+  if (isOllamaRegistry) {
+    _hubState.targetRuntime = "ollama";
+  } else if (_hubState.targetRuntime !== "ollama" && _hubState.targetRuntime !== "llama.cpp") {
+    _hubState.targetRuntime = "llama.cpp";
+  }
+
+  const getInspectorCtaLabel = (runtime) => {
+    if (isOllamaRegistry) return "Pull with Ollama";
+    return runtime === "ollama" ? "Queue Download (Ollama)" : "Queue Download (llama.cpp)";
+  };
+  const ctaLabel = getInspectorCtaLabel(_hubState.targetRuntime);
+
+  const runtimeControlHtml = isOllamaRegistry
+    ? `<div>
+         <span class="hub-field-label">Target Runtime</span>
+         <div id="hub-runtime-locked" class="hub-runtime-locked" role="status" aria-label="Target Runtime locked to Ollama">
+           <span class="hub-runtime-locked-name">
+             <svg class="hub-runtime-lock-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+               <path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"></path>
+             </svg>
+             <span>Ollama</span>
+           </span>
+           <span class="hub-runtime-locked-badge">Native registry pull</span>
+         </div>
+         <p class="hub-runtime-helper">Ollama library tags pull directly through your local Ollama engine.</p>
+       </div>`
+    : `<div>
+         <label class="hub-field-label" for="hub-runtime-select">Target Runtime</label>
+         <select id="hub-runtime-select" class="hub-select" style="width:100%;">
+           <option value="llama.cpp" ${_hubState.targetRuntime === "llama.cpp" ? "selected" : ""}>llama.cpp</option>
+           <option value="ollama" ${_hubState.targetRuntime === "ollama" ? "selected" : ""}>Ollama</option>
+         </select>
+       </div>`;
 
   insp.innerHTML = `
     <div>
@@ -48768,13 +48891,7 @@ function renderHubInspector(detail) {
 
     ${mmprojHtml}
 
-    <div>
-      <label class="hub-field-label" for="hub-runtime-select">Target Runtime</label>
-      <select id="hub-runtime-select" class="hub-select" style="width:100%;">
-        <option value="llama.cpp" ${_hubState.targetRuntime === "llama.cpp" ? "selected" : ""}>llama.cpp</option>
-        <option value="ollama" ${_hubState.targetRuntime === "ollama" ? "selected" : ""}>Ollama</option>
-      </select>
-    </div>
+    ${runtimeControlHtml}
 
     <div class="hub-inspector-footer">
       <button type="button" id="btn-hub-queue-download" class="hub-primary-cta">${escapeHtml(ctaLabel)}</button>
@@ -48795,14 +48912,17 @@ function renderHubInspector(detail) {
     });
   }
 
+  const btnQueue = document.getElementById("btn-hub-queue-download");
   const rtSel = document.getElementById("hub-runtime-select");
   if (rtSel) {
     rtSel.addEventListener("change", () => {
-      _hubState.targetRuntime = rtSel.value || "llama.cpp";
+      _hubState.targetRuntime = rtSel.value === "ollama" ? "ollama" : "llama.cpp";
+      if (btnQueue) {
+        btnQueue.textContent = getInspectorCtaLabel(_hubState.targetRuntime);
+      }
     });
   }
 
-  const btnQueue = document.getElementById("btn-hub-queue-download");
   if (btnQueue) {
     btnQueue.addEventListener("click", () => handleHubQueueAction(detail));
   }
@@ -48828,6 +48948,7 @@ async function handleHubQueueAction(detail) {
     return;
   }
 
+  const targetRuntime = _hubState.targetRuntime === "ollama" ? "ollama" : "llama.cpp";
   const files = chosen.shards.map((s) => ({
     filename: s.filename,
     url: s.url,
@@ -48856,35 +48977,82 @@ async function handleHubQueueAction(detail) {
         model_id: detail.id,
         registry: detail.registry,
         quantization: chosen.quant || "GGUF",
-        runtime: _hubState.targetRuntime,
+        runtime: targetRuntime,
         files,
       }),
     });
-    const data = await res.json();
-    if (data.success) {
-      showToast(`Queued ${detail.id} (${chosen.quant || "GGUF"}) for download.`, "success", "Download Queued");
+    const { isJson, data } = await _parseJsonResponseSafe(res);
+    if (res.ok && isJson && data && data.success) {
+      showToast(`Queued ${detail.id} (${chosen.quant || "GGUF"}) for ${targetRuntime}.`, "success", "Download Queued");
       switchHubTab("queue");
       await loadHubQueue();
     } else {
-      showToast(data.error || "Could not queue download.", "error");
+      const errMsg = _sanitizeHubErrorMessage(
+        data && data.error,
+        "Could not queue download.",
+      );
+      showToast(errMsg, "error");
     }
   } catch (err) {
-    showToast(`Download queue error: ${err.message}`, "error");
+    const errMsg = _sanitizeHubErrorMessage(err, "Could not queue download.");
+    showToast(errMsg, "error");
+  }
+}
+
+function renderHubWatchFoldersError(message) {
+  const chipsEl = document.getElementById("hub-watch-folders-list");
+  const detEl = document.getElementById("hub-detected-folders-bar");
+  const grid = document.getElementById("hub-indexed-gguf-list");
+  const summary = document.getElementById("hub-indexed-summary");
+
+  if (detEl) {
+    detEl.classList.add("hidden");
+    detEl.innerHTML = "";
+  }
+  if (summary) {
+    summary.textContent = "Unavailable";
+  }
+  if (chipsEl && grid) {
+    chipsEl.innerHTML = `<span class="text-xs text-muted">Watch folders unavailable while the local library service is unreachable.</span>`;
+  }
+  const targetEl = grid || chipsEl;
+  if (targetEl) {
+    renderHubInlineErrorState(targetEl, {
+      title: "Unable to load Local Libraries",
+      message,
+      retryButtonId: "btn-hub-local-retry",
+      retryLabel: "Retry",
+      onRetry: () => loadHubWatchFolders(),
+    });
   }
 }
 
 async function loadHubWatchFolders() {
+  const fallbackMsg = "The local HUGUR bridge could not load watch folders and indexed GGUF models. Retry once the bridge is available.";
   try {
     const res = await fetch(`${API_BASE}/api/hub/watch_folders`);
-    const data = await res.json();
-    if (!data.success) return;
+    if (!res.ok) {
+      renderHubWatchFoldersError(fallbackMsg);
+      return null;
+    }
+    const { isJson, data } = await _parseJsonResponseSafe(res);
+    if (!isJson || !data) {
+      renderHubWatchFoldersError(fallbackMsg);
+      return null;
+    }
+    if (!data.success) {
+      renderHubWatchFoldersError(_sanitizeHubErrorMessage(data.error, fallbackMsg));
+      return data;
+    }
     _hubState.watchFolders = data.watch_folders || [];
     _hubState.detectedFolders = data.detected_folders || [];
     _hubState.indexedModels = data.models || [];
     renderHubWatchFolders();
     renderHubIndexedModels();
+    return data;
   } catch (err) {
-    console.error("Error loading watch folders:", err);
+    renderHubWatchFoldersError(_sanitizeHubErrorMessage(err, fallbackMsg));
+    return null;
   }
 }
 
@@ -48908,19 +49076,38 @@ function renderHubWatchFolders() {
             <svg class="btn-icon-xs" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         `;
-        chip.querySelector(".btn-unlink-wf").addEventListener("click", async () => {
-          const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "remove", path: wf.path }),
+        const unlinkBtn = chip.querySelector(".btn-unlink-wf");
+        if (unlinkBtn) {
+          unlinkBtn.addEventListener("click", async () => {
+            unlinkBtn.disabled = true;
+            try {
+              const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ action: "remove", path: wf.path }),
+              });
+              const { isJson, data } = await _parseJsonResponseSafe(res);
+              if (!res.ok || !isJson || !data || !data.success) {
+                const errMsg = _sanitizeHubErrorMessage(
+                  data && data.error,
+                  "Could not unlink watch folder.",
+                );
+                showToast(errMsg, "error", "Watch Folder Error");
+                return;
+              }
+              showToast(`Unlinked watch folder (disk files untouched).`, "info", "Watch Folder Removed");
+              await loadHubWatchFolders();
+              await loadInstalledModels();
+            } catch (err) {
+              const errMsg = _sanitizeHubErrorMessage(err, "Could not unlink watch folder.");
+              showToast(errMsg, "error", "Watch Folder Error");
+            } finally {
+              if (unlinkBtn.isConnected) {
+                unlinkBtn.disabled = false;
+              }
+            }
           });
-          const data = await res.json();
-          if (data.success) {
-            showToast(`Unlinked watch folder (disk files untouched).`, "info", "Watch Folder Removed");
-            await loadHubWatchFolders();
-            await loadInstalledModels();
-          }
-        });
+        }
         chipsEl.appendChild(chip);
       });
     }
@@ -49048,11 +49235,38 @@ function renderHubIndexedModels() {
   });
 }
 
+function renderHubQueueError(message) {
+  if (_hubState.queuePoller) {
+    _hubState.queuePoller.stop();
+  }
+  const listEl = document.getElementById("hub-queue-list");
+  if (!listEl) return;
+  renderHubInlineErrorState(listEl, {
+    title: "Unable to load Download Queue",
+    message,
+    retryButtonId: "btn-hub-queue-retry",
+    retryLabel: "Retry",
+    onRetry: () => loadHubQueue(),
+  });
+}
+
 async function loadHubQueue() {
+  const fallbackMsg = "The local HUGUR bridge could not load the download queue. Polling is paused until you retry.";
   try {
     const res = await fetch(`${API_BASE}/api/hub/queue`);
-    const data = await res.json();
-    if (!data.success) return;
+    if (!res.ok) {
+      renderHubQueueError(fallbackMsg);
+      return null;
+    }
+    const { isJson, data } = await _parseJsonResponseSafe(res);
+    if (!isJson || !data) {
+      renderHubQueueError(fallbackMsg);
+      return null;
+    }
+    if (!data.success) {
+      renderHubQueueError(_sanitizeHubErrorMessage(data.error, fallbackMsg));
+      return data;
+    }
     _hubState.queueJobs = data.jobs || [];
     renderHubQueue(_hubState.queueJobs);
 
@@ -49068,8 +49282,10 @@ async function loadHubQueue() {
     } else {
       _hubState.queuePoller.stop();
     }
+    return data;
   } catch (err) {
-    console.error("Error loading hub queue:", err);
+    renderHubQueueError(_sanitizeHubErrorMessage(err, fallbackMsg));
+    return null;
   }
 }
 
