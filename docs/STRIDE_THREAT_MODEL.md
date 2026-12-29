@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Repeated cloud config lock contention and deep-copy amplification per log redaction pass (B1/B7)
+- **Spoofing:** No authentication or token-verification paths are altered; `X-PAI-Token` / `X-HUGUR-Token` enforcement on `/api/logs`, `/api/logs/stream`, `/api/diagnostics/export`, and `/api/diagnostics/bundle` remains unchanged.
+- **Tampering:** `_collect_known_runtime_secrets()` passes a single read-only config snapshot returned by `load_cloud_config()` to `get_provider_keys(p_id, cfg=cfg)` without mutating the dictionary or weakening secret-collection logic; if `load_cloud_config` is unbound or raises, it falls back cleanly to `get_provider_keys(p_id)`.
+- **Repudiation:** All log entries in `_BridgeLogStore.record()` and streamed SSE events retain their existing sequence numbers, timestamps, and structured redaction markers (`[REDACTED_TOKEN]`).
+- **Information disclosure:** Environment-variable scanning, provider-key enumeration across all 22 `CLOUD_PROVIDERS`, 6-character minimum secret length filtering, and defense-in-depth redaction remain intact, preventing configured cloud API keys or runtime tokens from leaking into ring buffers, rotating log files, or diagnostics exports.
+- **Denial of service:** Loading `cloud_ai.json` once per `_collect_known_runtime_secrets()` pass instead of 22 times cuts `_CLOUD_CONFIG_CACHE_LOCK` contention, `stat()` calls, and `copy.deepcopy()` work by 22x on every log line and SSE event, mitigating log-flood CPU and lock-contention amplification on the bridge server.
+- **Elevation of privilege:** No new routes, permissions, or filesystem capabilities are introduced; `cloud_ai.json` remains read-only from the redaction path with existing secret-file hardening intact.
+Residual: high-frequency log emission or SSE log streaming still performs one cached `load_cloud_config()` call per redaction pass (`B1`/`B7`). Verified by `tests/test_log_redaction_cloud_config.py` and `research/tests/test_diagnostics_and_logs.py`.
 
 ## 4. Feature-Change Sync Protocol
 

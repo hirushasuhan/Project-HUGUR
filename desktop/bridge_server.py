@@ -305,10 +305,24 @@ def _collect_known_runtime_secrets() -> List[str]:
     try:
         providers = globals().get("CLOUD_PROVIDERS") or {}
         get_keys_fn = globals().get("get_provider_keys")
-        if callable(get_keys_fn):
+        if callable(get_keys_fn) and providers:
+            cfg = None
+            load_cfg_fn = globals().get("load_cloud_config")
+            if callable(load_cfg_fn):
+                try:
+                    cfg = load_cfg_fn()
+                except Exception:
+                    cfg = None
             for p_id in providers:
                 try:
-                    for k_val in get_keys_fn(p_id) or []:
+                    if cfg is not None:
+                        try:
+                            keys = get_keys_fn(p_id, cfg=cfg)
+                        except TypeError:
+                            keys = get_keys_fn(p_id)
+                    else:
+                        keys = get_keys_fn(p_id)
+                    for k_val in keys or []:
                         if isinstance(k_val, str) and len(k_val.strip()) >= 6:
                             found.append(k_val.strip())
                 except Exception:
