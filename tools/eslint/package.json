@@ -1,0 +1,11 @@
+{
+  "name": "hugur-ui-eslint",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Locked ESLint toolchain for HUGUR Studio desktop UI JavaScript static analysis.",
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "10.17.0",
+    "globals": "17.15.1"
+  }
+}

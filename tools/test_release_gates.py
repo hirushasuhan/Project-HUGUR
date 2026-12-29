@@ -181,9 +181,11 @@ def _write_mock_pins(root: Path, core_tree: str, research_tree: str) -> None:
         Path("tools") / "requirements-mypy.txt",
         Path("tools") / "mypy_baseline.json",
     ):
-        dest = root / rel_pin_file
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO_ROOT / rel_pin_file, dest)
+        src_pin = REPO_ROOT / rel_pin_file
+        if src_pin.is_file():
+            dst_pin = root / rel_pin_file
+            dst_pin.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_pin, dst_pin)
 
     (root / "docs").mkdir(parents=True, exist_ok=True)
     (root / "docs" / "FREEZE_CHECKLIST.md").write_text(

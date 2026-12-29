@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across eight gate modes:
+structured pass (0) and fail (1) exit codes across nine gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -19,13 +19,16 @@ structured pass (0) and fail (1) exit codes across eight gate modes:
 - browser-suite: Discovers all Playwright browser test modules directly from
   `desktop/tests/browser/` and `research/tests/`, sets
   `HUGUR_REQUIRE_BROWSER_TESTS=1`, enforces zero skips, and enforces a minimum
-  test floor (`>= 270`).
+  test floor (`>= 360`).
 - root-unit-suite: Discovers all Python unit test modules under root `tests/`
   (excluding `tests/e2e_security/`), enforces zero skips, and enforces a minimum
-  test floor (`>= 120`).
+  test floor (`>= 180`).
 - tools-suite: Discovers all `tools/test_*.py` suites, verifies every file is
   assigned to a CI profile (failing closed on unassigned or missing files), and
   runs the selected profile with zero-skip or allowlisted-skip enforcement.
+- tools-unit-suite: Discovers `tools/test_*.py` suites (excluding dedicated-job
+  packaging/OS-specific suites) plus `tests/e2e_security/test_harness_smoke.py`,
+  enforces zero skips, and enforces a minimum test floor (`>= 200`).
 - js-suite: Discovers all Node.js `test_*.mjs` suites under `tests/` and
   `research/tests/` and all standalone `tools/test_*_js.js` scripts, runs `.mjs`
   suites via `node --test --test-reporter=tap` and standalone scripts via `node`,
@@ -73,6 +76,7 @@ RESEARCH_BROWSER_TEST_FILES: tuple[str, ...] = (
 # or if any mapped file is missing.
 TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
     "ui-stylelint": ("test_ui_stylelint_gate.py",),
+    "ui-eslint": ("test_ui_eslint_gate.py",),
     "python-lint": (
         "test_check_subprocess_win32.py",
         "test_mypy_ratchet.py",
@@ -156,6 +160,10 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "win32": 180,
         "linux": 180,
     },
+    "tools-unit-suite": {
+        "win32": 200,
+        "linux": 200,
+    },
     "js-suite": {
         "win32": 17,
         "linux": 17,
@@ -225,8 +233,36 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "browser-suite": 600,
     "root-unit-suite": 600,
     "tools-suite": 600,
+    "tools-unit-suite": 600,
     "js-suite": 300,
 }
+
+# Explicit exclusion registry for tools-unit-suite: packaging, OS-specific,
+# or dedicated-job suites that stay in their dedicated CI jobs.
+TOOLS_UNIT_EXCLUDED_FILES: dict[str, str] = {
+    "tools/test_build_payload.py": "dedicated packaging-ci / linux-portability job",
+    "tools/test_check_unsafe_isolation.py": "dedicated rust-core / linux-portability job",
+    "tools/test_ci_gate_workflow.py": "dedicated ci-gate workflow meta-test job",
+    "tools/test_installer_p5.py": "dedicated Windows packaging-ci job",
+    "tools/test_launcher_and_zip.py": "dedicated Windows packaging-ci job",
+    "tools/test_rust_verifier_e2e.py": "dedicated packaging-ci / linux-portability job",
+    "tools/test_mypy_ratchet.py": "dedicated python-lint job (requires mypy and ruff CLIs)",
+    "tools/test_ruff_typing_gate.py": "dedicated python-lint job (requires ruff CLI)",
+    "tools/test_shadow_ba_gate.py": "dedicated Shadow BA & BB gate step",
+    "tools/test_ui_eslint_gate.py": "dedicated desktop-ci ESLint job (requires tools/eslint/node_modules)",
+    "tools/test_ui_stylelint_gate.py": "dedicated ui-stylelint job (requires tools/stylelint/node_modules)",
+}
+
+# Explicit exclusion registry for standalone tools/test_*_js.js scripts (empty by default;
+# all tools/test_*_js.js scripts are executed by js-suite).
+TOOLS_JS_EXCLUDED_FILES: dict[str, str] = {}
+
+# Explicit exclusion registry for **/test_*.mjs files (empty by default).
+JS_MJS_EXCLUDED_FILES: dict[str, str] = {}
+
+_AUDIT_IGNORED_DIRS: frozenset[str] = frozenset(
+    {".git", "node_modules", "target", "dist", "__pycache__", ".venv", "venv"}
+)
 
 DIFFERENTIAL_MODULES: tuple[str, ...] = (
     "test_bridge_differential",
@@ -392,6 +428,26 @@ def discover_root_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     return discovered
 
 
+def discover_tools_unit_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover tools/test_*.py (excluding dedicated-job suites) plus e2e_security smoke tests."""
+    discovered: list[Path] = []
+    tools_dir = repo_root / "tools"
+    if tools_dir.is_dir():
+        for candidate in sorted(tools_dir.rglob("test_*.py")):
+            rel_parts = candidate.relative_to(tools_dir).parts
+            if "__pycache__" in rel_parts or "node_modules" in rel_parts:
+                continue
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+            if rel_posix in TOOLS_UNIT_EXCLUDED_FILES:
+                continue
+            discovered.append(candidate)
+
+    smoke_test = repo_root / "tests" / "e2e_security" / "test_harness_smoke.py"
+    if smoke_test.is_file():
+        discovered.append(smoke_test)
+    return discovered
+
+
 def discover_mjs_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     """Discover all Node.js test_*.mjs modules under tests/ and research/tests/."""
     discovered: list[Path] = []
@@ -410,6 +466,9 @@ def discover_mjs_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
                 or "e2e_security" in rel_parts
             ):
                 continue
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+            if rel_posix in JS_MJS_EXCLUDED_FILES:
+                continue
             discovered.append(candidate)
     return sorted(discovered)
 
@@ -424,6 +483,9 @@ def discover_tools_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
         rel_parts = candidate.relative_to(tools_dir).parts
         if "__pycache__" in rel_parts or "node_modules" in rel_parts:
             continue
+        rel_posix = candidate.relative_to(repo_root).as_posix()
+        if rel_posix in TOOLS_JS_EXCLUDED_FILES:
+            continue
         discovered.append(candidate)
     return discovered
 
@@ -434,6 +496,83 @@ def discover_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
         *discover_mjs_test_files(repo_root=repo_root),
         *discover_tools_js_test_files(repo_root=repo_root),
     ]
+
+
+def audit_tools_and_js_test_coverage(
+    repo_root: Path = REPO_ROOT,
+    *,
+    discovered_tools_unit: Sequence[Path] | None = None,
+    discovered_standalone_js: Sequence[Path] | None = None,
+    discovered_mjs: Sequence[Path] | None = None,
+) -> list[str]:
+    """Verify every tools/test_*.py, tools/test_*_js.js, and **/test_*.mjs file is covered or excluded."""
+    violations: list[str] = []
+
+    tools_unit_paths = (
+        discover_tools_unit_test_files(repo_root)
+        if discovered_tools_unit is None
+        else list(discovered_tools_unit)
+    )
+    tools_unit_rel = {p.relative_to(repo_root).as_posix() for p in tools_unit_paths}
+
+    standalone_js_paths = (
+        discover_tools_js_test_files(repo_root)
+        if discovered_standalone_js is None
+        else list(discovered_standalone_js)
+    )
+    standalone_js_rel = {
+        p.relative_to(repo_root).as_posix() for p in standalone_js_paths
+    }
+
+    mjs_paths = (
+        discover_mjs_test_files(repo_root)
+        if discovered_mjs is None
+        else list(discovered_mjs)
+    )
+    mjs_rel = {p.relative_to(repo_root).as_posix() for p in mjs_paths}
+
+    tools_dir = repo_root / "tools"
+    if tools_dir.is_dir():
+        for candidate in sorted(tools_dir.rglob("test_*.py")):
+            rel_parts = candidate.relative_to(repo_root).parts
+            if any(part in _AUDIT_IGNORED_DIRS for part in rel_parts):
+                continue
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+            if (
+                rel_posix not in tools_unit_rel
+                and rel_posix not in TOOLS_UNIT_EXCLUDED_FILES
+            ):
+                violations.append(
+                    f"Uncovered Python tooling test {rel_posix!r} "
+                    "(not discovered by tools-unit-suite or listed in TOOLS_UNIT_EXCLUDED_FILES)"
+                )
+
+        for candidate in sorted(tools_dir.rglob("test_*_js.js")):
+            rel_parts = candidate.relative_to(repo_root).parts
+            if any(part in _AUDIT_IGNORED_DIRS for part in rel_parts):
+                continue
+            rel_posix = candidate.relative_to(repo_root).as_posix()
+            if (
+                rel_posix not in standalone_js_rel
+                and rel_posix not in TOOLS_JS_EXCLUDED_FILES
+            ):
+                violations.append(
+                    f"Uncovered standalone JS test {rel_posix!r} "
+                    "(not discovered by js-suite or listed in TOOLS_JS_EXCLUDED_FILES)"
+                )
+
+    for candidate in sorted(repo_root.rglob("test_*.mjs")):
+        rel_parts = candidate.relative_to(repo_root).parts
+        if any(part in _AUDIT_IGNORED_DIRS for part in rel_parts):
+            continue
+        rel_posix = candidate.relative_to(repo_root).as_posix()
+        if rel_posix not in mjs_rel and rel_posix not in JS_MJS_EXCLUDED_FILES:
+            violations.append(
+                f"Uncovered .mjs test {rel_posix!r} "
+                "(not discovered by js-suite or listed in JS_MJS_EXCLUDED_FILES)"
+            )
+
+    return violations
 
 
 def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> str:
@@ -1207,6 +1346,86 @@ def run_tools_suite(
     return 0 if passed else 1
 
 
+def run_tools_unit_suite(
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers and runs tools/test_*.py suites plus e2e_security smoke tests with zero skips."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS["tools-unit-suite"]
+        if timeout_seconds is None
+        else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return 1
+
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS["tools-unit-suite"].get(plat, 200)
+    )
+    test_files = discover_tools_unit_test_files(repo_root=repo_root)
+    if not test_files:
+        print(
+            "FATAL: tools-unit-suite discovered 0 Python test modules under tools/",
+            file=sys.stderr,
+        )
+        return 1
+
+    ensure_research_paths()
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    orig_cwd = os.getcwd()
+    try:
+        os.chdir(str(repo_root))
+        print(f"=== DISCOVERED {len(test_files)} TOOLS UNIT TEST MODULE(S) ===")
+        for tf in test_files:
+            try:
+                rel_display = tf.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_display = str(tf)
+            print(f"  - {rel_display}")
+
+        loader = unittest.TestLoader()
+        suites: list[unittest.TestSuite] = []
+        for tf in test_files:
+            mod = _load_root_unit_test_module(tf, repo_root=repo_root)
+            suites.append(loader.loadTestsFromModule(mod))
+
+        all_suite = unittest.TestSuite(suites)
+        runner = unittest.TextTestRunner(verbosity=verbosity)
+        with _suite_timeout_guard(effective_timeout):
+            result = runner.run(all_suite)
+    except Exception as exc:
+        print(
+            f"FATAL: Failed to discover or execute tools unit test suite: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+
+    gate_label = f"Tools unit test suite ({plat})"
+    passed, msg = validate_test_result(
+        result,
+        gate_label=gate_label,
+        min_tests=max(1, floor),
+        allow_any_skips=False,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    return 0 if passed else 1
+
+
 _NODE_TAP_COUNTER_RE = re.compile(
     r"^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$",
     re.MULTILINE,
@@ -1441,7 +1660,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
-            "browser-suite, root-unit-suite, tools-suite, js-suite)."
+            "browser-suite, root-unit-suite, tools-suite, tools-unit-suite, js-suite)."
         )
     )
     parser.add_argument(
@@ -1454,6 +1673,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "browser-suite",
             "root-unit-suite",
             "tools-suite",
+            "tools-unit-suite",
             "js-suite",
         ),
         help="CI gate mode to execute.",
@@ -1495,7 +1715,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
             "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
-            "browser-suite=600, root-unit-suite=600, tools-suite=600, js-suite=300)."
+            "browser-suite=600, root-unit-suite=600, tools-suite=600, tools-unit-suite=600, js-suite=300)."
         ),
     )
     return parser
@@ -1550,6 +1770,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             profile=args.profile,
             min_tests=args.min_tests,
             extra_allowed_skips=args.allow_skip,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "tools-unit-suite":
+        return run_tools_unit_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
             verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )

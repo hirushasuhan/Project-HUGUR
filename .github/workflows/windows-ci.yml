@@ -84,6 +84,10 @@ jobs:
         run: |
           python tools/check_mypy_ratchet.py
 
+      - name: Run Mypy & Ruff Typing Gate Tests
+        run: |
+          python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v
+
       - name: Win32 Subprocess Lint Guard
         run: |
           python tools/check_subprocess_win32.py
@@ -528,20 +532,9 @@ jobs:
         run: |
           python tools/ci_gate_runner.py tools-suite --profile core-tools
 
-      - name: Run E2E Security Harness Smoke Suite (Zero Skips)
+      - name: Run Tooling, Pin & E2E Security Suites (Zero Skips)
         run: |
-          python -c "
-          import sys, unittest
-          suite = unittest.TestLoader().loadTestsFromName('tests.e2e_security.test_harness_smoke')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              for test, tb in result.failures + result.errors:
-                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=e2e_security_smoke {test}::{msg}')
-              for test, reason in result.skipped:
-                  print(f'::error title=e2e_security_smoke skipped {test}::{reason}')
-              sys.exit(f'FATAL: e2e security smoke suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py tools-unit-suite
 
       - name: Verify Telemetry
         working-directory: research
@@ -786,20 +779,9 @@ jobs:
         run: |
           python tools/ci_gate_runner.py tools-suite --profile packaging-linux
 
-      - name: Run E2E Security Harness Smoke Suite on Linux (Zero Skips)
+      - name: Run Tooling, Pin & E2E Security Suites on Linux (Zero Skips)
         run: |
-          python -c "
-          import sys, unittest
-          suite = unittest.TestLoader().loadTestsFromName('tests.e2e_security.test_harness_smoke')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              for test, tb in result.failures + result.errors:
-                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=e2e_security_smoke {test}::{msg}')
-              for test, reason in result.skipped:
-                  print(f'::error title=e2e_security_smoke skipped {test}::{reason}')
-              sys.exit(f'FATAL: e2e security smoke suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py tools-unit-suite
 
   packaging-ci:
     runs-on: windows-latest
