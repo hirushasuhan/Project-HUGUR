@@ -18,9 +18,10 @@ import re
 import struct
 import threading
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 try:
     from research import hardware_deep_probe, ingest
@@ -44,9 +45,9 @@ MAX_GGUF_ARRAY_DEPTH = 8
 GGUF_METADATA_CACHE_MAX = 512
 
 _GGUF_METADATA_CACHE_LOCK = threading.Lock()
-_GGUF_METADATA_CACHE: OrderedDict[Tuple[str, int, int], Dict[str, Any]] = OrderedDict()
+_GGUF_METADATA_CACHE: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
 
-KV_DTYPE_BYTES: Dict[str, float] = {
+KV_DTYPE_BYTES: dict[str, float] = {
     "f16": 2.0,
     "bf16": 2.0,
     "fp8": 1.0,
@@ -55,7 +56,7 @@ KV_DTYPE_BYTES: Dict[str, float] = {
 }
 
 # GGUF value type codes (https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)
-_GGUF_TYPE_SIZES: Dict[int, int] = {
+_GGUF_TYPE_SIZES: dict[int, int] = {
     0: 1,  # UINT8
     1: 1,  # INT8
     2: 2,  # UINT16
@@ -82,12 +83,12 @@ class ModelArchSpec:
     params_b: float
     source: str = "heuristic"
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 # Verified architecture constants (mirroring Overmind models.json + HUGUR catalogs)
-CURATED_MODEL_ARCHS: Tuple[Tuple[Tuple[str, ...], Dict[str, Any]], ...] = (
+CURATED_MODEL_ARCHS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (
         ("bonsai", "27b"),
         {
@@ -247,7 +248,7 @@ CURATED_MODEL_ARCHS: Tuple[Tuple[Tuple[str, ...], Dict[str, Any]], ...] = (
 )
 
 
-def _read_exact(stream: Any, n: int, budget_remaining: List[int]) -> bytes:
+def _read_exact(stream: Any, n: int, budget_remaining: list[int]) -> bytes:
     if n < 0 or n > budget_remaining[0]:
         raise ValueError("GGUF header budget exceeded (T52 guard)")
     data = stream.read(n)
@@ -257,7 +258,7 @@ def _read_exact(stream: Any, n: int, budget_remaining: List[int]) -> bytes:
     return data
 
 
-def _read_gguf_string(stream: Any, budget_remaining: List[int]) -> str:
+def _read_gguf_string(stream: Any, budget_remaining: list[int]) -> str:
     length = struct.unpack("<Q", _read_exact(stream, 8, budget_remaining))[0]
     if length > MAX_GGUF_STRING_BYTES:
         raise ValueError(f"GGUF string length exceeds cap ({length})")
@@ -268,10 +269,10 @@ def _read_gguf_string(stream: Any, budget_remaining: List[int]) -> str:
 def _skip_or_read_gguf_value(
     stream: Any,
     vtype: int,
-    budget_remaining: List[int],
+    budget_remaining: list[int],
     keep: bool,
     depth: int = 0,
-    file_size: Optional[int] = None,
+    file_size: int | None = None,
 ) -> Any:
     if vtype in _GGUF_TYPE_SIZES:
         sz = _GGUF_TYPE_SIZES[vtype]
@@ -343,12 +344,12 @@ def _skip_or_read_gguf_value(
 
 
 def _extract_gguf_int(
-    kv: Dict[str, Any],
+    kv: dict[str, Any],
     key: str,
     default: int,
     *,
     allow_array: bool = False,
-) -> Tuple[int, Optional[int]]:
+) -> tuple[int, int | None]:
     """Extracts a positive int from GGUF metadata, optionally normalizing a per-layer array.
 
     Returns ``(value, positive_count)`` where ``positive_count`` is set only when the
@@ -360,7 +361,7 @@ def _extract_gguf_int(
     if isinstance(val, list):
         if not allow_array:
             raise TypeError(f"Unexpected array GGUF metadata for {key}")
-        parsed: List[int] = []
+        parsed: list[int] = []
         for elem in val:
             if isinstance(elem, bool) or not isinstance(elem, (int, float)):
                 raise TypeError(
@@ -387,7 +388,7 @@ def _clone_gguf_value(val: Any) -> Any:
     return val
 
 
-def _clone_gguf_metadata(meta: Dict[str, Any]) -> Dict[str, Any]:
+def _clone_gguf_metadata(meta: dict[str, Any]) -> dict[str, Any]:
     out = dict(meta)
     raw_keys = meta.get("raw_keys")
     if isinstance(raw_keys, dict):
@@ -395,7 +396,7 @@ def _clone_gguf_metadata(meta: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
+def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
     """Bounded pure-Python GGUF binary header parser (T52 fail-closed)."""
     p = Path(gguf_path)
     if not p.is_file() or ingest._is_symlink_or_reparse(str(p)):
@@ -420,7 +421,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
             return cloned
 
     budget = [MAX_HEADER_SCAN_BYTES]
-    kv: Dict[str, Any] = {}
+    kv: dict[str, Any] = {}
     wanted_suffixes = (
         "general.architecture",
         "general.name",
@@ -494,7 +495,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
     except OSError as exc:
         return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
 
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "valid": True,
         "path": str(p),
         "version": version,
@@ -520,7 +521,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> Dict[str, Any]:
 
 def resolve_model_arch(
     model_name: str,
-    gguf_path: Optional[Path] = None,
+    gguf_path: Path | None = None,
     weight_gb: float = 0.0,
     strict_gguf: bool = True,
 ) -> ModelArchSpec:
@@ -593,8 +594,8 @@ def kv_cache_gb(
     n_ctx: int,
     kv_dtype: str = "q8_0",
     n_parallel: int = 1,
-    kv_dtype_k: Optional[str] = None,
-    kv_dtype_v: Optional[str] = None,
+    kv_dtype_k: str | None = None,
+    kv_dtype_v: str | None = None,
 ) -> float:
     """Computes exact KV cache footprint in GiB using Overmind sequence_cap() physics."""
     k_dt = (kv_dtype_k or kv_dtype or "q8_0").strip().lower()
@@ -615,13 +616,13 @@ def kv_cache_gb(
 def solve_optimal_runtime_profile(
     model_name: str,
     weight_gb: float,
-    hw_snapshot: Optional[Dict[str, Any]] = None,
-    gguf_path: Optional[Path] = None,
+    hw_snapshot: dict[str, Any] | None = None,
+    gguf_path: Path | None = None,
     profile: str = "auto_balanced",
-    requested_ctx: Optional[int] = None,
+    requested_ctx: int | None = None,
     n_parallel: int = 1,
-    overrides: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Solves Pareto-optimal runtime configuration (`ngl`, `n_ctx`, `kv_dtype`, `cache_ram_mb`, `fit_mode`)."""
     ovr = dict(overrides) if isinstance(overrides, dict) else {}
     has_custom_override = bool(ovr)
@@ -666,18 +667,18 @@ def solve_optimal_runtime_profile(
         if "flash_attention" in ovr and ovr["flash_attention"] is not None
         else True
     )
-    ovr_kv_offload: Optional[bool] = (
+    ovr_kv_offload: bool | None = (
         bool(ovr["offload_kv_cache_to_gpu"])
         if "offload_kv_cache_to_gpu" in ovr
         and ovr["offload_kv_cache_to_gpu"] is not None
         else None
     )
-    ovr_ctx_size: Optional[int] = None
+    ovr_ctx_size: int | None = None
     if "ctx_size" in ovr and ovr["ctx_size"] is not None:
         if isinstance(ovr["ctx_size"], bool) or not isinstance(ovr["ctx_size"], int):
             raise ValueError("'ctx_size' override must be an integer")
         ovr_ctx_size = max(512, int(ovr["ctx_size"]))
-    ovr_ngl: Optional[int] = None
+    ovr_ngl: int | None = None
     if "n_gpu_layers" in ovr and ovr["n_gpu_layers"] is not None:
         if isinstance(ovr["n_gpu_layers"], bool) or not isinstance(
             ovr["n_gpu_layers"], int
@@ -805,7 +806,7 @@ def solve_optimal_runtime_profile(
     weight_mb = max(256.0, float(weight_gb) * 1024.0)
     per_layer_mb = weight_mb / max(1, arch.num_layers + 2)
 
-    best: Optional[Dict[str, Any]] = None
+    best: dict[str, Any] | None = None
     for n_ctx in candidate_ctxs:
         kv_mb = (
             kv_cache_gb(
@@ -1028,11 +1029,11 @@ def _format_fit_advisory(
 
 
 def build_model_fit_matrix(
-    models: Sequence[Dict[str, Any]],
-    hw_snapshot: Optional[Dict[str, Any]] = None,
+    models: Sequence[dict[str, Any]],
+    hw_snapshot: dict[str, Any] | None = None,
     profile: str = "auto_balanced",
-    per_model_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> List[Dict[str, Any]]:
+    per_model_overrides: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """Evaluates a list of local GGUF / Ollama models against live hardware using exact KV physics."""
     snap = hw_snapshot or hardware_deep_probe.get_deep_hardware_snapshot(
         cpu_sample_ms=10
@@ -1041,7 +1042,7 @@ def build_model_fit_matrix(
     ovr_lower = {
         str(k).strip().lower(): v for k, v in ovr_map.items() if isinstance(v, dict)
     }
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for item in models:
         if not isinstance(item, dict):
             continue
@@ -1072,9 +1073,9 @@ def build_model_fit_matrix(
     return results
 
 
-def canonicalize_zone_blocks(items: Sequence[Tuple[str, str]]) -> str:
+def canonicalize_zone_blocks(items: Sequence[tuple[str, str]]) -> str:
     """Sorts Zone-2 Graph/RAG blocks deterministically by stable key to keep KV prefix caches warm (T54)."""
-    clean: List[Tuple[str, str]] = []
+    clean: list[tuple[str, str]] = []
     for k, text in items:
         key = str(k or "").strip()
         val = str(text or "").strip()
@@ -1088,11 +1089,11 @@ def canonicalize_zone_blocks(items: Sequence[Tuple[str, str]]) -> str:
 
 
 def enforce_context_budget_with_cascade(
-    sections: Dict[str, str],
+    sections: dict[str, str],
     deployed_n_ctx: int,
     max_output_tokens: int = DEFAULT_OUTPUT_TOKENS,
     chars_per_token: float = 4.0,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Overmind reserve_output() + 4-Stage Context Pressure Cascader preventing silent prefix truncation."""
     reserve = max(256, min(int(max_output_tokens), max(256, deployed_n_ctx // 2)))
     available_input_tokens = max(256, int(deployed_n_ctx) - reserve - CONTEXT_HEADROOM)
@@ -1100,10 +1101,10 @@ def enforce_context_budget_with_cascade(
 
     working = {k: str(v or "") for k, v in sections.items()}
 
-    def _total_chars(d: Dict[str, str]) -> int:
+    def _total_chars(d: dict[str, str]) -> int:
         return sum(len(x) for x in d.values())
 
-    stages_applied: List[str] = []
+    stages_applied: list[str] = []
 
     # Stage 1: Shrink optional RAG/Web lowest-priority context first while keeping system + user_query
     if _total_chars(working) > max_input_chars:
