@@ -280,10 +280,11 @@ fn emit_window_shown<E: Emitter<tauri::Wry>>(target: &E, source: &str) {
     );
 }
 
-trait RevealableWindow: Emitter<tauri::Wry> {
+trait RevealableWindow {
     fn reveal_show(&self) -> tauri::Result<()>;
     fn reveal_unminimize(&self) -> tauri::Result<()>;
     fn reveal_set_focus(&self) -> tauri::Result<()>;
+    fn emit_window_shown(&self, source: &str);
 }
 
 impl RevealableWindow for tauri::Window {
@@ -297,6 +298,10 @@ impl RevealableWindow for tauri::Window {
 
     fn reveal_set_focus(&self) -> tauri::Result<()> {
         self.set_focus()
+    }
+
+    fn emit_window_shown(&self, source: &str) {
+        emit_window_shown(self, source);
     }
 }
 
@@ -312,13 +317,17 @@ impl RevealableWindow for tauri::WebviewWindow {
     fn reveal_set_focus(&self) -> tauri::Result<()> {
         self.set_focus()
     }
+
+    fn emit_window_shown(&self, source: &str) {
+        emit_window_shown(self, source);
+    }
 }
 
 fn reveal_window<W: RevealableWindow>(window: &W, source: &str) {
     let _ = window.reveal_show();
     let _ = window.reveal_unminimize();
     let _ = window.reveal_set_focus();
-    emit_window_shown(window, source);
+    window.emit_window_shown(source);
 }
 
 fn reveal_main_window(app: &tauri::AppHandle, source: &str) {
@@ -1541,6 +1550,89 @@ mod tests {
                 .expect("lock empty bridge_child after shutdown")
                 .is_none(),
             "empty bridge_child mutex must remain None after shutdown_bridge_child"
+        );
+    }
+
+    struct MockRevealableWindow {
+        events: Mutex<Vec<String>>,
+        fail_ops: bool,
+    }
+
+    impl MockRevealableWindow {
+        fn new(fail_ops: bool) -> Self {
+            Self {
+                events: Mutex::new(Vec::new()),
+                fail_ops,
+            }
+        }
+
+        fn record(&self, event: &str) -> tauri::Result<()> {
+            self.events
+                .lock()
+                .expect("lock mock events")
+                .push(event.to_string());
+            if self.fail_ops {
+                Err(tauri::Error::Io(std::io::Error::other(
+                    "simulated window op failure",
+                )))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl RevealableWindow for MockRevealableWindow {
+        fn reveal_show(&self) -> tauri::Result<()> {
+            self.record("show")
+        }
+
+        fn reveal_unminimize(&self) -> tauri::Result<()> {
+            self.record("unminimize")
+        }
+
+        fn reveal_set_focus(&self) -> tauri::Result<()> {
+            self.record("set_focus")
+        }
+
+        fn emit_window_shown(&self, source: &str) {
+            self.events
+                .lock()
+                .expect("lock mock events")
+                .push(format!("emit_window_shown:{source}"));
+        }
+    }
+
+    #[test]
+    fn reveal_window_executes_show_unminimize_focus_and_emit_in_order() {
+        let mock = MockRevealableWindow::new(false);
+        reveal_window(&mock, "tray_menu_show");
+
+        let events = mock.events.lock().expect("lock mock events");
+        assert_eq!(
+            *events,
+            vec![
+                "show".to_string(),
+                "unminimize".to_string(),
+                "set_focus".to_string(),
+                "emit_window_shown:tray_menu_show".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn reveal_window_ignores_window_errors_and_still_emits_shown() {
+        let mock = MockRevealableWindow::new(true);
+        reveal_window(&mock, "single_instance");
+
+        let events = mock.events.lock().expect("lock mock events");
+        assert_eq!(
+            *events,
+            vec![
+                "show".to_string(),
+                "unminimize".to_string(),
+                "set_focus".to_string(),
+                "emit_window_shown:single_instance".to_string(),
+            ]
         );
     }
 }
