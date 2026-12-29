@@ -2148,7 +2148,7 @@ class SidecarRuntimeManager:
                             return (
                                 False,
                                 f"External llama-server already running on 127.0.0.1:{port} "
-                                f"with an unknown loaded model; stop it before loading '{Path(model_path).name}'.",
+                                f"with an unknown loaded model; stop it before loading '{Path(model_path).name if model_path is not None else 'model'}'.",
                             )
                     else:
                         # Managed server has a different (or unknown) loaded model -> stop before switching
