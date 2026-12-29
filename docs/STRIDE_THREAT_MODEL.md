@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,16 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Stale flat-session snapshot overwrite & DAG-vs-flat integrity drift when archiving active chat jobs (`desktop/bridge_server.py`, B1/B7)
+
+- **Spoofing:** No new route or authentication surface is added; `POST /api/sessions/<id>/archive` and `POST /api/sessions/archive-all` retain existing `B1` loopback `Host`/`Origin` validation, `X-PAI-Token`/`X-HUGUR-Token` enforcement, and `_validate_session_id` / `is_relative_to(base)` path containment (`T169`).
+- **Tampering:** Previously, `ChatJobManager.set_session_archived` read `load_flat_session` before `cancel_session_jobs` and wrote the pre-cancel snapshot back to `flat_path`, silently discarding cancelled partial turns (`partial_text` / `partial_thinking`) persisted by `cancel_job` while leaving them in the Conversation DAG. Extracting `_load_snapshot` and reloading `load_flat_session` (with WAL overlay and DAG fallback) while still holding the reentrant `get_session_lock(clean_sid)` whenever `target_archived` is true and `cancelled_jobs > 0` keeps flat JSON, API responses, and the DAG synchronized without weakening atomic `_atomic_write_json` persistence.
+- **Repudiation:** Cancelled partial turns retain explicit `stopped: True` and `aborted: True` markers in both the returned archive payload and on-disk flat session JSON, preserving an accurate local transcript of interrupted generations.
+- **Information disclosure:** Reloading occurs strictly within the validated `sessions_dir` boundary for non-ephemeral sessions; ephemeral sessions remain excluded from turn persistence (`cancel_job` skips disk writes when `ephemeral_policy.is_ephemeral_active` is true), and no additional fields are exposed to unauthenticated callers.
+- **Denial of service:** The post-cancel snapshot reload runs only when `target_archived` is true and `cancelled_jobs > 0` (at most one additional local read per archived session with active jobs) inside the existing per-session `RLock`, avoiding extra I/O on idle archive/unarchive flows and preventing lock-order deadlocks.
+- **Elevation of privilege:** No new capabilities, workspace mounts, or privilege boundaries are introduced; archive operations remain under `_WORKSPACE_FREE_POLICY`.
+
+Residual: archived flat session JSON and DAG/WAL files remain plaintext under `~/.pai/sessions` scoped to the local OS user profile, and any local process holding `X-PAI-Token` can archive sessions or cancel active jobs (`B1`/`B7`). Verified by `tests/test_chat_archiving.py`.
 
 ## 4. Feature-Change Sync Protocol
 
