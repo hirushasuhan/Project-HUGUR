@@ -551,7 +551,7 @@
                             <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
                             <span>Branches</span>
                           </span>
-                          <span class="chat-tools-item-badge" id="branches-count-badge">0</span>
+                          <span class="chat-tools-item-badge" id="branches-count-badge" aria-hidden="true">0</span>
                         </button>
                         <button type="button" id="btn-toggle-documents-drawer" class="chat-tools-menu-item btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
                           <span class="chat-tools-item-main">
@@ -595,10 +595,10 @@
                             <svg class="btn-chevron-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                           </button>
                           <div class="chat-export-menu hidden" id="chat-header-export-menu" role="menu" aria-label="Export format">
-                            <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem" aria-label="Export as Markdown">
+                            <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem">
                               <span>Export as Markdown (.md)</span>
                             </button>
-                            <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem" aria-label="Export as JSON">
+                            <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem">
                               <span>Export as JSON (.json)</span>
                             </button>
                           </div>

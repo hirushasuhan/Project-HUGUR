@@ -11168,22 +11168,72 @@ function initChatHistory() {
 
   // Header single-chat export dropdown
   if (typeof btnExportCurrentChat !== "undefined" && typeof chatHeaderExportMenu !== "undefined" && btnExportCurrentChat && chatHeaderExportMenu) {
+    let headerExportMenuController = null;
+    const openHeaderExportMenu = ({ focusMode } = {}) => {
+      closeAllChatExportMenus();
+      chatHeaderExportMenu.classList.remove("hidden");
+      btnExportCurrentChat.setAttribute("aria-expanded", "true");
+      if (headerExportMenuController) {
+        headerExportMenuController.syncRovingTabindex();
+        if (focusMode === "last") {
+          headerExportMenuController.focusLastItem();
+        } else if (focusMode === "first") {
+          headerExportMenuController.focusFirstItem();
+        }
+      } else if (focusMode === "last") {
+        const items = chatHeaderExportMenu.querySelectorAll(".chat-export-menu-item");
+        items[items.length - 1]?.focus();
+      } else if (focusMode === "first") {
+        chatHeaderExportMenu.querySelector(".chat-export-menu-item")?.focus();
+      }
+    };
+    const closeHeaderExportMenu = ({ restoreFocus = false } = {}) => {
+      chatHeaderExportMenu.classList.add("hidden");
+      btnExportCurrentChat.setAttribute("aria-expanded", "false");
+      if (restoreFocus && typeof btnExportCurrentChat.focus === "function") {
+        btnExportCurrentChat.focus();
+      }
+    };
+    if (window.HugurKeyboardMenu && typeof window.HugurKeyboardMenu.createCompositeMenuController === "function") {
+      headerExportMenuController = window.HugurKeyboardMenu.createCompositeMenuController({
+        trigger: btnExportCurrentChat,
+        menu: chatHeaderExportMenu,
+        itemSelector: '.chat-export-menu-item, [role="menuitem"]',
+        isOpen: () => !chatHeaderExportMenu.classList.contains("hidden"),
+        closeOnTab: true,
+        onOpenMenu: ({ focusMode } = {}) => {
+          openHeaderExportMenu({ focusMode: focusMode || "first" });
+        },
+        onCloseMenu: ({ restoreFocus = false } = {}) => {
+          closeHeaderExportMenu({ restoreFocus });
+        },
+        onActivateItem: (itemBtn) => {
+          itemBtn.click();
+        },
+      });
+      headerExportMenuController.syncRovingTabindex();
+    } else {
+      btnExportCurrentChat.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          e.stopPropagation();
+          openHeaderExportMenu({ focusMode: e.key === "ArrowUp" ? "last" : "first" });
+        } else if (e.key === "Escape" && !chatHeaderExportMenu.classList.contains("hidden")) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeHeaderExportMenu({ restoreFocus: true });
+        }
+      });
+      chatHeaderExportMenu.addEventListener("keydown", (e) => {
+        handleExportMenuKeydown(e, chatHeaderExportMenu, btnExportCurrentChat);
+      });
+    }
     btnExportCurrentChat.addEventListener("click", (e) => {
       e.stopPropagation();
       const willOpen = chatHeaderExportMenu.classList.contains("hidden");
       closeAllChatExportMenus();
       if (willOpen) {
-        chatHeaderExportMenu.classList.remove("hidden");
-        btnExportCurrentChat.setAttribute("aria-expanded", "true");
-      }
-    });
-    btnExportCurrentChat.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        closeAllChatExportMenus();
-        chatHeaderExportMenu.classList.remove("hidden");
-        btnExportCurrentChat.setAttribute("aria-expanded", "true");
-        chatHeaderExportMenu.querySelector(".chat-export-menu-item")?.focus();
+        openHeaderExportMenu();
       }
     });
     chatHeaderExportMenu.addEventListener("click", (e) => {
@@ -11196,9 +11246,6 @@ function initChatHistory() {
         closeChatToolsMenu({ restoreFocus: false });
       }
       exportChatSession(activeSessionId, fmt);
-    });
-    chatHeaderExportMenu.addEventListener("keydown", (e) => {
-      handleExportMenuKeydown(e, chatHeaderExportMenu, btnExportCurrentChat);
     });
   }
 
@@ -11654,14 +11701,14 @@ function renderBranchesDrawer(options = {}) {
       toggleBtn.title = `Active branch: ${activeLabel} (${count} ${countWord}) — Toggle conversation branches drawer`;
       toggleBtn.setAttribute(
         "aria-label",
-        `Active branch: ${activeLabel}, ${count} ${countWord}. Toggle conversation branches drawer`
+        `Branches ${count} (active: ${activeLabel})`
       );
     }
   } else {
     if (pillLabel) pillLabel.textContent = "Branches";
     if (toggleBtn) {
       toggleBtn.title = "Toggle conversation branches drawer";
-      toggleBtn.setAttribute("aria-label", "Toggle conversation branches drawer (0 branches)");
+      toggleBtn.setAttribute("aria-label", "Branches 0");
     }
   }
   if (typeof syncChatToolsBadge === "function") {
@@ -18982,10 +19029,20 @@ function handleExportMenuKeydown(e, menuEl, triggerEl) {
     triggerEl?.focus();
   } else if (e.key === "ArrowDown") {
     e.preventDefault();
+    e.stopPropagation();
     items[(idx + 1) % items.length].focus();
   } else if (e.key === "ArrowUp") {
     e.preventDefault();
+    e.stopPropagation();
     items[(idx - 1 + items.length) % items.length].focus();
+  } else if (e.key === "Home") {
+    e.preventDefault();
+    e.stopPropagation();
+    items[0].focus();
+  } else if (e.key === "End") {
+    e.preventDefault();
+    e.stopPropagation();
+    items[items.length - 1].focus();
   }
 }
 
@@ -18999,10 +19056,10 @@ function openRowExportMenu(sessionId, triggerBtn, rowEl) {
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", "Export conversation format");
   menu.innerHTML = `
-    <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem" aria-label="Export as Markdown">
+    <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem">
       <span>Export as Markdown (.md)</span>
     </button>
-    <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem" aria-label="Export as JSON">
+    <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem">
       <span>Export as JSON (.json)</span>
     </button>
   `;
@@ -38605,8 +38662,12 @@ function setupChatToolsMenu() {
     });
 
     menu.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented) return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("#chat-header-export-menu")) {
+        return;
+      }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-      const items = Array.from(menu.querySelectorAll(".chat-tools-menu-item, .chat-export-menu:not(.hidden) .chat-export-menu-item"))
+      const items = Array.from(menu.querySelectorAll(".chat-tools-menu-item"))
         .filter((el) => !el.disabled && !el.closest(".hidden"));
       if (items.length === 0) return;
       const idx = items.indexOf(document.activeElement);
