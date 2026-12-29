@@ -654,6 +654,28 @@ class TestFollowupGhostKeyboardPlaywright(unittest.TestCase):
             self.assertEqual(caret_state["value"], "abc")
             self.assertEqual(caret_state["selectionStart"], 1)
             self.assertTrue(caret_state["ghostHidden"])
+
+            # 7. Negative control: IME compositionstart hides ghost and clears aria-describedby.
+            ime_state = page.evaluate(
+                """
+                () => {
+                  const input = document.getElementById('chat-input');
+                  input.value = '';
+                  setComposerFollowupGhostText('Check IME suppression');
+                  const beforeHidden = document.getElementById('chat-followup-ghost').classList.contains('hidden');
+                  input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+                  const duringHidden = document.getElementById('chat-followup-ghost').classList.contains('hidden');
+                  const duringDescribedBy = input.getAttribute('aria-describedby');
+                  input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+                  const afterHidden = document.getElementById('chat-followup-ghost').classList.contains('hidden');
+                  return { beforeHidden, duringHidden, duringDescribedBy, afterHidden };
+                }
+                """
+            )
+            self.assertFalse(ime_state["beforeHidden"])
+            self.assertTrue(ime_state["duringHidden"])
+            self.assertIsNone(ime_state["duringDescribedBy"])
+            self.assertFalse(ime_state["afterHidden"])
         finally:
             context.close()
 

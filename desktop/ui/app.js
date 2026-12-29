@@ -3647,6 +3647,8 @@ function abortPendingFollowupRequest() {
   }
 }
 
+let isChatInputComposing = false;
+
 function syncComposerFollowupGhost() {
   const ghostEl = document.getElementById("chat-followup-ghost");
   const ghostTextEl = document.getElementById("chat-followup-ghost-text");
@@ -3664,6 +3666,7 @@ function syncComposerFollowupGhost() {
     prefs.autoGenerate &&
     activeFollowupGhostText &&
     chatInput.value === "" &&
+    !isChatInputComposing &&
     !slashOpen &&
     !mentionOpen &&
     !contextOpen &&
@@ -20122,6 +20125,7 @@ function _resetDictationUi() {
   const meterEl = document.getElementById("recording-level-meter");
 
   if (form) form.classList.remove("is-recording");
+  syncComposerFollowupGhost();
   if (recBar) recBar.classList.add("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "false");
   if (btnConfirm) {
@@ -20561,6 +20565,7 @@ async function startLocalDictation() {
   const btnConfirm = document.getElementById("btn-recording-confirm");
   const btnCancel = document.getElementById("btn-recording-cancel");
   if (form) form.classList.add("is-recording");
+  syncComposerFollowupGhost();
   if (recBar) recBar.classList.remove("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
   if (btnSendEl) btnSendEl.disabled = true;
@@ -21163,6 +21168,15 @@ function setupChat() {
     await dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam);
   });
 
+  chatInput.addEventListener("compositionstart", () => {
+    isChatInputComposing = true;
+    syncComposerFollowupGhost();
+  });
+  chatInput.addEventListener("compositionend", () => {
+    isChatInputComposing = false;
+    syncComposerFollowupGhost();
+  });
+
   chatInput.addEventListener("keydown", (e) => {
     const slashOpen = slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden");
     const mentionOpen = mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden");
@@ -21176,6 +21190,7 @@ function setupChat() {
       !e.metaKey &&
       !e.altKey &&
       !e.isComposing &&
+      !isChatInputComposing &&
       chatInput.value === "" &&
       activeFollowupGhostText &&
       getFollowUpPrefs().autoGenerate &&
