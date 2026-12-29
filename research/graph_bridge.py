@@ -1014,6 +1014,7 @@ class WorkspaceGraphBridge:
         self._delta_entries: int = 0
         self._delta_bytes: int = 0
         self._compact_thread: Optional[threading.Thread] = None
+        self._compact_pending: bool = False
 
         self._load_existing()
 
@@ -2398,6 +2399,7 @@ class WorkspaceGraphBridge:
 
     def _schedule_background_compaction(self) -> None:
         with self._lock:
+            self._compact_pending = True
             if self._compact_thread is not None and self._compact_thread.is_alive():
                 return
             t = threading.Thread(
@@ -2409,24 +2411,49 @@ class WorkspaceGraphBridge:
             t.start()
 
     def _compact_snapshots_safe(self) -> None:
+        current = threading.current_thread()
         try:
-            with self._lock:
-                gen = self._persist_gen
-                cache_snap = dict(self._file_cache)
-                nodes_snap = dict(self.nodes)
-                edges_snap = list(self.edges)
-                comms_snap = dict(self.communities)
-            self._write_full_snapshots(
-                gen, cache_snap, nodes_snap, edges_snap, comms_snap
-            )
+            while True:
+                with self._lock:
+                    if not self._compact_pending:
+                        if self._compact_thread is current:
+                            self._compact_thread = None
+                        return
+                    self._compact_pending = False
+                    gen = self._persist_gen
+                    cache_snap = dict(self._file_cache)
+                    nodes_snap = dict(self.nodes)
+                    edges_snap = list(self.edges)
+                    comms_snap = dict(self.communities)
+                self._write_full_snapshots(
+                    gen, cache_snap, nodes_snap, edges_snap, comms_snap
+                )
+                with self._lock:
+                    if self._persist_gen != gen:
+                        self._compact_pending = True
+                    if not self._compact_pending:
+                        if self._compact_thread is current:
+                            self._compact_thread = None
+                        return
         except Exception:
-            pass
+            with self._lock:
+                if self._compact_thread is current:
+                    self._compact_pending = False
+                    self._compact_thread = None
 
     def flush_compaction(self, timeout: float = 5.0) -> None:
         """Waits for any in-flight background snapshot compaction to finish."""
-        t = self._compact_thread
-        if t is not None and t.is_alive():
-            t.join(timeout=timeout)
+        deadline = time.monotonic() + max(0.0, timeout)
+        current = threading.current_thread()
+        while True:
+            with self._lock:
+                t = self._compact_thread
+            if t is None or t is current or not t.is_alive():
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                return
+            t.join(timeout=remaining)
 
     def _replay_delta_journal(self) -> bool:
         """Replays any uncompacted delta.jsonl entries on top of file_cache.json."""

@@ -1177,6 +1177,150 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     gb_after_compact.ensure_index(incremental=True)
 
+    def test_concurrent_update_over_delta_limit_during_compaction_persists_both_updates(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            self.assertFalse(gb.delta_path.exists())
+
+            # Seed delta.jsonl with repeated edits to b1.py so existing_size
+            # exceeds the full graph.json snapshot size while a single new
+            # delta record fits under limit alone (existing_size + line > limit).
+            for i in range(6):
+                (ws / "b1.py").write_text(
+                    f"def beta1_v{i}():\n    return {i}\n",
+                    encoding="utf-8",
+                )
+                gb.ensure_index(incremental=True)
+            self.assertTrue(gb.delta_path.is_file())
+            existing_size = gb.delta_path.stat().st_size
+            limit = max(existing_size + 32, gb.graph_path.stat().st_size * 2)
+            # Ensure existing_size + a small delta still exceeds limit
+            while existing_size + 128 <= limit:
+                idx = existing_size
+                (ws / "b1.py").write_text(
+                    f"def beta1_pad_{idx}():\n    return {idx}\n",
+                    encoding="utf-8",
+                )
+                gb.ensure_index(incremental=True)
+                existing_size = gb.delta_path.stat().st_size
+                limit = existing_size + 32
+
+            orig_write = gb._write_full_snapshots
+            first_write_started = threading.Event()
+            allow_first_write = threading.Event()
+            write_gens: list[int] = []
+            write_count_lock = threading.Lock()
+
+            def _paused_write(*args, **kwargs):
+                with write_count_lock:
+                    call_idx = len(write_gens)
+                    write_gens.append(args[0])
+                if call_idx == 0:
+                    first_write_started.set()
+                    allow_first_write.wait(timeout=5.0)
+                return orig_write(*args, **kwargs)
+
+            try:
+                with (
+                    mock.patch.object(
+                        gb, "_write_full_snapshots", side_effect=_paused_write
+                    ),
+                    mock.patch.object(
+                        graph_bridge,
+                        "_max_graph_bytes_limit",
+                        return_value=limit,
+                    ),
+                ):
+                    # b2.py exceeds existing_size + len(line_bytes) > limit,
+                    # triggering background compaction pass 1.
+                    (ws / "b2.py").write_text(
+                        "def beta2():\n    return 2\n", encoding="utf-8"
+                    )
+                    gb.ensure_index(incremental=True)
+                    self.assertTrue(
+                        first_write_started.wait(timeout=5.0),
+                        "First compaction pass did not start",
+                    )
+
+                    # While pass 1 is paused inside _write_full_snapshots, index c.py
+                    # which also exceeds existing_size + len(line_bytes) > limit.
+                    # ensure_index must stay non-blocking and queue another pass.
+                    (ws / "c.py").write_text(
+                        "def gamma():\n    return 3\n", encoding="utf-8"
+                    )
+                    gb.ensure_index(incremental=True)
+                    self.assertFalse(allow_first_write.is_set())
+
+                    allow_first_write.set()
+                    gb.flush_compaction(timeout=5.0)
+            finally:
+                allow_first_write.set()
+                gb.flush_compaction(timeout=5.0)
+
+            self.assertGreaterEqual(len(write_gens), 2)
+            self.assertFalse(gb.delta_path.exists())
+            self.assertIsNone(gb._compact_thread)
+            self.assertFalse(gb._compact_pending)
+
+            gb_reloaded = graph_bridge.WorkspaceGraphBridge(ws)
+            self.assertIn("b2.py::beta2", gb_reloaded.nodes)
+            self.assertIn("c.py::gamma", gb_reloaded.nodes)
+            self.assertEqual(set(gb_reloaded.nodes.keys()), set(gb.nodes.keys()))
+            self.assertEqual(gb_reloaded.edges, gb.edges)
+            self.assertEqual(gb_reloaded.communities, gb.communities)
+
+    def test_background_compaction_exception_clears_state_without_spinning(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "a.py").write_text("def alpha():\n    return 1\n", encoding="utf-8")
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+
+            attempts = 0
+
+            def _failing_write(*_args, **_kwargs):
+                nonlocal attempts
+                attempts += 1
+                raise PermissionError("simulated read-only disk")
+
+            try:
+                with (
+                    mock.patch.object(graph_bridge, "_DELTA_COMPACT_MAX_ENTRIES", 1),
+                    mock.patch.object(
+                        gb, "_write_full_snapshots", side_effect=_failing_write
+                    ),
+                ):
+                    (ws / "b.py").write_text(
+                        "def beta():\n    return 2\n", encoding="utf-8"
+                    )
+                    gb.ensure_index(incremental=True)
+                    gb.flush_compaction(timeout=5.0)
+            finally:
+                gb.flush_compaction(timeout=5.0)
+
+            self.assertEqual(attempts, 1)
+            self.assertIsNone(gb._compact_thread)
+            self.assertFalse(gb._compact_pending)
+
+            # Subsequent compaction after transient error recovers cleanly
+            with mock.patch.object(graph_bridge, "_DELTA_COMPACT_MAX_ENTRIES", 1):
+                (ws / "c.py").write_text(
+                    "def gamma():\n    return 3\n", encoding="utf-8"
+                )
+                gb.ensure_index(incremental=True)
+                gb.flush_compaction(timeout=5.0)
+            self.assertFalse(gb.delta_path.exists())
+            gb_reloaded = graph_bridge.WorkspaceGraphBridge(ws)
+            self.assertIn("b.py::beta", gb_reloaded.nodes)
+            self.assertIn("c.py::gamma", gb_reloaded.nodes)
+
     def test_watcher_passes_changed_paths_for_incremental_delta_sync(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)
