@@ -18,12 +18,12 @@ import stat
 import sys
 import time
 from pathlib import Path
-from typing import Any, Optional, Tuple, Union
+from typing import Any
 
 DEFAULT_REPLACE_ATTEMPTS = 4
 DEFAULT_RETRY_BASE_DELAY = 0.02
 
-PathLike = Union[str, Path]
+PathLike = str | Path
 
 # Capture the host OS concrete Path class (WindowsPath on nt, PosixPath on posix)
 # at import time so tests that patch `os.name` (e.g., simulating POSIX mode checks
@@ -92,9 +92,9 @@ def _open_sibling_temp(
     target: Path,
     *,
     binary: bool,
-    mode: Optional[int],
+    mode: int | None,
     nofollow: bool,
-) -> Tuple[int, Path]:
+) -> tuple[int, Path]:
     """Create and open a unique dot-prefixed sibling temporary file."""
     tmp_path = (
         target.parent / f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
@@ -109,7 +109,7 @@ def _open_sibling_temp(
     return fd, tmp_path
 
 
-def _cleanup_temp(fd: Optional[int], tmp_path: Optional[Path]) -> None:
+def _cleanup_temp(fd: int | None, tmp_path: Path | None) -> None:
     """Close any unowned file descriptor and unlink the temporary file if present."""
     if fd is not None:
         try:
@@ -128,7 +128,7 @@ def atomic_write_bytes(
     path: PathLike,
     data: bytes,
     *,
-    mode: Optional[int] = None,
+    mode: int | None = None,
     create_parents: bool = True,
     reject_symlinks: bool = False,
     nofollow: bool = True,
@@ -143,8 +143,8 @@ def atomic_write_bytes(
     if create_parents:
         target.parent.mkdir(parents=True, exist_ok=True)
 
-    fd: Optional[int] = None
-    tmp_path: Optional[Path] = None
+    fd: int | None = None
+    tmp_path: Path | None = None
     try:
         fd, tmp_path = _open_sibling_temp(
             target, binary=True, mode=mode, nofollow=nofollow
@@ -186,8 +186,8 @@ def atomic_write_text(
     text: str,
     *,
     encoding: str = "utf-8",
-    newline: Optional[str] = None,
-    mode: Optional[int] = None,
+    newline: str | None = None,
+    mode: int | None = None,
     create_parents: bool = True,
     reject_symlinks: bool = False,
     nofollow: bool = True,
@@ -202,8 +202,8 @@ def atomic_write_text(
     if create_parents:
         target.parent.mkdir(parents=True, exist_ok=True)
 
-    fd: Optional[int] = None
-    tmp_path: Optional[Path] = None
+    fd: int | None = None
+    tmp_path: Path | None = None
     try:
         fd, tmp_path = _open_sibling_temp(
             target, binary=False, mode=mode, nofollow=nofollow
@@ -244,12 +244,12 @@ def atomic_write_json(
     path: PathLike,
     payload: Any,
     *,
-    indent: Optional[int] = 2,
+    indent: int | None = 2,
     ensure_ascii: bool = False,
-    separators: Optional[Tuple[str, str]] = None,
+    separators: tuple[str, str] | None = None,
     sort_keys: bool = False,
     encoding: str = "utf-8",
-    mode: Optional[int] = None,
+    mode: int | None = None,
     create_parents: bool = True,
     reject_symlinks: bool = False,
     nofollow: bool = True,
