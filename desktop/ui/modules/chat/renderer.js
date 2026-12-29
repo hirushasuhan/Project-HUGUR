@@ -758,7 +758,149 @@ export function initComposerContextBarEvents() {
   if (btnToggle) btnToggle.addEventListener("click", toggleHandler);
 }
 
-export function updateComposerContextBar(ctxTelemetry) {
+let _composerOverflowBannerEventsBound = false;
+let _dismissedOverflowBannerSig = "";
+let _activeOverflowBannerNextPolicy = "stop_at_limit";
+
+export function initComposerOverflowBannerEvents() {
+  if (_composerOverflowBannerEventsBound) return;
+  _composerOverflowBannerEventsBound = true;
+
+  const switchBtn = document.getElementById("btn-composer-overflow-switch-policy");
+  const openParamsBtn = document.getElementById("btn-composer-overflow-open-params");
+  const dismissBtn = document.getElementById("btn-composer-overflow-dismiss");
+
+  if (switchBtn) {
+    switchBtn.addEventListener("click", () => {
+      const nextPolicy = normalizeContextOverflowPolicy(_activeOverflowBannerNextPolicy);
+      const merged = persistActiveSessionInferenceParams({
+        context_overflow_policy: nextPolicy,
+      });
+      syncParamsInspectorFromSession(getActiveSessionObj() || { inferenceParams: merged });
+      const labelMap = {
+        truncate_middle: "Truncate middle",
+        rolling_window: "Rolling window",
+        stop_at_limit: "Stop at limit",
+      };
+      if (typeof showToast === "function") {
+        showToast(
+          `Context Overflow Policy switched to ${labelMap[merged.context_overflow_policy] || merged.context_overflow_policy}.`,
+          "info"
+        );
+      }
+      const banner = document.getElementById("composer-overflow-banner");
+      if (banner) banner.classList.add("hidden");
+    });
+  }
+
+  if (openParamsBtn) {
+    openParamsBtn.addEventListener("click", () => {
+      setParamsInspectorOpen(true);
+      const ctxSelect = document.getElementById("chat-param-num-ctx");
+      if (ctxSelect && typeof ctxSelect.focus === "function") {
+        ctxSelect.focus();
+      }
+    });
+  }
+
+  if (dismissBtn) {
+    dismissBtn.addEventListener("click", () => {
+      const banner = document.getElementById("composer-overflow-banner");
+      if (banner) {
+        _dismissedOverflowBannerSig = banner.dataset.overflowSig || "__dismissed__";
+        banner.classList.add("hidden");
+      }
+    });
+  }
+}
+
+export function updateComposerOverflowBanner(ctxTelemetry, options) {
+  initComposerOverflowBannerEvents();
+  const banner = document.getElementById("composer-overflow-banner");
+  const textEl = document.getElementById("composer-overflow-banner-text");
+  const switchBtn = document.getElementById("btn-composer-overflow-switch-policy");
+  if (!banner || !textEl) return;
+
+  const opts = options && typeof options === "object" ? options : {};
+  const finishReason = String(opts.finishReason || "").trim().toLowerCase();
+
+  if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
+    banner.classList.add("hidden");
+    banner.dataset.overflowSig = "";
+    return;
+  }
+
+  const compactedRaw = Number(ctxTelemetry.compacted_turns);
+  const compacted = Number.isFinite(compactedRaw) && compactedRaw > 0 ? Math.round(compactedRaw) : 0;
+  const droppedRaw = Number(ctxTelemetry.dropped_turns);
+  const dropped = Number.isFinite(droppedRaw) && droppedRaw > 0 ? Math.round(droppedRaw) : 0;
+  const exceeded = Boolean(ctxTelemetry.context_length_exceeded) || finishReason === "context_length_reached";
+  const policy = normalizeContextOverflowPolicy(ctxTelemetry.overflow_policy);
+  const numCtxRaw = Number(ctxTelemetry.num_ctx);
+  const numCtxStr = Number.isFinite(numCtxRaw) && numCtxRaw > 0 ? Math.round(numCtxRaw).toLocaleString() : "";
+  const totalTokRaw = Number(ctxTelemetry.total_tokens_est);
+  const totalTokStr = Number.isFinite(totalTokRaw) && totalTokRaw > 0 ? Math.round(totalTokRaw).toLocaleString() : "";
+
+  if (!exceeded && compacted <= 0 && dropped <= 0) {
+    banner.classList.add("hidden");
+    banner.dataset.overflowSig = "";
+    return;
+  }
+
+  const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}`;
+  banner.dataset.overflowSig = sig;
+  if (_dismissedOverflowBannerSig && _dismissedOverflowBannerSig === sig) {
+    banner.classList.add("hidden");
+    return;
+  }
+
+  let message = "";
+  let severity = "warning";
+  let nextPolicy = "stop_at_limit";
+  let nextPolicyLabel = "Switch to Stop at limit";
+
+  if (exceeded && (policy === "stop_at_limit" || finishReason === "context_length_reached")) {
+    severity = "danger";
+    nextPolicy = "truncate_middle";
+    nextPolicyLabel = "Switch to Truncate middle";
+    message = numCtxStr
+      ? `Stopped at context limit (${totalTokStr || numCtxStr} / ${numCtxStr} tokens). Increase Context Length or switch policy to continue.`
+      : "Stopped at context limit. Increase Context Length or switch policy to continue.";
+  } else if (policy === "rolling_window" && dropped > 0) {
+    const turnWord = dropped === 1 ? "turn" : "turns";
+    message = numCtxStr
+      ? `Rolling window: ${dropped} oldest ${turnWord} dropped to fit ${numCtxStr} tokens.`
+      : `Rolling window: ${dropped} oldest ${turnWord} dropped to fit context budget.`;
+  } else if (compacted > 0 || dropped > 0) {
+    const parts = [];
+    if (compacted > 0) {
+      parts.push(`${compacted} middle ${compacted === 1 ? "turn" : "turns"} compacted`);
+    }
+    if (dropped > 0) {
+      parts.push(`${dropped} ${dropped === 1 ? "turn" : "turns"} truncated`);
+    }
+    message = numCtxStr
+      ? `Context limit reached: ${parts.join(" and ")} to fit ${numCtxStr} tokens.`
+      : `Context limit reached: ${parts.join(" and ")}.`;
+  } else if (exceeded) {
+    severity = "danger";
+    message = numCtxStr
+      ? `Context budget exceeded (${totalTokStr || numCtxStr} / ${numCtxStr} tokens).`
+      : "Context budget exceeded.";
+  }
+
+  _activeOverflowBannerNextPolicy = nextPolicy;
+  banner.setAttribute("data-severity", severity);
+  banner.setAttribute("role", severity === "danger" ? "alert" : "status");
+  banner.setAttribute("aria-live", severity === "danger" ? "assertive" : "polite");
+  textEl.textContent = message;
+  if (switchBtn) {
+    switchBtn.textContent = nextPolicyLabel;
+  }
+  banner.classList.remove("hidden");
+}
+
+export function updateComposerContextBar(ctxTelemetry, options) {
   initComposerContextBarEvents();
   const bar = document.getElementById("composer-context-bar");
   if (!bar) return;
@@ -766,6 +908,9 @@ export function updateComposerContextBar(ctxTelemetry) {
   if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
     bar.classList.add("hidden");
     setComposerContextPopoverOpen(false, { restoreFocus: false });
+    if (typeof updateComposerOverflowBanner === "function") {
+      updateComposerOverflowBanner(null, options);
+    }
     return;
   }
 
@@ -773,7 +918,14 @@ export function updateComposerContextBar(ctxTelemetry) {
   if (!Number.isFinite(numCtx) || numCtx <= 0) {
     bar.classList.add("hidden");
     setComposerContextPopoverOpen(false, { restoreFocus: false });
+    if (typeof updateComposerOverflowBanner === "function") {
+      updateComposerOverflowBanner(null, options);
+    }
     return;
+  }
+
+  if (typeof updateComposerOverflowBanner === "function") {
+    updateComposerOverflowBanner(ctxTelemetry, options);
   }
 
   const usedRaw = Number(ctxTelemetry.total_tokens_est);
@@ -852,8 +1004,12 @@ export function updateComposerContextBar(ctxTelemetry) {
     footerEl.innerHTML = "";
     const compacted = Number(ctxTelemetry.compacted_turns);
     const compactedCount = Number.isFinite(compacted) && compacted >= 0 ? Math.round(compacted) : 0;
+    const dropped = Number(ctxTelemetry.dropped_turns);
+    const droppedCount = Number.isFinite(dropped) && dropped >= 0 ? Math.round(dropped) : 0;
     const leftSpan = document.createElement("span");
-    leftSpan.textContent = `Compacted turns: ${compactedCount}`;
+    leftSpan.textContent = droppedCount > 0
+      ? `Compacted turns: ${compactedCount} · Dropped: ${droppedCount}`
+      : `Compacted turns: ${compactedCount}`;
     footerEl.appendChild(leftSpan);
 
     const saved = Number(ctxTelemetry.saved_tokens_est);
@@ -873,7 +1029,7 @@ export function syncComposerContextBarFromMessages(messages) {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
     if (m && m.role === "assistant" && m.context_telemetry && typeof m.context_telemetry === "object") {
-      updateComposerContextBar(m.context_telemetry);
+      updateComposerContextBar(m.context_telemetry, { finishReason: m.finish_reason });
       return;
     }
   }
@@ -1018,12 +1174,45 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
 
   if (extra && extra.pending_mcp_confirmation) {
     const pm = extra.pending_mcp_confirmation;
+    const argsObj = (pm.arguments && typeof pm.arguments === "object") ? pm.arguments : {};
+    const argFieldCount = Object.keys(argsObj).length;
+    const argFieldLabel = `${argFieldCount} field${argFieldCount === 1 ? "" : "s"}`;
+    const argsJsonStr = JSON.stringify(argsObj, null, 2);
+    const rawRisk = String(pm.risk || "WRITE").toUpperCase();
+    const riskBadgeLabel = rawRisk.includes("DESTRUCTIVE")
+      ? "DESTRUCTIVE"
+      : (rawRisk === "READ" || rawRisk === "READ_ONLY" ? "READ_ONLY" : "WRITE");
+    const riskBadgeCls = riskBadgeLabel === "DESTRUCTIVE"
+      ? "destructive"
+      : (riskBadgeLabel === "READ_ONLY" ? "read" : "write");
+    const argsPanelId = `hitl-mcp-args-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
     html += `
-      <div class="hitl-action-card mt-2">
-        <div class="hitl-header">MCP Tool Approval Required: <code>${escapeHtml(pm.server)}:${escapeHtml(pm.tool)}</code></div>
-        <div class="hitl-detail">${escapeHtml(pm.reason || "Side-effect or tainted tool execution")}</div>
+      <div class="hitl-action-card mt-2" role="region" aria-label="MCP Tool Approval Required">
+        <div class="hitl-header-row">
+          <div class="hitl-header-title">
+            <svg class="hitl-shield-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
+            <span class="hitl-header">MCP Tool Approval Required</span>
+            <span class="mcp-risk-badge ${riskBadgeCls}">${escapeHtml(riskBadgeLabel)}</span>
+          </div>
+          <span class="hitl-status-badge hidden" aria-live="polite"></span>
+        </div>
+        <div class="hitl-detail">Tool: <code>${escapeHtml(pm.server)}:${escapeHtml(pm.tool)}</code> — ${escapeHtml(pm.reason || "Side-effect or tainted tool execution")}</div>
+        <div class="hitl-args-panel">
+          <button type="button" class="hitl-args-toggle" aria-expanded="true" aria-controls="${argsPanelId}">
+            <span class="hitl-args-toggle-left">
+              <svg class="hitl-args-chevron" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              <span>Arguments (JSON)</span>
+            </span>
+            <span class="hitl-args-count">${escapeHtml(argFieldLabel)}</span>
+          </button>
+          <div id="${argsPanelId}" class="hitl-args-body">
+            <pre class="hitl-args-pre"><code>${escapeHtml(argsJsonStr)}</code></pre>
+          </div>
+        </div>
         <div class="hitl-actions mt-2">
-          <button type="button" class="btn btn-primary btn-xs btn-approve-mcp-tool">Approve & Execute</button>
+          <button type="button" class="btn btn-primary btn-xs btn-approve-mcp-tool" data-mcp-decision="allow_once">Allow Once</button>
+          <button type="button" class="btn btn-secondary btn-xs btn-always-allow-mcp-tool" data-mcp-decision="allow_session">Always Allow (Session)</button>
+          <button type="button" class="btn btn-danger-outline btn-xs btn-deny-mcp-tool" data-mcp-decision="deny">Deny</button>
         </div>
       </div>
     `;
@@ -1337,6 +1526,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     (extra && (extra.finish_reason || (extra.inference_telemetry && extra.inference_telemetry.finish_reason))) || ""
   ).trim().toLowerCase();
   const isTruncated = finishReason === "length";
+  const isContextLimitReached = finishReason === "context_length_reached";
   const allAssistantMsgs = messagesList
     ? Array.from(messagesList.querySelectorAll(".message.assistant"))
     : [];
@@ -1344,11 +1534,13 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     allAssistantMsgs.length === 0 ||
     allAssistantMsgs[allAssistantMsgs.length - 1] === msg ||
     !msg.isConnected;
-  const showContinueBtn = isLatestAssistant && Boolean(String(text || "").trim());
+  const showContinueBtn = isLatestAssistant && !isContextLimitReached && Boolean(String(text || "").trim());
   const sessionBusy = typeof isSessionGenerating === "function" && isSessionGenerating((extra && extra.sessionId) || activeSessionId);
-  const truncationNoticeHtml = isTruncated
-    ? `<span class="msg-truncation-notice" role="status">Truncated at token limit</span>`
-    : "";
+  const truncationNoticeHtml = isContextLimitReached
+    ? `<span class="msg-truncation-notice" role="status">Stopped at context limit</span>`
+    : (isTruncated
+      ? `<span class="msg-truncation-notice" role="status">Truncated at token limit</span>`
+      : "");
   html += `
     <div class="msg-footer-actions${versionSwitcherHtml ? " has-version-switcher" : ""}${isTruncated ? " has-truncation-notice" : ""}">
       ${versionSwitcherHtml}
@@ -1438,7 +1630,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   }
 
   if (extra && extra.context_telemetry && typeof extra.context_telemetry === "object") {
-    updateComposerContextBar(extra.context_telemetry);
+    updateComposerContextBar(extra.context_telemetry, { finishReason });
   }
 
   if (usesHybridOpenUI) {
@@ -1493,42 +1685,110 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     }
   }
 
-  const btnMcpApprove = body.querySelector(".btn-approve-mcp-tool");
-  if (btnMcpApprove && extra && extra.pending_mcp_confirmation) {
+  const hitlCard = body.querySelector(".hitl-action-card");
+  if (hitlCard && extra && extra.pending_mcp_confirmation) {
     const pm = extra.pending_mcp_confirmation;
-    btnMcpApprove.addEventListener("click", async () => {
-      const ok = await showPaiConfirm({
-        title: "Approve MCP Tool Execution",
-        badge: "ToolFirewall",
-        badgeTone: "warn",
-        message: `Execute "${pm.server}:${pm.tool}"?`,
-        safety: pm.reason || "Side-effect or tainted tool requires explicit confirmation.",
-        code: JSON.stringify(pm.arguments || {}, null, 2),
-        confirmText: "Approve & Execute",
-        cancelText: "Decline",
+    const argsToggleBtn = hitlCard.querySelector(".hitl-args-toggle");
+    const argsBodyEl = hitlCard.querySelector(".hitl-args-body");
+    if (argsToggleBtn && argsBodyEl) {
+      argsToggleBtn.addEventListener("click", () => {
+        const isExpanded = argsToggleBtn.getAttribute("aria-expanded") === "true";
+        argsToggleBtn.setAttribute("aria-expanded", String(!isExpanded));
+        argsBodyEl.classList.toggle("hidden", isExpanded);
       });
-      if (!ok) return;
-      btnMcpApprove.disabled = true;
+    }
+
+    const btnAllowOnce = hitlCard.querySelector(".btn-approve-mcp-tool");
+    const btnAllowSession = hitlCard.querySelector(".btn-always-allow-mcp-tool");
+    const btnDeny = hitlCard.querySelector(".btn-deny-mcp-tool");
+    const allActionBtns = [btnAllowOnce, btnAllowSession, btnDeny].filter(Boolean);
+    const noteEl = hitlCard.querySelector(".hitl-detail");
+    const statusBadgeEl = hitlCard.querySelector(".hitl-status-badge");
+    let decisionLocked = false;
+
+    const setButtonsDisabled = (disabled) => {
+      allActionBtns.forEach((b) => {
+        b.disabled = disabled;
+      });
+    };
+
+    const finalizeCard = (stateCls, badgeText, detailText) => {
+      decisionLocked = true;
+      setButtonsDisabled(true);
+      extra.pending_mcp_confirmation = null;
+      hitlCard.classList.add("is-resolved", stateCls);
+      if (statusBadgeEl) {
+        statusBadgeEl.textContent = badgeText;
+        statusBadgeEl.classList.remove("hidden");
+      }
+      if (noteEl && detailText) {
+        noteEl.textContent = detailText;
+      }
+    };
+
+    const executeDecision = async (mode) => {
+      if (decisionLocked) return;
+      setButtonsDisabled(true);
       try {
+        const payload = mode === "deny"
+          ? {
+              server: pm.server,
+              tool: pm.tool,
+              arguments: pm.arguments || {},
+              tainted: !!pm.tainted,
+              deny: true,
+              reason: pm.reason || "Denied by user",
+            }
+          : {
+              server: pm.server,
+              tool: pm.tool,
+              arguments: pm.arguments || {},
+              tainted: !!pm.tainted,
+              confirm: true,
+              allow_session: mode === "allow_session",
+            };
         const res = await fetch(`${API_BASE}/api/mcp/call_tool`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            server: pm.server,
-            tool: pm.tool,
-            arguments: pm.arguments || {},
-            tainted: !!pm.tainted,
-            confirm: true,
-          }),
+          body: JSON.stringify(payload),
         });
         const d = await res.json();
-        showToast(d.success ? `Executed ${pm.server}:${pm.tool}` : (d.error || "Tool failed"), d.success ? "success" : "error");
-        const noteEl = btnMcpApprove.closest(".hitl-action-card")?.querySelector(".hitl-detail");
-        if (noteEl) noteEl.textContent = d.success ? String(d.result || "Completed.") : `Denied/Error: ${d.error}`;
+        if (mode === "deny") {
+          showToast(`Denied ${pm.server}:${pm.tool}`, "info", "MCP Tool Denied");
+          finalizeCard("is-denied", "Denied", `Denied: ${pm.server}:${pm.tool} (logged to ToolFirewall).`);
+          return;
+        }
+        if (d.success) {
+          const isSess = mode === "allow_session" && d.session_approved !== false;
+          const badge = isSess ? "Allowed (Session)" : "Allowed Once";
+          showToast(
+            isSess ? `Executed & allowed for session: ${pm.server}:${pm.tool}` : `Executed ${pm.server}:${pm.tool}`,
+            "success",
+          );
+          finalizeCard(
+            isSess ? "is-session-approved" : "is-approved",
+            badge,
+            String(d.result || "Completed."),
+          );
+        } else {
+          showToast(d.error || "Tool failed", "error");
+          finalizeCard("is-denied", "Blocked / Error", `Denied/Error: ${d.error || "Execution failed"}`);
+        }
       } catch (err) {
+        setButtonsDisabled(false);
         showToast(`MCP execution failed: ${err.message}`, "error");
       }
-    });
+    };
+
+    if (btnAllowOnce) {
+      btnAllowOnce.addEventListener("click", () => executeDecision("allow_once"));
+    }
+    if (btnAllowSession) {
+      btnAllowSession.addEventListener("click", () => executeDecision("allow_session"));
+    }
+    if (btnDeny) {
+      btnDeny.addEventListener("click", () => executeDecision("deny"));
+    }
   }
 
   const statusStrip = body.querySelector(".security-status-strip[data-action-id]");
@@ -2714,6 +2974,9 @@ export async function activateProject(folderPath, options = {}) {
 }
 
 
-registerCompatGlobals({ renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, bindVersionSwitcherActions, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, formatFriendlyChatError, dismissAssistantErrorCard, updateAssistantError, setupProjects, openNativeFolderDialog, openNativeFileDialog, normalizePath, pathsMatch, browseAndActivateProjectFolder, loadProjects, populateHeaderProjectDropdown, renderProjectsList, activateProject, updateProjectsWorkspaceToggleLabel, setProjectsWorkspacesDrawerOpen, setProjectFileTreeCollapsed }, "chat/renderer.js");
+registerCompatGlobals({ renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, bindVersionSwitcherActions, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, initComposerOverflowBannerEvents, updateComposerOverflowBanner, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, formatFriendlyChatError, dismissAssistantErrorCard, updateAssistantError, setupProjects, openNativeFolderDialog, openNativeFileDialog, normalizePath, pathsMatch, browseAndActivateProjectFolder, loadProjects, populateHeaderProjectDropdown, renderProjectsList, activateProject, updateProjectsWorkspaceToggleLabel, setProjectsWorkspacesDrawerOpen, setProjectFileTreeCollapsed }, "chat/renderer.js");
 defineGlobalState("_interactiveDockSubmitFn", () => _interactiveDockSubmitFn, (__v) => { _interactiveDockSubmitFn = __v; });
 defineGlobalState("composerContextBarEventsBound", () => composerContextBarEventsBound, (__v) => { composerContextBarEventsBound = __v; });
+defineGlobalState("_composerOverflowBannerEventsBound", () => _composerOverflowBannerEventsBound, (__v) => { _composerOverflowBannerEventsBound = __v; });
+defineGlobalState("_dismissedOverflowBannerSig", () => _dismissedOverflowBannerSig, (__v) => { _dismissedOverflowBannerSig = __v; });
+defineGlobalState("_activeOverflowBannerNextPolicy", () => _activeOverflowBannerNextPolicy, (__v) => { _activeOverflowBannerNextPolicy = __v; });

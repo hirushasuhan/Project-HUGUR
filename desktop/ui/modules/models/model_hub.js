@@ -1614,7 +1614,7 @@ export function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
-  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock, #cowork-handoff-modal';
+  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"]:not(#artifact-preview-drawer), #chat-interactive-dock, #cowork-handoff-modal';
   const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
   const DESTRUCTIVE_MODAL_IDS = new Set([
     "model-delete-confirm-modal",

@@ -18,7 +18,9 @@ Approved production modules:
 
 import ast
 import os
+import tempfile
 import unittest
+from unittest import mock
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -34,55 +36,111 @@ APPROVED_CTYPES_MODULES = {
 }
 
 
+def _scan_ctypes_imports(root_dir: str) -> tuple[list[str], list[str]]:
+    """Scans Python files under root_dir for unapproved ctypes imports.
+
+    Fails closed by recording OSError, UnicodeDecodeError, and SyntaxError
+    alongside each offending relative file path.
+    """
+    offending_modules: list[str] = []
+    scan_errors: list[str] = []
+
+    for root, dirs, files in os.walk(root_dir):
+        # Skip test directory, caches, and build artifacts
+        rel_root = os.path.relpath(root, root_dir)
+        rel_parts = () if rel_root == "." else rel_root.replace("\\", "/").split("/")
+        if "tests" in rel_parts:
+            continue
+        if "__pycache__" in rel_parts or ".git" in rel_parts:
+            continue
+
+        for fname in sorted(files):
+            if not fname.endswith(".py"):
+                continue
+
+            fpath = os.path.join(root, fname)
+            rel_path = os.path.relpath(fpath, root_dir)
+            try:
+                with open(fpath, encoding="utf-8") as f:
+                    tree = ast.parse(f.read(), filename=fname)
+            except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+                scan_errors.append(f"{rel_path}: {type(exc).__name__}: {exc}")
+                continue
+
+            has_ctypes = False
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "ctypes" or alias.name.startswith("ctypes."):
+                            has_ctypes = True
+                            break
+                elif isinstance(node, ast.ImportFrom):
+                    if node.module == "ctypes" or (
+                        node.module and node.module.startswith("ctypes.")
+                    ):
+                        has_ctypes = True
+                        break
+
+            if has_ctypes and fname not in APPROVED_CTYPES_MODULES:
+                offending_modules.append(rel_path)
+
+    return offending_modules, scan_errors
+
+
 class TestCtypesAllowlist(unittest.TestCase):
     def test_ctypes_imports_restricted_to_allowlist(self):
         """Ensures only specifically reviewed and approved modules import ctypes."""
-        offending_modules = []
+        offending_modules, scan_errors = _scan_ctypes_imports(ROOT_DIR)
 
-        for root, dirs, files in os.walk(ROOT_DIR):
-            # Skip test directory, caches, and build artifacts
-            if "tests" in root.replace("\\", "/").split("/"):
-                continue
-            if "__pycache__" in root or ".git" in root:
-                continue
-
-            for fname in files:
-                if not fname.endswith(".py"):
-                    continue
-
-                fpath = os.path.join(root, fname)
-                try:
-                    with open(fpath, encoding="utf-8") as f:
-                        tree = ast.parse(f.read(), filename=fname)
-                except Exception:
-                    continue
-
-                has_ctypes = False
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.Import):
-                        for alias in node.names:
-                            if alias.name == "ctypes" or alias.name.startswith(
-                                "ctypes."
-                            ):
-                                has_ctypes = True
-                                break
-                    elif isinstance(node, ast.ImportFrom):
-                        if node.module == "ctypes" or (
-                            node.module and node.module.startswith("ctypes.")
-                        ):
-                            has_ctypes = True
-                            break
-
-                if has_ctypes and fname not in APPROVED_CTYPES_MODULES:
-                    rel_path = os.path.relpath(fpath, ROOT_DIR)
-                    offending_modules.append(rel_path)
-
+        self.assertEqual(
+            scan_errors,
+            [],
+            f"Failed to read or parse Python source file(s) during ctypes allow-list scan: {scan_errors}",
+        )
         self.assertEqual(
             offending_modules,
             [],
             f"Unauthorized 'ctypes' imports detected outside policy allow-list: {offending_modules}. "
             f"Only {sorted(list(APPROVED_CTYPES_MODULES))} are permitted per ADR-011 and ADR-014.",
         )
+
+    def test_ctypes_scan_fails_closed_on_unparseable_and_unreadable_files(self):
+        """Negative control: SyntaxError, UnicodeDecodeError, and OSError must fail closed."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_syntax = os.path.join(tmpdir, "broken_syntax.py")
+            with open(bad_syntax, "w", encoding="utf-8") as f:
+                f.write("import ctypes\ndef broken(:\n")
+
+            offending, errors = _scan_ctypes_imports(tmpdir)
+            self.assertEqual(offending, [])
+            self.assertEqual(len(errors), 1)
+            self.assertIn("broken_syntax.py", errors[0])
+            self.assertIn("SyntaxError", errors[0])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_utf8 = os.path.join(tmpdir, "bad_encoding.py")
+            with open(bad_utf8, "wb") as f:
+                f.write(b"\xff\xfeimport ctypes\n")
+
+            offending, errors = _scan_ctypes_imports(tmpdir)
+            self.assertEqual(offending, [])
+            self.assertEqual(len(errors), 1)
+            self.assertIn("bad_encoding.py", errors[0])
+            self.assertIn("UnicodeDecodeError", errors[0])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            unreadable = os.path.join(tmpdir, "unreadable.py")
+            with open(unreadable, "w", encoding="utf-8") as f:
+                f.write("import ctypes\n")
+
+            with mock.patch(
+                "builtins.open", side_effect=OSError("simulated permission denied")
+            ):
+                offending, errors = _scan_ctypes_imports(tmpdir)
+            self.assertEqual(offending, [])
+            self.assertEqual(len(errors), 1)
+            self.assertIn("unreadable.py", errors[0])
+            self.assertIn("OSError", errors[0])
 
     def test_shell_ctypes_usage_restricted_to_approved_console_apis(self):
         """

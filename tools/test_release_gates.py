@@ -836,6 +836,101 @@ class TestWorkflowContracts(unittest.TestCase):
         self.assertIn("tools/check_secrets.py", text)
         self.assertIn("tools/check_release_version.py", text)
 
+    @staticmethod
+    def _validate_release_verify_core_rust_gates(verify_section: str) -> list[str]:
+        """Validate strict core/ cargo fmt and cargo clippy gates before cargo test."""
+        violations: list[str] = []
+        step_blocks = re.split(r"(?m)(?=^      - )", verify_section)
+        steps = [b for b in step_blocks if re.match(r"^      - ", b)]
+
+        expected_fmt = "cargo fmt --all --check"
+        expected_clippy = (
+            "cargo clippy --all-targets -- -D warnings -A clippy::needless_bool"
+        )
+
+        fmt_pos: tuple[int, int] | None = None
+        clippy_pos: tuple[int, int] | None = None
+        test_pos: tuple[int, int] | None = None
+        build_pos: tuple[int, int] | None = None
+
+        for step_idx, block in enumerate(steps):
+            wd_match = re.search(r"(?m)^        working-directory:\s*(\S+)\s*$", block)
+            if not wd_match or wd_match.group(1) != "core":
+                continue
+
+            coe_match = re.search(r"(?m)^        continue-on-error:\s*(.+?)\s*$", block)
+            has_continue_on_error = (
+                coe_match is not None and coe_match.group(1).strip().lower() != "false"
+            )
+
+            run_lines: list[str] = []
+            lines = block.splitlines()
+            for idx, line in enumerate(lines):
+                inline_match = re.match(r"^        run:\s*(.+?)\s*$", line)
+                if not inline_match:
+                    continue
+                val = inline_match.group(1)
+                if val in {"|", "|-", "|+", ">", ">-", ">+"}:
+                    for sub in lines[idx + 1 :]:
+                        if not sub.strip():
+                            continue
+                        if len(sub) - len(sub.lstrip(" ")) <= 8:
+                            break
+                        run_lines.append(sub.strip())
+                else:
+                    run_lines.append(val)
+                break
+
+            for cmd_idx, cmd in enumerate(run_lines):
+                if cmd == expected_fmt:
+                    if has_continue_on_error:
+                        violations.append(
+                            "core/ cargo fmt step must not set continue-on-error"
+                        )
+                    elif fmt_pos is None:
+                        fmt_pos = (step_idx, cmd_idx)
+                elif cmd == expected_clippy:
+                    if has_continue_on_error:
+                        violations.append(
+                            "core/ cargo clippy step must not set continue-on-error"
+                        )
+                    elif clippy_pos is None:
+                        clippy_pos = (step_idx, cmd_idx)
+                elif cmd == "cargo test":
+                    if test_pos is None:
+                        test_pos = (step_idx, cmd_idx)
+                elif cmd == "cargo build --release":
+                    if build_pos is None:
+                        build_pos = (step_idx, cmd_idx)
+
+        if fmt_pos is None:
+            violations.append(
+                f"missing strict core/ format gate ({expected_fmt!r}) in verify job"
+            )
+        if clippy_pos is None:
+            violations.append(
+                f"missing strict core/ clippy gate ({expected_clippy!r}) in verify job"
+            )
+        if test_pos is None:
+            violations.append("missing core/ cargo test step in verify job")
+        if build_pos is None:
+            violations.append("missing core/ cargo build --release step in verify job")
+
+        if fmt_pos is not None and test_pos is not None and fmt_pos >= test_pos:
+            violations.append("core/ cargo fmt must run before core/ cargo test")
+        if clippy_pos is not None and test_pos is not None and clippy_pos >= test_pos:
+            violations.append("core/ cargo clippy must run before core/ cargo test")
+        if fmt_pos is not None and build_pos is not None and fmt_pos >= build_pos:
+            violations.append(
+                "core/ cargo fmt must run before core/ cargo build --release"
+            )
+        if clippy_pos is not None and build_pos is not None and clippy_pos >= build_pos:
+            violations.append(
+                "core/ cargo clippy must run before core/ cargo build --release"
+            )
+
+        return violations
+
     def test_release_workflow_structure_and_least_privilege(self) -> None:
         text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
             encoding="utf-8"
@@ -869,8 +964,16 @@ class TestWorkflowContracts(unittest.TestCase):
         self.assertIn("node-version: '22'", release_section)
         self.assertNotIn("node-version: '20'", text)
 
-        # Pre-release verify job must install rustfmt/clippy and run desktop gates
+        # Pre-release verify job must install rustfmt/clippy and run core + desktop gates
         self.assertIn("components: rustfmt, clippy", verify_section)
+        core_lint_violations = self._validate_release_verify_core_rust_gates(
+            verify_section
+        )
+        self.assertEqual(
+            core_lint_violations,
+            [],
+            f"core/ Rust lint gate violations in release.yml verify: {core_lint_violations}",
+        )
         self.assertRegex(
             verify_section,
             r"working-directory:\s*desktop/src-tauri\s+run:\s*cargo fmt --all --check",
@@ -890,6 +993,108 @@ class TestWorkflowContracts(unittest.TestCase):
         )
         self.assertIn("VALID_CHANNELS = {'stable', 'beta'}", release_section)
         self.assertIn("cannot be published on the 'stable' channel", release_section)
+
+    def test_negative_control_release_verify_core_lint_gates_fail_when_removed_or_weakened(
+        self,
+    ) -> None:
+        text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        jobs_block = text.split("\njobs:\n", 1)[1]
+        verify_section = jobs_block.split("\n  verify:\n", 1)[1].split(
+            "\n  build-and-release:\n", 1
+        )[0]
+
+        # Positive control: real release.yml verify section passes
+        self.assertEqual(
+            self._validate_release_verify_core_rust_gates(verify_section), []
+        )
+
+        # Removing core/ cargo fmt step must fail
+        missing_fmt = re.sub(
+            r"      - name: Core Rust Format Check \(core\)\n"
+            r"        working-directory: core\n"
+            r"        run: cargo fmt --all --check\n\n",
+            "",
+            verify_section,
+        )
+        self.assertNotEqual(missing_fmt, verify_section)
+        self.assertTrue(self._validate_release_verify_core_rust_gates(missing_fmt))
+
+        # Removing core/ cargo clippy step must fail
+        missing_clippy = re.sub(
+            r"      - name: Core Rust Clippy \(core\)\n"
+            r"        working-directory: core\n"
+            r"        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool\n\n",
+            "",
+            verify_section,
+        )
+        self.assertNotEqual(missing_clippy, verify_section)
+        self.assertTrue(self._validate_release_verify_core_rust_gates(missing_clippy))
+
+        # Weakening core/ cargo fmt by dropping --check must fail
+        weak_fmt = verify_section.replace(
+            "        working-directory: core\n        run: cargo fmt --all --check",
+            "        working-directory: core\n        run: cargo fmt --all",
+            1,
+        )
+        self.assertNotEqual(weak_fmt, verify_section)
+        self.assertTrue(self._validate_release_verify_core_rust_gates(weak_fmt))
+
+        # Weakening core/ cargo clippy by dropping -D warnings must fail
+        weak_clippy = verify_section.replace(
+            "cargo clippy --all-targets -- -D warnings -A clippy::needless_bool",
+            "cargo clippy --all-targets -- -A clippy::needless_bool",
+            1,
+        )
+        self.assertNotEqual(weak_clippy, verify_section)
+        self.assertTrue(self._validate_release_verify_core_rust_gates(weak_clippy))
+
+        # Weakening core/ cargo fmt with continue-on-error: true must fail
+        coe_fmt = verify_section.replace(
+            "      - name: Core Rust Format Check (core)\n"
+            "        working-directory: core",
+            "      - name: Core Rust Format Check (core)\n"
+            "        continue-on-error: true\n"
+            "        working-directory: core",
+            1,
+        )
+        self.assertNotEqual(coe_fmt, verify_section)
+        self.assertTrue(self._validate_release_verify_core_rust_gates(coe_fmt))
+
+        # Weakening core/ cargo clippy with continue-on-error: true must fail
+        coe_clippy = verify_section.replace(
+            "      - name: Core Rust Clippy (core)\n        working-directory: core",
+            "      - name: Core Rust Clippy (core)\n"
+            "        continue-on-error: true\n"
+            "        working-directory: core",
+            1,
+        )
+        self.assertNotEqual(coe_clippy, verify_section)
+        self.assertTrue(self._validate_release_verify_core_rust_gates(coe_clippy))
+
+        # Weakening core/ cargo clippy with || true must fail
+        swallowed_clippy = verify_section.replace(
+            "run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool",
+            "run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool || true",
+            1,
+        )
+        self.assertNotEqual(swallowed_clippy, verify_section)
+        self.assertTrue(self._validate_release_verify_core_rust_gates(swallowed_clippy))
+
+        # Moving core/ cargo fmt after cargo test must fail ordering check
+        fmt_block = (
+            "      - name: Core Rust Format Check (core)\n"
+            "        working-directory: core\n"
+            "        run: cargo fmt --all --check\n\n"
+        )
+        reordered_fmt = verify_section.replace(fmt_block, "", 1).replace(
+            "      - name: Desktop Rust Format Check (desktop/src-tauri)",
+            fmt_block + "      - name: Desktop Rust Format Check (desktop/src-tauri)",
+            1,
+        )
+        self.assertNotEqual(reordered_fmt, verify_section)
+        self.assertTrue(self._validate_release_verify_core_rust_gates(reordered_fmt))
 
     def test_release_workflow_determine_version_and_channel_behavior(self) -> None:
         text = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(

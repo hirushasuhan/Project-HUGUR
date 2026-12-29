@@ -1721,6 +1721,23 @@
     color: var(--text-main);
     font-weight: 600;
   }
+  .params-segmented-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .params-segmented-3 .params-segmented-btn {
+    height: auto;
+    min-height: 30px;
+    padding: 4px 6px;
+    white-space: normal;
+    line-height: 1.2;
+    text-align: center;
+  }
+  .params-segmented-3 .params-segmented-btn.active {
+    background: var(--text-main);
+    border-color: var(--text-main);
+    color: var(--bg-base);
+  }
   .params-segmented-5 {
     display: flex;
     gap: 2px;
@@ -2216,6 +2233,8 @@
   .btn-icon-xs {
     width: 12px;
     height: 12px;
+    stroke: currentColor;
+    stroke-width: 2;
     flex-shrink: 0;
   }
   .btn-chevron-xs {
@@ -3236,6 +3255,8 @@
   .msg-footer-actions {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
     margin-top: 12px;
     padding-top: 8px;
@@ -3331,38 +3352,6 @@
   .followup-chip-btn:focus-visible .followup-chip-arrow {
     color: var(--text-main);
     transform: translateX(2px);
-  }
-  .msg-version-switcher {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
-    padding: 2px 6px;
-  }
-  .btn-version-nav {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    background: transparent;
-    border: none;
-    border-radius: var(--radius-xs);
-    color: var(--text-muted);
-    cursor: pointer;
-    transition: color var(--trans-fast), background var(--trans-fast);
-  }
-  .btn-version-nav:hover:not(:disabled) {
-    color: var(--text-main);
-    background: var(--bg-elevated);
-  }
-  .btn-version-nav:disabled {
-    color: var(--text-dim);
-    opacity: 0.45;
-    cursor: default;
   }
   .msg-version-switcher .btn-version-nav svg {
     width: 12px;
@@ -4076,7 +4065,8 @@
     background: var(--bg-surface);
     border-color: var(--border-glow);
   }
-  .composer-audio-notice-btn:disabled {
+  .composer-audio-notice-btn:disabled,
+  .composer-audio-notice-btn[aria-disabled="true"] {
     opacity: 0.6;
     cursor: wait;
   }

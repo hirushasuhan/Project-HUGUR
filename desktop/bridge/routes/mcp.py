@@ -58,6 +58,11 @@ def _get_route_22(self: Any, ctx: RouteContext) -> None:
         client = live.get(s.get("name", ""))
         item["live_connected"] = client is not None
         item["tools_count"] = len(client.available_tools) if client else 0
+        item["discovered_tools_count"] = (
+            len(getattr(client, "discovered_tools", None) or client.available_tools)
+            if client
+            else 0
+        )
         item["resources_count"] = len(client.available_resources) if client else 0
         item["prompts_count"] = len(client.available_prompts) if client else 0
         env_vals = (
@@ -123,13 +128,20 @@ def _get_route_24(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     q = query_params.get("q", [""])[0]
     srv = query_params.get("server", [""])[0] or None
+    include_disabled = query_params.get("include_disabled", ["0"])[
+        0
+    ].strip().lower() in ("1", "true", "yes")
     default_lim = "100" if srv else "60"
     try:
         lim = max(1, min(int(query_params.get("limit", [default_lim])[0]), 100))
     except ValueError:
         lim = 100 if srv else 60
     tools = _mcp_hub.tool_index.search_tools(
-        query=q, server=srv, limit=lim, include_schema=True
+        query=q,
+        server=srv,
+        limit=lim,
+        include_schema=True,
+        include_disabled=include_disabled,
     )
     self._send_json(
         {
@@ -1260,6 +1272,7 @@ def _post_route_165(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     body = ctx.body
     name = body.get("name", "").strip()
+    has_enabled = "enabled" in body
     val = bool(body.get("enabled", True))
     is_confirm = bool(body.get("confirm") or body.get("confirmed"))
     if not is_confirm:
@@ -1271,29 +1284,73 @@ def _post_route_165(self: Any, ctx: RouteContext) -> None:
             status=403,
         )
         return
+
+    def _parse_tool_name_list(field_name: str) -> list[str] | None:
+        if field_name not in body:
+            return None
+        raw_val = body.get(field_name)
+        if not isinstance(raw_val, list):
+            raise ValueError(f"'{field_name}' must be a list of tool names.")
+        if len(raw_val) > 500:
+            raise ValueError(f"'{field_name}' exceeds maximum of 500 entries.")
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for entry in raw_val:
+            if not isinstance(entry, str):
+                raise ValueError(f"'{field_name}' entries must be strings.")
+            tok = entry.strip()
+            if not tok:
+                continue
+            if any(ch in tok for ch in ("\x00", "\r", "\n")):
+                raise ValueError(
+                    f"'{field_name}' entry contains invalid control characters."
+                )
+            if tok not in seen:
+                seen.add(tok)
+                cleaned.append(tok)
+        return cleaned
+
+    try:
+        parsed_allowed = _parse_tool_name_list("allowed_tools")
+        parsed_excluded = _parse_tool_name_list("excluded_tools")
+    except ValueError as exc:
+        self._send_json({"success": False, "error": str(exc)}, status=400)
+        return
+
     servers = load_mcp_servers()
     target_cfg = None
     for s in servers:
         if s.get("name") == name:
-            s["enabled"] = val
+            if has_enabled:
+                s["enabled"] = val
+            else:
+                val = bool(s.get("enabled", True))
             if "read_only" in body:
                 s["read_only"] = bool(body["read_only"])
             if "lockdown_mode" in body:
                 s["lockdown_mode"] = bool(body["lockdown_mode"])
+            if parsed_allowed is not None:
+                s["allowed_tools"] = parsed_allowed
+            if parsed_excluded is not None:
+                s["excluded_tools"] = parsed_excluded
             target_cfg = s
     ok_t = save_mcp_servers(servers)
     if not val:
         _mcp_hub.disconnect_server(name)
-    elif target_cfg and bool(body.get("connect_now", False)):
-        try:
-            _mcp_hub.connect_server_config(
-                target_cfg, confirm_fn=lambda _req: True, allow_unpinned=True
-            )
-        except Exception:
-            _log.debug(
-                "PAIBridgeHandler.do_POST (line 5569) suppressed exception",
-                exc_info=True,
-            )
+    elif target_cfg is not None:
+        _mcp_hub.update_server_policy(name, target_cfg)
+        if bool(body.get("connect_now", False)):
+            try:
+                _mcp_hub.connect_server_config(
+                    target_cfg,
+                    confirm_fn=lambda _req: True,
+                    allow_unpinned=True,
+                )
+            except Exception:
+                _log.debug(
+                    "PAIBridgeHandler.do_POST (line 5569) suppressed exception",
+                    exc_info=True,
+                )
     self._send_json({"success": ok_t, "servers": servers})
 
 
@@ -1352,7 +1409,30 @@ def _post_route_167(self: Any, ctx: RouteContext) -> None:
     tool_name = str(body.get("tool", "")).strip()
     args = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
     is_confirm = bool(body.get("confirm") or body.get("confirmed"))
+    is_deny = bool(
+        body.get("deny") or str(body.get("decision") or "").strip().lower() == "deny"
+    )
+    allow_session = bool(body.get("allow_session", False)) and is_confirm
     tainted = bool(body.get("tainted", False))
+    if is_deny:
+        deny_reason = str(body.get("reason") or "").strip() or "Denied by user"
+        _mcp_hub.record_tool_denial(
+            server=srv,
+            tool_name=tool_name,
+            tainted=tainted,
+            reason=deny_reason,
+        )
+        self._send_json(
+            {
+                "success": True,
+                "denied": True,
+                "status": "denied",
+                "server": srv,
+                "tool": tool_name,
+                "message": f"Denied {srv}:{tool_name}",
+            }
+        )
+        return
     try:
         res = _mcp_hub.execute_tool(
             server=srv,
@@ -1360,6 +1440,7 @@ def _post_route_167(self: Any, ctx: RouteContext) -> None:
             arguments=args,
             tainted=tainted,
             confirm=(lambda _req: True) if is_confirm else None,
+            allow_session=allow_session,
         )
         self._send_json(
             {
@@ -1367,6 +1448,7 @@ def _post_route_167(self: Any, ctx: RouteContext) -> None:
                 "result": res.sanitized_text or res.raw_text,
                 "tainted": res.tainted,
                 "secret_redacted": res.secret_redacted,
+                "session_approved": _mcp_hub.is_tool_session_approved(srv, tool_name),
             }
         )
     except Exception as exc:

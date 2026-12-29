@@ -244,6 +244,7 @@ export function buildChatSubmitPayload(options = {}) {
     top_p: activeInfParams.top_p,
     max_tokens: activeInfParams.max_tokens,
     num_ctx: activeInfParams.num_ctx,
+    context_overflow_policy: activeInfParams.context_overflow_policy,
     repeat_penalty: activeInfParams.repeat_penalty,
     min_p: activeInfParams.min_p,
     top_k: activeInfParams.top_k,

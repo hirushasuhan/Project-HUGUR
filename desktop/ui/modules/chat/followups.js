@@ -899,7 +899,7 @@ export async function loadAgencyCatalog(forceRefresh = false) {
   }
 }
 
-export function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {
+export function getFilteredAgencyAgentsWithTotal(query = "", division = "all", limit = 45) {
   const q = String(query || "").trim().replace(/^@/, "").toLowerCase();
   const divFilter = String(division || "all").toLowerCase();
   const scored = [];
@@ -926,7 +926,17 @@ export function getFilteredAgencyAgents(query = "", division = "all", limit = 45
     if (score > 0) scored.push([-score, shortA, ag]);
   }
   scored.sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1].localeCompare(b[1])));
-  return scored.slice(0, limit).map((item) => item[2]);
+  const total = scored.length;
+  const numericLimit = Number(limit);
+  const sliced = Number.isFinite(numericLimit) && numericLimit >= 0 ? scored.slice(0, numericLimit) : scored;
+  return {
+    items: sliced.map((item) => item[2]),
+    total,
+  };
+}
+
+export function getFilteredAgencyAgents(query = "", division = "all", limit = 45) {
+  return getFilteredAgencyAgentsWithTotal(query, division, limit).items;
 }
 
 export function setupMentionAutocomplete() {
@@ -2721,7 +2731,7 @@ export async function parseAndAddAttachment(file, options = {}) {
 }
 
 
-registerCompatGlobals({ getFollowUpPrefs, abortPendingFollowupRequest, syncComposerFollowupGhost, setComposerFollowupGhostText, clearFollowupGhostText, clearRenderedFollowupChips, buildFollowupChipsHtml, handleFollowupChipClick, attachFollowupChipHandlers, renderFollowupChipsForMessageEl, populateFollowUpModelSelector, requestAndRenderFollowups, setupPcControlBar, setupSlashCommands, isSkillsViewActive, loadAgencyCatalog, getFilteredAgencyAgents, setupMentionAutocomplete, detectContextAtCursor, isContextUrlQuery, normalizeContextUrl, toggleRagCollectionById, attachUrlToChat, setupContextAutocomplete, formatBytes, formatTokenCount, loadPersistedRagState, savePinnedChatAttachments, saveActiveRagCollections, updateDocumentsActiveBadge, formatTokensCompact, getActiveModelContextWindow, getAttachmentTokenEstimate, isSafeImageDataUrl, getAttachmentThumbnailUrl, getAttachmentTypeIconSvg, getTruncationShortLabel, createCompressedThumbnailDataUrl, stripAttachmentForStorage, loadAttachmentThumbnailIntoElement, hydrateAttachmentThumbnailsInContainer, hasPendingAttachmentParses, getPendingAttachmentCount, getPendingAttachmentWaitLabel, syncAttachmentSendGuardState, cancelPendingAttachment, registerRenderedAttachmentForPreview, buildAttachmentPreviewMetaText, closeAttachmentPreviewModal, ensureAttachmentPreviewModalWired, openAttachmentPreviewModal, renderChatAttachmentsTray, toggleAttachmentInspectorDock, setChatAttachmentFitMode, deactivateRagCollection, removeChatAttachment, parseAndAddAttachment, ChatAutocompleteController, FOLLOWUP_PREF_KEYS, ZERO_ARG_SLASH_COMMANDS, chatAutocompleteController, MAX_SINGLE_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, MAX_STORED_THUMBNAIL_CHARS, PINNED_ATTACHMENTS_STORAGE_KEY, ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, DEFAULT_RAG_EMBEDDING_MODEL_META, renderedAttachmentPreviewRegistry }, "chat/followups.js");
+registerCompatGlobals({ getFollowUpPrefs, abortPendingFollowupRequest, syncComposerFollowupGhost, setComposerFollowupGhostText, clearFollowupGhostText, clearRenderedFollowupChips, buildFollowupChipsHtml, handleFollowupChipClick, attachFollowupChipHandlers, renderFollowupChipsForMessageEl, populateFollowUpModelSelector, requestAndRenderFollowups, setupPcControlBar, setupSlashCommands, isSkillsViewActive, loadAgencyCatalog, getFilteredAgencyAgentsWithTotal, getFilteredAgencyAgents, setupMentionAutocomplete, detectContextAtCursor, isContextUrlQuery, normalizeContextUrl, toggleRagCollectionById, attachUrlToChat, setupContextAutocomplete, formatBytes, formatTokenCount, loadPersistedRagState, savePinnedChatAttachments, saveActiveRagCollections, updateDocumentsActiveBadge, formatTokensCompact, getActiveModelContextWindow, getAttachmentTokenEstimate, isSafeImageDataUrl, getAttachmentThumbnailUrl, getAttachmentTypeIconSvg, getTruncationShortLabel, createCompressedThumbnailDataUrl, stripAttachmentForStorage, loadAttachmentThumbnailIntoElement, hydrateAttachmentThumbnailsInContainer, hasPendingAttachmentParses, getPendingAttachmentCount, getPendingAttachmentWaitLabel, syncAttachmentSendGuardState, cancelPendingAttachment, registerRenderedAttachmentForPreview, buildAttachmentPreviewMetaText, closeAttachmentPreviewModal, ensureAttachmentPreviewModalWired, openAttachmentPreviewModal, renderChatAttachmentsTray, toggleAttachmentInspectorDock, setChatAttachmentFitMode, deactivateRagCollection, removeChatAttachment, parseAndAddAttachment, ChatAutocompleteController, FOLLOWUP_PREF_KEYS, ZERO_ARG_SLASH_COMMANDS, chatAutocompleteController, MAX_SINGLE_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, MAX_STORED_THUMBNAIL_CHARS, PINNED_ATTACHMENTS_STORAGE_KEY, ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, DEFAULT_RAG_EMBEDDING_MODEL_META, renderedAttachmentPreviewRegistry }, "chat/followups.js");
 defineGlobalState("activeFollowupAbortController", () => activeFollowupAbortController, (__v) => { activeFollowupAbortController = __v; });
 defineGlobalState("activeFollowupRequestSeq", () => activeFollowupRequestSeq, (__v) => { activeFollowupRequestSeq = __v; });
 defineGlobalState("activeFollowupGhostText", () => activeFollowupGhostText, (__v) => { activeFollowupGhostText = __v; });

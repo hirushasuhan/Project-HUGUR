@@ -35,10 +35,12 @@ UI_DIR = REPO_ROOT / "desktop" / "ui"
 REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
 
 try:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
 
     HAS_PLAYWRIGHT = True
 except Exception:
+    PlaywrightTimeoutError = TimeoutError
     HAS_PLAYWRIGHT = False
 
 
@@ -803,6 +805,466 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
                 "el => el.style.transform"
             )
             self.assertIn("scale(1.25)", transform_val)
+        finally:
+            ctx.close()
+
+    def test_fullscreen_modal_semantics_inert_isolation_tab_trap_and_direct_close(self):
+        ctx, page, console_errors = self._open_page()
+        try:
+            page.evaluate(
+                """() => {
+                  const md = '```html\\n<button id="inside-frame-btn">Inside</button>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(md, { messageId: 'fs-a11y', autoOpen: true });
+                }"""
+            )
+            page.wait_for_selector("#artifact-preview-drawer:not(.collapsed)")
+
+            # Enter fullscreen
+            page.click("#btn-preview-fullscreen")
+            page.wait_for_selector("#artifact-preview-drawer.fullscreen")
+
+            fs_state = page.evaluate(
+                """() => {
+                  const drawer = document.getElementById('artifact-preview-drawer');
+                  const sendBtn = document.getElementById('btn-send');
+                  const toast = document.getElementById('toast-container');
+                  const livePolite = document.getElementById('hugur-a11y-live-polite');
+                  const liveAssertive = document.getElementById('hugur-a11y-live-assertive');
+                  return {
+                    role: drawer.getAttribute('role'),
+                    ariaModal: drawer.getAttribute('aria-modal'),
+                    ariaLabelledBy: drawer.getAttribute('aria-labelledby'),
+                    sendInert: Boolean(sendBtn && sendBtn.closest('[inert]')),
+                    toastInert: Boolean(toast && toast.closest('[inert]')),
+                    politeInert: Boolean(livePolite && livePolite.closest('[inert]')),
+                    assertiveInert: Boolean(liveAssertive && liveAssertive.closest('[inert]')),
+                  };
+                }"""
+            )
+            self.assertEqual(fs_state["role"], "dialog")
+            self.assertEqual(fs_state["ariaModal"], "true")
+            self.assertEqual(fs_state["ariaLabelledBy"], "artifact-preview-title")
+            self.assertTrue(fs_state["sendInert"])
+            self.assertFalse(fs_state["toastInert"])
+            self.assertFalse(fs_state["politeInert"])
+            self.assertFalse(fs_state["assertiveInert"])
+
+            # Verify Tab wraps from last to first focusable inside drawer, and Shift+Tab wraps first to last
+            # Switch to Source tab so the last focusable is a host DOM element (.artifact-preview-source-pre)
+            page.click("#btn-preview-tab-source")
+            focus_ids = page.evaluate(
+                """() => {
+                  const drawer = document.getElementById('artifact-preview-drawer');
+                  const focusables = window.HugurArtifactPreviewHost._getDrawerFocusables(drawer);
+                  const last = focusables[focusables.length - 1];
+                  last.focus();
+                  return {
+                    firstId: focusables[0].id,
+                    lastTag: last.tagName,
+                    count: focusables.length,
+                  };
+                }"""
+            )
+            self.assertGreaterEqual(focus_ids["count"], 3)
+            page.keyboard.press("Tab")
+            active_after_tab = page.evaluate(
+                "() => ({ id: document.activeElement?.id || '', inDrawer: document.getElementById('artifact-preview-drawer').contains(document.activeElement) })"
+            )
+            self.assertTrue(active_after_tab["inDrawer"])
+            self.assertEqual(active_after_tab["id"], focus_ids["firstId"])
+
+            page.keyboard.press("Shift+Tab")
+            active_after_shift_tab = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName || '', inDrawer: document.getElementById('artifact-preview-drawer').contains(document.activeElement) })"
+            )
+            self.assertTrue(active_after_shift_tab["inDrawer"])
+            self.assertEqual(active_after_shift_tab["tag"], focus_ids["lastTag"])
+
+            # Exit fullscreen via Escape -> restores focus to #btn-preview-fullscreen and clears inert/dialog attrs
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#artifact-preview-drawer:not(.fullscreen)")
+            exit_state = page.evaluate(
+                """() => {
+                  const drawer = document.getElementById('artifact-preview-drawer');
+                  const sendBtn = document.getElementById('btn-send');
+                  return {
+                    isOpen: !drawer.classList.contains('collapsed'),
+                    role: drawer.getAttribute('role'),
+                    ariaModal: drawer.getAttribute('aria-modal'),
+                    ariaLabelledBy: drawer.getAttribute('aria-labelledby'),
+                    sendInert: Boolean(sendBtn && sendBtn.closest('[inert]')),
+                    activeId: document.activeElement?.id || '',
+                  };
+                }"""
+            )
+            self.assertTrue(exit_state["isOpen"])
+            self.assertIsNone(exit_state["role"])
+            self.assertIsNone(exit_state["ariaModal"])
+            self.assertIsNone(exit_state["ariaLabelledBy"])
+            self.assertFalse(exit_state["sendInert"])
+            self.assertEqual(exit_state["activeId"], "btn-preview-fullscreen")
+
+            # Re-enter fullscreen and close drawer directly -> must clear inert and dialog attrs
+            page.click("#btn-preview-fullscreen")
+            page.wait_for_selector("#artifact-preview-drawer.fullscreen")
+            page.click("#btn-close-preview-drawer")
+            page.wait_for_function(
+                "() => document.getElementById('artifact-preview-drawer').classList.contains('collapsed')"
+            )
+            direct_close_state = page.evaluate(
+                """() => {
+                  const drawer = document.getElementById('artifact-preview-drawer');
+                  const sendBtn = document.getElementById('btn-send');
+                  return {
+                    role: drawer.getAttribute('role'),
+                    ariaModal: drawer.getAttribute('aria-modal'),
+                    ariaLabelledBy: drawer.getAttribute('aria-labelledby'),
+                    sendInert: Boolean(sendBtn && sendBtn.closest('[inert]')),
+                    isFullscreen: drawer.classList.contains('fullscreen'),
+                  };
+                }"""
+            )
+            self.assertIsNone(direct_close_state["role"])
+            self.assertIsNone(direct_close_state["ariaModal"])
+            self.assertIsNone(direct_close_state["ariaLabelledBy"])
+            self.assertFalse(direct_close_state["sendInert"])
+            self.assertFalse(direct_close_state["isFullscreen"])
+            self.assertEqual([e for e in console_errors if "MCP registry" not in e], [])
+        finally:
+            ctx.close()
+
+    def test_iframe_escape_exits_fullscreen_and_closes_drawer_with_token_guard(self):
+        ctx, page, console_errors = self._open_page()
+        try:
+            page.evaluate(
+                """() => {
+                  const md = '```html\\n<button id="iframe-focus-btn">Inside HTML</button>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(md, { messageId: 'esc-html', autoOpen: true });
+                }"""
+            )
+            frame = page.frame_locator("#artifact-preview-iframe")
+            frame.locator("#iframe-focus-btn").wait_for(state="visible")
+
+            page.click("#btn-preview-fullscreen")
+            page.wait_for_selector("#artifact-preview-drawer.fullscreen")
+
+            # Negative control: forged escape message with wrong render token must be ignored
+            frame.locator("#iframe-focus-btn").evaluate(
+                "() => window.parent.postMessage({ type: 'hugur-preview-escape', token: 'wrong-token' }, '*')"
+            )
+            page.wait_for_timeout(120)
+            self.assertTrue(
+                page.evaluate(
+                    "() => document.getElementById('artifact-preview-drawer').classList.contains('fullscreen')"
+                )
+            )
+
+            # Focus inside HTML iframe and press Escape -> exits fullscreen first
+            frame.locator("#iframe-focus-btn").focus()
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#artifact-preview-drawer:not(.fullscreen)")
+            self.assertEqual(
+                page.evaluate("() => document.activeElement?.id || ''"),
+                "btn-preview-fullscreen",
+            )
+
+            # Focus inside HTML iframe again and press Escape -> closes drawer
+            frame.locator("#iframe-focus-btn").focus()
+            page.keyboard.press("Escape")
+            page.wait_for_function(
+                "() => document.getElementById('artifact-preview-drawer').classList.contains('collapsed')"
+            )
+
+            # Repeat with SVG preview iframe focused on #svg-stage
+            page.evaluate(
+                """() => {
+                  const svgMd = '```svg\\n<svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="30"/></svg>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(svgMd, { messageId: 'esc-svg', autoOpen: true });
+                }"""
+            )
+            frame.locator("#svg-stage").wait_for(state="visible")
+            page.click("#btn-preview-fullscreen")
+            page.wait_for_selector("#artifact-preview-drawer.fullscreen")
+
+            frame.locator("#svg-stage").focus()
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#artifact-preview-drawer:not(.fullscreen)")
+            self.assertEqual(
+                page.evaluate("() => document.activeElement?.id || ''"),
+                "btn-preview-fullscreen",
+            )
+
+            frame.locator("#svg-stage").focus()
+            page.keyboard.press("Escape")
+            page.wait_for_function(
+                "() => document.getElementById('artifact-preview-drawer').classList.contains('collapsed')"
+            )
+            self.assertEqual([e for e in console_errors if "MCP registry" not in e], [])
+        finally:
+            ctx.close()
+
+    def test_svg_keyboard_pan_zoom_reset_and_single_pointer_pan_buttons(self):
+        ctx, page, console_errors = self._open_page()
+        try:
+            page.evaluate(
+                """() => {
+                  const svgMd = '```svg\\n<svg viewBox="0 0 120 120"><rect x="10" y="10" width="100" height="100" fill="#22c55e"/></svg>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(svgMd, { messageId: 'svg-pan', autoOpen: true });
+                }"""
+            )
+            frame = page.frame_locator("#artifact-preview-iframe")
+            stage = frame.locator("#svg-stage")
+            stage.wait_for(state="visible")
+
+            def _wait_for_svg_transform(expected: str) -> str:
+                iframe_handle = page.locator(
+                    "#artifact-preview-iframe"
+                ).element_handle()
+                content_frame = iframe_handle.content_frame() if iframe_handle else None
+                if content_frame is not None:
+                    try:
+                        content_frame.wait_for_function(
+                            "(expected) => { const el = document.getElementById('svg-viewport'); return Boolean(el && el.style.transform.includes(expected)); }",
+                            arg=expected,
+                            timeout=3000,
+                        )
+                    except PlaywrightTimeoutError:
+                        return frame.locator("#svg-viewport").evaluate(
+                            "el => el.style.transform"
+                        )
+                return frame.locator("#svg-viewport").evaluate(
+                    "el => el.style.transform"
+                )
+
+            self.assertEqual(stage.get_attribute("tabindex"), "0")
+            stage.focus()
+
+            # Keyboard pan (24px default, 64px with Shift), zoom (+ / -), and reset (0 / Home)
+            page.keyboard.press("ArrowRight")
+            page.keyboard.press("Shift+ArrowDown")
+            transform_kb = _wait_for_svg_transform("translate(-24px, -64px)")
+            self.assertIn("translate(-24px, -64px)", transform_kb)
+
+            page.keyboard.press("ArrowLeft")
+            page.keyboard.press("ArrowUp")
+            transform_kb2 = _wait_for_svg_transform("translate(0px, -40px)")
+            self.assertIn("translate(0px, -40px)", transform_kb2)
+
+            page.keyboard.press("+")
+            page.wait_for_function(
+                "() => document.getElementById('preview-svg-zoom-label').textContent === '125%'"
+            )
+            page.keyboard.press("-")
+            page.wait_for_function(
+                "() => document.getElementById('preview-svg-zoom-label').textContent === '100%'"
+            )
+            page.keyboard.press("Home")
+            transform_reset = _wait_for_svg_transform("translate(0px, 0px) scale(1)")
+            self.assertIn("translate(0px, 0px) scale(1)", transform_reset)
+
+            # Single-pointer pan buttons (parent -> iframe postMessage is asynchronous)
+            page.click("#btn-preview-svg-pan-left")
+            transform_btn_left = _wait_for_svg_transform("translate(24px, 0px)")
+            self.assertIn("translate(24px, 0px)", transform_btn_left)
+
+            page.click("#btn-preview-svg-pan-up")
+            transform_btn = _wait_for_svg_transform("translate(24px, 24px)")
+            self.assertIn("translate(24px, 24px)", transform_btn)
+
+            page.click("#btn-preview-svg-pan-right")
+            transform_btn_right = _wait_for_svg_transform("translate(0px, 24px)")
+            self.assertIn("translate(0px, 24px)", transform_btn_right)
+
+            page.click("#btn-preview-svg-pan-down")
+            transform_btn2 = _wait_for_svg_transform("translate(0px, 0px)")
+            self.assertIn("translate(0px, 0px)", transform_btn2)
+
+            # Narrow viewport wrapping check (540px and 380px)
+            for vw in (540, 380):
+                page.set_viewport_size({"width": vw, "height": 700})
+                page.wait_for_timeout(80)
+                overflow_info = page.evaluate(
+                    """() => {
+                      const drawer = document.getElementById('artifact-preview-drawer');
+                      const drawerRect = drawer.getBoundingClientRect();
+                      const controls = Array.from(document.querySelectorAll('#preview-svg-controls button'));
+                      return controls.map((btn) => {
+                        const r = btn.getBoundingClientRect();
+                        return {
+                          id: btn.id,
+                          width: r.width,
+                          height: r.height,
+                          leftOk: r.left >= drawerRect.left - 1,
+                          rightOk: r.right <= drawerRect.right + 1,
+                        };
+                      });
+                    }"""
+                )
+                self.assertEqual(len(overflow_info), 7)
+                for item in overflow_info:
+                    self.assertGreaterEqual(item["width"], 24, f"{item} at {vw}px")
+                    self.assertGreaterEqual(item["height"], 24, f"{item} at {vw}px")
+                    self.assertTrue(item["leftOk"], f"Left overflow: {item} at {vw}px")
+                    self.assertTrue(
+                        item["rightOk"], f"Right overflow: {item} at {vw}px"
+                    )
+            self.assertEqual([e for e in console_errors if "MCP registry" not in e], [])
+        finally:
+            ctx.close()
+
+    def test_preview_mode_tabs_roving_tablist_keyboard_navigation(self):
+        ctx, page, console_errors = self._open_page()
+        try:
+            page.evaluate(
+                """() => {
+                  const md = '```html\\n<div id="tab-test">Tabs</div>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(md, { messageId: 'tabs-kb', autoOpen: true });
+                }"""
+            )
+            page.wait_for_selector("#artifact-preview-drawer:not(.collapsed)")
+
+            # Initial roving tabindex state
+            self.assertEqual(
+                page.locator("#btn-preview-tab-live").get_attribute("tabindex"), "0"
+            )
+            self.assertEqual(
+                page.locator("#btn-preview-tab-source").get_attribute("tabindex"), "-1"
+            )
+
+            # ArrowRight -> Source tab
+            page.locator("#btn-preview-tab-live").focus()
+            page.keyboard.press("ArrowRight")
+            state_source = page.evaluate(
+                """() => ({
+                  activeId: document.activeElement?.id || '',
+                  liveTabindex: document.getElementById('btn-preview-tab-live').getAttribute('tabindex'),
+                  sourceTabindex: document.getElementById('btn-preview-tab-source').getAttribute('tabindex'),
+                  sourceSelected: document.getElementById('btn-preview-tab-source').getAttribute('aria-selected'),
+                  sourceVisible: !document.getElementById('artifact-preview-source').classList.contains('hidden'),
+                })"""
+            )
+            self.assertEqual(state_source["activeId"], "btn-preview-tab-source")
+            self.assertEqual(state_source["liveTabindex"], "-1")
+            self.assertEqual(state_source["sourceTabindex"], "0")
+            self.assertEqual(state_source["sourceSelected"], "true")
+            self.assertTrue(state_source["sourceVisible"])
+
+            # ArrowLeft -> Preview tab
+            page.keyboard.press("ArrowLeft")
+            self.assertEqual(
+                page.evaluate("() => document.activeElement?.id || ''"),
+                "btn-preview-tab-live",
+            )
+            self.assertEqual(
+                page.locator("#btn-preview-tab-live").get_attribute("tabindex"), "0"
+            )
+            self.assertEqual(
+                page.locator("#btn-preview-tab-source").get_attribute("tabindex"), "-1"
+            )
+
+            # End / Home keys
+            page.keyboard.press("End")
+            self.assertEqual(
+                page.evaluate("() => document.activeElement?.id || ''"),
+                "btn-preview-tab-source",
+            )
+            page.keyboard.press("Home")
+            self.assertEqual(
+                page.evaluate("() => document.activeElement?.id || ''"),
+                "btn-preview-tab-live",
+            )
+
+            # Programmatic setTab keeps roving tabindex synced
+            page.evaluate("() => window.HugurArtifactPreviewHost.setTab('source')")
+            self.assertEqual(
+                page.locator("#btn-preview-tab-source").get_attribute("tabindex"), "0"
+            )
+            self.assertEqual(
+                page.locator("#btn-preview-tab-live").get_attribute("tabindex"), "-1"
+            )
+            self.assertEqual([e for e in console_errors if "MCP registry" not in e], [])
+        finally:
+            ctx.close()
+
+    def test_preview_control_border_contrast_dark_and_light(self):
+        ctx, page, console_errors = self._open_page()
+        try:
+            page.evaluate(
+                """() => {
+                  const svgMd = '```svg\\n<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="15"/></svg>\\n```';
+                  window.HugurArtifactPreviewHost.registerAssistantMessage(svgMd, { messageId: 'contrast-svg', autoOpen: true });
+                }"""
+            )
+            page.wait_for_selector("#artifact-preview-drawer:not(.collapsed)")
+
+            for theme in ("dark", "light"):
+                page.evaluate(
+                    f"""() => {{
+                      document.documentElement.setAttribute('data-theme', '{theme}');
+                      document.getAnimations().forEach((a) => a.finish());
+                    }}"""
+                )
+                page.wait_for_timeout(80)
+                ratios = page.evaluate(
+                    """() => {
+                      function parseRgb(str) {
+                        const m = String(str || '').match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/i);
+                        if (!m) return null;
+                        return [Number(m[1]), Number(m[2]), Number(m[3])];
+                      }
+                      function lum(rgb) {
+                        const ch = rgb.map((v) => {
+                          const s = v / 255;
+                          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+                        });
+                        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+                      }
+                      function contrast(a, b) {
+                        const l1 = lum(a), l2 = lum(b);
+                        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                      }
+                      function effectiveBg(el) {
+                        let cur = el;
+                        while (cur) {
+                          const bg = getComputedStyle(cur).backgroundColor;
+                          if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') {
+                            return parseRgb(bg);
+                          }
+                          cur = cur.parentElement;
+                        }
+                        return [0, 0, 0];
+                      }
+                      const selectors = [
+                        '#preview-version-select',
+                        '#artifact-preview-drawer .preview-mode-tabs',
+                        '#btn-preview-fullscreen',
+                        '#btn-preview-svg-pan-left',
+                      ];
+                      return selectors.map((sel) => {
+                        const el = document.querySelector(sel);
+                        const borderRgb = parseRgb(getComputedStyle(el).borderTopColor);
+                        const parentBg = effectiveBg(el.parentElement);
+                        const selfBg = effectiveBg(el);
+                        return {
+                          sel,
+                          vsParent: contrast(borderRgb, parentBg),
+                          vsSelf: contrast(borderRgb, selfBg),
+                        };
+                      });
+                    }"""
+                )
+                for item in ratios:
+                    self.assertGreaterEqual(
+                        item["vsParent"],
+                        3.0,
+                        f"{theme} {item['sel']} border vs parent bg below 3:1: {item}",
+                    )
+                    self.assertGreaterEqual(
+                        item["vsSelf"],
+                        3.0,
+                        f"{theme} {item['sel']} border vs self bg below 3:1: {item}",
+                    )
+            self.assertEqual([e for e in console_errors if "MCP registry" not in e], [])
         finally:
             ctx.close()
 

@@ -97,6 +97,22 @@ class TestCodeownersPatternMatching(unittest.TestCase):
             ("@hirushasuhan",),
         )
 
+    def test_parser_symbols_reexported_from_check_trust_root(self) -> None:
+        from tools import check_trust_root
+
+        for symbol in (
+            "CodeownersRule",
+            "normalize_repo_path",
+            "compile_codeowners_pattern",
+            "parse_codeowners",
+            "resolve_owners",
+        ):
+            with self.subTest(symbol=symbol):
+                self.assertIs(
+                    getattr(parity, symbol),
+                    getattr(check_trust_root, symbol),
+                )
+
 
 class TestLiveRepositoryParity(unittest.TestCase):
     def test_live_repo_passes_full_codeowners_parity(self) -> None:
@@ -115,7 +131,7 @@ class TestLiveRepositoryParity(unittest.TestCase):
             f"Live CODEOWNERS parity failed: {report.errors}",
         )
         self.assertEqual(report.core_covered, report.core_total)
-        self.assertGreaterEqual(report.core_total, 47)
+        self.assertGreaterEqual(report.core_total, 96)
         self.assertEqual(report.trigger_covered, report.trigger_total)
         self.assertGreaterEqual(report.trigger_total, 145)
         self.assertEqual(report.dead_rules, [])
@@ -123,6 +139,15 @@ class TestLiveRepositoryParity(unittest.TestCase):
         self.assertEqual(report.unprotected_workflow_gates, {})
         self.assertGreaterEqual(report.workflow_gates_total, 14)
         self.assertEqual(report.workflow_gates_protected, report.workflow_gates_total)
+        self.assertEqual(
+            report.pre_commit_trust_root_total,
+            len(parity.check_trust_root.PROTECTED_TRUST_ROOT_FILES),
+        )
+        self.assertEqual(
+            report.pre_commit_trust_root_matched,
+            report.pre_commit_trust_root_total,
+        )
+        self.assertEqual(report.unmatched_pre_commit_trust_root, [])
 
         # Confirm REQUIRED_GOVERNANCE_PATHS derives from check_trust_root.py
         from tools import check_trust_root
@@ -141,6 +166,18 @@ class TestLiveRepositoryParity(unittest.TestCase):
         self.assertIn("/desktop/src-tauri/tauri.conf.json", codeowners_text)
 
         rules = parity.parse_codeowners(codeowners_text)
+        for security_module in (
+            "research/ephemeral_policy.py",
+            "desktop/ui/csp_sanitizer.js",
+            "packaging/build_launcher.py",
+        ):
+            with self.subTest(security_module=security_module):
+                self.assertIn(security_module, parity._DOMAINS_1_TO_6_FILES)
+                self.assertEqual(
+                    parity.resolve_owners(rules, security_module),
+                    ("@hirushasuhan",),
+                )
+
         for gate_script in (
             "tools/detect_desktop_ci_changes.py",
             "tools/check_ruleset_drift.py",
@@ -153,6 +190,17 @@ class TestLiveRepositoryParity(unittest.TestCase):
             with self.subTest(gate_script=gate_script):
                 self.assertEqual(
                     parity.resolve_owners(rules, gate_script),
+                    ("@hirushasuhan",),
+                )
+
+        rich_bundle_files = [
+            f for f in tracked_files if f.startswith("desktop/rich_bundle/")
+        ]
+        self.assertGreaterEqual(len(rich_bundle_files), 5)
+        for rich_file in rich_bundle_files:
+            with self.subTest(rich_bundle_file=rich_file):
+                self.assertEqual(
+                    parity.resolve_owners(rules, rich_file),
                     ("@hirushasuhan",),
                 )
 
@@ -311,6 +359,97 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
         )
         self.assertIn("research/sandbox_win32.py", report.uncovered_trigger)
 
+    def test_removing_three_security_modules_ownership_fails_closed(self) -> None:
+        cases = (
+            (
+                "research/ephemeral_policy.py",
+                "/research/ephemeral_policy.py ",
+                "Tauri desktop shell and bridge server",
+            ),
+            (
+                "desktop/ui/csp_sanitizer.js",
+                "/desktop/ui/csp_sanitizer.js ",
+                "Tauri desktop shell and bridge server",
+            ),
+            (
+                "packaging/build_launcher.py",
+                "/packaging/ ",
+                "Ed25519 verification and updater",
+            ),
+        )
+        for module_path, rule_prefix, expected_domain in cases:
+            with self.subTest(module_path=module_path):
+                mutated = "\n".join(
+                    line
+                    for line in self.codeowners_text.splitlines()
+                    if not line.strip().startswith(rule_prefix)
+                )
+                report = parity.evaluate_parity(mutated, self.tracked_files)
+                self.assertFalse(
+                    report.passed,
+                    f"Removing ownership for {module_path} must fail closed",
+                )
+                self.assertIn(expected_domain, report.uncovered_core)
+                self.assertIn(module_path, report.uncovered_core[expected_domain])
+
+    def test_pre_commit_trust_root_unmatched_entry_fails_closed(self) -> None:
+        pre_commit_text = (REPO_ROOT / ".pre-commit-config.yaml").read_text(
+            encoding="utf-8"
+        )
+
+        # Negative control 1: future PROTECTED_TRUST_ROOT_FILES entry missing from
+        # `.pre-commit-config.yaml` fails closed.
+        extended_protected = (
+            *parity.check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+            "tools/check_new_unmatched_gate.py",
+        )
+        report_extra = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            protected_trust_root_files=extended_protected,
+            pre_commit_text=pre_commit_text,
+        )
+        self.assertFalse(
+            report_extra.passed,
+            "Unmatched PROTECTED_TRUST_ROOT_FILES entry must fail closed",
+        )
+        self.assertIn(
+            "tools/check_new_unmatched_gate.py",
+            report_extra.unmatched_pre_commit_trust_root,
+        )
+
+        # Negative control 2: dropping an entry from `.pre-commit-config.yaml` fails closed.
+        mutated_pre_commit = pre_commit_text.replace("|ed25519_ref\\.py", "")
+        self.assertNotEqual(mutated_pre_commit, pre_commit_text)
+        report_dropped = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            pre_commit_text=mutated_pre_commit,
+        )
+        self.assertFalse(
+            report_dropped.passed,
+            "Dropping research/ed25519_ref.py from .pre-commit-config.yaml must fail closed",
+        )
+        self.assertEqual(
+            report_dropped.unmatched_pre_commit_trust_root,
+            ["research/ed25519_ref.py"],
+        )
+
+        # Negative control 3: missing check-trust-root hook fails closed.
+        report_missing = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            pre_commit_text="repos: []\n",
+        )
+        self.assertFalse(
+            report_missing.passed,
+            "Missing check-trust-root hook in .pre-commit-config.yaml must fail closed",
+        )
+        self.assertTrue(
+            any("check-trust-root" in err for err in report_missing.errors),
+            report_missing.errors,
+        )
+
     def test_adding_uncovered_trigger_rules_file_fails_closed(self) -> None:
         # Simulate a new file matched by TRIGGER_RULES under a glob-matched
         # security-boundary directory (`/desktop/ui/modules/client/`) without CODEOWNERS coverage.
@@ -332,6 +471,25 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             "desktop/ui/modules/client/new_client.js", report.uncovered_trigger
         )
 
+    def test_removing_rich_bundle_from_codeowners_fails_closed(self) -> None:
+        mutated_codeowners = "\n".join(
+            line
+            for line in self.codeowners_text.splitlines()
+            if not line.strip().startswith("/desktop/rich_bundle/ ")
+        )
+        report = parity.evaluate_parity(mutated_codeowners, self.tracked_files)
+        self.assertFalse(
+            report.passed,
+            "Removing /desktop/rich_bundle/ from CODEOWNERS must fail closed",
+        )
+        rich_bundle_files = [
+            f for f in self.tracked_files if f.startswith("desktop/rich_bundle/")
+        ]
+        self.assertGreaterEqual(len(rich_bundle_files), 5)
+        for rich_file in rich_bundle_files:
+            with self.subTest(rich_bundle_file=rich_file):
+                self.assertIn(rich_file, report.uncovered_trigger)
+
     def test_unowned_override_rule_fails_closed(self) -> None:
         mutated = self.codeowners_text + "\n/research/updater.py\n"
         report = parity.evaluate_parity(mutated, self.tracked_files)
@@ -343,7 +501,8 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
 
     def test_dead_nonexistent_rule_fails_closed(self) -> None:
         mutated = (
-            self.codeowners_text + "\n/desktop/src-tauri/capabilities/ @hirushasuhan\n"
+            self.codeowners_text
+            + "\n/desktop/src-tauri/nonexistent_capabilities_dir/ @hirushasuhan\n"
         )
         report = parity.evaluate_parity(mutated, self.tracked_files)
         self.assertFalse(
@@ -351,7 +510,7 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             "Nonexistent CODEOWNERS path must fail closed as a dead rule",
         )
         dead_patterns = [pat for _, pat in report.dead_rules]
-        self.assertIn("/desktop/src-tauri/capabilities/", dead_patterns)
+        self.assertIn("/desktop/src-tauri/nonexistent_capabilities_dir/", dead_patterns)
 
     def test_wrong_owner_fails_closed(self) -> None:
         mutated = self.codeowners_text.replace(

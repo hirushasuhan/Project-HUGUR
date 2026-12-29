@@ -3,6 +3,7 @@
     "desktop/ui/assets/**"
   ],
   "rules": {
+    "no-duplicate-selectors": true,
     "declaration-no-important": true,
     "color-no-hex": true,
     "declaration-property-value-disallowed-list": {

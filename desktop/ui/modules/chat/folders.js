@@ -299,7 +299,21 @@ export async function toggleFolderExpanded(folderId, forceState) {
   renderChatHistorySidebar();
 }
 
-export async function moveFolderToParent(folderId, targetParentId) {
+export async function moveFolderToParent(folderId, targetParentId, options = {}) {
+  const restoreFocus = Boolean(options && options.restoreFocus);
+  const focusMovedFolder = () => {
+    if (!restoreFocus) return;
+    const safeSelectorId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(folderId)
+      : String(folderId).replace(/"/g, '\\"');
+    const target =
+      chatHistoryList?.querySelector(`.chat-folder-select-btn[data-tree-id="${safeSelectorId}"]`) ||
+      document.querySelector(`.chat-folder-select-btn[data-tree-id="${safeSelectorId}"]`) ||
+      document.getElementById("btn-new-folder");
+    if (target && typeof target.focus === "function") {
+      try { target.focus(); } catch (_) {}
+    }
+  };
   const check = canMoveFolderToParent(folderId, targetParentId);
   if (!check.ok) {
     if (typeof showToast === "function") showToast(check.reason, "warning");
@@ -307,24 +321,36 @@ export async function moveFolderToParent(folderId, targetParentId) {
   }
   const folder = getFolderById(folderId);
   const normalizedTarget = targetParentId && String(targetParentId).trim() ? String(targetParentId).trim() : null;
-  if ((folder.parentId || null) === normalizedTarget) return true;
+  if ((folder.parentId || null) === normalizedTarget) {
+    focusMovedFolder();
+    return true;
+  }
   folder.parentId = normalizedTarget;
   folder.updatedAt = new Date().toISOString();
   const toSave = [folder];
   if (normalizedTarget) {
-    const parent = getFolderById(normalizedTarget);
-    if (parent && !parent.isExpanded) {
-      parent.isExpanded = true;
-      parent.updatedAt = folder.updatedAt;
-      toSave.push(parent);
+    let cur = getFolderById(normalizedTarget);
+    const visited = new Set();
+    while (cur && !visited.has(cur.id)) {
+      visited.add(cur.id);
+      if (!cur.isExpanded) {
+        cur.isExpanded = true;
+        cur.updatedAt = folder.updatedAt;
+        toSave.push(cur);
+      }
+      cur = cur.parentId ? getFolderById(cur.parentId) : null;
     }
   }
   await chatHistoryStore.saveFolders(toSave);
   renderChatHistorySidebar();
+  const targetLabel = normalizedTarget ? (getFolderById(normalizedTarget)?.name || "folder") : "top level";
   if (typeof showToast === "function") {
-    const targetLabel = normalizedTarget ? (getFolderById(normalizedTarget)?.name || "folder") : "top level";
     showToast(`Moved "${folder.name}" to ${targetLabel}`, "info");
   }
+  if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+    window.HugurA11y.announceStatus(`Moved folder "${folder.name}" to ${targetLabel}`, { force: true });
+  }
+  focusMovedFolder();
   return true;
 }
 
@@ -643,6 +669,81 @@ export function openMoveToFolderMenu(sessionIdOrIds, triggerBtn, rowEl) {
   menu.querySelector(".chat-folder-menu-item")?.focus();
 }
 
+export function openMoveFolderToParentMenu(folderId, triggerBtn, rowEl) {
+  const wasSame =
+    activeFolderMenuAnchor === triggerBtn &&
+    activeFolderMenu &&
+    activeFolderMenu.classList.contains("chat-move-folder-parent-menu");
+  closeAllChatExportMenus();
+  if (wasSame) return;
+
+  const folder = getFolderById(folderId);
+  if (!folder) return;
+
+  const menu = document.createElement("div");
+  menu.className = "chat-folder-menu chat-move-folder-parent-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", `Move folder ${folder.name} to parent`);
+
+  const currentParentId = folder.parentId || null;
+  const flattened = buildFlattenedFolderOptions(chatFolders);
+  const validEntries = flattened.filter((entry) => canMoveFolderToParent(folderId, entry.folder.id).ok);
+
+  const rootBtn = document.createElement("button");
+  rootBtn.type = "button";
+  rootBtn.className = "chat-folder-menu-item";
+  rootBtn.setAttribute("role", "menuitemradio");
+  rootBtn.setAttribute("aria-checked", currentParentId === null ? "true" : "false");
+  rootBtn.dataset.targetParentId = "";
+  rootBtn.innerHTML = `<span class="chat-folder-menu-label">Top Level (No Parent)</span>${currentParentId === null ? `<span class="chat-folder-menu-check" aria-hidden="true">&#10003;</span>` : ""}`;
+  menu.appendChild(rootBtn);
+
+  if (validEntries.length > 0) {
+    const div = document.createElement("div");
+    div.className = "chat-folder-menu-divider";
+    menu.appendChild(div);
+
+    for (const entry of validEntries) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-folder-menu-item";
+      btn.setAttribute("role", "menuitemradio");
+      const isSelected = currentParentId === entry.folder.id;
+      btn.setAttribute("aria-checked", isSelected ? "true" : "false");
+      btn.dataset.targetParentId = entry.folder.id;
+      const pad = entry.level * 12;
+      btn.style.paddingLeft = `${8 + pad}px`;
+      btn.innerHTML = `<span class="chat-folder-menu-label">${escapeHtml(entry.folder.name)}</span>${isSelected ? `<span class="chat-folder-menu-check" aria-hidden="true">&#10003;</span>` : ""}`;
+      menu.appendChild(btn);
+    }
+  }
+
+  document.body.appendChild(menu);
+  if (triggerBtn && typeof triggerBtn.getBoundingClientRect === "function") {
+    positionFloatingFolderMenu(menu, triggerBtn);
+  }
+
+  activeFolderMenu = menu;
+  activeFolderMenuAnchor = triggerBtn || null;
+  activeFolderMenuRow = rowEl || null;
+  rowEl?.classList.add("menu-open");
+  triggerBtn?.setAttribute("aria-expanded", "true");
+
+  menu.addEventListener("click", async (e) => {
+    const itemBtn = e.target.closest(".chat-folder-menu-item");
+    if (!itemBtn || itemBtn.disabled) return;
+    e.stopPropagation();
+    const targetParentId = itemBtn.dataset.targetParentId || null;
+    closeAllFolderMenus();
+    await moveFolderToParent(folderId, targetParentId, { restoreFocus: true });
+  });
+  bindFloatingFolderMenuKeys(menu, triggerBtn);
+  const initialFocusItem =
+    menu.querySelector('.chat-folder-menu-item[aria-checked="true"]:not([disabled])') ||
+    menu.querySelector(".chat-folder-menu-item:not([disabled])");
+  initialFocusItem?.focus();
+}
+
 export function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
   const wasSame = activeFolderMenuAnchor === triggerBtn && activeFolderMenu;
   closeAllChatExportMenus();
@@ -670,6 +771,9 @@ export function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
     </button>
     <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="rename">
       <span class="chat-folder-menu-label">Rename Folder</span>
+    </button>
+    <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="move">
+      <span class="chat-folder-menu-label">Move Folder...</span>
     </button>
     <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="export">
       <span class="chat-folder-menu-label">Export Folder (.json)</span>
@@ -703,6 +807,8 @@ export function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
       openFolderSettingsDrawer(folderId);
     } else if (act === "rename") {
       startFolderInlineRename(folderId);
+    } else if (act === "move") {
+      openMoveFolderToParentMenu(folderId, triggerBtn, rowEl);
     } else if (act === "export") {
       await exportChatFolder(folderId);
     } else if (act === "delete") {
@@ -2476,6 +2582,8 @@ export function clearPendingDictationRecovery() {
   _pendingDictationRecovery = null;
 }
 
+let _audioNoticeRefreshInFlight = false;
+
 export function openAudioSettings() {
   if (typeof switchTab === "function") {
     switchTab("settings");
@@ -2487,6 +2595,25 @@ export function openAudioSettings() {
   const card = document.getElementById("audio-voice-settings-card");
   if (card && typeof card.scrollIntoView === "function") {
     card.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+  const heading =
+    card && typeof card.querySelector === "function" ? card.querySelector("h3") : null;
+  const refreshBtn = document.getElementById("btn-refresh-audio-status");
+  const canFocusHeading = Boolean(
+    heading &&
+      typeof heading.focus === "function" &&
+      (typeof heading.hasAttribute !== "function" || heading.hasAttribute("tabindex"))
+  );
+  const focusTarget =
+    (canFocusHeading && heading) ||
+    (refreshBtn && !refreshBtn.disabled && typeof refreshBtn.focus === "function" && refreshBtn) ||
+    null;
+  if (focusTarget) {
+    try {
+      focusTarget.focus({ preventScroll: true });
+    } catch (_) {
+      focusTarget.focus();
+    }
   }
 }
 
@@ -2524,12 +2651,31 @@ export function downloadPendingDictationAudio() {
   }, 1000);
 }
 
+export function _isComposerAudioNoticeButtonEnabled(el) {
+  if (!el || el.disabled || typeof el.focus !== "function") return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") {
+    return false;
+  }
+  if (el.classList && typeof el.classList.contains === "function" && el.classList.contains("hidden")) {
+    return false;
+  }
+  return true;
+}
+
 export function showComposerAudioNotice(message, tone = "warn", options = {}) {
   const box = document.getElementById("composer-audio-notice");
   const textEl = document.getElementById("composer-audio-notice-text");
   const actionsEl = document.getElementById("composer-audio-notice-actions");
   if (!box || !textEl) return;
-  textEl.textContent = String(message || "");
+
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadFocusInside = Boolean(
+    activeEl && typeof box.contains === "function" && box.contains(activeEl)
+  );
+  const activeId = hadFocusInside && activeEl.id ? String(activeEl.id) : "";
+
+  const text = String(message || "");
+  textEl.textContent = text;
   box.classList.toggle("is-info", tone === "info");
 
   if (actionsEl) {
@@ -2544,8 +2690,17 @@ export function showComposerAudioNotice(message, tone = "warn", options = {}) {
         if (action.id) btn.id = action.id;
         btn.textContent = String(action.label);
         if (action.disabled) btn.disabled = true;
+        if (action.ariaDisabled) btn.setAttribute("aria-disabled", "true");
         if (typeof action.onClick === "function") {
-          btn.addEventListener("click", () => action.onClick(btn));
+          btn.addEventListener("click", () => {
+            if (
+              btn.disabled ||
+              (typeof btn.getAttribute === "function" && btn.getAttribute("aria-disabled") === "true")
+            ) {
+              return;
+            }
+            action.onClick(btn);
+          });
         }
         actionsEl.appendChild(btn);
       });
@@ -2556,11 +2711,65 @@ export function showComposerAudioNotice(message, tone = "warn", options = {}) {
   }
 
   box.classList.remove("hidden");
+
+  if (text) {
+    if (tone === "info") {
+      _announceComposerAudioStatus(text, { force: true });
+    } else {
+      _announceComposerAudioAlert(text, { force: true });
+    }
+  }
+
+  if (hadFocusInside) {
+    let nextFocus = null;
+    if (activeId) {
+      const sameTarget = document.getElementById(activeId);
+      if (
+        sameTarget &&
+        typeof box.contains === "function" &&
+        box.contains(sameTarget) &&
+        _isComposerAudioNoticeButtonEnabled(sameTarget)
+      ) {
+        nextFocus = sameTarget;
+      }
+    }
+    if (
+      !nextFocus &&
+      actionsEl &&
+      (!actionsEl.classList || !actionsEl.classList.contains("hidden")) &&
+      typeof actionsEl.querySelectorAll === "function"
+    ) {
+      nextFocus =
+        Array.from(actionsEl.querySelectorAll("button")).find(
+          _isComposerAudioNoticeButtonEnabled
+        ) || null;
+    }
+    if (!nextFocus) {
+      const dismissBtn = document.getElementById("btn-dismiss-audio-notice");
+      if (
+        dismissBtn &&
+        typeof box.contains === "function" &&
+        box.contains(dismissBtn) &&
+        _isComposerAudioNoticeButtonEnabled(dismissBtn)
+      ) {
+        nextFocus = dismissBtn;
+      }
+    }
+    if (nextFocus) {
+      nextFocus.focus();
+    } else {
+      _restoreDictationFocus();
+    }
+  }
 }
 
 export function hideComposerAudioNotice(options = {}) {
   const box = document.getElementById("composer-audio-notice");
   const actionsEl = document.getElementById("composer-audio-notice-actions");
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const hadFocusInside = Boolean(
+    box && activeEl && typeof box.contains === "function" && box.contains(activeEl)
+  );
   if (actionsEl) {
     actionsEl.innerHTML = "";
     actionsEl.classList.add("hidden");
@@ -2568,6 +2777,9 @@ export function hideComposerAudioNotice(options = {}) {
   if (box) box.classList.add("hidden");
   if (options && options.clearRecovery) {
     clearPendingDictationRecovery();
+  }
+  if (hadFocusInside) {
+    _restoreDictationFocus();
   }
 }
 
@@ -2578,6 +2790,16 @@ export function _announceComposerAudioStatus(message, opts) {
     typeof window.HugurA11y.announceStatus === "function"
   ) {
     window.HugurA11y.announceStatus(message, opts);
+  }
+}
+
+export function _announceComposerAudioAlert(message, opts) {
+  if (
+    typeof window !== "undefined" &&
+    window.HugurA11y &&
+    typeof window.HugurA11y.announceAlert === "function"
+  ) {
+    window.HugurA11y.announceAlert(message, opts);
   }
 }
 
@@ -2881,7 +3103,7 @@ export function _showDictationRecoveryNotice(reasonText, recovery) {
         id: "btn-audio-notice-retry",
         label: recovery?.retrying ? "Retrying..." : "Retry",
         variant: "primary",
-        disabled: Boolean(recovery?.retrying),
+        ariaDisabled: Boolean(recovery?.retrying),
         onClick: () => retryPendingDictation(),
       },
       {
@@ -2918,22 +3140,28 @@ export function _showDictationPreflightNotice(reasonText) {
         label: "Refresh Status",
         variant: "secondary",
         onClick: async (btn) => {
+          if (_audioNoticeRefreshInFlight) return;
+          _audioNoticeRefreshInFlight = true;
           if (btn) {
-            btn.disabled = true;
+            btn.setAttribute("aria-disabled", "true");
             btn.textContent = "Checking...";
           }
-          const updated = await loadAudioRuntimeStatus();
-          if (updated && updated.stt && updated.stt.available) {
-            showComposerAudioNotice(
-              "Local speech-to-text is ready. Click the microphone button to start dictating.",
-              "info"
-            );
-          } else {
-            _showDictationPreflightNotice(
-              updated
-                ? "Local voice dictation is still unavailable. Install an offline speech-to-text runtime in Audio Settings."
-                : "Could not reach the local audio service. Reconnect the bridge and refresh status."
-            );
+          try {
+            const updated = await loadAudioRuntimeStatus();
+            if (updated && updated.stt && updated.stt.available) {
+              showComposerAudioNotice(
+                "Local speech-to-text is ready. Click the microphone button to start dictating.",
+                "info"
+              );
+            } else {
+              _showDictationPreflightNotice(
+                updated
+                  ? "Local voice dictation is still unavailable. Install an offline speech-to-text runtime in Audio Settings."
+                  : "Could not reach the local audio service. Reconnect the bridge and refresh status."
+              );
+            }
+          } finally {
+            _audioNoticeRefreshInFlight = false;
           }
         },
       },
@@ -3002,7 +3230,7 @@ export async function retryPendingDictation() {
   recovery.retrying = true;
   const retryBtn = document.getElementById("btn-audio-notice-retry");
   if (retryBtn) {
-    retryBtn.disabled = true;
+    retryBtn.setAttribute("aria-disabled", "true");
     retryBtn.textContent = "Retrying...";
   }
   await _submitPendingDictation(recovery);
@@ -3899,7 +4127,7 @@ export function setupChat() {
 }
 
 
-registerCompatGlobals({ getFolderById, getFolderDepth, collectDescendantFolderIds, getFolderSubtreeHeight, canMoveFolderToParent, hasFolderConfiguredDefaults, getEffectiveFolderDefaults, resolveSessionInferenceParams, createChatFolder, renameChatFolder, startFolderInlineRename, toggleFolderExpanded, moveFolderToParent, moveChatSessionToFolder, deleteChatFolder, createNewChatSessionInFolder, closeAllFolderMenus, positionFloatingFolderMenu, bindFloatingFolderMenuKeys, buildFlattenedFolderOptions, openMoveToFolderMenu, openFolderActionsMenu, renderFolderSettingsRagList, syncFolderSettingsFormFromParams, openFolderSettingsDrawer, closeFolderSettingsDrawer, saveFolderSettingsFromDrawer, initFolderSettingsDrawer, readDragPayloadFromEvent, attachDropTargetHandlers, bindChatHistoryTreeKeyboardNav, hasOpenChatExportMenu, closeAllChatExportMenus, handleExportMenuKeydown, openRowExportMenu, createChatHistoryItemElement, announceChatHistorySearchStatus, createChatFolderNodeElement, renderChatHistorySidebar, getAudioSettings, saveAudioSettings, syncAudioSettingsControls, formatAudioSpeedLabel, stripMarkdownForSpeech, clearPendingDictationRecovery, openAudioSettings, _audioMimeToExtension, downloadPendingDictationAudio, showComposerAudioNotice, hideComposerAudioNotice, _announceComposerAudioStatus, _isFocusInDictationOrLost, _restoreDictationFocus, _setReadAloudButtonIdle, stopActiveReadAloud, toggleReadAloudForMessage, maybeAutoReadAssistantMessage, _formatElapsedSeconds, _resetDictationUi, _cleanupDictationResources, cancelLocalDictation, _blobToBase64, _showDictationRecoveryNotice, _showDictationPreflightNotice, _submitPendingDictation, retryPendingDictation, confirmLocalDictation, startLocalDictation, initLocalVoiceDictation, _renderAudioRuntimeStatus, loadAudioRuntimeStatus, initAudioSettings, setupChat, AUDIO_SETTINGS_STORAGE_KEY, DEFAULT_AUDIO_SETTINGS, findSidebarRowBySessionId, patchSidebarActiveSession, patchSidebarSelectionState, patchSidebarGeneratingState, _normalizeReadAloudSpeed, VALID_TTS_SPEEDS }, "chat/folders.js");
+registerCompatGlobals({ getFolderById, getFolderDepth, collectDescendantFolderIds, getFolderSubtreeHeight, canMoveFolderToParent, hasFolderConfiguredDefaults, getEffectiveFolderDefaults, resolveSessionInferenceParams, createChatFolder, renameChatFolder, startFolderInlineRename, toggleFolderExpanded, moveFolderToParent, moveChatSessionToFolder, deleteChatFolder, createNewChatSessionInFolder, closeAllFolderMenus, positionFloatingFolderMenu, bindFloatingFolderMenuKeys, buildFlattenedFolderOptions, openMoveToFolderMenu, openMoveFolderToParentMenu, openFolderActionsMenu, renderFolderSettingsRagList, syncFolderSettingsFormFromParams, openFolderSettingsDrawer, closeFolderSettingsDrawer, saveFolderSettingsFromDrawer, initFolderSettingsDrawer, readDragPayloadFromEvent, attachDropTargetHandlers, bindChatHistoryTreeKeyboardNav, hasOpenChatExportMenu, closeAllChatExportMenus, handleExportMenuKeydown, openRowExportMenu, createChatHistoryItemElement, announceChatHistorySearchStatus, createChatFolderNodeElement, renderChatHistorySidebar, getAudioSettings, saveAudioSettings, syncAudioSettingsControls, formatAudioSpeedLabel, stripMarkdownForSpeech, clearPendingDictationRecovery, openAudioSettings, _audioMimeToExtension, downloadPendingDictationAudio, _isComposerAudioNoticeButtonEnabled, showComposerAudioNotice, hideComposerAudioNotice, _announceComposerAudioStatus, _announceComposerAudioAlert, _isFocusInDictationOrLost, _restoreDictationFocus, _setReadAloudButtonIdle, stopActiveReadAloud, toggleReadAloudForMessage, maybeAutoReadAssistantMessage, _formatElapsedSeconds, _resetDictationUi, _cleanupDictationResources, cancelLocalDictation, _blobToBase64, _showDictationRecoveryNotice, _showDictationPreflightNotice, _submitPendingDictation, retryPendingDictation, confirmLocalDictation, startLocalDictation, initLocalVoiceDictation, _renderAudioRuntimeStatus, loadAudioRuntimeStatus, initAudioSettings, setupChat, AUDIO_SETTINGS_STORAGE_KEY, DEFAULT_AUDIO_SETTINGS, findSidebarRowBySessionId, patchSidebarActiveSession, patchSidebarSelectionState, patchSidebarGeneratingState, _normalizeReadAloudSpeed, VALID_TTS_SPEEDS }, "chat/folders.js");
 defineGlobalState("folderSettingsDrawerBound", () => folderSettingsDrawerBound, (__v) => { folderSettingsDrawerBound = __v; });
 defineGlobalState("folderSettingsReturnFolderId", () => folderSettingsReturnFolderId, (__v) => { folderSettingsReturnFolderId = __v; });
 defineGlobalState("chatHistoryTreeKeyNavBound", () => chatHistoryTreeKeyNavBound, (__v) => { chatHistoryTreeKeyNavBound = __v; });
@@ -3907,3 +4135,4 @@ defineGlobalState("_audioCapabilitiesCache", () => _audioCapabilitiesCache, (__v
 defineGlobalState("_activeReadAloud", () => _activeReadAloud, (__v) => { _activeReadAloud = __v; });
 defineGlobalState("_dictationState", () => _dictationState, (__v) => { _dictationState = __v; });
 defineGlobalState("_pendingDictationRecovery", () => _pendingDictationRecovery, (__v) => { _pendingDictationRecovery = __v; });
+defineGlobalState("_audioNoticeRefreshInFlight", () => _audioNoticeRefreshInFlight, (__v) => { _audioNoticeRefreshInFlight = __v; });

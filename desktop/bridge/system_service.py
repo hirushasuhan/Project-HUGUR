@@ -230,6 +230,11 @@ def _get_enriched_mcp_servers() -> list[dict[str, Any]]:
         client = live.get(s.get("name", ""))
         item["live_connected"] = client is not None
         item["tools_count"] = len(client.available_tools) if client else 0
+        item["discovered_tools_count"] = (
+            len(getattr(client, "discovered_tools", None) or client.available_tools)
+            if client
+            else 0
+        )
         item["resources_count"] = len(client.available_resources) if client else 0
         item["prompts_count"] = len(client.available_prompts) if client else 0
         secret_env_refs = item.get("secret_env_refs")

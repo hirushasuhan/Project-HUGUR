@@ -244,6 +244,72 @@ class TestCIGateRunnerValidation(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("zero skips are allowed", msg)
 
+    def test_all_allowlisted_skips_with_zero_executed_fails_closed(self):
+        floor = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        res = _make_result(
+            tests_run=floor,
+            skipped=[
+                (f"test_skipped_{i}", "Win32 sandbox tests run only on Windows")
+                for i in range(floor)
+            ],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (linux)",
+            min_tests=floor,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["linux"],
+            allow_any_skips=True,
+        )
+        self.assertFalse(ok)
+        self.assertIn("FATAL:", msg)
+        self.assertIn("executed 0 test(s)", msg)
+        self.assertIn(f"total={floor}", msg)
+        self.assertIn(f"skipped={floor}", msg)
+        self.assertIn(f"below required minimum floor of {floor}", msg)
+
+    def test_allowlisted_skips_dropping_executed_below_floor_fails_closed(self):
+        floor = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        res = _make_result(
+            tests_run=floor,
+            skipped=[("test_win_only", "Win32 sandbox tests run only on Windows")],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (linux)",
+            min_tests=floor,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["linux"],
+            allow_any_skips=True,
+        )
+        self.assertFalse(ok)
+        self.assertIn(f"executed {floor - 1} test(s)", msg)
+        self.assertIn(f"total={floor}", msg)
+        self.assertIn("skipped=1", msg)
+
+    def test_executed_count_meeting_floor_with_allowlisted_skips_reports_all_counts(
+        self,
+    ):
+        floor = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        skip_count = 5
+        res = _make_result(
+            tests_run=floor + skip_count,
+            skipped=[
+                (f"test_win_only_{i}", "Win32 sandbox tests run only on Windows")
+                for i in range(skip_count)
+            ],
+        )
+        ok, msg = ci_gate_runner.validate_test_result(
+            res,
+            gate_label="Full test suite (linux)",
+            min_tests=floor,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["linux"],
+            allow_any_skips=True,
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("SUCCESS:", msg)
+        self.assertIn(f"{floor} executed", msg)
+        self.assertIn(f"{floor + skip_count} total tests run", msg)
+        self.assertIn(f"{skip_count} allowed skips", msg)
+
 
 class TestCIGateRunnerModes(unittest.TestCase):
     def test_sandbox_probe_win32_failure_returns_nonzero(self):

@@ -94,6 +94,29 @@ export function normalizeReasoningEffort(raw) {
   return VALID_REASONING_EFFORT_LEVELS.includes(cleaned) ? cleaned : "auto";
 }
 
+export const VALID_CONTEXT_OVERFLOW_POLICIES = Object.freeze([
+  "truncate_middle",
+  "rolling_window",
+  "stop_at_limit",
+]);
+
+export const CONTEXT_OVERFLOW_POLICY_HELPERS = Object.freeze({
+  truncate_middle:
+    "Keeps system prompt, first message, and recent turns when history exceeds the limit.",
+  rolling_window:
+    "Drops the oldest turns first to keep recent exchanges verbatim.",
+  stop_at_limit:
+    "Halts before inference when prompt tokens exceed the context length limit.",
+});
+
+export function normalizeContextOverflowPolicy(raw) {
+  if (typeof raw !== "string") return "truncate_middle";
+  const cleaned = raw.trim().toLowerCase();
+  return VALID_CONTEXT_OVERFLOW_POLICIES.includes(cleaned)
+    ? cleaned
+    : "truncate_middle";
+}
+
 export const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
   temperature: 0.3,
   top_p: 0.9,
@@ -105,6 +128,7 @@ export const DEFAULT_CHAT_INFERENCE_PARAMS = Object.freeze({
   seed: null,
   stop: Object.freeze([]),
   reasoning_effort: "auto",
+  context_overflow_policy: "truncate_middle",
   custom_system_prompt: "",
   response_format: null,
   structured_output: DEFAULT_STRUCTURED_OUTPUT_STATE,
@@ -353,6 +377,9 @@ export function normalizeChatInferenceParams(raw) {
     : "";
 
   const reasoning_effort = normalizeReasoningEffort(src.reasoning_effort);
+  const context_overflow_policy = normalizeContextOverflowPolicy(
+    src.context_overflow_policy
+  );
 
   const structured_output = normalizeStructuredOutputState(
     src.structured_output,
@@ -371,6 +398,7 @@ export function normalizeChatInferenceParams(raw) {
     seed,
     stop,
     reasoning_effort,
+    context_overflow_policy,
     custom_system_prompt,
     response_format,
     structured_output,
@@ -390,6 +418,7 @@ export function hasActiveInferenceOverrides(params) {
     p.seed !== null ||
     (Array.isArray(p.stop) && p.stop.length > 0) ||
     p.reasoning_effort !== DEFAULT_CHAT_INFERENCE_PARAMS.reasoning_effort ||
+    p.context_overflow_policy !== DEFAULT_CHAT_INFERENCE_PARAMS.context_overflow_policy ||
     p.custom_system_prompt.trim().length > 0 ||
     Boolean(p.structured_output && p.structured_output.enabled) ||
     p.response_format !== null
@@ -533,6 +562,31 @@ export function syncParamsInspectorFromSession(session) {
       ctxSelect.appendChild(opt);
     }
     ctxSelect.value = valStr;
+  }
+
+  const overflowPolicyGroup = document.getElementById("chat-param-overflow-policy");
+  if (overflowPolicyGroup) {
+    const overflowBtns = Array.from(
+      overflowPolicyGroup.querySelectorAll("[data-overflow-policy]")
+    );
+    if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+      AriaTabController.syncAriaPressed(
+        overflowBtns,
+        (btn) => btn.dataset.overflowPolicy === p.context_overflow_policy
+      );
+    } else {
+      for (const btn of overflowBtns) {
+        const isActive = btn.dataset.overflowPolicy === p.context_overflow_policy;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      }
+    }
+  }
+  const overflowPolicyHelper = document.getElementById("chat-param-overflow-policy-helper");
+  if (overflowPolicyHelper) {
+    overflowPolicyHelper.textContent =
+      CONTEXT_OVERFLOW_POLICY_HELPERS[p.context_overflow_policy] ||
+      CONTEXT_OVERFLOW_POLICY_HELPERS.truncate_middle;
   }
 
   const repeatPenaltySlider = document.getElementById("chat-param-repeat-penalty");
@@ -831,6 +885,40 @@ export function initChatParamsInspector() {
     persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
   });
 
+  const overflowPolicyGroup = document.getElementById("chat-param-overflow-policy");
+  if (overflowPolicyGroup) {
+    const overflowBtns = Array.from(
+      overflowPolicyGroup.querySelectorAll("[data-overflow-policy]")
+    );
+    for (const btn of overflowBtns) {
+      btn.addEventListener("click", () => {
+        const policy = normalizeContextOverflowPolicy(btn.dataset.overflowPolicy);
+        const merged = persistActiveSessionInferenceParams({
+          context_overflow_policy: policy,
+        });
+        if (typeof AriaTabController !== "undefined" && typeof AriaTabController.syncAriaPressed === "function") {
+          AriaTabController.syncAriaPressed(
+            overflowBtns,
+            (el) => el.dataset.overflowPolicy === merged.context_overflow_policy
+          );
+        } else {
+          for (const el of overflowBtns) {
+            const isActive =
+              el.dataset.overflowPolicy === merged.context_overflow_policy;
+            el.classList.toggle("active", isActive);
+            el.setAttribute("aria-pressed", isActive ? "true" : "false");
+          }
+        }
+        const helperEl = document.getElementById("chat-param-overflow-policy-helper");
+        if (helperEl) {
+          helperEl.textContent =
+            CONTEXT_OVERFLOW_POLICY_HELPERS[merged.context_overflow_policy] ||
+            CONTEXT_OVERFLOW_POLICY_HELPERS.truncate_middle;
+        }
+      });
+    }
+  }
+
   const advancedToggle = document.getElementById("chat-param-advanced-toggle");
   const advancedBody = document.getElementById("chat-param-advanced-body");
   const repeatPenaltySlider = document.getElementById("chat-param-repeat-penalty");
@@ -1081,4 +1169,4 @@ export function initChatParamsInspector() {
 }
 
 
-registerCompatGlobals({ normalizeReasoningEffort, _getJsonNestingDepth, validateStructuredOutputSchema, sanitizeSchemaName, buildResponseFormatFromStructuredState, normalizeStructuredOutputState, parseStopSequences, normalizeChatInferenceParams, hasActiveInferenceOverrides, extractStructuredJsonFromReply, renderStructuredOutputValidationStatus, ensureStructuredOutputValidBeforeSend, getActiveSessionObj, getActiveSessionInferenceParams, updateParamsToggleIndicator, syncParamsInspectorFromSession, persistActiveSessionInferenceParams, setParamsInspectorOpen, initChatParamsInspector, STRUCTURED_OUTPUT_TEMPLATES, DEFAULT_STRUCTURED_OUTPUT_STATE, VALID_REASONING_EFFORT_LEVELS, DEFAULT_CHAT_INFERENCE_PARAMS }, "chat/inference_params.js");
+registerCompatGlobals({ normalizeReasoningEffort, normalizeContextOverflowPolicy, _getJsonNestingDepth, validateStructuredOutputSchema, sanitizeSchemaName, buildResponseFormatFromStructuredState, normalizeStructuredOutputState, parseStopSequences, normalizeChatInferenceParams, hasActiveInferenceOverrides, extractStructuredJsonFromReply, renderStructuredOutputValidationStatus, ensureStructuredOutputValidBeforeSend, getActiveSessionObj, getActiveSessionInferenceParams, updateParamsToggleIndicator, syncParamsInspectorFromSession, persistActiveSessionInferenceParams, setParamsInspectorOpen, initChatParamsInspector, STRUCTURED_OUTPUT_TEMPLATES, DEFAULT_STRUCTURED_OUTPUT_STATE, VALID_REASONING_EFFORT_LEVELS, VALID_CONTEXT_OVERFLOW_POLICIES, CONTEXT_OVERFLOW_POLICY_HELPERS, DEFAULT_CHAT_INFERENCE_PARAMS }, "chat/inference_params.js");

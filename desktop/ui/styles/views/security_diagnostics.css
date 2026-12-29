@@ -693,19 +693,6 @@
     color: var(--text-primary);
   }
 
-  .status-indicator-left {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .status-chevron {
-    color: var(--text-dim);
-    flex-shrink: 0;
-    transition: color var(--trans-fast), transform var(--trans-fast);
-  }
-
   button.status-indicator:hover .status-chevron {
     transform: translateX(1px);
   }

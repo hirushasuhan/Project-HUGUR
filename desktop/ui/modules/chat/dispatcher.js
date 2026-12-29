@@ -178,6 +178,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             top_p: activeInfParams.top_p,
             max_tokens: activeInfParams.max_tokens,
             num_ctx: activeInfParams.num_ctx,
+            context_overflow_policy: activeInfParams.context_overflow_policy,
             custom_system_prompt: activeInfParams.custom_system_prompt,
             response_format: activeInfParams.response_format,
             collection_ids: [...activeRagCollectionIds],

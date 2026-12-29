@@ -7,6 +7,7 @@ import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/
 let _activeOfficeRunId = "";
 let _lastOfficeState = null;
 let _selectedOfficeRole = "project_manager";
+let _pendingRemoveOfficeRole = null;
 let _officeAutoFollow = true;
 let _lastOfficeRunId = "";
 let _lastOfficeSeq = 0;
@@ -298,6 +299,8 @@ export function renderOfficeRoleInspector(state) {
   const charterEl = document.getElementById("office-insp-charter");
   const skillsEl = document.getElementById("office-insp-skills");
   const pauseBtn = document.getElementById("btn-office-toggle-pause");
+  const removeBtn = document.getElementById("btn-office-remove-agent");
+  const removeConfirmBar = document.getElementById("office-remove-confirm-bar");
   const artsEl = document.getElementById("office-insp-artifacts");
   const thoughtsEl = document.getElementById("office-insp-thoughts");
 
@@ -310,11 +313,25 @@ export function renderOfficeRoleInspector(state) {
     : (r.actual_model_used || r.assigned_model || "auto");
   const repLine = r.reports_to ? ` · Reports to: ${r.reports_to}` : " · Root Lead";
   const tktLine = r.active_ticket ? ` · Ticket: ${r.active_ticket}` : "";
-  const nextMeta = `Model: ${modelText}${repLine}${tktLine}`;
+  const isCustomRole = r.custom === true;
+  const customLine = isCustomRole ? " · Custom Specialist" : "";
+  const nextMeta = `Model: ${modelText}${repLine}${tktLine}${customLine}`;
   if (metaEl && metaEl.textContent !== nextMeta) metaEl.textContent = nextMeta;
   const isPaused = r.lifecycle_state === "paused" || String(r.status || "").toUpperCase() === "PAUSED";
   const nextPauseTxt = isPaused ? "Resume Desk" : "Pause Desk";
   if (pauseBtn && pauseBtn.textContent !== nextPauseTxt) pauseBtn.textContent = nextPauseTxt;
+  if (removeBtn) {
+    removeBtn.classList.toggle("hidden", !isCustomRole);
+  }
+  const pendingRemove = typeof _pendingRemoveOfficeRole !== "undefined" ? _pendingRemoveOfficeRole : null;
+  if (!isCustomRole || pendingRemove !== roleId) {
+    if (typeof _pendingRemoveOfficeRole !== "undefined" && _pendingRemoveOfficeRole !== null && _pendingRemoveOfficeRole !== roleId) {
+      _pendingRemoveOfficeRole = null;
+    }
+    if (removeConfirmBar) {
+      removeConfirmBar.classList.add("hidden");
+    }
+  }
   const nextCharter = r.charter ? `Charter: ${r.charter}` : "";
   if (charterEl && charterEl.textContent !== nextCharter) charterEl.textContent = nextCharter;
   if (skillsEl) {
@@ -3006,8 +3023,38 @@ export function renderMcpInspector() {
     }
   }
 
-  // Render selected server bar
+  // Resolve discovered tools for selected server before applying search filter
   const selectedSrv = servers.find((s) => s.name === _mcpSelectedServerName) || null;
+  let allServerTools = [];
+  if (_mcpSelectedServerName) {
+    const liveToolsForSrv = (_mcpStudioLiveTools || []).filter((t) => t.server === _mcpSelectedServerName);
+    if (liveToolsForSrv.length > 0) {
+      allServerTools = liveToolsForSrv;
+    } else if (_mcpStudioProbeCache[_mcpSelectedServerName] && Array.isArray(_mcpStudioProbeCache[_mcpSelectedServerName].tools)) {
+      allServerTools = _mcpStudioProbeCache[_mcpSelectedServerName].tools;
+    }
+  }
+  const srvExcludedSet = new Set(
+    Array.isArray(selectedSrv?.excluded_tools) ? selectedSrv.excluded_tools.map((x) => String(x).trim()) : []
+  );
+  const srvAllowedSet = new Set(
+    Array.isArray(selectedSrv?.allowed_tools) ? selectedSrv.allowed_tools.map((x) => String(x).trim()).filter(Boolean) : []
+  );
+  const isToolEnabledForSrv = (toolItem) => {
+    if (typeof toolItem.enabled === "boolean") return toolItem.enabled;
+    const tName = String(toolItem.tool || "");
+    if (srvExcludedSet.has(tName)) return false;
+    if (srvAllowedSet.size > 0 && !srvAllowedSet.has(tName)) return false;
+    const riskRaw = String(toolItem.risk || "READ").toUpperCase();
+    if (selectedSrv && selectedSrv.read_only && riskRaw !== "READ" && riskRaw !== "READ_ONLY") {
+      return false;
+    }
+    return true;
+  };
+  const totalDiscoveredTools = allServerTools.length;
+  const enabledToolsCount = allServerTools.filter(isToolEnabledForSrv).length;
+
+  // Render selected server bar
   if (mcpInspectorServerBar && mcpInspectorServerBadges) {
     if (!selectedSrv) {
       mcpInspectorServerBar.classList.add("hidden");
@@ -3037,9 +3084,13 @@ export function renderMcpInspector() {
             selectedSrv.read_only ? `<span class="mcp-policy-pill readonly">READ-ONLY</span>` : "",
             selectedSrv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">LOCKDOWN</span>` : "",
           ].filter(Boolean).join(" ");
+      const toolsCounterHtml = totalDiscoveredTools > 0
+        ? `<span class="mcp-tools-enabled-counter" id="mcp-inspector-tools-counter">${enabledToolsCount} of ${totalDiscoveredTools} tools enabled</span>`
+        : "";
       const badges = [
         `<span class="transport-badge">${escapeHtml(transLabel)}</span>`,
         policyControlsHtml,
+        toolsCounterHtml,
         selectedSrv.has_vault_secret ? `<span class="mcp-policy-pill vault" title="${escapeHtml(_mcpVaultStorageMeta.storage_summary)}">LOCAL VAULT</span>` : "",
       ].filter(Boolean).join(" ");
       mcpInspectorServerBadges.innerHTML = badges;
@@ -3057,15 +3108,7 @@ export function renderMcpInspector() {
 
   // Render tools list for selected server
   const filterQ = (mcpToolFilterInput?.value || "").trim().toLowerCase();
-  let tools = [];
-  if (_mcpSelectedServerName) {
-    const liveToolsForSrv = (_mcpStudioLiveTools || []).filter((t) => t.server === _mcpSelectedServerName);
-    if (liveToolsForSrv.length > 0) {
-      tools = liveToolsForSrv;
-    } else if (_mcpStudioProbeCache[_mcpSelectedServerName] && Array.isArray(_mcpStudioProbeCache[_mcpSelectedServerName].tools)) {
-      tools = _mcpStudioProbeCache[_mcpSelectedServerName].tools;
-    }
-  }
+  let tools = allServerTools;
   if (filterQ) {
     tools = tools.filter((t) => {
       const hay = `${t.tool || ""} ${t.description || ""} ${t.toolset || ""} ${t.risk || ""}`.toLowerCase();
@@ -3147,21 +3190,34 @@ export function renderMcpInspector() {
       const riskRaw = String(t.risk || "READ").toUpperCase();
       const riskLabel = riskRaw === "READ" ? "READ_ONLY" : riskRaw;
       const riskCls = riskRaw === "DESTRUCTIVE" ? "destructive" : (riskRaw === "WRITE" ? "write" : "read");
+      const isToolEnabled = isToolEnabledForSrv(t);
+      const blockedByReadOnly = Boolean(
+        t.blocked_by_read_only || (selectedSrv && selectedSrv.read_only && riskRaw !== "READ" && riskRaw !== "READ_ONLY")
+      );
       const schemaObj = (t.input_schema && typeof t.input_schema === "object")
         ? t.input_schema
         : ((t.inputSchema && typeof t.inputSchema === "object") ? t.inputSchema : { type: "object", properties: {} });
       const schemaStr = JSON.stringify(schemaObj, null, 2);
+      const toolSwitchHtml = selectedIsSaved
+        ? `<button type="button" role="switch" aria-checked="${String(isToolEnabled)}" aria-label="Toggle tool ${escapeHtml(t.tool || "")}" class="sd-switch mcp-tool-switch" data-server="${escapeHtml(selectedSrv.name)}" data-tool="${escapeHtml(t.tool || "")}" ${blockedByReadOnly ? 'disabled title="Blocked by server Read-Only policy"' : `title="${isToolEnabled ? "Disable" : "Enable"} ${escapeHtml(t.tool || "")}"`}><span class="sd-switch-knob"></span></button>`
+        : "";
 
       const card = document.createElement("div");
-      card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}`;
+      card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}${isToolEnabled ? "" : " is-disabled"}`;
+      if (card.dataset) {
+        card.dataset.toolName = String(t.tool || "");
+      }
       card.innerHTML = `
-        <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}" aria-controls="${bodyId}">
-          <div class="mcp-tool-name-group">
-            <svg class="mcp-tool-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-            <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
-          </div>
-          <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
-        </button>
+        <div class="mcp-tool-card-row">
+          <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}" aria-controls="${bodyId}">
+            <div class="mcp-tool-name-group">
+              <svg class="mcp-tool-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
+            </div>
+            <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
+          </button>
+          ${toolSwitchHtml}
+        </div>
         <div id="${bodyId}" class="mcp-tool-card-body ${isExpanded ? "" : "hidden"}">
           <p class="mcp-tool-desc">${escapeHtml(t.description || "No description provided by server.")}</p>
           <div>
@@ -3172,6 +3228,7 @@ export function renderMcpInspector() {
       `;
       const headerBtn = card.querySelector(".mcp-tool-card-header");
       const bodyEl = card.querySelector(".mcp-tool-card-body");
+      const toolSwitchBtn = card.querySelector(".mcp-tool-switch");
       if (headerBtn) {
         if (headerBtn.dataset) {
           headerBtn.dataset.toolKey = key;
@@ -3187,6 +3244,18 @@ export function renderMcpInspector() {
           headerBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
           if (bodyEl) {
             bodyEl.classList.toggle("hidden", !nextExpanded);
+          }
+        });
+      }
+      if (toolSwitchBtn && !blockedByReadOnly && selectedSrv) {
+        toolSwitchBtn.addEventListener("click", async () => {
+          const currentlyOn = toolSwitchBtn.getAttribute("aria-checked") === "true";
+          const nextState = !currentlyOn;
+          toolSwitchBtn.disabled = true;
+          toolSwitchBtn.setAttribute("aria-checked", String(nextState));
+          card.classList.toggle("is-disabled", !nextState);
+          if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpTool === "function") {
+            await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
           }
         });
       }
@@ -3226,7 +3295,7 @@ export async function loadMcpServers(preserveEditorText = false) {
   if (!mcpStudioSplit && !mcpJsonEditor) return;
   const [cfgRes, toolsRes] = await Promise.all([
     fetchBridgeJson("/api/mcp/config_json"),
-    fetchBridgeJson("/api/mcp/tools?limit=100"),
+    fetchBridgeJson("/api/mcp/tools?limit=100&include_disabled=1"),
   ]);
   if (cfgRes.ok && cfgRes.data && cfgRes.data.success) {
     const cfgData = cfgRes.data;
@@ -5521,6 +5590,7 @@ registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, schedu
 defineGlobalState("_activeOfficeRunId", () => _activeOfficeRunId, (__v) => { _activeOfficeRunId = __v; });
 defineGlobalState("_lastOfficeState", () => _lastOfficeState, (__v) => { _lastOfficeState = __v; });
 defineGlobalState("_selectedOfficeRole", () => _selectedOfficeRole, (__v) => { _selectedOfficeRole = __v; });
+defineGlobalState("_pendingRemoveOfficeRole", () => _pendingRemoveOfficeRole, (__v) => { _pendingRemoveOfficeRole = __v; });
 defineGlobalState("_officeAutoFollow", () => _officeAutoFollow, (__v) => { _officeAutoFollow = __v; });
 defineGlobalState("_lastOfficeRunId", () => _lastOfficeRunId, (__v) => { _lastOfficeRunId = __v; });
 defineGlobalState("_lastOfficeSeq", () => _lastOfficeSeq, (__v) => { _lastOfficeSeq = __v; });

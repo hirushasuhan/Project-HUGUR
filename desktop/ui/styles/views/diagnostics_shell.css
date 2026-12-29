@@ -194,10 +194,6 @@
   /* ==========================================================================
      Engine Health Trigger & Popover (Sidebar Footer)
      ========================================================================== */
-  .sidebar-footer {
-    position: relative;
-  }
-
   .status-indicator-btn {
     width: 100%;
     display: flex;
@@ -242,7 +238,7 @@
     height: 14px;
     color: var(--text-dim);
     flex-shrink: 0;
-    transition: transform var(--trans-fast);
+    transition: color var(--trans-fast), transform var(--trans-fast);
   }
 
   .status-indicator-btn[aria-expanded="true"] .status-chevron {

@@ -169,6 +169,82 @@
     font-size: var(--text-xs);
   }
 
+  .dev-port-conflict-banner.hidden,
+  .dev-bridge-error-banner.hidden,
+  .dev-rotate-confirm-strip.hidden {
+    display: none;
+  }
+
+  .dev-bridge-error-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: var(--radius-lg);
+    background: var(--status-warn-bg);
+    border: 1px solid var(--status-warn-border);
+    color: var(--status-warn-fg);
+    font-size: var(--text-xs);
+  }
+
+  .dev-bridge-error-content {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .dev-bridge-error-icon {
+    flex-shrink: 0;
+    color: var(--status-warn-fg);
+  }
+
+  .dev-bridge-error-text {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    line-height: 1.4;
+  }
+
+  .dev-bridge-error-text strong {
+    color: var(--status-warn-fg);
+    font-weight: 600;
+    font-size: var(--text-xs);
+  }
+
+  .dev-bridge-retry-btn {
+    min-height: var(--target-min-size);
+    padding: 5px 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    border: 1px solid var(--status-warn-border);
+    color: var(--status-warn-fg);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background var(--trans-fast), border-color var(--trans-fast);
+  }
+
+  .dev-bridge-retry-btn:hover:not(:disabled) {
+    background: var(--bg-surface-hover);
+    border-color: var(--status-warn-border-strong);
+  }
+
+  .dev-bridge-retry-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .dev-bridge-retry-btn:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
   .dev-workspace-grid {
     display: grid;
     grid-template-columns: minmax(300px, 38%) minmax(0, 1fr);
@@ -297,6 +373,61 @@
     color: var(--text-main);
   }
 
+  .dev-primary-btn {
+    min-height: var(--target-min-size);
+    padding: 6px 12px;
+    border-radius: var(--radius-md);
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    border: 1px solid var(--btn-primary-bg);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background var(--trans-fast), opacity var(--trans-fast);
+  }
+
+  .dev-primary-btn:hover:not(:disabled) {
+    background: var(--btn-primary-hover);
+  }
+
+  .dev-primary-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .dev-primary-btn:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  .dev-rotate-confirm-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: var(--radius-md);
+    background: var(--status-warn-bg);
+    border: 1px solid var(--status-warn-border);
+  }
+
+  .dev-rotate-confirm-msg {
+    margin: 0;
+    flex: 1 1 160px;
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    color: var(--status-warn-fg);
+  }
+
+  .dev-rotate-confirm-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
   .dev-switch-row {
     display: flex;
     align-items: center;
@@ -380,6 +511,23 @@
   .dev-code-block:focus-visible {
     outline: 2px solid var(--text-main);
     outline-offset: 2px;
+  }
+
+  .dev-quick-connect-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .dev-quick-connect-note {
+    margin: 0;
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    color: var(--text-dim);
+  }
+
+  .dev-quick-connect-note.is-warning {
+    color: var(--status-warn-fg);
   }
 
   .dev-card-footer-right {
@@ -842,6 +990,106 @@
 
   .msg-footer-telemetry:hover {
     color: var(--text-muted);
+  }
+
+  /* Inline Context Overflow Warning Banner */
+  .composer-overflow-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    margin-bottom: 8px;
+    padding: 8px 12px;
+    background: var(--status-warn-bg);
+    border: 1px solid var(--status-warn-border);
+    border-radius: var(--radius-sm);
+    color: var(--text-main);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+  }
+  .composer-overflow-banner.hidden {
+    display: none;
+  }
+  .composer-overflow-banner[data-severity="danger"] {
+    background: var(--status-danger-bg);
+    border-color: var(--status-danger-border);
+  }
+  .composer-overflow-banner-copy {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+  .composer-overflow-banner-icon {
+    flex-shrink: 0;
+    color: var(--status-warn-fg);
+  }
+  .composer-overflow-banner[data-severity="danger"] .composer-overflow-banner-icon {
+    color: var(--status-danger-fg);
+  }
+  .composer-overflow-banner-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .composer-overflow-banner-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .composer-overflow-action-btn {
+    min-height: var(--target-min-size);
+    padding: 3px 8px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--status-warn-border);
+    background: transparent;
+    color: var(--status-warn-fg);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background var(--trans-fast), border-color var(--trans-fast), color var(--trans-fast);
+  }
+  .composer-overflow-action-btn:hover {
+    background: var(--status-warn-bg);
+    border-color: var(--status-warn-border-strong);
+  }
+  .composer-overflow-banner[data-severity="danger"] .composer-overflow-action-btn {
+    border-color: var(--status-danger-border);
+    color: var(--status-danger-fg);
+  }
+  .composer-overflow-banner[data-severity="danger"] .composer-overflow-action-btn:hover {
+    background: var(--status-danger-bg);
+    border-color: var(--status-danger-border-strong);
+  }
+  .composer-overflow-dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--target-min-size);
+    min-height: var(--target-min-size);
+    padding: 2px 6px;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: var(--text-base);
+    line-height: 1;
+    flex-shrink: 0;
+    transition: color var(--trans-fast);
+  }
+  .composer-overflow-dismiss:hover {
+    color: var(--text-main);
+  }
+  .composer-overflow-action-btn:focus-visible,
+  .composer-overflow-dismiss:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
   }
 
   .composer-context-bar {
