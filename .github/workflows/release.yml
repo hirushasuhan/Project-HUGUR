@@ -74,6 +74,14 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
+      - name: Core Rust Format Check (core)
+        working-directory: core
+        run: cargo fmt --all --check
+
+      - name: Core Rust Clippy (core)
+        working-directory: core
+        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+
       - name: Rust Test Suite & Release Core Build
         working-directory: core
         run: |
