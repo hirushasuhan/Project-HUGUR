@@ -27,9 +27,10 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 try:
     import numpy as _np  # type: ignore[import-not-found]
@@ -52,7 +53,7 @@ DEFAULT_CHUNK_SIZE = 1200
 DEFAULT_CHUNK_OVERLAP = 200
 DEFAULT_TOP_K = 6
 
-EmbedFn = Callable[[List[str]], Tuple[Optional[List[List[float]]], str]]
+EmbedFn = Callable[[list[str]], tuple[list[list[float]] | None, str]]
 
 _MD_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _SECTION_HEADING_RE = re.compile(
@@ -154,7 +155,7 @@ _VECTOR_BATCH_SIZE = 256
 _RRF_K = 60
 
 
-def _resolve_active_embed_model(embed_fn: Optional[EmbedFn]) -> Optional[str]:
+def _resolve_active_embed_model(embed_fn: EmbedFn | None) -> str | None:
     """Return the active embedding model name if exposed without running inference."""
     if not callable(embed_fn):
         return None
@@ -178,9 +179,9 @@ def _resolve_active_embed_model(embed_fn: Optional[EmbedFn]) -> Optional[str]:
     return None
 
 
-def _prepare_batch_embed_fn(embed_fn: EmbedFn) -> Optional[EmbedFn]:
+def _prepare_batch_embed_fn(embed_fn: EmbedFn) -> EmbedFn | None:
     """Hoist prepare_batch() if exposed on embed_fn; returns None if unavailable."""
-    batch_embed_fn: Optional[EmbedFn] = embed_fn
+    batch_embed_fn: EmbedFn | None = embed_fn
     fn_dict = getattr(embed_fn, "__dict__", None)
     prepare_batch = fn_dict.get("prepare_batch") if isinstance(fn_dict, dict) else None
     if callable(prepare_batch):
@@ -192,11 +193,11 @@ def _compute_embeddings_in_batches(
     texts: Sequence[str],
     batch_embed_fn: EmbedFn,
     batch_size: int = 16,
-) -> Tuple[Optional[List[List[float]]], str]:
+) -> tuple[list[list[float]] | None, str]:
     """Compute embeddings for texts in fixed-size batches using batch_embed_fn."""
     if not texts:
         return [], ""
-    batch_vectors: List[List[float]] = []
+    batch_vectors: list[list[float]] = []
     embed_model_used = ""
     for i in range(0, len(texts), batch_size):
         batch_texts = list(texts[i : i + batch_size])
@@ -240,7 +241,7 @@ def _pack_vector(vec: Sequence[float]) -> bytes:
     return struct.pack(f"<{len(vec)}f", *(float(v) for v in vec))
 
 
-def _unpack_vector_array(blob: Any, expected_bytes: int) -> Optional[Sequence[float]]:
+def _unpack_vector_array(blob: Any, expected_bytes: int) -> Sequence[float] | None:
     """Unpack little-endian float32 bytes into an array('f') (or tuple fallback)."""
     if (
         expected_bytes <= 0
@@ -272,7 +273,7 @@ def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
 
 def _prepare_query_unit_vector(
     query_vec: Sequence[float], np_mod: Any = None
-) -> Optional[Any]:
+) -> Any | None:
     """Normalize query_vec to unit L2 length once before candidate scoring."""
     if not query_vec:
         return None
@@ -295,7 +296,7 @@ def _score_vector_blob(
     q_unit: Any,
     np_mod: Any = None,
     np_dtype: Any = None,
-) -> Optional[float]:
+) -> float | None:
     """Score a stored float32 BLOB against a pre-normalized query vector."""
     if (
         expected_bytes <= 0
@@ -332,7 +333,7 @@ def _score_vector_blob(
     return cos
 
 
-def _detect_heading(line: str) -> Optional[str]:
+def _detect_heading(line: str) -> str | None:
     """Return clean heading text if the line looks like a Markdown or section header."""
     m = _MD_HEADING_RE.match(line)
     if m:
@@ -379,7 +380,7 @@ def chunk_document_text(
     text: str,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
-) -> List[ChunkDraft]:
+) -> list[ChunkDraft]:
     """Split document text into overlapping, heading-aware chunks."""
     clean = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not clean:
@@ -389,9 +390,9 @@ def chunk_document_text(
     chunk_overlap = max(0, min(int(chunk_overlap), chunk_size // 2))
 
     # Segment into heading-labelled sections first
-    sections: List[Tuple[str, str, int]] = []
+    sections: list[tuple[str, str, int]] = []
     current_heading = ""
-    buf_lines: List[str] = []
+    buf_lines: list[str] = []
     sec_start = 0
     cursor = 0
 
@@ -415,7 +416,7 @@ def chunk_document_text(
         if sec_text:
             sections.append((current_heading, sec_text, sec_start))
 
-    drafts: List[ChunkDraft] = []
+    drafts: list[ChunkDraft] = []
     chunk_idx = 0
 
     for heading, sec_text, base_offset in sections:
@@ -469,14 +470,14 @@ def chunk_document_text(
     return drafts
 
 
-def _build_safe_fts5_query(query: str) -> Tuple[str, List[str]]:
+def _build_safe_fts5_query(query: str) -> tuple[str, list[str]]:
     """Convert arbitrary user text into a safe FTS5 MATCH expression and token list."""
     raw_tokens = [t.lower() for t in _FTS_TOKEN_RE.findall(query or "")]
     filtered = [t for t in raw_tokens if t not in _STOP_WORDS]
     tokens = filtered if filtered else raw_tokens
     # Deduplicate preserving order and cap to 24 tokens
     seen: set[str] = set()
-    uniq: List[str] = []
+    uniq: list[str] = []
     for tok in tokens:
         if tok not in seen:
             seen.add(tok)
@@ -491,8 +492,8 @@ def _build_safe_fts5_query(query: str) -> Tuple[str, List[str]]:
 
 
 def sanitize_and_envelope_passages(
-    passages: Sequence[Dict[str, Any]],
-) -> Tuple[str, List[Dict[str, Any]], int]:
+    passages: Sequence[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]], int]:
     """Sanitize retrieved RAG chunks via DataVerifier and wrap in nonce envelopes.
 
     Chunks triggering DataVerifier prompt-injection heuristics are rejected
@@ -504,8 +505,8 @@ def sanitize_and_envelope_passages(
         min_chars=1,
         injection_policy="flag",
     )
-    envelopes: List[str] = []
-    citations: List[Dict[str, Any]] = []
+    envelopes: list[str] = []
+    citations: list[dict[str, Any]] = []
     rejected_count = 0
 
     for item in passages:
@@ -575,7 +576,7 @@ def sanitize_and_envelope_passages(
 class LocalRAGStore:
     """Thread-safe SQLite + FTS5 + float32 vector store for local documents."""
 
-    def __init__(self, db_path: Optional[Path] = None) -> None:
+    def __init__(self, db_path: Path | None = None) -> None:
         self.db_path: Path = Path(db_path) if db_path is not None else get_rag_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -678,7 +679,7 @@ class LocalRAGStore:
                 conn.close()
 
     # -------------------------------------------------------------- Collections
-    def create_collection(self, name: str, description: str = "") -> Dict[str, Any]:
+    def create_collection(self, name: str, description: str = "") -> dict[str, Any]:
         clean_name = re.sub(r"\s+", " ", (name or "").strip())
         if not clean_name:
             raise ValueError("Collection name cannot be empty.")
@@ -719,7 +720,7 @@ class LocalRAGStore:
             finally:
                 conn.close()
 
-    def list_collections(self) -> List[Dict[str, Any]]:
+    def list_collections(self) -> list[dict[str, Any]]:
         with self._lock:
             conn = self._connect()
             try:
@@ -734,7 +735,7 @@ class LocalRAGStore:
                     "ORDER BY created_at DESC"
                 ).fetchall()
 
-                docs_by_col: Dict[str, List[Dict[str, Any]]] = {}
+                docs_by_col: dict[str, list[dict[str, Any]]] = {}
                 for d in docs:
                     cid = d["collection_id"]
                     docs_by_col.setdefault(cid, []).append(
@@ -751,7 +752,7 @@ class LocalRAGStore:
                         }
                     )
 
-                out: List[Dict[str, Any]] = []
+                out: list[dict[str, Any]] = []
                 for c in cols:
                     cid = c["id"]
                     c_docs = docs_by_col.get(cid, [])
@@ -771,7 +772,7 @@ class LocalRAGStore:
             finally:
                 conn.close()
 
-    def get_collection(self, collection_id: str) -> Optional[Dict[str, Any]]:
+    def get_collection(self, collection_id: str) -> dict[str, Any] | None:
         if not collection_id:
             return None
         for col in self.list_collections():
@@ -799,13 +800,13 @@ class LocalRAGStore:
         filename: str,
         text: str,
         file_type: str = "txt",
-        collection_id: Optional[str] = None,
+        collection_id: str | None = None,
         session_id: str = "",
-        embed_fn: Optional[EmbedFn] = None,
+        embed_fn: EmbedFn | None = None,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
         ephemeral: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Chunk and persist a document into SQLite (FTS5 + optional float32 vectors)."""
         norm_session_id = (session_id or "").strip()
         if ephemeral or ephemeral_policy.is_ephemeral_active(norm_session_id):
@@ -822,8 +823,8 @@ class LocalRAGStore:
         content_hash = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()
         norm_col_id = (collection_id or "").strip() or None
 
-        existing_meta: Optional[Dict[str, Any]] = None
-        existing_chunks: List[Tuple[int, str, int, int, str]] = []
+        existing_meta: dict[str, Any] | None = None
+        existing_chunks: list[tuple[int, str, int, int, str]] = []
         chunks_complete = False
         existing_dim = 0
 
@@ -905,7 +906,7 @@ class LocalRAGStore:
                     return existing_meta
 
             # Compute backfill embeddings outside self._lock so concurrent reads stay responsive
-            backfill_vectors: Optional[List[List[float]]] = None
+            backfill_vectors: list[list[float]] | None = None
             backfill_model = ""
             try:
                 batch_embed_fn = _prepare_batch_embed_fn(embed_fn)
@@ -966,7 +967,7 @@ class LocalRAGStore:
             ):
                 return existing_meta
 
-            update_rows: List[Tuple[bytes, int, float, str, int]] = []
+            update_rows: list[tuple[bytes, int, float, str, int]] = []
             for (cid, _txt, _b, _d, _m), vec in zip(existing_chunks, backfill_vectors):
                 if not vec:
                     return existing_meta
@@ -1024,7 +1025,7 @@ class LocalRAGStore:
             raise ValueError(f"Could not create text chunks for '{clean_name}'.")
 
         # Compute embeddings outside the SQLite write lock so concurrent reads stay responsive
-        vectors: Optional[List[List[float]]] = None
+        vectors: list[list[float]] | None = None
         embed_model_used = ""
         if callable(embed_fn):
             try:
@@ -1071,7 +1072,7 @@ class LocalRAGStore:
                 )
                 chunk_rows = []
                 for idx, draft in enumerate(drafts):
-                    emb_blob: Optional[bytes] = None
+                    emb_blob: bytes | None = None
                     emb_dim = 0
                     emb_norm = 0.0
                     if vectors is not None:
@@ -1126,7 +1127,7 @@ class LocalRAGStore:
             "deduplicated": False,
         }
 
-    def get_document(self, doc_id: str) -> Optional[Dict[str, Any]]:
+    def get_document(self, doc_id: str) -> dict[str, Any] | None:
         if not doc_id:
             return None
         with self._lock:
@@ -1168,11 +1169,11 @@ class LocalRAGStore:
     def retrieve(
         self,
         query: str,
-        doc_ids: Optional[Sequence[str]] = None,
-        collection_ids: Optional[Sequence[str]] = None,
+        doc_ids: Sequence[str] | None = None,
+        collection_ids: Sequence[str] | None = None,
         top_k: int = DEFAULT_TOP_K,
-        embed_fn: Optional[EmbedFn] = None,
-    ) -> Dict[str, Any]:
+        embed_fn: EmbedFn | None = None,
+    ) -> dict[str, Any]:
         """Retrieve top-K passages scoped to doc_ids and/or collection_ids.
 
         Uses cosine similarity over stored float32 vectors when an embedding
@@ -1191,8 +1192,8 @@ class LocalRAGStore:
             }
 
         top_k = max(1, min(int(top_k or DEFAULT_TOP_K), 20))
-        scope_clauses: List[str] = []
-        scope_params: List[Any] = []
+        scope_clauses: list[str] = []
+        scope_params: list[Any] = []
         if clean_doc_ids:
             ph = ",".join("?" for _ in clean_doc_ids)
             scope_clauses.append(f"d.id IN ({ph})")
@@ -1205,9 +1206,9 @@ class LocalRAGStore:
 
         query_str = (query or "").strip()
         fts_expr, tokens = _build_safe_fts5_query(query)
-        passages: List[Dict[str, Any]] = []
+        passages: list[dict[str, Any]] = []
 
-        conn: Optional[sqlite3.Connection] = None
+        conn: sqlite3.Connection | None = None
         try:
             # 1. Gate embedding existence check on callable(embed_fn) and non-empty query
             has_embeddings = False
@@ -1227,7 +1228,7 @@ class LocalRAGStore:
                     has_embeddings = exists_row is not None
 
             # 2. Vector similarity path if embeddings exist and query embedding succeeds
-            query_vec: Optional[List[float]] = None
+            query_vec: list[float] | None = None
             query_embed_model = ""
             if has_embeddings and callable(embed_fn):
                 try:
@@ -1272,7 +1273,7 @@ class LocalRAGStore:
                     rrf_pool_k = max(top_k * 3, 20)
 
                     # Optional small FTS5 lexical boost for homogeneous vector scope
-                    fts_boost: Dict[int, float] = {}
+                    fts_boost: dict[int, float] = {}
                     if not has_uncovered_chunks and fts_expr:
                         try:
                             bm_rows = conn.execute(
@@ -1300,7 +1301,7 @@ class LocalRAGStore:
 
                     # Stream minimal vector rows and keep top candidates in a bounded min-heap
                     heap_limit = rrf_pool_k if has_uncovered_chunks else top_k
-                    top_heap: List[Tuple[float, int, int, int]] = []
+                    top_heap: list[tuple[float, int, int, int]] = []
                     first_chunk_embed_model = ""
                     seq = 0
                     cur = conn.cursor()
@@ -1380,7 +1381,7 @@ class LocalRAGStore:
                                 top_ids,
                             ).fetchall()
                             rows_by_id = {int(r["id"]): r for r in hydrated_rows}
-                            vec_passages: List[Dict[str, Any]] = []
+                            vec_passages: list[dict[str, Any]] = []
                             for norm_score, _neg_cidx, _neg_seq, cid in top_candidates:
                                 r = rows_by_id.get(cid)
                                 if r is None:
@@ -1408,7 +1409,7 @@ class LocalRAGStore:
                                 }
                         else:
                             # Mixed scope: merge vector and full-scope lexical rankings via RRF
-                            lex_ranked: List[Tuple[int, int]] = []
+                            lex_ranked: list[tuple[int, int]] = []
                             lex_seen: set[int] = set()
                             has_uncovered_fts_match = False
                             if fts_expr:
@@ -1452,7 +1453,7 @@ class LocalRAGStore:
                                     """,
                                     scope_params + [q_dim],
                                 ).fetchall()
-                                scored_uncovered: List[Tuple[float, int, int, int]] = []
+                                scored_uncovered: list[tuple[float, int, int, int]] = []
                                 for r in uncovered_fb_rows:
                                     cid = int(r["id"])
                                     if cid in lex_seen:
@@ -1485,8 +1486,8 @@ class LocalRAGStore:
                                         lex_seen.add(cid)
 
                             # Reciprocal Rank Fusion: sum 1 / (k + rank) across vector and lexical lists
-                            rrf_scores: Dict[int, float] = {}
-                            chunk_indices: Dict[int, int] = {}
+                            rrf_scores: dict[int, float] = {}
+                            chunk_indices: dict[int, int] = {}
                             for rank, (_norm_sc, neg_cidx, _neg_seq, cid) in enumerate(
                                 top_candidates, start=1
                             ):
@@ -1527,7 +1528,7 @@ class LocalRAGStore:
                                     ranked_ids,
                                 ).fetchall()
                                 rows_by_id = {int(r["id"]): r for r in hydrated_rows}
-                                hybrid_passages: List[Dict[str, Any]] = []
+                                hybrid_passages: list[dict[str, Any]] = []
                                 for cid in ranked_ids:
                                     r = rows_by_id.get(cid)
                                     if r is None:
@@ -1623,7 +1624,7 @@ class LocalRAGStore:
                         """,
                         scope_params,
                     ).fetchall()
-                    scored_fb: List[Tuple[float, Dict[str, Any]]] = []
+                    scored_fb: list[tuple[float, dict[str, Any]]] = []
                     for r in all_rows:
                         hay = f"{r['heading']} {r['text']}".lower()
                         hits = sum(1 for tok in tokens if tok in hay) if tokens else 0
