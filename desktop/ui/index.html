@@ -1486,10 +1486,14 @@
             </div>
             <div class="preview-drawer-toolbar">
               <div class="preview-mode-tabs" role="tablist" aria-label="Preview display mode">
-                <button type="button" id="btn-preview-tab-live" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-stage">Preview</button>
-                <button type="button" id="btn-preview-tab-source" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="artifact-preview-source">Source</button>
+                <button type="button" id="btn-preview-tab-live" class="preview-mode-tab active" role="tab" aria-selected="true" aria-controls="artifact-preview-stage" tabindex="0">Preview</button>
+                <button type="button" id="btn-preview-tab-source" class="preview-mode-tab" role="tab" aria-selected="false" aria-controls="artifact-preview-source" tabindex="-1">Source</button>
               </div>
-              <div class="preview-svg-controls hidden" id="preview-svg-controls" role="group" aria-label="SVG zoom controls">
+              <div class="preview-svg-controls hidden" id="preview-svg-controls" role="group" aria-label="SVG zoom and pan controls">
+                <button type="button" id="btn-preview-svg-pan-left" class="preview-toolbar-btn preview-zoom-btn preview-pan-btn" title="Pan SVG left" aria-label="Pan SVG left"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg></button>
+                <button type="button" id="btn-preview-svg-pan-up" class="preview-toolbar-btn preview-zoom-btn preview-pan-btn" title="Pan SVG up" aria-label="Pan SVG up"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"></polyline></svg></button>
+                <button type="button" id="btn-preview-svg-pan-down" class="preview-toolbar-btn preview-zoom-btn preview-pan-btn" title="Pan SVG down" aria-label="Pan SVG down"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
+                <button type="button" id="btn-preview-svg-pan-right" class="preview-toolbar-btn preview-zoom-btn preview-pan-btn" title="Pan SVG right" aria-label="Pan SVG right"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg></button>
                 <button type="button" id="btn-preview-svg-zoom-out" class="preview-toolbar-btn preview-zoom-btn" title="Zoom out SVG" aria-label="Zoom out SVG">&minus;</button>
                 <button type="button" id="btn-preview-svg-zoom-reset" class="preview-toolbar-btn preview-zoom-reset" title="Reset SVG zoom and pan"><span id="preview-svg-zoom-label">100%</span><span class="sr-only"> Reset SVG zoom and pan</span></button>
                 <button type="button" id="btn-preview-svg-zoom-in" class="preview-toolbar-btn preview-zoom-btn" title="Zoom in SVG" aria-label="Zoom in SVG">+</button>
