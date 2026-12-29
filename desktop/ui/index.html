@@ -664,9 +664,9 @@
 
                       <div class="chat-options-divider"></div>
 
-                      <!-- Group 3: Output -->
+                      <!-- Group 3: Output & Session -->
                       <div class="chat-options-section">
-                        <div class="chat-options-section-title">Output</div>
+                        <div class="chat-options-section-title">Output &amp; Session</div>
                         <div class="chat-opt-select-row" id="label-openui-mode" title="Control Generative Interactive UI (Charts, Forms, Tables via OpenUI)">
                           <label class="chat-opt-label" for="select-openui-mode">UI</label>
                           <select id="select-openui-mode" class="chat-opt-select">
@@ -680,59 +680,16 @@
                           <input type="checkbox" id="chk-auto-open-preview" class="chat-opt-checkbox" checked />
                           <span class="chat-opt-switch" aria-hidden="true"></span>
                         </label>
-                      </div>
-
-                      <div class="chat-options-divider"></div>
-
-                      <!-- Group 3b: Follow-Ups -->
-                      <div class="chat-options-section">
-                        <div class="chat-options-section-title">Follow-Ups</div>
-                        <label class="chat-opt-row" id="label-auto-followups" title="Automatically generate 3-4 clickable follow-up prompts and Tab ghost text after assistant replies">
-                          <span class="chat-opt-label">Auto Follow-Ups</span>
-                          <input type="checkbox" id="chk-auto-followups" class="chat-opt-checkbox" checked />
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </label>
-                        <label class="chat-opt-row" id="label-keep-followups" title="Keep previous turn follow-up chips visible in chat history instead of clearing them on new messages">
-                          <span class="chat-opt-label">Keep in Chat</span>
-                          <input type="checkbox" id="chk-keep-followups" class="chat-opt-checkbox" />
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </label>
-                        <label class="chat-opt-row" id="label-insert-followup" title="Insert clicked follow-up chip text into the composer instead of sending immediately">
-                          <span class="chat-opt-label">Insert on Click</span>
-                          <input type="checkbox" id="chk-insert-followup" class="chat-opt-checkbox" />
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </label>
-                        <div class="chat-opt-select-row" id="label-followup-model" title="Optional local model override used for generating follow-up suggestions">
-                          <label class="chat-opt-label" for="select-followup-model">Model</label>
-                          <select id="select-followup-model" class="chat-opt-select">
-                            <option value="" selected>Same as Chat</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div class="chat-options-divider"></div>
-
-                      <!-- Group 4: Session -->
-                      <div class="chat-options-section">
-                        <div class="chat-options-section-title">Session</div>
-                        <button type="button" id="btn-toggle-temp-chat" class="chat-opt-toggle-btn" aria-pressed="false" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
-                          <span class="chat-opt-label">Temp Chat</span>
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </button>
-                        <label class="chat-opt-row" id="label-auto-generate-titles" title="Automatically generate concise AI titles for new and saved chats after the first exchange">
-                          <span class="chat-opt-label">Auto-Generate Titles</span>
-                          <input type="checkbox" id="chk-auto-generate-titles" class="chat-opt-checkbox" checked />
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </label>
-                        <div class="chat-opt-select-row" id="label-chat-title-model" title="Dedicated lightweight model used for background title generation">
-                          <label class="chat-opt-label" for="select-chat-title-model">Title Model</label>
-                          <select id="select-chat-title-model" class="chat-opt-select">
-                            <option value="" selected>Auto (Active Model)</option>
-                          </select>
-                        </div>
                         <button type="button" id="btn-distill-chat-session" class="btn-chat-opt-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
                           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                           <span>Distill Skill</span>
+                        </button>
+                      </div>
+
+                      <div class="chat-options-footer">
+                        <button type="button" id="btn-chat-options-more-settings" class="chat-options-footer-link" title="Open Settings &amp; System for Follow-Up Suggestions, Title Generation, and global preferences">
+                          <span>More in Settings...</span>
+                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
                         </button>
                       </div>
                     </div>
@@ -3169,6 +3126,45 @@
                   <option value="" selected>Auto (Active / Loaded Model)</option>
                 </select>
                 <span class="field-hint">Choose a fast lightweight local model to avoid loading large reasoning models solely for chat titles.</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Follow-Up Suggestions Settings Card -->
+          <div class="glass-card mb-4" id="settings-followup-suggestions-card" data-settings-card="followup-suggestions" data-settings-category="general">
+            <h3 class="card-title flex-center-gap mb-3">
+              <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><line x1="9" y1="10" x2="15" y2="10"></line><line x1="12" y1="7" x2="12" y2="13"></line></svg>
+              <span>Follow-Up Suggestions</span>
+            </h3>
+            <div class="grid-2-cols mb-2">
+              <div class="form-group">
+                <span class="form-label">Auto Follow-Ups</span>
+                <label class="checkbox-container title-gen-setting-toggle" id="label-auto-followups">
+                  <input type="checkbox" id="chk-auto-followups" checked />
+                  <span>Automatically generate clickable follow-up prompts and Tab ghost text after assistant replies</span>
+                </label>
+                <span class="field-hint">Runs asynchronously after replies complete without blocking chat streaming.</span>
+              </div>
+              <div class="form-group" id="label-followup-model">
+                <label class="form-label" for="select-followup-model">Follow-Up Model</label>
+                <select id="select-followup-model" class="input-text">
+                  <option value="" selected>Same as Chat</option>
+                </select>
+                <span class="field-hint">Optional local model override used for generating follow-up suggestions.</span>
+              </div>
+              <div class="form-group">
+                <span class="form-label">Keep in Chat</span>
+                <label class="checkbox-container title-gen-setting-toggle" id="label-keep-followups">
+                  <input type="checkbox" id="chk-keep-followups" />
+                  <span>Keep previous turn follow-up chips visible in chat history instead of clearing them on new messages</span>
+                </label>
+              </div>
+              <div class="form-group">
+                <span class="form-label">Insert on Click</span>
+                <label class="checkbox-container title-gen-setting-toggle" id="label-insert-followup">
+                  <input type="checkbox" id="chk-insert-followup" />
+                  <span>Insert clicked follow-up chip text into the composer instead of sending immediately</span>
+                </label>
               </div>
             </div>
           </div>
