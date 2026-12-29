@@ -24154,14 +24154,32 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         elif path == "/api/desktop/verify_webapp":
             target_url = str(body.get("url") or "").strip()
             srv_addr = getattr(getattr(self, "server", None), "server_address", None)
-            extra_blocked_verify: tuple[int, ...] = ()
+            extra_blocked_verify: list[int] = []
             if isinstance(srv_addr, tuple) and len(srv_addr) >= 2:
                 try:
                     _bound_p = int(srv_addr[1])
                     if 1 <= _bound_p <= 65535:
-                        extra_blocked_verify = (_bound_p,)
+                        extra_blocked_verify.append(_bound_p)
                 except (TypeError, ValueError):
                     pass
+            _openai_srv = (
+                _openai_local_server._peek_resolved()
+                if isinstance(_openai_local_server, _LazySingletonProxy)
+                else _openai_local_server
+            )
+            if _openai_srv is not None and getattr(_openai_srv, "is_running", False):
+                _openai_bound = getattr(_openai_srv, "_bound_port", None)
+                if _openai_bound is not None:
+                    try:
+                        _openai_p = int(_openai_bound)
+                        if (
+                            1 <= _openai_p <= 65535
+                            and _openai_p not in extra_blocked_verify
+                        ):
+                            extra_blocked_verify.append(_openai_p)
+                    except (TypeError, ValueError):
+                        pass
+            extra_blocked_verify: Tuple[int, ...] = tuple(extra_blocked_verify)
             rep = webapp_verifier.verify_live_webapp(
                 target_url,
                 timeout_sec=float(body.get("timeout_sec") or 8.0),
