@@ -53855,7 +53855,6 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     if (!res.ok || !res.body) {
       throw new Error(`Stream failed (HTTP ${res.status})`);
     }
-    let finished = false;
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
@@ -53951,6 +53950,7 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     await consumeSseStream(res.body, {
       signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined,
       shouldContinue: () => !finished,
+      flushTailOnEof: true,
       onEvent: (evName, data) => {
         handleEvent(evName, data);
         if (finished) return false;
