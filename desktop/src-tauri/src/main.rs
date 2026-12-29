@@ -280,7 +280,7 @@ fn emit_window_shown<E: Emitter<tauri::Wry>>(target: &E, source: &str) {
     );
 }
 
-trait RevealableWindow: Emitter<tauri::Wry> {
+trait RevealableWindow {
     fn reveal_show(&self) -> tauri::Result<()>;
     fn reveal_unminimize(&self) -> tauri::Result<()>;
     fn reveal_set_focus(&self) -> tauri::Result<()>;
@@ -314,17 +314,16 @@ impl RevealableWindow for tauri::WebviewWindow {
     }
 }
 
-fn reveal_window<W: RevealableWindow>(window: &W, source: &str) {
+fn reveal_window<W: RevealableWindow>(window: &W) {
     let _ = window.reveal_show();
     let _ = window.reveal_unminimize();
     let _ = window.reveal_set_focus();
-    emit_window_shown(window, source);
 }
 
-fn reveal_main_window(app: &tauri::AppHandle, source: &str) {
-    if let Some(window) = app.get_webview_window("main") {
-        reveal_window(&window, source);
-    }
+fn reveal_main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    let window = app.get_webview_window("main")?;
+    reveal_window(&window);
+    Some(window)
 }
 
 fn generate_token_with_rng<F, E>(fill_bytes: F) -> Result<String, String>
@@ -538,7 +537,8 @@ fn app_window_minimize(window: tauri::Window) {
 
 #[tauri::command]
 fn app_window_unminimize(window: tauri::Window) {
-    reveal_window(&window, "app_window_unminimize");
+    reveal_window(&window);
+    emit_window_shown(&window, "app_window_unminimize");
 }
 
 #[tauri::command]
@@ -586,7 +586,9 @@ fn app_window_exit(state: tauri::State<AppState>) {
 fn reveal_main_and_close_splash(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     state.main_revealed.store(true, Ordering::SeqCst);
-    reveal_main_window(app, "reveal_main_and_close_splash");
+    if let Some(main_win) = reveal_main_window(app) {
+        emit_window_shown(&main_win, "reveal_main_and_close_splash");
+    }
     if let Some(splash_win) = app.get_webview_window("splash") {
         let _ = splash_win.close();
     }
@@ -887,7 +889,9 @@ fn main() {
                     return;
                 }
             }
-            reveal_main_window(app, "single_instance");
+            if let Some(window) = reveal_main_window(app) {
+                emit_window_shown(&window, "single_instance");
+            }
         }))
         .manage(AppState {
             bridge_child: Mutex::new(None),
@@ -961,7 +965,9 @@ fn main() {
                 .tooltip("HUGUR Studio - HUGUR AI (Running in Background)")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        reveal_main_window(app, "tray_menu_show");
+                        if let Some(window) = reveal_main_window(app) {
+                            emit_window_shown(&window, "tray_menu_show");
+                        }
                     }
                     "quit" => {
                         let state = app.state::<AppState>();
@@ -978,7 +984,9 @@ fn main() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        reveal_main_window(app, "tray_left_click");
+                        if let Some(window) = reveal_main_window(app) {
+                            emit_window_shown(&window, "tray_left_click");
+                        }
                     }
                 });
 
