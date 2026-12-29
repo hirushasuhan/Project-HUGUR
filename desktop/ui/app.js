@@ -27395,12 +27395,45 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
 
   if (extra && extra.pending_mcp_confirmation) {
     const pm = extra.pending_mcp_confirmation;
+    const argsObj = (pm.arguments && typeof pm.arguments === "object") ? pm.arguments : {};
+    const argFieldCount = Object.keys(argsObj).length;
+    const argFieldLabel = `${argFieldCount} field${argFieldCount === 1 ? "" : "s"}`;
+    const argsJsonStr = JSON.stringify(argsObj, null, 2);
+    const rawRisk = String(pm.risk || "WRITE").toUpperCase();
+    const riskBadgeLabel = rawRisk.includes("DESTRUCTIVE")
+      ? "DESTRUCTIVE"
+      : (rawRisk === "READ" || rawRisk === "READ_ONLY" ? "READ_ONLY" : "WRITE");
+    const riskBadgeCls = riskBadgeLabel === "DESTRUCTIVE"
+      ? "destructive"
+      : (riskBadgeLabel === "READ_ONLY" ? "read" : "write");
+    const argsPanelId = `hitl-mcp-args-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
     html += `
-      <div class="hitl-action-card mt-2">
-        <div class="hitl-header">MCP Tool Approval Required: <code>${escapeHtml(pm.server)}:${escapeHtml(pm.tool)}</code></div>
-        <div class="hitl-detail">${escapeHtml(pm.reason || "Side-effect or tainted tool execution")}</div>
+      <div class="hitl-action-card mt-2" role="region" aria-label="MCP Tool Approval Required">
+        <div class="hitl-header-row">
+          <div class="hitl-header-title">
+            <svg class="hitl-shield-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
+            <span class="hitl-header">MCP Tool Approval Required</span>
+            <span class="mcp-risk-badge ${riskBadgeCls}">${escapeHtml(riskBadgeLabel)}</span>
+          </div>
+          <span class="hitl-status-badge hidden" aria-live="polite"></span>
+        </div>
+        <div class="hitl-detail">Tool: <code>${escapeHtml(pm.server)}:${escapeHtml(pm.tool)}</code> — ${escapeHtml(pm.reason || "Side-effect or tainted tool execution")}</div>
+        <div class="hitl-args-panel">
+          <button type="button" class="hitl-args-toggle" aria-expanded="true" aria-controls="${argsPanelId}">
+            <span class="hitl-args-toggle-left">
+              <svg class="hitl-args-chevron" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              <span>Arguments (JSON)</span>
+            </span>
+            <span class="hitl-args-count">${escapeHtml(argFieldLabel)}</span>
+          </button>
+          <div id="${argsPanelId}" class="hitl-args-body">
+            <pre class="hitl-args-pre"><code>${escapeHtml(argsJsonStr)}</code></pre>
+          </div>
+        </div>
         <div class="hitl-actions mt-2">
-          <button type="button" class="btn btn-primary btn-xs btn-approve-mcp-tool">Approve & Execute</button>
+          <button type="button" class="btn btn-primary btn-xs btn-approve-mcp-tool" data-mcp-decision="allow_once">Allow Once</button>
+          <button type="button" class="btn btn-secondary btn-xs btn-always-allow-mcp-tool" data-mcp-decision="allow_session">Always Allow (Session)</button>
+          <button type="button" class="btn btn-danger-outline btn-xs btn-deny-mcp-tool" data-mcp-decision="deny">Deny</button>
         </div>
       </div>
     `;
@@ -27870,42 +27903,110 @@ function updateAssistantMessage(id, text, factcheck, grounding, userPrompt = "",
     }
   }
 
-  const btnMcpApprove = body.querySelector(".btn-approve-mcp-tool");
-  if (btnMcpApprove && extra && extra.pending_mcp_confirmation) {
+  const hitlCard = body.querySelector(".hitl-action-card");
+  if (hitlCard && extra && extra.pending_mcp_confirmation) {
     const pm = extra.pending_mcp_confirmation;
-    btnMcpApprove.addEventListener("click", async () => {
-      const ok = await showPaiConfirm({
-        title: "Approve MCP Tool Execution",
-        badge: "ToolFirewall",
-        badgeTone: "warn",
-        message: `Execute "${pm.server}:${pm.tool}"?`,
-        safety: pm.reason || "Side-effect or tainted tool requires explicit confirmation.",
-        code: JSON.stringify(pm.arguments || {}, null, 2),
-        confirmText: "Approve & Execute",
-        cancelText: "Decline",
+    const argsToggleBtn = hitlCard.querySelector(".hitl-args-toggle");
+    const argsBodyEl = hitlCard.querySelector(".hitl-args-body");
+    if (argsToggleBtn && argsBodyEl) {
+      argsToggleBtn.addEventListener("click", () => {
+        const isExpanded = argsToggleBtn.getAttribute("aria-expanded") === "true";
+        argsToggleBtn.setAttribute("aria-expanded", String(!isExpanded));
+        argsBodyEl.classList.toggle("hidden", isExpanded);
       });
-      if (!ok) return;
-      btnMcpApprove.disabled = true;
+    }
+
+    const btnAllowOnce = hitlCard.querySelector(".btn-approve-mcp-tool");
+    const btnAllowSession = hitlCard.querySelector(".btn-always-allow-mcp-tool");
+    const btnDeny = hitlCard.querySelector(".btn-deny-mcp-tool");
+    const allActionBtns = [btnAllowOnce, btnAllowSession, btnDeny].filter(Boolean);
+    const noteEl = hitlCard.querySelector(".hitl-detail");
+    const statusBadgeEl = hitlCard.querySelector(".hitl-status-badge");
+    let decisionLocked = false;
+
+    const setButtonsDisabled = (disabled) => {
+      allActionBtns.forEach((b) => {
+        b.disabled = disabled;
+      });
+    };
+
+    const finalizeCard = (stateCls, badgeText, detailText) => {
+      decisionLocked = true;
+      setButtonsDisabled(true);
+      extra.pending_mcp_confirmation = null;
+      hitlCard.classList.add("is-resolved", stateCls);
+      if (statusBadgeEl) {
+        statusBadgeEl.textContent = badgeText;
+        statusBadgeEl.classList.remove("hidden");
+      }
+      if (noteEl && detailText) {
+        noteEl.textContent = detailText;
+      }
+    };
+
+    const executeDecision = async (mode) => {
+      if (decisionLocked) return;
+      setButtonsDisabled(true);
       try {
+        const payload = mode === "deny"
+          ? {
+              server: pm.server,
+              tool: pm.tool,
+              arguments: pm.arguments || {},
+              tainted: !!pm.tainted,
+              deny: true,
+              reason: pm.reason || "Denied by user",
+            }
+          : {
+              server: pm.server,
+              tool: pm.tool,
+              arguments: pm.arguments || {},
+              tainted: !!pm.tainted,
+              confirm: true,
+              allow_session: mode === "allow_session",
+            };
         const res = await fetch(`${API_BASE}/api/mcp/call_tool`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            server: pm.server,
-            tool: pm.tool,
-            arguments: pm.arguments || {},
-            tainted: !!pm.tainted,
-            confirm: true,
-          }),
+          body: JSON.stringify(payload),
         });
         const d = await res.json();
-        showToast(d.success ? `Executed ${pm.server}:${pm.tool}` : (d.error || "Tool failed"), d.success ? "success" : "error");
-        const noteEl = btnMcpApprove.closest(".hitl-action-card")?.querySelector(".hitl-detail");
-        if (noteEl) noteEl.textContent = d.success ? String(d.result || "Completed.") : `Denied/Error: ${d.error}`;
+        if (mode === "deny") {
+          showToast(`Denied ${pm.server}:${pm.tool}`, "info", "MCP Tool Denied");
+          finalizeCard("is-denied", "Denied", `Denied: ${pm.server}:${pm.tool} (logged to ToolFirewall).`);
+          return;
+        }
+        if (d.success) {
+          const isSess = mode === "allow_session" && d.session_approved !== false;
+          const badge = isSess ? "Allowed (Session)" : "Allowed Once";
+          showToast(
+            isSess ? `Executed & allowed for session: ${pm.server}:${pm.tool}` : `Executed ${pm.server}:${pm.tool}`,
+            "success",
+          );
+          finalizeCard(
+            isSess ? "is-session-approved" : "is-approved",
+            badge,
+            String(d.result || "Completed."),
+          );
+        } else {
+          showToast(d.error || "Tool failed", "error");
+          finalizeCard("is-denied", "Blocked / Error", `Denied/Error: ${d.error || "Execution failed"}`);
+        }
       } catch (err) {
+        setButtonsDisabled(false);
         showToast(`MCP execution failed: ${err.message}`, "error");
       }
-    });
+    };
+
+    if (btnAllowOnce) {
+      btnAllowOnce.addEventListener("click", () => executeDecision("allow_once"));
+    }
+    if (btnAllowSession) {
+      btnAllowSession.addEventListener("click", () => executeDecision("allow_session"));
+    }
+    if (btnDeny) {
+      btnDeny.addEventListener("click", () => executeDecision("deny"));
+    }
   }
 
   const statusStrip = body.querySelector(".security-status-strip[data-action-id]");
@@ -29422,11 +29523,19 @@ const TrustStateStore = {
     const nextEnabled = "enabled" in patch ? !!patch.enabled : currentEnabled;
     const nextReadOnly = "read_only" in patch ? !!patch.read_only : !!srv.read_only;
     const nextLockdown = "lockdown_mode" in patch ? !!patch.lockdown_mode : !!srv.lockdown_mode;
+    const nextAllowedTools = Array.isArray(patch.allowed_tools)
+      ? patch.allowed_tools.map((t) => String(t).trim()).filter(Boolean)
+      : (Array.isArray(srv.allowed_tools) ? srv.allowed_tools : undefined);
+    const nextExcludedTools = Array.isArray(patch.excluded_tools)
+      ? patch.excluded_tools.map((t) => String(t).trim()).filter(Boolean)
+      : (Array.isArray(srv.excluded_tools) ? srv.excluded_tools : undefined);
 
     const changes = [];
     if ("enabled" in patch) changes.push(`Enabled -> ${nextEnabled ? "ON" : "OFF"}`);
     if ("read_only" in patch) changes.push(`Read-Only -> ${nextReadOnly ? "ON" : "OFF"}`);
     if ("lockdown_mode" in patch) changes.push(`Lockdown -> ${nextLockdown ? "ON" : "OFF"}`);
+    if ("allowed_tools" in patch) changes.push(`Allowed Tools (${nextAllowedTools.length})`);
+    if ("excluded_tools" in patch) changes.push(`Excluded Tools (${nextExcludedTools.length})`);
 
     const safetyWarnings = [];
     if (!nextReadOnly && nextEnabled) {
@@ -29455,17 +29564,25 @@ const TrustStateStore = {
       return;
     }
 
+    const reqBody = {
+      name: serverName,
+      enabled: nextEnabled,
+      read_only: nextReadOnly,
+      lockdown_mode: nextLockdown,
+      confirm: true,
+    };
+    if (nextAllowedTools !== undefined) {
+      reqBody.allowed_tools = nextAllowedTools;
+    }
+    if (nextExcludedTools !== undefined) {
+      reqBody.excluded_tools = nextExcludedTools;
+    }
+
     try {
       const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: serverName,
-          enabled: nextEnabled,
-          read_only: nextReadOnly,
-          lockdown_mode: nextLockdown,
-          confirm: true,
-        }),
+        body: JSON.stringify(reqBody),
       });
       const data = await res.json();
       if (data.success) {
@@ -29481,6 +29598,77 @@ const TrustStateStore = {
       showToast(`Failed to update MCP policy: ${err.message}`, "error");
       this.renderMcpPolicyMatrix();
       if (typeof renderMcpInspector === "function") renderMcpInspector();
+    }
+  },
+
+  async toggleMcpTool(serverName, toolName, nextEnabled) {
+    const studioList = typeof _mcpStudioServers !== "undefined" && Array.isArray(_mcpStudioServers) ? _mcpStudioServers : [];
+    const srv =
+      (Array.isArray(this.mcpServers) ? this.mcpServers.find((s) => s.name === serverName) : null) ||
+      studioList.find((s) => s.name === serverName);
+    if (!srv || !toolName) return false;
+
+    const currentExcluded = Array.isArray(srv.excluded_tools)
+      ? srv.excluded_tools.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+    const currentAllowed = Array.isArray(srv.allowed_tools)
+      ? srv.allowed_tools.map((t) => String(t).trim()).filter(Boolean)
+      : [];
+
+    const excludedSet = new Set(currentExcluded);
+    const allowedSet = new Set(currentAllowed);
+    if (nextEnabled) {
+      excludedSet.delete(toolName);
+      if (allowedSet.size > 0) {
+        allowedSet.add(toolName);
+      }
+    } else {
+      excludedSet.add(toolName);
+      if (allowedSet.size > 0) {
+        allowedSet.delete(toolName);
+      }
+    }
+
+    const reqBody = {
+      name: serverName,
+      enabled: srv.enabled !== false,
+      read_only: !!srv.read_only,
+      lockdown_mode: !!srv.lockdown_mode,
+      excluded_tools: Array.from(excludedSet),
+      confirm: true,
+    };
+    if (currentAllowed.length > 0) {
+      reqBody.allowed_tools = Array.from(allowedSet);
+    }
+
+    try {
+      const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reqBody),
+      });
+      const data = await res.json();
+      if (data.success) {
+        srv.excluded_tools = reqBody.excluded_tools;
+        if (reqBody.allowed_tools !== undefined) {
+          srv.allowed_tools = reqBody.allowed_tools;
+        }
+        showToast(
+          `${nextEnabled ? "Enabled" : "Disabled"} tool "${toolName}" on "${serverName}"`,
+          "success",
+          "Tool Policy Updated",
+        );
+        await loadMcpServers();
+        await this.syncFromServer();
+        return true;
+      }
+      showToast(`Failed to update tool policy: ${data.error || "Forbidden"}`, "error");
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
+      return false;
+    } catch (err) {
+      showToast(`Failed to update tool policy: ${err.message}`, "error");
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
+      return false;
     }
   },
 
@@ -35371,8 +35559,38 @@ function renderMcpInspector() {
     }
   }
 
-  // Render selected server bar
+  // Resolve discovered tools for selected server before applying search filter
   const selectedSrv = servers.find((s) => s.name === _mcpSelectedServerName) || null;
+  let allServerTools = [];
+  if (_mcpSelectedServerName) {
+    const liveToolsForSrv = (_mcpStudioLiveTools || []).filter((t) => t.server === _mcpSelectedServerName);
+    if (liveToolsForSrv.length > 0) {
+      allServerTools = liveToolsForSrv;
+    } else if (_mcpStudioProbeCache[_mcpSelectedServerName] && Array.isArray(_mcpStudioProbeCache[_mcpSelectedServerName].tools)) {
+      allServerTools = _mcpStudioProbeCache[_mcpSelectedServerName].tools;
+    }
+  }
+  const srvExcludedSet = new Set(
+    Array.isArray(selectedSrv?.excluded_tools) ? selectedSrv.excluded_tools.map((x) => String(x).trim()) : []
+  );
+  const srvAllowedSet = new Set(
+    Array.isArray(selectedSrv?.allowed_tools) ? selectedSrv.allowed_tools.map((x) => String(x).trim()).filter(Boolean) : []
+  );
+  const isToolEnabledForSrv = (toolItem) => {
+    if (typeof toolItem.enabled === "boolean") return toolItem.enabled;
+    const tName = String(toolItem.tool || "");
+    if (srvExcludedSet.has(tName)) return false;
+    if (srvAllowedSet.size > 0 && !srvAllowedSet.has(tName)) return false;
+    const riskRaw = String(toolItem.risk || "READ").toUpperCase();
+    if (selectedSrv && selectedSrv.read_only && riskRaw !== "READ" && riskRaw !== "READ_ONLY") {
+      return false;
+    }
+    return true;
+  };
+  const totalDiscoveredTools = allServerTools.length;
+  const enabledToolsCount = allServerTools.filter(isToolEnabledForSrv).length;
+
+  // Render selected server bar
   if (mcpInspectorServerBar && mcpInspectorServerBadges) {
     if (!selectedSrv) {
       mcpInspectorServerBar.classList.add("hidden");
@@ -35402,9 +35620,13 @@ function renderMcpInspector() {
             selectedSrv.read_only ? `<span class="mcp-policy-pill readonly">READ-ONLY</span>` : "",
             selectedSrv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">LOCKDOWN</span>` : "",
           ].filter(Boolean).join(" ");
+      const toolsCounterHtml = totalDiscoveredTools > 0
+        ? `<span class="mcp-tools-enabled-counter" id="mcp-inspector-tools-counter">${enabledToolsCount} of ${totalDiscoveredTools} tools enabled</span>`
+        : "";
       const badges = [
         `<span class="transport-badge">${escapeHtml(transLabel)}</span>`,
         policyControlsHtml,
+        toolsCounterHtml,
         selectedSrv.has_vault_secret ? `<span class="mcp-policy-pill vault" title="${escapeHtml(_mcpVaultStorageMeta.storage_summary)}">LOCAL VAULT</span>` : "",
       ].filter(Boolean).join(" ");
       mcpInspectorServerBadges.innerHTML = badges;
@@ -35422,15 +35644,7 @@ function renderMcpInspector() {
 
   // Render tools list for selected server
   const filterQ = (mcpToolFilterInput?.value || "").trim().toLowerCase();
-  let tools = [];
-  if (_mcpSelectedServerName) {
-    const liveToolsForSrv = (_mcpStudioLiveTools || []).filter((t) => t.server === _mcpSelectedServerName);
-    if (liveToolsForSrv.length > 0) {
-      tools = liveToolsForSrv;
-    } else if (_mcpStudioProbeCache[_mcpSelectedServerName] && Array.isArray(_mcpStudioProbeCache[_mcpSelectedServerName].tools)) {
-      tools = _mcpStudioProbeCache[_mcpSelectedServerName].tools;
-    }
-  }
+  let tools = allServerTools;
   if (filterQ) {
     tools = tools.filter((t) => {
       const hay = `${t.tool || ""} ${t.description || ""} ${t.toolset || ""} ${t.risk || ""}`.toLowerCase();
@@ -35512,21 +35726,34 @@ function renderMcpInspector() {
       const riskRaw = String(t.risk || "READ").toUpperCase();
       const riskLabel = riskRaw === "READ" ? "READ_ONLY" : riskRaw;
       const riskCls = riskRaw === "DESTRUCTIVE" ? "destructive" : (riskRaw === "WRITE" ? "write" : "read");
+      const isToolEnabled = isToolEnabledForSrv(t);
+      const blockedByReadOnly = Boolean(
+        t.blocked_by_read_only || (selectedSrv && selectedSrv.read_only && riskRaw !== "READ" && riskRaw !== "READ_ONLY")
+      );
       const schemaObj = (t.input_schema && typeof t.input_schema === "object")
         ? t.input_schema
         : ((t.inputSchema && typeof t.inputSchema === "object") ? t.inputSchema : { type: "object", properties: {} });
       const schemaStr = JSON.stringify(schemaObj, null, 2);
+      const toolSwitchHtml = selectedIsSaved
+        ? `<button type="button" role="switch" aria-checked="${String(isToolEnabled)}" aria-label="Toggle tool ${escapeHtml(t.tool || "")}" class="sd-switch mcp-tool-switch" data-server="${escapeHtml(selectedSrv.name)}" data-tool="${escapeHtml(t.tool || "")}" ${blockedByReadOnly ? 'disabled title="Blocked by server Read-Only policy"' : `title="${isToolEnabled ? "Disable" : "Enable"} ${escapeHtml(t.tool || "")}"`}><span class="sd-switch-knob"></span></button>`
+        : "";
 
       const card = document.createElement("div");
-      card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}`;
+      card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}${isToolEnabled ? "" : " is-disabled"}`;
+      if (card.dataset) {
+        card.dataset.toolName = String(t.tool || "");
+      }
       card.innerHTML = `
-        <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}" aria-controls="${bodyId}">
-          <div class="mcp-tool-name-group">
-            <svg class="mcp-tool-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
-            <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
-          </div>
-          <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
-        </button>
+        <div class="mcp-tool-card-row">
+          <button type="button" class="mcp-tool-card-header" aria-expanded="${isExpanded ? "true" : "false"}" aria-controls="${bodyId}">
+            <div class="mcp-tool-name-group">
+              <svg class="mcp-tool-chevron" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              <span class="mcp-tool-name">${escapeHtml(t.tool || "")}</span>
+            </div>
+            <span class="mcp-risk-badge ${riskCls}">${escapeHtml(riskLabel)}</span>
+          </button>
+          ${toolSwitchHtml}
+        </div>
         <div id="${bodyId}" class="mcp-tool-card-body ${isExpanded ? "" : "hidden"}">
           <p class="mcp-tool-desc">${escapeHtml(t.description || "No description provided by server.")}</p>
           <div>
@@ -35537,6 +35764,7 @@ function renderMcpInspector() {
       `;
       const headerBtn = card.querySelector(".mcp-tool-card-header");
       const bodyEl = card.querySelector(".mcp-tool-card-body");
+      const toolSwitchBtn = card.querySelector(".mcp-tool-switch");
       if (headerBtn) {
         if (headerBtn.dataset) {
           headerBtn.dataset.toolKey = key;
@@ -35552,6 +35780,18 @@ function renderMcpInspector() {
           headerBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
           if (bodyEl) {
             bodyEl.classList.toggle("hidden", !nextExpanded);
+          }
+        });
+      }
+      if (toolSwitchBtn && !blockedByReadOnly && selectedSrv) {
+        toolSwitchBtn.addEventListener("click", async () => {
+          const currentlyOn = toolSwitchBtn.getAttribute("aria-checked") === "true";
+          const nextState = !currentlyOn;
+          toolSwitchBtn.disabled = true;
+          toolSwitchBtn.setAttribute("aria-checked", String(nextState));
+          card.classList.toggle("is-disabled", !nextState);
+          if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpTool === "function") {
+            await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
           }
         });
       }
@@ -35591,7 +35831,7 @@ async function loadMcpServers(preserveEditorText = false) {
   if (!mcpStudioSplit && !mcpJsonEditor) return;
   const [cfgRes, toolsRes] = await Promise.all([
     fetchBridgeJson("/api/mcp/config_json"),
-    fetchBridgeJson("/api/mcp/tools?limit=100"),
+    fetchBridgeJson("/api/mcp/tools?limit=100&include_disabled=1"),
   ]);
   if (cfgRes.ok && cfgRes.data && cfgRes.data.success) {
     const cfgData = cfgRes.data;

@@ -1144,6 +1144,7 @@ class MCPClient:
         self.server_capabilities: dict[str, Any] = {}
         self.protocol_version: str = "2024-11-05"
         self.available_tools: dict[str, MCPToolDefinition] = {}
+        self.discovered_tools: dict[str, MCPToolDefinition] = {}
         self.available_resources: dict[str, MCPResourceDefinition] = {}
         self.available_prompts: dict[str, MCPPromptDefinition] = {}
         self._tools_loaded: bool = False
@@ -1217,6 +1218,7 @@ class MCPClient:
             cursor = next_c
 
         new_tools: dict[str, MCPToolDefinition] = {}
+        all_discovered: dict[str, MCPToolDefinition] = {}
         is_remote = (
             isinstance(self.transport, StreamableHttpMCPTransport)
             and not self.transport.is_loopback
@@ -1240,13 +1242,31 @@ class MCPClient:
                 destructive_hint=ann.get("destructiveHint"),
                 risk=risk,
             )
+            all_discovered[tool_def.name] = tool_def
             if apply_policy and not self._tool_permitted_by_policy(tool_def):
                 continue
             new_tools[tool_def.name] = tool_def
             tool_list.append(tool_def)
+        self.discovered_tools = all_discovered
         self.available_tools = new_tools
         self._tools_loaded = True
         return tool_list
+
+    def apply_policy(self, policy: MCPServerPolicy) -> None:
+        """Updates live server policy and refreshes available_tools from discovered_tools."""
+        self.policy = policy
+        source = (
+            self.discovered_tools
+            if self.discovered_tools
+            else dict(self.available_tools)
+        )
+        if not self.discovered_tools and source:
+            self.discovered_tools = dict(source)
+        self.available_tools = {
+            name: tdef
+            for name, tdef in source.items()
+            if self._tool_permitted_by_policy(tdef)
+        }
 
     def list_resources(self) -> list[MCPResourceDefinition]:
         """Discovers application-controlled URI resources exposed by the server."""
